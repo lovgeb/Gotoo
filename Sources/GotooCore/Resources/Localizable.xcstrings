@@ -47006,6 +47006,86 @@
         }
       }
     },
+    "prefs.ai.models.closeConfirmCancelDownload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Download & Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消下载并关闭"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmKeepDownloading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Downloading"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续下载"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmMessageGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing Settings will cancel the active Ollama model download. Do you want to cancel the download and close Settings?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置窗口将取消正在进行的 Ollama 模型下载。确定要取消下载并关闭设置吗？"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmMessageNamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing Settings will cancel the active download for %@. Do you want to cancel the download and close Settings?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置窗口将取消正在下载的模型「%@」。确定要取消下载并关闭设置吗？"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Download in Progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型正在下载"
+          }
+        }
+      }
+    },
     "prefs.ai.models.pullCancelled": {
       "localizations": {
         "en": {
@@ -60587,6 +60667,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "规范文档位于源码仓库 docs/plugin-architecture-spec.md"
+          }
+        }
+      }
+    },
+    "prefs.statusBanner.dismiss": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
+    "prefs.statusBanner.dismissA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss status message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭状态提示"
+          }
+        }
+      }
+    },
+    "prefs.statusBanner.icon.error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "错误"
+          }
+        }
+      }
+    },
+    "prefs.statusBanner.icon.info": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Information"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示"
+          }
+        }
+      }
+    },
+    "prefs.statusBanner.icon.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Success"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成功"
           }
         }
       }

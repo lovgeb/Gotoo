@@ -36,6 +36,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
     internal var uploadBandwidthLimitFieldForTesting: GotooCapsuleTextField? { uploadBandwidthLimitField }
     internal var downloadBandwidthLimitFieldForTesting: GotooCapsuleTextField? { downloadBandwidthLimitField }
+    internal var hiddenPatternsFieldForTesting: GotooCapsuleTextField? { hiddenPatternsField }
+    internal var customTerminalCommandFieldForTesting: GotooCapsuleTextField? { customTerminalCommandField }
+    internal var customDiffCommandFieldForTesting: GotooCapsuleTextField? { customDiffCommandField }
+    internal var sshDefaultUsernameFieldForTesting: GotooCapsuleTextField? { sshDefaultUsernameField }
+    internal var aiIgnoreFieldForTesting: GotooCapsuleTextField? { customIgnoreField }
+    internal var tsControlURLFieldForTesting: GotooCapsuleTextField? { tsControlURLField }
+    internal var tsTagsFieldForTesting: GotooCapsuleTextField? { tsTagsField }
+    internal var tsCustomCLIFieldForTesting: GotooCapsuleTextField? { tsCustomCLIField }
+    internal var ollamaURLFieldForTesting: GotooCapsuleTextField? { ollamaURLField }
+    public var statusBannerForTesting: PreferencesStatusBannerView { statusBanner }
+    public var isStatusBannerVisibleForTesting: Bool { !statusBanner.isHidden }
+    public var statusBannerMessageForTesting: String { statusBanner.currentMessage }
+    public var statusBannerSeverityForTesting: StatusSeverity? { statusBanner.isHidden ? nil : statusBanner.currentSeverity }
+    internal var statusBannerAutoDismissDelayForTesting: Duration = .seconds(4)
+    internal var pendingCloseConfirmationTaskForTesting: Task<Void, Never>? { pendingCloseConfirmationTask }
+    internal var isOllamaPullActiveForTesting: Bool { ollamaPullTask != nil }
 
     internal func commitBandwidthLimitsForTesting(uploadText: String, downloadText: String) {
         uploadBandwidthLimitDebounce?.cancel()
@@ -160,6 +176,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let headerTitleLabel = NSTextField(labelWithString: "")
     private let headerSubtitleLabel = NSTextField(labelWithString: "")
     private let headerHairline = HairlineView(frame: .zero)
+    private let statusBanner = PreferencesStatusBannerView(frame: .zero)
+    private var statusBannerDismissTask: Task<Void, Never>?
+    private var statusBannerTag: String?
+    private static let aiURLValidationBannerTag = "ai.url.validation"
     private let bodyScroll = GotooScrollView(frame: .zero)
     private let bodyBottomFade = BottomFadeScrimView(frame: .zero)
     private let bodyDoc = FlippedView(frame: .zero)
@@ -261,6 +281,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pullProgressFraction: Double?
     private var lastPullProgressUIUpdate = Date.distantPast
     private var ollamaPullTask: Task<Void, Never>?
+    private var allowCloseWithActivePull = false
+    private var isConfirmingCloseWithActivePull = false
+    private var pendingCloseConfirmationTask: Task<Void, Never>?
     private weak var activePullProgressTrack: BackgroundView?
     private weak var activePullProgressFill: BackgroundView?
     private weak var activePullProgressLabel: NSTextField?
@@ -484,6 +507,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pullTask?.cancel()
         let mcpRefreshTask = mcpStatusRefreshTask
         mcpRefreshTask?.cancel()
+        let bannerTask = statusBannerDismissTask
+        bannerTask?.cancel()
+        let closeConfirmTask = pendingCloseConfirmationTask
+        closeConfirmTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         Task { @MainActor in
             for id in obs {
@@ -568,6 +595,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         detailContainer.frame = detailCard.contentContainer.bounds
         detailContainer.autoresizingMask = [.width, .height]
         detailCard.contentContainer.addSubview(detailContainer)
+
+        statusBanner.isHidden = true
+        statusBanner.autoresizingMask = [.width, .minYMargin]
+        statusBanner.onDismiss = { [weak self] in
+            self?.dismissStatusBanner()
+        }
 
         bodyBottomFade.attach(to: bodyScroll) { [weak self] in
             guard let self, self.selectedPage != .shortcuts else { return nil }
@@ -718,6 +751,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         serviceStatusCard.refreshColors()
         refreshServiceStatusCard()
         detailCard.applyTheme()
+        statusBanner.applyTheme()
+        statusBanner.applyTextScale()
         DesignTokens.refreshFonts(in: shortcutSearchField)
         sideScroll.applyThemeToScrollers()
         bodyScroll.applyThemeToScrollers()
@@ -997,9 +1032,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         detailContainer.addSubview(headerTitleLabel)
         detailContainer.addSubview(headerSubtitleLabel)
         detailContainer.addSubview(headerHairline)
+        detailContainer.addSubview(statusBanner)
+
+        let bannerLayout = layoutStatusBanner(inWidth: W, headerBottomY: H - headerH)
 
         if page == .shortcuts {
-            buildShortcutsPage(in: detailContainer, width: W, topY: H - headerH - 12, theme: theme)
+            buildShortcutsPage(in: detailContainer, width: W, topY: bannerLayout.shortcutsTopY, theme: theme)
             rebuildKeyViewLoop()
             if let focusSnapshot {
                 restoreDetailFocus(from: focusSnapshot)
@@ -1007,7 +1045,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return
         }
 
-        bodyScroll.frame = NSRect(x: 0, y: 10, width: W, height: max(80, H - headerH - 12))
+        bodyScroll.frame = NSRect(x: 0, y: 10, width: W, height: bannerLayout.bodyScrollHeight)
         bodyScroll.autoresizingMask = [.width, .height]
         bodyScroll.drawsBackground = false
         bodyScroll.borderType = .noBorder
@@ -1075,6 +1113,96 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let focusSnapshot {
             restoreDetailFocus(from: focusSnapshot)
         }
+    }
+
+    private func layoutStatusBanner(inWidth width: CGFloat, headerBottomY: CGFloat) -> (shortcutsTopY: CGFloat, bodyScrollHeight: CGFloat) {
+        if !statusBanner.isHidden {
+            let bannerW = max(120, width - 48)
+            let bannerH = statusBanner.preferredHeight(forWidth: bannerW)
+            let bannerY = headerBottomY - 8 - bannerH
+            statusBanner.frame = NSRect(x: 24, y: bannerY, width: bannerW, height: bannerH)
+            statusBanner.layoutSubtreeIfNeeded()
+            return (
+                shortcutsTopY: bannerY - 8,
+                bodyScrollHeight: max(80, bannerY - 16)
+            )
+        }
+        statusBanner.frame = .zero
+        return (
+            shortcutsTopY: headerBottomY - 12,
+            bodyScrollHeight: max(80, headerBottomY - 12)
+        )
+    }
+
+    private func layoutDetailContentForStatusBanner() {
+        let W = detailContainer.bounds.width
+        guard W > 0 else { return }
+        let headerBottomY = headerHairline.frame.minY
+        let bannerLayout = layoutStatusBanner(inWidth: W, headerBottomY: headerBottomY)
+        if selectedPage == .shortcuts {
+            layoutShortcutsPageControls(width: W, topY: bannerLayout.shortcutsTopY)
+        } else {
+            bodyScroll.frame = NSRect(x: 0, y: 10, width: W, height: bannerLayout.bodyScrollHeight)
+            bodyDoc.frame = NSRect(x: 0, y: 0, width: W, height: max(bodyScroll.bounds.height, bodyDocContentHeight))
+            bodyBottomFade.refreshVisibility()
+        }
+    }
+
+    private func presentStatus(
+        _ message: String,
+        severity: StatusSeverity = .info,
+        category: StatusCategory = .general,
+        action: StatusAction? = nil,
+        announce: Bool = true,
+        tag: String? = nil
+    ) {
+        AppState.shared.setStatus(
+            message,
+            severity: severity,
+            category: category,
+            action: action,
+            announce: announce
+        )
+
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            dismissStatusBanner()
+            return
+        }
+
+        statusBannerDismissTask?.cancel()
+        statusBannerDismissTask = nil
+        statusBannerTag = tag
+
+        let theme = AppState.shared.resolvedTheme
+        statusBanner.configure(message: trimmed, severity: severity, theme: theme)
+        statusBanner.isHidden = false
+        if statusBanner.superview !== detailContainer {
+            detailContainer.addSubview(statusBanner)
+        }
+        layoutDetailContentForStatusBanner()
+
+        if severity != .error {
+            let delay = statusBannerAutoDismissDelayForTesting
+            statusBannerDismissTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.dismissStatusBanner()
+            }
+        }
+    }
+
+    public func dismissStatusBanner() {
+        statusBannerDismissTask?.cancel()
+        statusBannerDismissTask = nil
+        statusBannerTag = nil
+        guard !statusBanner.isHidden else { return }
+        statusBanner.isHidden = true
+        layoutDetailContentForStatusBanner()
     }
 
     private func highlightSectionGroupBox(titled sectionTitle: String, theme: ResolvedTheme) {
@@ -5976,7 +6104,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
 
         let conflictBannerH = DesignTokens.scaledDimension(30)
-        let conflictH: CGFloat = pendingConflict == nil ? 0 : conflictBannerH + 8
         conflictBanner.isHidden = (pendingConflict == nil)
         conflictBanner.cornerRadius = DesignTokens.radiusControl
         conflictBanner.borderWidth = 0.75
@@ -6016,8 +6143,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         conflictBanner.addSubview(conflictCancelBtn)
         container.addSubview(conflictBanner)
 
-        let tableBottom: CGFloat = 16 + conflictH
-        let tableH = max(80, (searchY - 10) - tableBottom)
         shortcutsContainer.cornerRadius = DesignTokens.radiusPanel
         shortcutsContainer.borderWidth = DesignTokens.strokeHairline
         shortcutsContainer.backgroundColor = theme.surfaceRaised
@@ -6025,9 +6150,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             theme.isDark
             ? theme.strokeStrong.withAlphaComponent(0.42)
             : theme.hairline.scalingAlpha(by: 0.90)
-        shortcutsContainer.frame = NSRect(x: 24, y: tableBottom, width: width - 48, height: tableH)
         shortcutsContainer.autoresizingMask = [.width, .height]
         container.addSubview(shortcutsContainer)
+        layoutShortcutsPageControls(width: width, topY: topY)
 
         shortcutsScroll.frame = NSRect(x: 0, y: 1, width: shortcutsContainer.bounds.width, height: max(20, shortcutsContainer.bounds.height - 2))
         shortcutsScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 12, right: 0)
@@ -7339,11 +7464,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if detailContainer.bounds.size != detailCard.contentContainer.bounds.size {
             detailContainer.frame = detailCard.contentContainer.bounds
         }
-        if selectedPage != .shortcuts {
-            let docW = detailContainer.bounds.width
-            bodyDoc.frame = NSRect(x: 0, y: 0, width: docW, height: max(bodyScroll.bounds.height, bodyDocContentHeight))
-            bodyBottomFade.refreshVisibility()
-        } else {
+        layoutDetailContentForStatusBanner()
+        if selectedPage == .shortcuts {
             let contentW = max(200, shortcutsScroll.contentSize.width)
             if let col = shortcutsTable.tableColumns.first {
                 col.width = contentW
@@ -7351,6 +7473,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             shortcutsTable.frame.size.width = contentW
             shortcutsBottomFade.refreshVisibility()
         }
+    }
+
+    private func layoutShortcutsPageControls(width: CGFloat, topY: CGFloat) {
+        let presetH = max(DesignTokens.scaledDimension(26), ceil(shortcutPresetSeg.intrinsicContentSize.height))
+        let presetW = min(max(180, ceil(shortcutPresetSeg.intrinsicContentSize.width)), max(180, width - 48))
+        let presetY = topY - presetH
+        let presetLabelW = max(80, width - 48 - presetW - 10)
+        shortcutPresetLabel.frame = NSRect(x: 24, y: presetY, width: presetLabelW, height: presetH)
+        shortcutPresetSeg.frame = NSRect(x: width - 24 - presetW, y: presetY, width: presetW, height: presetH)
+
+        let searchH = DesignTokens.scaledDimension(26)
+        let searchY = presetY - 8 - searchH
+        let resetShortcutsW = max(102, ceil(resetShortcutsBtn.intrinsicContentSize.width) + 8)
+        shortcutSearchField.frame = NSRect(x: 24, y: searchY, width: max(140, width - 58 - resetShortcutsW), height: searchH)
+        resetShortcutsBtn.frame = NSRect(x: width - 24 - resetShortcutsW, y: searchY, width: resetShortcutsW, height: searchH)
+
+        let conflictBannerH = DesignTokens.scaledDimension(30)
+        let conflictH: CGFloat = pendingConflict == nil ? 0 : conflictBannerH + 8
+        let tableBottom: CGFloat = 16 + conflictH
+        let tableH = max(80, (searchY - 10) - tableBottom)
+        shortcutsContainer.frame = NSRect(x: 24, y: tableBottom, width: max(120, width - 48), height: tableH)
+        shortcutsBottomFade.refreshVisibility()
     }
 
     public func windowDidMove(_ notification: Notification) {
@@ -7365,12 +7509,102 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    private func endActiveFieldEditingAndFlushDebounces() {
+        if let win = window, win.firstResponder is NSTextView || win.firstResponder is NSTextField {
+            _ = win.makeFirstResponder(nil)
+        }
+        flushPendingFieldDebounces()
+    }
+
+    private func cancelActiveOllamaPullForClose() {
+        ollamaPullTask?.cancel()
+        ollamaPullTask = nil
+        pullingModelID = nil
+        pullProgressText = nil
+        pullProgressFraction = nil
+        lastPullAccessibilityPercent = nil
+        lastAnnouncedPullMilestoneBucket = nil
+        lastAnnouncedPullPhase = nil
+    }
+
+    private func requestCloseConfirmationForActiveOllamaPull() {
+        guard !isConfirmingCloseWithActivePull else { return }
+        isConfirmingCloseWithActivePull = true
+
+        let activeModelName: String? = pullingModelID.flatMap { id in
+            LocalModelCatalog.entries.first(where: { $0.id == id })?.displayName
+        }
+        let title = GotooL10n.text(
+            "prefs.ai.models.closeConfirmTitle",
+            defaultValue: "Model Download in Progress"
+        )
+        let message: String
+        if let activeModelName, !activeModelName.isEmpty {
+            message = String(
+                format: GotooL10n.text(
+                    "prefs.ai.models.closeConfirmMessageNamed",
+                    defaultValue: "Closing Settings will cancel the active download for %@. Do you want to cancel the download and close Settings?"
+                ),
+                activeModelName
+            )
+        } else {
+            message = GotooL10n.text(
+                "prefs.ai.models.closeConfirmMessageGeneric",
+                defaultValue: "Closing Settings will cancel the active Ollama model download. Do you want to cancel the download and close Settings?"
+            )
+        }
+        let confirmTitle = GotooL10n.text(
+            "prefs.ai.models.closeConfirmCancelDownload",
+            defaultValue: "Cancel Download & Close"
+        )
+        let cancelTitle = GotooL10n.text(
+            "prefs.ai.models.closeConfirmKeepDownloading",
+            defaultValue: "Keep Downloading"
+        )
+
+        pendingCloseConfirmationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isConfirmingCloseWithActivePull = false
+                self.pendingCloseConfirmationTask = nil
+            }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: title,
+                message: message,
+                confirmTitle: confirmTitle,
+                cancelTitle: cancelTitle,
+                style: .warning,
+                isDestructive: true
+            )
+            guard !Task.isCancelled, confirmed else { return }
+            self.cancelActiveOllamaPullForClose()
+            self.allowCloseWithActivePull = true
+            self.window?.close()
+        }
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        endActiveFieldEditingAndFlushDebounces()
+        if allowCloseWithActivePull || ollamaPullTask == nil {
+            return true
+        }
+        requestCloseConfirmationForActiveOllamaPull()
+        return false
+    }
+
     public func windowWillClose(_ notification: Notification) {
+        endActiveFieldEditingAndFlushDebounces()
+        statusBannerDismissTask?.cancel()
+        statusBannerDismissTask = nil
+        pendingCloseConfirmationTask?.cancel()
+        pendingCloseConfirmationTask = nil
+        isConfirmingCloseWithActivePull = false
+        allowCloseWithActivePull = false
         fontPickerButtons.forEach { $0.closePopover() }
         stopShortcutRecording()
         pendingConflict = nil
-        ollamaPullTask?.cancel()
-        ollamaPullTask = nil
+        cancelActiveOllamaPullForClose()
         mcpStatusRefreshTask?.cancel()
         mcpStatusRefreshTask = nil
     }
@@ -7381,7 +7615,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             applySettingsSearch("")
             return
         }
-        close()
+        if let win = window {
+            win.performClose(sender)
+        } else {
+            close()
+        }
     }
 
     private func saveCloudAPIKey() {
@@ -7432,15 +7670,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 if let preservedOllamaURL {
                     ollamaURLField?.stringValue = preservedOllamaURL
                 }
-                AppState.shared.setStatus(
+                presentStatus(
                     GotooL10n.text(
                         "prefs.ai.error.localOnlyLoopback",
-                        defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept"), severity: .error)
+                        defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept"),
+                    severity: .error,
+                    tag: Self.aiURLValidationBannerTag)
             } else if warnedNonHTTPSHybridURL {
-                AppState.shared.setStatus(
+                presentStatus(
                     GotooL10n.text("prefs.ai.error.hybridRequiresHttps", defaultValue: "Non-loopback model endpoints must use HTTPS in hybrid mode"),
-                    severity: .error)
+                    severity: .error,
+                    tag: Self.aiURLValidationBannerTag)
+            } else if statusBannerTag == Self.aiURLValidationBannerTag {
+                dismissStatusBanner()
             }
+        } else if rejectedStrictLocalURL == nil, !warnedNonHTTPSHybridURL, statusBannerTag == Self.aiURLValidationBannerTag {
+            dismissStatusBanner()
         }
     }
 
@@ -7473,7 +7718,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func clearTerminalMemoryClicked() {
         TerminalCommandMemoryStore.shared.clearAll()
-        AppState.shared.setStatus(GotooL10n.text("prefs.status.terminalMemoryCleared", defaultValue: "Cleared local terminal command memory"), severity: .info)
+        presentStatus(GotooL10n.text("prefs.status.terminalMemoryCleared", defaultValue: "Cleared local terminal command memory"), severity: .info)
         showPage(.terminal, preserveScroll: true)
     }
 
@@ -7510,7 +7755,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             guard let self else { return }
             self.refreshServiceStatusCard()
             let count = PluginManager.shared.enabledPlugins.count
-            AppState.shared.setStatus(
+            self.presentStatus(
                 String(format: GotooL10n.text("prefs.status.pluginsReloaded", defaultValue: "Plugins reloaded (%lld enabled)"), Int64(count)),
                 severity: .info
             )
@@ -7677,7 +7922,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 err,
                 action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
             )
-            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            presentStatus(mapped.inlineSummary, severity: .error)
             WindowSheetCoordinator.inform(
                 in: hostWindow,
                 title: GotooL10n.text("prefs.plugins.error.installTitle", defaultValue: "Could Not Install Plugin"),
@@ -7709,7 +7954,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .success(let res):
             AppState.shared.notifyPluginSettingsChanged()
             refreshServiceStatusCard()
-            AppState.shared.setStatus(
+            presentStatus(
                 String(format: GotooL10n.text("prefs.status.pluginInstalled", defaultValue: "Installed plugin %@ v%@"), res.pluginID, res.version),
                 severity: .success)
             showPage(.plugins, preserveScroll: true)
@@ -7718,7 +7963,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 err,
                 action: GotooL10n.text("prefs.plugins.action.install", defaultValue: "Install plugin")
             )
-            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            presentStatus(mapped.inlineSummary, severity: .error)
             WindowSheetCoordinator.inform(
                 in: hostWindow,
                 title: GotooL10n.text("prefs.plugins.error.installTitle", defaultValue: "Could Not Install Plugin"),
@@ -7757,7 +8002,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             AppState.shared.notifyPluginSettingsChanged()
             self.refreshServiceStatusCard()
-            AppState.shared.setStatus(
+            self.presentStatus(
                 String(
                     format: GotooL10n.text("prefs.status.pluginPermissionsApproved", defaultValue: "Approved permissions for plugin: %@"),
                     plugin.id
@@ -7826,7 +8071,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .success:
             AppState.shared.notifyPluginSettingsChanged()
             refreshServiceStatusCard()
-            AppState.shared.setStatus(
+            presentStatus(
                 String(format: GotooL10n.text("prefs.status.pluginUninstalled", defaultValue: "Uninstalled plugin: %@"), pluginID),
                 severity: .info
             )
@@ -7836,7 +8081,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 err,
                 action: GotooL10n.text("prefs.plugins.action.uninstall", defaultValue: "Uninstall plugin")
             )
-            AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            presentStatus(mapped.inlineSummary, severity: .error)
             WindowSheetCoordinator.inform(
                 in: hostWindow,
                 title: GotooL10n.text("prefs.plugins.error.uninstallTitle", defaultValue: "Could Not Uninstall Plugin"),
@@ -7912,7 +8157,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
         let hostWindow = window
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             guard let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
             do {
                 try DiagnosticsService.exportDiagnosticsBundle(
@@ -7920,7 +8165,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     to: destinationURL
                 )
                 NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     String(
                         format: GotooL10n.text("prefs.status.diagnosticsExported", defaultValue: "Exported diagnostics: %@"), destinationURL.lastPathComponent),
                     severity: .success)
@@ -7932,7 +8177,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     error,
                     action: GotooL10n.text("diagnostics.action.export", defaultValue: "Export diagnostics")
                 )
-                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+                self?.presentStatus(mapped.inlineSummary, severity: .error)
             }
         }
     }
@@ -7960,7 +8205,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
             NSWorkspace.shared.open(existing)
         } else {
-            AppState.shared.setStatus(
+            presentStatus(
                 GotooL10n.text("prefs.status.specPathHint", defaultValue: "Specification is located at docs/plugin-architecture-spec.md in the repository"),
                 severity: .info)
         }
@@ -7983,7 +8228,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ? (status.controlURL ?? AppState.shared.settings.tailscaleEmbeddedControlURL)
             : nil
         guard let url = TailscaleService.validatedAuthURL(raw, allowedControlURL: allowedControlURL) else {
-            AppState.shared.setStatus(
+            presentStatus(
                 GotooL10n.text(
                     "prefs.status.blockedUnsafeTailscaleLogin",
                     defaultValue: "Blocked unsafe Tailscale login link"
@@ -7999,7 +8244,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let raw = AppState.shared.tailscaleStatus.authURL, !raw.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(raw, forType: .string)
-        AppState.shared.setStatus(GotooL10n.text("prefs.status.copiedTailscaleLogin", defaultValue: "Copied Tailscale login link"), severity: .info)
+        presentStatus(GotooL10n.text("prefs.status.copiedTailscaleLogin", defaultValue: "Copied Tailscale login link"), severity: .info)
     }
 
     @objc private func requestEmbeddedLoginClicked() {
@@ -8016,7 +8261,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let addr = AppState.shared.tailscaleStatus.selfNode?.preferredConnectHost, !addr.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(addr, forType: .string)
-        AppState.shared.setStatus(
+        presentStatus(
             String(format: GotooL10n.text("prefs.status.copiedTailscaleAddr", defaultValue: "Copied local Tailscale address: %@"), addr), severity: .info)
     }
 
@@ -8037,7 +8282,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let msg = AppState.shared.tailscaleStatus.state.statusDescription
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(msg, forType: .string)
-        AppState.shared.setStatus(GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"), severity: .info)
+        presentStatus(GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"), severity: .info)
     }
 
     @objc private func openSystemTailscaleAppClicked() {
@@ -8060,11 +8305,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             switch TailscaleService.validateDNSLabel(targetName) {
             case .success(let valid):
                 AppState.shared.updateSettings { $0.tailscaleEmbeddedHostname = valid }
-                AppState.shared.setStatus(
+                presentStatus(
                     String(format: GotooL10n.text("prefs.status.savedTailscaleHostname", defaultValue: "Saved Tailscale hostname: %@"), valid),
                     severity: .success)
             case .failure(let err):
-                AppState.shared.setStatus(err.message, severity: .error)
+                presentStatus(err.message, severity: .error)
             }
         }
     }
@@ -8126,7 +8371,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         commitEmbeddedTags()
         let key = tsAuthKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !key.isEmpty else {
-            AppState.shared.setStatus(
+            presentStatus(
                 GotooL10n.text("prefs.status.enterAuthKeyFirst", defaultValue: "Please enter a one-time Tailscale Auth Key first"), severity: .error)
             return
         }
@@ -8309,11 +8554,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func finishDefaultFileManagerUpdate(result: DefaultFileManagerChangeResult, successStatus: String) {
         isUpdatingDefaultFileManager = false
         if result.succeeded {
-            AppState.shared.setStatus(successStatus, severity: .success)
+            presentStatus(successStatus, severity: .success)
         } else if let warning = result.warningMessage {
-            AppState.shared.setStatus(warning, severity: .info)
+            presentStatus(warning, severity: .info)
         } else if let error = result.errorMessage {
-            AppState.shared.setStatus(error, severity: .error)
+            presentStatus(error, severity: .error)
         }
 
         if selectedPage == .general {
@@ -8342,7 +8587,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         Task { @MainActor [weak self] in
             if let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) {
                 AppState.shared.updateSettings { $0.customEditorApp = url.path }
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     String(
                         format: GotooL10n.text("prefs.status.defaultEditorSet", defaultValue: "Default editor set to \"%@\""),
                         QuickLaunchService.displayNameForApp(at: url.path)),
@@ -9336,11 +9581,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Gotoo-AI-Commands.json"
         let hostWindow = window
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             guard let dest = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
             switch SettingsStore.exportCustomAICommandsJSON(commands, to: dest) {
             case .success:
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     String(
                         format: GotooL10n.text(
                             "prefs.ai.customCommands.exportedStatus",
@@ -9352,7 +9597,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     severity: .success
                 )
             case .failure(let err):
-                AppState.shared.setStatus(err.message, severity: .error)
+                self?.presentStatus(err.message, severity: .error)
             }
         }
     }
@@ -9373,7 +9618,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         switch SettingsStore.importCustomAICommandsJSON(from: src) {
         case .success(let imported):
             guard !imported.isEmpty else {
-                AppState.shared.setStatus(
+                presentStatus(
                     GotooL10n.text("prefs.ai.customCommands.importEmptyStatus", defaultValue: "No valid custom AI commands found in JSON file"),
                     severity: .info
                 )
@@ -9396,7 +9641,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 style: .warning
             )
             guard confirmed else {
-                AppState.shared.setStatus(
+                presentStatus(
                     GotooL10n.text("prefs.ai.customCommands.importCancelledStatus", defaultValue: "Custom AI commands import cancelled"),
                     severity: .info
                 )
@@ -9407,7 +9652,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     s.ai.upsertCustomAICommand(cmd)
                 }
             }
-            AppState.shared.setStatus(
+            presentStatus(
                 String(
                     format: GotooL10n.text("prefs.ai.customCommands.importedStatus", defaultValue: "Imported %d custom AI commands"),
                     imported.count
@@ -9416,7 +9661,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             )
             showPage(.ai, preserveScroll: true)
         case .failure(let err):
-            AppState.shared.setStatus(err.message, severity: .error)
+            presentStatus(err.message, severity: .error)
         }
     }
 
@@ -9424,14 +9669,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Gotoo-Settings-Backup.json"
         let hostWindow = window
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             guard let dest = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
             switch SettingsStore.exportJSON(AppState.shared.settings, to: dest) {
             case .success:
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     String(format: GotooL10n.text("prefs.status.settingsExported", defaultValue: "Exported settings backup: %@"), dest.lastPathComponent),
                     severity: .success)
-            case .failure(let err): AppState.shared.setStatus(err.message, severity: .error)
+            case .failure(let err): self?.presentStatus(err.message, severity: .error)
             }
         }
     }
@@ -9479,7 +9724,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     style: .warning
                 )
                 guard confirmed else {
-                    AppState.shared.setStatus(GotooL10n.text("prefs.status.importCancelled", defaultValue: "Settings import cancelled"), severity: .info)
+                    presentStatus(GotooL10n.text("prefs.status.importCancelled", defaultValue: "Settings import cancelled"), severity: .info)
                     return
                 }
                 applyRestoredSettings(restored, strippedFields: strippedFields)
@@ -9487,7 +9732,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             applyRestoredSettings(restored, strippedFields: strippedFields)
         case .failure(let err):
-            AppState.shared.setStatus(err.message, severity: .error)
+            presentStatus(err.message, severity: .error)
         }
     }
 
@@ -9496,13 +9741,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         applyTheme()
         showPage(selectedPage, preserveScroll: true)
         if strippedFields.isEmpty {
-            AppState.shared.setStatus(
+            presentStatus(
                 GotooL10n.text("prefs.status.settingsRestored", defaultValue: "Settings restored from backup"),
                 severity: .success
             )
         } else {
             let sep = GotooL10n.text("prefs.common.listSeparator", defaultValue: ", ")
-            AppState.shared.setStatus(
+            presentStatus(
                 String(
                     format: GotooL10n.text(
                         "prefs.status.settingsRestoredWithStripped",
@@ -9607,7 +9852,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             AppState.shared.updateSettings { s in
                 s.profileSyncFolderPath = path
             }
-            AppState.shared.setStatus(
+            self?.presentStatus(
                 String(
                     format: GotooL10n.text("prefs.locations.profileSync.folderUpdatedStatus", defaultValue: "Updated sync folder: %@"),
                     (path as NSString).abbreviatingWithTildeInPath
@@ -9622,7 +9867,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         AppState.shared.updateSettings { s in
             s.profileSyncFolderPath = ""
         }
-        AppState.shared.setStatus(
+        presentStatus(
             GotooL10n.text("prefs.locations.profileSync.folderResetStatus", defaultValue: "Switched sync folder back to iCloud Drive"),
             severity: .info
         )
@@ -9635,7 +9880,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         Task { @MainActor [weak self] in
             let result = await ProfileSyncCoordinator.shared.syncNow()
             if let errorMessage = result.errorDescription {
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     String(
                         format: GotooL10n.text("prefs.locations.profileSync.syncFailedStatus", defaultValue: "Cross-Mac sync failed: %@"),
                         errorMessage
@@ -9643,7 +9888,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     severity: .error
                 )
             } else if result.didRecoverFromCorruption {
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     GotooL10n.text(
                         "prefs.locations.profileSync.recoveredStatus",
                         defaultValue: "Recovered from corrupted sync bundle (backup saved) and synced"
@@ -9651,7 +9896,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     severity: .info
                 )
             } else if result.hadConflictBackup {
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     GotooL10n.text(
                         "prefs.locations.profileSync.conflictBackupStatus",
                         defaultValue: "Merged profile sync changes (saved timestamped conflict backup)"
@@ -9659,7 +9904,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     severity: .info
                 )
             } else {
-                AppState.shared.setStatus(
+                self?.presentStatus(
                     GotooL10n.text("prefs.locations.profileSync.syncedStatus", defaultValue: "Cross-Mac profile sync completed"),
                     severity: .success
                 )
@@ -9699,7 +9944,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         mcpStatusLabel?.textColor = col
         serviceHubMCPStatusLabel?.stringValue = statusText
         serviceHubMCPStatusLabel?.textColor = col
-        AppState.shared.setStatus(statusText, severity: .success)
+        presentStatus(statusText, severity: .success)
     }
 
     public func refreshMCPClientStatuses() {
@@ -9852,7 +10097,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     client.displayName
                 )
             }
-            AppState.shared.setStatus(statusMessage, severity: .success)
+            presentStatus(statusMessage, severity: .success)
             if selectedPage == .ai {
                 showPage(.ai, preserveScroll: true)
             }
@@ -9878,7 +10123,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             mcpStatusLabel?.textColor = col
             serviceHubMCPStatusLabel?.stringValue = errorMessage
             serviceHubMCPStatusLabel?.textColor = col
-            AppState.shared.setStatus(errorMessage, severity: .error)
+            presentStatus(errorMessage, severity: .error)
             announcementService.announce(
                 errorMessage,
                 priority: .high,
@@ -11259,7 +11504,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         NSPasteboard.general.setString(cmd, forType: .string)
         localRuntimeActionIsError = false
         localRuntimeActionMessage = GotooL10n.text("prefs.ai.runtime.copiedInstall", defaultValue: "Install command copied to clipboard")
-        AppState.shared.setStatus(localRuntimeActionMessage ?? "", severity: .info)
+        presentStatus(localRuntimeActionMessage ?? "", severity: .info)
         showPage(.ai, preserveScroll: true)
     }
 
@@ -11305,11 +11550,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             case .success(let msg):
                 self.localRuntimeActionIsError = false
                 self.localRuntimeActionMessage = msg
-                AppState.shared.setStatus(msg, severity: .success)
+                self.presentStatus(msg, severity: .success)
             case .failure(let err):
                 self.localRuntimeActionIsError = true
                 self.localRuntimeActionMessage = err.localizedDescription
-                AppState.shared.setStatus(err.localizedDescription, severity: .error)
+                self.presentStatus(err.localizedDescription, severity: .error)
             }
             self.detectLocalRuntimesAsync(force: true)
         }
@@ -11417,7 +11662,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             format: GotooL10n.text("prefs.ai.models.copiedPullCmd", defaultValue: "Copied command: %@"),
             cmd
         )
-        AppState.shared.setStatus(localRuntimeActionMessage ?? "", severity: .info)
+        presentStatus(localRuntimeActionMessage ?? "", severity: .info)
         showPage(.ai, preserveScroll: true)
     }
 
@@ -11495,7 +11740,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                             ),
                             tag
                         )
-                        AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
+                        self.presentStatus(self.localRuntimeActionMessage ?? "", severity: .success)
                     } else {
                         self.pendingPulledModelToActivate = nil
                         AppState.shared.updateSettings { s in
@@ -11507,7 +11752,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                             format: GotooL10n.text("prefs.ai.models.pullSucceeded", defaultValue: "Downloaded and activated %@"),
                             tag
                         )
-                        AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
+                        self.presentStatus(self.localRuntimeActionMessage ?? "", severity: .success)
                     }
                 case .confirmOverwrite:
                     self.pendingPulledModelToActivate = PendingPulledModelActivation(
@@ -11523,7 +11768,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         ),
                         tag
                     )
-                    AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
+                    self.presentStatus(self.localRuntimeActionMessage ?? "", severity: .success)
                 }
                 self.probeEnginesAsync()
                 self.detectLocalRuntimesAsync(force: true)
@@ -11549,7 +11794,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 } else {
                     self.localRuntimeActionIsError = true
                     self.localRuntimeActionMessage = error.localizedDescription
-                    AppState.shared.setStatus(error.localizedDescription, severity: .error)
+                    self.presentStatus(error.localizedDescription, severity: .error)
                 }
                 self.refreshAIPageOrDeferIfEditing()
             }
@@ -11692,7 +11937,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept")
                 cloudDiscoveryStatusLabel?.stringValue = msg
                 cloudDiscoveryStatusLabel?.textColor = theme.danger
-                AppState.shared.setStatus(msg, severity: .error)
+                presentStatus(msg, severity: .error)
                 return
             }
             let baseURL = (cloudURLField?.stringValue ?? aiSettings.cloudBaseURL).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -11742,7 +11987,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     defaultValue: "Local-only mode allows loopback addresses only (localhost / 127.0.0.1 / ::1); previous setting kept")
                 localDiscoveryStatusLabel?.stringValue = msg
                 localDiscoveryStatusLabel?.textColor = theme.danger
-                AppState.shared.setStatus(msg, severity: .error)
+                presentStatus(msg, severity: .error)
                 return
             }
             localDiscoveryGeneration &+= 1
@@ -11879,7 +12124,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 NSWorkspace.shared.open(ignoreURL)
             }
         } catch {
-            AppState.shared.setStatus(
+            presentStatus(
                 String(
                     format: GotooL10n.text("prefs.ai.indexedRoots.ignoreOpenFailed", defaultValue: "Failed to create or open .gotooignore: %@"),
                     error.localizedDescription
