@@ -37,7 +37,7 @@ public enum SidebarIconColorResolver {
             return nil
         case .location:
             return semanticLocationColor(for: node, isDark: isDark)
-        case .bookmark:
+        case .bookmark, .bookmarkCollection:
             return isDark ? NSColor(hex: 0x60A5FA) : NSColor(hex: 0x2563EB)
         case .smartFolder:
             return isDark ? NSColor(hex: 0xA78BFA) : NSColor(hex: 0x7C3AED)
