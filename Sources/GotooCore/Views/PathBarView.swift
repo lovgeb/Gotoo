@@ -25,6 +25,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public var onCommandRoute: ((PathBarCommandRoute) -> Void)?
     public var onOpenGitTerminal: ((URL) -> Void)?
     public var onCopyGitBranch: ((String) -> Void)?
+    public var onSelectGitFile: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
     public var gitStatusService: GitRepositoryStatusService = .shared
@@ -360,6 +361,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             },
             onCopyBranchName: { [weak self] branch in
                 self?.onCopyGitBranch?(branch)
+            },
+            onSelectFile: { [weak self] fileURL in
+                self?.onSelectGitFile?(fileURL)
             }
         )
     }

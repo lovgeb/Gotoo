@@ -2763,6 +2763,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 severity: .success
             )
         }
+        statusBar.onSelectGitFile = { [weak self] fileURL in
+            self?.revealGitChangedFile(at: fileURL)
+        }
         statusBar.onPathEditingEnded = { [weak self] in
             guard let self else { return }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.focusContentView()
@@ -6443,6 +6446,70 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: window) else { return nil }
         return url.standardizedFileURL
+    }
+
+    public enum GitFileRevealTarget: Equatable, Sendable {
+        case revealFile(URL)
+        case openFolder(URL)
+    }
+
+    public static func resolveGitRevealTarget(
+        for fileURL: URL,
+        repositoryRoot: URL?,
+        fileManager: FileManager = .default
+    ) -> GitFileRevealTarget? {
+        guard fileURL.isFileURL else { return nil }
+        let stdFile = fileURL.standardizedFileURL
+        let stopRoot = repositoryRoot?.standardizedFileURL
+        let stopRootPath = stopRoot?.path
+        let stopRootPrefix = stopRootPath.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+
+        if let stopRootPrefix {
+            guard stdFile.path.hasPrefix(stopRootPrefix) else { return nil }
+        }
+
+        let parentDir = stdFile.deletingLastPathComponent().standardizedFileURL
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: parentDir.path, isDirectory: &isDir), isDir.boolValue {
+            return .revealFile(stdFile)
+        }
+
+        var current = parentDir.deletingLastPathComponent().standardizedFileURL
+        while true {
+            if let stopRootPath, let stopRootPrefix {
+                guard current.path == stopRootPath || current.path.hasPrefix(stopRootPrefix) else {
+                    return nil
+                }
+            }
+
+            var isAncestorDir: ObjCBool = false
+            if fileManager.fileExists(atPath: current.path, isDirectory: &isAncestorDir), isAncestorDir.boolValue {
+                return .openFolder(current)
+            }
+
+            if let stopRootPath, current.path == stopRootPath {
+                return nil
+            }
+
+            let next = current.deletingLastPathComponent().standardizedFileURL
+            if next.path == current.path {
+                return nil
+            }
+            current = next
+        }
+    }
+
+    public func revealGitChangedFile(at fileURL: URL, repositoryRoot: URL? = nil) {
+        let effectiveRepoRoot = repositoryRoot ?? statusBar.currentGitStatus?.repositoryRoot
+        guard let target = Self.resolveGitRevealTarget(for: fileURL, repositoryRoot: effectiveRepoRoot) else {
+            return
+        }
+        switch target {
+        case .revealFile(let url):
+            revealFileInMiddlePane(at: url)
+        case .openFolder(let folderURL):
+            navigate(to: folderURL)
+        }
     }
 
     public func revealFileInMiddlePane(at fileURL: URL) {

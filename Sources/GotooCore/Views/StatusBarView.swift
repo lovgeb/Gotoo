@@ -98,6 +98,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public var onCommandRoute: ((PathBarCommandRoute) -> Void)?
     public var onOpenGitTerminal: ((URL) -> Void)?
     public var onCopyGitBranch: ((String) -> Void)?
+    public var onSelectGitFile: ((URL) -> Void)?
     public var onPathEditingEnded: (() -> Void)?
     public var onEditingStateChanged: ((Bool) -> Void)?
     public var gitStatusService: GitRepositoryStatusService = .shared
@@ -311,6 +312,9 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             },
             onCopyBranchName: { [weak self] branch in
                 self?.onCopyGitBranch?(branch)
+            },
+            onSelectFile: { [weak self] fileURL in
+                self?.onSelectGitFile?(fileURL)
             }
         )
     }
@@ -927,6 +931,10 @@ public final class StatusBarView: NSView {
     public var onCopyGitBranch: ((String) -> Void)? {
         didSet { pathBarView.onCopyGitBranch = onCopyGitBranch }
     }
+    public var onSelectGitFile: ((URL) -> Void)? {
+        didSet { pathBarView.onSelectGitFile = onSelectGitFile }
+    }
+    public var currentGitStatus: GitRepositoryStatus? { pathBarView.gitStatus }
     public var onPathEditingEnded: (() -> Void)? {
         didSet { pathBarView.onPathEditingEnded = onPathEditingEnded }
     }
@@ -1191,6 +1199,9 @@ public final class StatusBarView: NSView {
         }
         pathBarView.onCopyGitBranch = { [weak self] branch in
             self?.onCopyGitBranch?(branch)
+        }
+        pathBarView.onSelectGitFile = { [weak self] fileURL in
+            self?.onSelectGitFile?(fileURL)
         }
         pathBarView.onPathEditingEnded = { [weak self] in
             self?.onPathEditingEnded?()
