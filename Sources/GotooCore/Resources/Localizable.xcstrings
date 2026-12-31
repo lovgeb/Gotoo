@@ -61266,13 +61266,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV server returned HTTP %d"
+            "value": "WebDAV server returned HTTP %lld"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV 服务器返回 HTTP %d"
+            "value": "WebDAV 服务器返回 HTTP %lld"
           }
         }
       }

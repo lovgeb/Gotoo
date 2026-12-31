@@ -386,7 +386,7 @@ struct RemoteChecksumServiceTests {
         let controller = FileHashWindowController(target: target)
         defer { controller.close() }
 
-        let partial = RemoteChecksumResult(
+        let partial = RemoteChecksumService.RemoteChecksumResult(
             fileName: "video.mp4",
             byteCount: 2048,
             digests: [.md5: "d41d8cd98f00b204e9800998ecf8427e"],
@@ -400,7 +400,7 @@ struct RemoteChecksumServiceTests {
         controller.applyRemoteResolutionForTesting(.serverUnsupported(reason: "Unsupported"))
         #expect(controller.streamFallbackBtnForTesting.isHidden == false)
 
-        let full = RemoteChecksumResult(
+        let full = RemoteChecksumService.RemoteChecksumResult(
             fileName: "video.mp4",
             byteCount: 2048,
             digests: [
@@ -414,7 +414,7 @@ struct RemoteChecksumServiceTests {
             source: .streamedFallback
         )
         controller.applyRemoteResolutionForTesting(.resolved(full))
-        #expect(controller.remoteResultForTesting?.hasAllStandardAlgorithms == true)
+        #expect(controller.remoteResultForTesting?.isComplete == true)
         #expect(controller.streamFallbackBtnForTesting.isHidden == true)
     }
 

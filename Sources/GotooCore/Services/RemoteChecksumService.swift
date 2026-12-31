@@ -321,13 +321,14 @@ public enum RemoteChecksumService {
             )
         }
         if requested.contains(.crc32) {
-            let pyCRC32 =
-                "import sys,zlib; f=open(sys.argv[1],'rb'); c=0\n"
-                + "while True:\n"
-                + " b=f.read(65536)\n"
-                + " if not b: break\n"
-                + " c=zlib.crc32(b,c)\n"
-                + "print(format(c&0xffffffff,'08x'))"
+            let pyCRC32 = """
+                import sys,zlib; f=open(sys.argv[1],'rb'); c=0
+                while True:
+                 b=f.read(65536)
+                 if not b: break
+                 c=zlib.crc32(b,c)
+                print(format(c&0xffffffff,'08x'))
+                """
             snippets.append(
                 "(command -v crc32 >/dev/null 2>&1 && printf 'GOTOO_CRC32:' && crc32 -- \"$p\" | awk '{print $1}')"
                     + " || (command -v python3 >/dev/null 2>&1 && printf 'GOTOO_CRC32:' && python3 -c \"\(pyCRC32)\" \"$p\")"
