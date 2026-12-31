@@ -6,10 +6,10 @@ import Testing
 @Suite("Toolbar Customization Tests", .serialized)
 struct ToolbarCustomizationTests {
 
-    @Test("ToolbarActionID catalog includes all 14 customizable actions and excludes locked switchers and search")
+    @Test("ToolbarActionID catalog includes all 15 customizable actions and excludes locked switchers and search")
     func catalogCompletenessAndGuardrails() {
         let all = ToolbarActionID.allCases
-        #expect(all.count == 14)
+        #expect(all.count == 15)
 
         let expected: Set<ToolbarActionID> = [
             .layout,
@@ -26,6 +26,7 @@ struct ToolbarCustomizationTests {
             .connectServer,
             .showHiddenFiles,
             .newTab,
+            .flatView,
         ]
         #expect(Set(all) == expected)
         #expect(ToolbarActionID.defaultOrder == [.layout, .syncBrowsing, .stash, .share, .appearance])

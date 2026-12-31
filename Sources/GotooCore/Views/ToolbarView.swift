@@ -80,6 +80,7 @@ public final class ToolbarView: NSView {
     public var onConnectServer: (() -> Void)?
     public var onToggleHiddenFiles: (() -> Void)?
     public var onNewTab: (() -> Void)?
+    public var onToggleFlatView: (() -> Void)?
     public var onCustomizeToolbar: ((NSView?) -> Void)?
     public var onResetToolbarToDefault: (() -> Void)?
 
@@ -165,6 +166,10 @@ public final class ToolbarView: NSView {
     private let newTabBtn = IconToolButton(
         symbol: ToolbarActionID.newTab.symbolName,
         tooltip: ToolbarActionID.newTab.localizedTitle
+    )
+    private let flatViewBtn = IconToolButton(
+        symbol: ToolbarActionID.flatView.symbolName,
+        tooltip: ToolbarActionID.flatView.localizedTitle
     )
     private let overflowBtn = IconToolButton(
         symbol: "ellipsis",
@@ -331,6 +336,7 @@ public final class ToolbarView: NSView {
         connectServerBtn.onClick = { [weak self] in self?.onConnectServer?() }
         showHiddenFilesBtn.onClick = { [weak self] in self?.onToggleHiddenFiles?() }
         newTabBtn.onClick = { [weak self] in self?.onNewTab?() }
+        flatViewBtn.onClick = { [weak self] in self?.onToggleFlatView?() }
 
         pluginBtn.isHidden = true
         pluginBtn.onClick = { [weak self] in
@@ -459,7 +465,7 @@ public final class ToolbarView: NSView {
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
             layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn,
             newFolderBtn, moveToTrashBtn, renameBtn, compressBtn,
-            quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn,
+            quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn, flatViewBtn,
             overflowBtn, groupSep2,
             pluginBtn, terminalBtn, previewBtn,
             neuralPulse,
@@ -487,6 +493,7 @@ public final class ToolbarView: NSView {
         case .connectServer: return connectServerBtn
         case .showHiddenFiles: return showHiddenFilesBtn
         case .newTab: return newTabBtn
+        case .flatView: return flatViewBtn
         }
     }
 
@@ -737,7 +744,7 @@ public final class ToolbarView: NSView {
         updateAppearanceButton()
         for b in [
             backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn,
-            newFolderBtn, moveToTrashBtn, renameBtn, compressBtn, quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn,
+            newFolderBtn, moveToTrashBtn, renameBtn, compressBtn, quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn, flatViewBtn,
             overflowBtn, pluginBtn,
             terminalBtn,
             previewBtn,
@@ -1077,6 +1084,8 @@ public final class ToolbarView: NSView {
         showHiddenFilesBtn.isToggledOn = currentSelectionState.showHiddenFiles
         showHiddenFilesBtn.symbolName = currentSelectionState.showHiddenFiles ? "eye" : "eye.slash"
         newTabBtn.isEnabled = true
+        flatViewBtn.isEnabled = currentSelectionState.canToggleFlatView
+        flatViewBtn.isToggledOn = currentSelectionState.isFlatViewActive
     }
 
     public func sync(
@@ -2028,6 +2037,20 @@ public final class ToolbarView: NSView {
                         shortcut: shortcutDisplay(.newTab)
                     ) { [weak self] in
                         self?.onNewTab?()
+                    }
+                )
+            case .flatView:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-flatView",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.toggleFlatView),
+                        isToggledOn: currentSelectionState.isFlatViewActive,
+                        isEnabled: currentSelectionState.canToggleFlatView,
+                        showsCheckmark: true
+                    ) { [weak self] in
+                        self?.onToggleFlatView?()
                     }
                 )
             }

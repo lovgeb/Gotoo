@@ -520,6 +520,7 @@ public final class PaneView: GotooFocusableView {
     public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: ((UUID) -> Void)?
     public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
+    public var onExitFlatViewRequested: ((UUID) -> Void)?
     public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
     public var onEndPaneTabDrag: ((NSPoint) -> Void)?
@@ -784,6 +785,10 @@ public final class PaneView: GotooFocusableView {
         browserView.onDownloadsTidyBarDismissed = { [weak self] in
             guard let self else { return }
             self.onDownloadsTidyBarDismissed?(self.paneID)
+        }
+        browserView.onExitFlatViewRequested = { [weak self] in
+            guard let self else { return }
+            self.onExitFlatViewRequested?(self.paneID)
         }
         browserView.onRetryRemoteLoad = { [weak self] in
             guard let self else { return }
@@ -3587,6 +3592,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onDownloadsTidyBarDismissed = { [weak self] pid in
             self?.paneActionProxy?.onDownloadsTidyBarDismissed?(pid)
         }
+        pv.onExitFlatViewRequested = { [weak self] pid in
+            self?.paneActionProxy?.onExitFlatViewRequested?(pid)
+        }
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
@@ -3712,6 +3720,7 @@ public final class PaneViewActionProxy {
     public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: ((UUID) -> Void)?
     public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
+    public var onExitFlatViewRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?

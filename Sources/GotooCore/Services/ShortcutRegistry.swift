@@ -63,6 +63,8 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case viewGallery
     case viewColumns
     case viewSpatial
+    case toggleFlatView
+    case toggleFlatViewSelected
     case showViewOptions
     case sortByName
     case sortByKind
@@ -552,6 +554,18 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.viewSpatial", defaultValue: "Spatial View"),
             category: catView,
             defaultBinding: KeyBinding(key: "5", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .toggleFlatView,
+            title: GotooL10n.text("shortcuts.action.toggleFlatView", defaultValue: "Flat View"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "b", modifiers: [.control])
+        ),
+        ShortcutDescriptor(
+            action: .toggleFlatViewSelected,
+            title: GotooL10n.text("shortcuts.action.toggleFlatViewSelected", defaultValue: "Flat View for Selected Folders"),
+            category: catView,
+            defaultBinding: KeyBinding(key: "b", modifiers: [.control, .shift])
         ),
         ShortcutDescriptor(
             action: .showViewOptions,

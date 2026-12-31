@@ -9444,6 +9444,70 @@
         }
       }
     },
+    "commandPalette.action.toggleFlatView.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List all descendant files in the current folder without moving them"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列出当前文件夹内的所有子文件而不移动它们"
+          }
+        }
+      }
+    },
+    "commandPalette.action.toggleFlatView.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换平铺视图"
+          }
+        }
+      }
+    },
+    "commandPalette.action.toggleFlatViewSelected.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List descendant files from only the selected subfolders without moving them"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅列出所选子文件夹内的所有子文件而不移动它们"
+          }
+        }
+      }
+    },
+    "commandPalette.action.toggleFlatViewSelected.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View for Selected Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选文件夹的平铺视图"
+          }
+        }
+      }
+    },
     "commandPalette.action.toggleHidden.subtitle": {
       "localizations": {
         "en": {
@@ -13273,6 +13337,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "解压到此处"
+          }
+        }
+      }
+    },
+    "contextMenu.flatViewSelectedFolders": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View for Selected Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选文件夹的平铺视图"
           }
         }
       }
@@ -28549,6 +28629,294 @@
         }
       }
     },
+    "flatView.loading.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning subfolders for Flat View…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描子文件夹以加载平铺视图…"
+          }
+        }
+      }
+    },
+    "flatView.status.localOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View is only available in local folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图仅适用于本地文件夹"
+          }
+        }
+      }
+    },
+    "flatView.status.selectFolders": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select one or more folders to open Flat View for selected folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择一个或多个文件夹以打开所选文件夹的平铺视图"
+          }
+        }
+      }
+    },
+    "flatView.truncated.both": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing up to %lld items within %lld folder levels (flat view limits reached)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅显示 %2$lld 层目录内最多 %1$lld 个项目（已达平铺视图上限）。"
+          }
+        }
+      }
+    },
+    "flatView.truncated.maxDepth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subfolders deeper than %lld levels were skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过深度超过 %lld 层的子文件夹。"
+          }
+        }
+      }
+    },
+    "flatView.truncated.maxItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing the first %lld items (flat view item limit reached)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅显示前 %lld 个项目（已达平铺视图数量上限）。"
+          }
+        }
+      }
+    },
+    "flatView.truncated.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View Truncated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图已截断"
+          }
+        }
+      }
+    },
+    "flatViewBar.count.one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 项"
+          }
+        }
+      }
+    },
+    "flatViewBar.count.other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项"
+          }
+        }
+      }
+    },
+    "flatViewBar.exitButton.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出平铺视图"
+          }
+        }
+      }
+    },
+    "flatViewBar.exitButton.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出平铺视图"
+          }
+        }
+      }
+    },
+    "flatViewBar.exitButton.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出平铺视图"
+          }
+        }
+      }
+    },
+    "flatViewBar.icon.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图"
+          }
+        }
+      }
+    },
+    "flatViewBar.scope.currentFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图：%@"
+          }
+        }
+      }
+    },
+    "flatViewBar.scope.oneSelectedFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图：%@"
+          }
+        }
+      }
+    },
+    "flatViewBar.scope.selectedFolders": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View: %lld selected folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图：已选 %lld 个文件夹"
+          }
+        }
+      }
+    },
+    "flatViewBar.summary.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图状态"
+          }
+        }
+      }
+    },
+    "flatViewBar.truncatedBadge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "truncated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已截断"
+          }
+        }
+      }
+    },
     "folderAppearance.error.clearFailed": {
       "localizations": {
         "en": {
@@ -39814,6 +40182,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "重置主分栏均分"
+          }
+        }
+      }
+    },
+    "menu.view.flatView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图"
+          }
+        }
+      }
+    },
+    "menu.view.flatViewSelectedFolders": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View for Selected Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选文件夹的平铺视图"
           }
         }
       }
@@ -67414,6 +67814,38 @@
         }
       }
     },
+    "shortcuts.action.toggleFlatView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图"
+          }
+        }
+      }
+    },
+    "shortcuts.action.toggleFlatViewSelected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View for Selected Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选文件夹的平铺视图"
+          }
+        }
+      }
+    },
     "shortcuts.action.toggleGroupByKind": {
       "localizations": {
         "en": {
@@ -77431,6 +77863,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接服务器"
+          }
+        }
+      }
+    },
+    "toolbar.action.flatView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flat View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平铺视图"
           }
         }
       }

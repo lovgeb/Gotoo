@@ -587,6 +587,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"
             ),
             (
+                GotooL10n.text("commandPalette.action.toggleFlatView.title", defaultValue: "Toggle Flat View"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleFlatView.subtitle",
+                    defaultValue: "List all descendant files in the current folder without moving them"
+                ),
+                "list.bullet.indent", sc(.toggleFlatView), "toggleFlatView"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleFlatViewSelected.title", defaultValue: "Flat View for Selected Folders"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleFlatViewSelected.subtitle",
+                    defaultValue: "List descendant files from only the selected subfolders without moving them"
+                ),
+                "list.bullet.indent", sc(.toggleFlatViewSelected), "toggleFlatViewSelected"
+            ),
+            (
                 GotooL10n.text("commandPalette.action.syncSelect.title", defaultValue: "Compare & Select Differences…"),
                 GotooL10n.text("commandPalette.action.syncSelect.subtitle", defaultValue: "Compare left and right panes and select differing items"),
                 "square.split.2x1", "", "syncSelect"
