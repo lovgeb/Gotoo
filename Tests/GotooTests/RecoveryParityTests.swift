@@ -585,6 +585,7 @@ struct RecoveryParityTests {
 
     // MARK: - 7. Next-Item Selection After Local Trash
 
+    @MainActor
     @Test("nextSelectionAfterRemoving picks next item, previous item at end, handles multi-select, and clears empty remainder")
     func nextSelectionAfterTrashCases() {
         let dir = URL(fileURLWithPath: "/tmp/gotoo-next-sel", isDirectory: true)
