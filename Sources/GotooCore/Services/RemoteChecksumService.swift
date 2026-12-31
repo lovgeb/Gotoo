@@ -352,7 +352,8 @@ public enum RemoteChecksumService {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             for entry in tagMap where line.hasPrefix(entry.prefix) {
-                let candidate = String(line.dropFirst(entry.prefix.count))
+                let candidate =
+                    String(line.dropFirst(entry.prefix.count))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .split(whereSeparator: { $0.isWhitespace })
                     .first
@@ -466,7 +467,8 @@ public enum RemoteChecksumService {
             } else if upper == "XCRC" || upper.hasPrefix("XCRC ") {
                 caps.insert(.xcrc)
             } else if upper.hasPrefix("HASH ") || upper == "HASH" {
-                let tokens = upper
+                let tokens =
+                    upper
                     .dropFirst(4)
                     .replacingOccurrences(of: "*", with: "")
                     .split { $0 == ";" || $0 == " " || $0 == "," }
