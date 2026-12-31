@@ -68,7 +68,7 @@ struct ConnectServerWindowControllerTests {
             proxyJump: proxyJump,
             useTailscaleSSH: false,
             groupPath: groupPath,
-            skipRuleOverrideMode: .custom,
+            skipRuleOverrideMode: .customOnly,
             disabledSkipPresetKeys: ["ds_store"],
             customSkipRules: [
                 TransferSkipRule(
@@ -214,7 +214,7 @@ struct ConnectServerWindowControllerTests {
         ctrl.setSSHKeyPathForTesting("/tmp/nonexistent_id_ed25519")
         ctrl.allowInsecureTLSCheck.isChecked = true
         ctrl.tsSSHCheck.isChecked = true
-        ctrl.setSkipRulesForTesting(mode: .custom, custom: "*.tmp, .git")
+        ctrl.setSkipRulesForTesting(mode: .customOnly, custom: "*.tmp, .git")
         ctrl.showStatusForTesting("Authentication failed", isError: true)
 
         #expect(ctrl.currentHostInputForTesting == "ssh.example.com")
