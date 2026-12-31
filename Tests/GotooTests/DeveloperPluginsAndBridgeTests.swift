@@ -1895,9 +1895,9 @@ struct DeveloperPluginsAndBridgeTests {
             )
         }
         handler.agentTerminalLauncherForTesting = { _, _, _ in
-            .success(())
+            .success("Started Claude Code")
         }
-        handler.mcpServerSharerForTesting = { serverName, _, targetClient, overwrite, _ in
+        handler.mcpServerSharerForTesting = { serverName, _, targetClient, overwrite in
             .success(
                 MCPShareResult(
                     shareId: "share-123",
