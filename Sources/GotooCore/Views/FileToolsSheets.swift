@@ -3556,8 +3556,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         ) async -> Result<String, FileOpError>
 
     internal var connectionTesterForTesting: ConnectionTestHandler?
-    internal var hostKeyRecoveryRunnerForTesting:
-        (@MainActor (SSHHostKeyMismatchInfo, NSWindow?, (@MainActor () -> Void)?) async -> SSHHostKeyRecoveryOutcome)?
+    internal var hostKeyRecoveryRunnerForTesting: (@MainActor (SSHHostKeyMismatchInfo, NSWindow?, (@MainActor () -> Void)?) async -> SSHHostKeyRecoveryOutcome)?
 
     private var savedServers: [ServerConnectionConfig] = []
     private var savedPopUpEntries: [ServerConnectionConfig?] = [nil]
