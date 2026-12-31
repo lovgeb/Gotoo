@@ -137,6 +137,119 @@ public actor LinkMetadataService {
         return URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
     }
 
+    public struct ParsedHTMLMetadata: Sendable, Equatable {
+        public let title: String?
+        public let siteName: String?
+        public let imageURL: URL?
+        public let descriptionText: String?
+        public let ogType: String?
+    }
+
+    private static let knownVideoHosts: Set<String> = [
+        "youtube.com",
+        "youtu.be",
+        "vimeo.com",
+        "twitch.tv",
+        "bilibili.com",
+        "b23.tv",
+        "dailymotion.com",
+        "loom.com",
+        "tiktok.com",
+        "rumble.com",
+        "ted.com",
+    ]
+
+    private static let imagePathExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "heic", "heif", "bmp", "tiff", "tif", "ico",
+    ]
+
+    private static let videoPathExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "webm", "mkv", "avi", "flv", "wmv", "ogv", "m3u8",
+    ]
+
+    private static let filePathExtensions: Set<String> = [
+        "pdf", "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "iso",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "tsv", "epub", "rtf",
+        "mp3", "wav", "flac", "aac", "m4a", "ogg", "apk", "ipa", "exe", "msi", "deb", "rpm",
+    ]
+
+    /// Deterministically classifies a web link into `article`, `video`, `image`, or `file`
+    /// using response MIME type, `og:type`, host rules, and URL path extensions.
+    public static func classifyContentType(
+        url: URL,
+        ogType: String? = nil,
+        mimeType: String? = nil
+    ) -> BookmarkContentType {
+        let normalizedMime =
+            (mimeType ?? "")
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+
+        if !normalizedMime.isEmpty {
+            if normalizedMime.hasPrefix("image/") {
+                return .image
+            }
+            if normalizedMime.hasPrefix("video/") {
+                return .video
+            }
+            if normalizedMime != "text/html"
+                && normalizedMime != "application/xhtml+xml"
+                && normalizedMime != "text/plain"
+                && (normalizedMime.hasPrefix("application/")
+                    || normalizedMime.hasPrefix("audio/")
+                    || normalizedMime.hasPrefix("font/")
+                    || normalizedMime.hasPrefix("model/"))
+            {
+                return .file
+            }
+        }
+
+        let normalizedOG = ogType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if !normalizedOG.isEmpty {
+            if normalizedOG == "video" || normalizedOG.hasPrefix("video.") || normalizedOG.contains("video") {
+                return .video
+            }
+            if normalizedOG == "image" || normalizedOG.hasPrefix("image.") || normalizedOG == "photo" {
+                return .image
+            }
+            if normalizedOG == "article" || normalizedOG.hasPrefix("article.") || normalizedOG == "blog" || normalizedOG == "news" {
+                return .article
+            }
+        }
+
+        let ext = url.pathExtension.lowercased()
+        if !ext.isEmpty {
+            if imagePathExtensions.contains(ext) {
+                return .image
+            }
+            if videoPathExtensions.contains(ext) {
+                return .video
+            }
+            if filePathExtensions.contains(ext) {
+                return .file
+            }
+        }
+
+        if let rawHost = url.host?.lowercased() {
+            let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+            if knownVideoHosts.contains(host) || knownVideoHosts.contains(where: { host.hasSuffix(".\($0)") }) {
+                return .video
+            }
+            if host == "images.unsplash.com" || host == "i.imgur.com" || host == "pbs.twimg.com" {
+                return .image
+            }
+        }
+
+        let path = url.path.lowercased()
+        if path.contains("/watch") && (url.host?.lowercased().contains("youtube") == true) {
+            return .video
+        }
+
+        return .article
+    }
+
     /// Returns host-derived metadata immediately without touching the network.
     public static func fallbackMetadata(for url: URL) -> WebLinkMetadata {
         let host = url.host ?? url.absoluteString
@@ -146,7 +259,9 @@ public actor LinkMetadataService {
             siteName: host,
             host: host,
             previewImagePath: nil,
-            fetchedAt: nil
+            fetchedAt: nil,
+            descriptionText: nil,
+            contentType: classifyContentType(url: url, ogType: nil, mimeType: nil)
         )
     }
 
@@ -231,27 +346,66 @@ public actor LinkMetadataService {
 
         do {
             let (data, response) = try await fetcher(request)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            let http = response as? HTTPURLResponse
+            if let http, !(200..<300).contains(http.statusCode) {
                 return fallback
             }
-            let cappedData = data.prefix(512 * 1024)
-            let html = String(data: cappedData, encoding: .utf8) ?? String(data: cappedData, encoding: .isoLatin1) ?? ""
-            let parsed = Self.parseHTMLMetadata(html, baseURL: url)
+            let responseMime =
+                (http?.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType ?? "")
+                .split(separator: ";", maxSplits: 1)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
 
             var previewPath = fallback.previewImagePath
-            if let imageURL = parsed.imageURL, Self.isSupportedWebURL(imageURL) {
-                if let savedPath = await fetchAndCachePreviewImage(from: imageURL, key: key, fetcher: fetcher) {
-                    previewPath = savedPath
+            var resolvedTitle = fallback.title ?? url.host
+            var resolvedSite = fallback.siteName ?? url.host
+            var resolvedDescription = fallback.descriptionText
+            let resolvedContentType: BookmarkContentType
+
+            if responseMime.hasPrefix("image/") {
+                resolvedContentType = .image
+                let fileName = url.lastPathComponent
+                if !fileName.isEmpty && fileName != "/" {
+                    resolvedTitle = fileName
+                }
+                if !data.isEmpty && data.count <= 4 * 1024 * 1024 {
+                    previewPath = savePreviewImageData(data, from: url, key: key) ?? previewPath
+                }
+            } else if responseMime.hasPrefix("video/")
+                || (responseMime.hasPrefix("application/") && responseMime != "application/xhtml+xml")
+                || responseMime.hasPrefix("audio/")
+            {
+                resolvedContentType = Self.classifyContentType(url: url, ogType: nil, mimeType: responseMime)
+                let fileName = url.lastPathComponent
+                if !fileName.isEmpty && fileName != "/" {
+                    resolvedTitle = fileName
+                }
+            } else {
+                let cappedData = data.prefix(512 * 1024)
+                let html = String(data: cappedData, encoding: .utf8) ?? String(data: cappedData, encoding: .isoLatin1) ?? ""
+                let parsed = Self.parseHTMLDocumentMetadata(html, baseURL: url)
+                resolvedTitle = parsed.title ?? resolvedTitle
+                resolvedSite = parsed.siteName ?? resolvedSite
+                resolvedDescription = parsed.descriptionText ?? resolvedDescription
+                resolvedContentType = Self.classifyContentType(url: url, ogType: parsed.ogType, mimeType: responseMime)
+
+                if let imageURL = parsed.imageURL, Self.isSupportedWebURL(imageURL) {
+                    if let savedPath = await fetchAndCachePreviewImage(from: imageURL, key: key, fetcher: fetcher) {
+                        previewPath = savedPath
+                    }
                 }
             }
 
             let metadata = WebLinkMetadata(
                 urlString: url.absoluteString,
-                title: parsed.title ?? fallback.title ?? url.host,
-                siteName: parsed.siteName ?? fallback.siteName ?? url.host,
+                title: resolvedTitle,
+                siteName: resolvedSite,
                 host: url.host ?? fallback.host,
                 previewImagePath: previewPath,
-                fetchedAt: Date()
+                fetchedAt: Date(),
+                descriptionText: resolvedDescription,
+                contentType: resolvedContentType
             )
             memoryCache[key] = metadata
             saveMetadataToDisk(metadata, key: key)
@@ -298,6 +452,14 @@ public actor LinkMetadataService {
             guard !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
                 return nil
             }
+            return savePreviewImageData(data, from: imageURL, key: key)
+        } catch {
+            return nil
+        }
+    }
+
+    private func savePreviewImageData(_ data: Data, from imageURL: URL, key: String) -> String? {
+        do {
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
             let rawExt = imageURL.pathExtension.lowercased()
             let safeExt = Self.allowedPreviewImageExtensions.contains(rawExt) ? rawExt : "img"
@@ -309,15 +471,17 @@ public actor LinkMetadataService {
         }
     }
 
-    /// Parses `<title>`, `og:title`, `og:site_name`, and `og:image` from an HTML payload.
-    public static func parseHTMLMetadata(
+    /// Parses `<title>`, `og:title`, `og:site_name`, `og:image`, `og:description`, and `og:type` from an HTML payload.
+    public static func parseHTMLDocumentMetadata(
         _ html: String,
         baseURL: URL
-    ) -> (title: String?, siteName: String?, imageURL: URL?) {
+    ) -> ParsedHTMLMetadata {
         let ogTitle = extractMetaContent(in: html, keys: ["og:title", "twitter:title"])
         let titleTag = extractTitleTag(in: html)
         let siteName = extractMetaContent(in: html, keys: ["og:site_name", "application-name"])
         let rawImage = extractMetaContent(in: html, keys: ["og:image", "twitter:image"])
+        let rawDesc = extractMetaContent(in: html, keys: ["og:description", "twitter:description", "description"])
+        let rawOGType = extractMetaContent(in: html, keys: ["og:type"])
         let imageURL: URL? = rawImage.flatMap { raw in
             URL(string: raw, relativeTo: baseURL)?.absoluteURL
         }
@@ -325,11 +489,24 @@ public actor LinkMetadataService {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty })
         let resolvedSite = siteName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (
+        let resolvedDesc = rawDesc?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedOGType = rawOGType?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ParsedHTMLMetadata(
             title: resolvedTitle.map(decodeBasicHTMLEntities),
             siteName: (resolvedSite?.isEmpty == false) ? resolvedSite.map(decodeBasicHTMLEntities) : nil,
-            imageURL: imageURL
+            imageURL: imageURL,
+            descriptionText: (resolvedDesc?.isEmpty == false) ? resolvedDesc.map(decodeBasicHTMLEntities) : nil,
+            ogType: (resolvedOGType?.isEmpty == false) ? resolvedOGType : nil
         )
+    }
+
+    /// Parses `<title>`, `og:title`, `og:site_name`, and `og:image` from an HTML payload.
+    public static func parseHTMLMetadata(
+        _ html: String,
+        baseURL: URL
+    ) -> (title: String?, siteName: String?, imageURL: URL?) {
+        let parsed = parseHTMLDocumentMetadata(html, baseURL: baseURL)
+        return (title: parsed.title, siteName: parsed.siteName, imageURL: parsed.imageURL)
     }
 
     private static func extractTitleTag(in html: String) -> String? {

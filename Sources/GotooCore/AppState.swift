@@ -3534,6 +3534,7 @@ public final class AppState {
                 )
                 return
             }
+            let now = Date()
             let fallbackMeta = LinkMetadataService.fallbackMetadata(for: url)
             let bm = SavedBookmark(
                 title: fallbackMeta.displayTitle,
@@ -3542,7 +3543,9 @@ public final class AppState {
                 kind: .webLink,
                 webURL: abs,
                 collectionID: collectionID,
-                linkMetadata: fallbackMeta
+                linkMetadata: fallbackMeta,
+                createdAt: now,
+                updatedAt: now
             )
             updateSettings { $0.bookmarks.append(bm) }
             rebuildSidebarNodes()
@@ -3614,7 +3617,166 @@ public final class AppState {
             iconName: iconName
         )
         updateSettings { $0.bookmarkCollections.append(collection) }
+        rebuildSidebarNodes()
         return collection
+    }
+
+    public func bookmarkCollection(id: UUID) -> BookmarkCollection? {
+        if let sharedParent {
+            return sharedParent.bookmarkCollection(id: id)
+        }
+        return settings.bookmarkCollections.first(where: { $0.id == id })
+    }
+
+    public func renameBookmarkCollection(id: UUID, name: String) {
+        if let sharedParent {
+            sharedParent.renameBookmarkCollection(id: id, name: name)
+            return
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            guard let idx = s.bookmarkCollections.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarkCollections[idx].name = trimmed
+            s.bookmarkCollections[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func assignBookmark(id: UUID, toCollection collectionID: UUID?) {
+        if let sharedParent {
+            sharedParent.assignBookmark(id: id, toCollection: collectionID)
+            return
+        }
+        if let collectionID, !settings.bookmarkCollections.contains(where: { $0.id == collectionID }) {
+            return
+        }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].collectionID = collectionID
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func setBookmarksLayoutMode(_ mode: BookmarkLayoutMode) {
+        if let sharedParent {
+            sharedParent.setBookmarksLayoutMode(mode)
+            return
+        }
+        guard settings.bookmarksLayoutMode != mode else { return }
+        updateSettings { $0.bookmarksLayoutMode = mode }
+    }
+
+    public func setBookmarksSortOrder(_ order: BookmarkSortOrder) {
+        if let sharedParent {
+            sharedParent.setBookmarksSortOrder(order)
+            return
+        }
+        guard settings.bookmarksSortOrder != order else { return }
+        updateSettings { $0.bookmarksSortOrder = order }
+    }
+
+    public func setGlobalBookmarkCaptureEnabled(_ enabled: Bool) {
+        if let sharedParent {
+            sharedParent.setGlobalBookmarkCaptureEnabled(enabled)
+            return
+        }
+        updateSettings { $0.enableGlobalBookmarkCapture = enabled }
+        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: enabled)
+    }
+
+    @discardableResult
+    public func captureWebBookmark(
+        url: URL,
+        title: String? = nil,
+        collectionID: UUID? = nil,
+        enrichMetadata: Bool = true
+    ) -> (bookmark: SavedBookmark, isDuplicate: Bool)? {
+        if let sharedParent {
+            return sharedParent.captureWebBookmark(
+                url: url,
+                title: title,
+                collectionID: collectionID,
+                enrichMetadata: enrichMetadata
+            )
+        }
+        guard LinkMetadataService.isSupportedWebURL(url) else {
+            return nil
+        }
+        let abs = url.absoluteString
+        if let existingIdx = settings.bookmarks.firstIndex(where: { $0.isWebLink && ($0.webURL == abs || $0.path == abs) }) {
+            if let collectionID,
+                settings.bookmarks[existingIdx].collectionID == nil,
+                settings.bookmarkCollections.contains(where: { $0.id == collectionID })
+            {
+                updateSettings { s in
+                    s.bookmarks[existingIdx].collectionID = collectionID
+                    s.bookmarks[existingIdx].updatedAt = Date()
+                }
+                rebuildSidebarNodes()
+            }
+            let existing = settings.bookmarks[existingIdx]
+            setStatus(
+                String(
+                    format: GotooL10n.text("bookmark.status.alreadyExists", defaultValue: "Bookmark already exists: %@"),
+                    existing.displayTitle
+                ),
+                severity: .info
+            )
+            return (existing, true)
+        }
+        let now = Date()
+        var fallbackMeta = LinkMetadataService.fallbackMetadata(for: url)
+        let cleanedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleanedTitle, !cleanedTitle.isEmpty {
+            fallbackMeta.title = cleanedTitle
+        }
+        let validCollectionID = collectionID.flatMap { id in
+            settings.bookmarkCollections.contains(where: { $0.id == id }) ? id : nil
+        }
+        let bm = SavedBookmark(
+            title: fallbackMeta.displayTitle,
+            path: abs,
+            iconName: "globe",
+            kind: .webLink,
+            webURL: abs,
+            collectionID: validCollectionID,
+            linkMetadata: fallbackMeta,
+            createdAt: now,
+            updatedAt: now
+        )
+        updateSettings { $0.bookmarks.append(bm) }
+        rebuildSidebarNodes()
+        setStatus(
+            String(
+                format: GotooL10n.text("bookmark.status.added", defaultValue: "Added bookmark: %@"),
+                bm.displayTitle
+            ),
+            severity: .success
+        )
+        if enrichMetadata {
+            enrichWebLinkMetadataAsync(for: url)
+        }
+        return (bm, false)
+    }
+
+    @discardableResult
+    public func captureBookmarkFromClipboard(
+        collectionID: UUID? = nil,
+        pasteboard: NSPasteboard = .general
+    ) -> SavedBookmark? {
+        if let sharedParent {
+            return sharedParent.captureBookmarkFromClipboard(collectionID: collectionID, pasteboard: pasteboard)
+        }
+        guard let url = GlobalBookmarkCaptureService.extractWebURL(from: pasteboard) else {
+            setStatus(
+                GotooL10n.text("bookmarks.status.noClipboardURL", defaultValue: "No valid http/https URL found on clipboard"),
+                severity: .info
+            )
+            return nil
+        }
+        return captureWebBookmark(url: url, collectionID: collectionID)?.bookmark
     }
 
     public func deleteBookmarkCollection(id: UUID) {
@@ -5540,15 +5702,15 @@ public final class AppState {
                 ))
         }
 
-        for bm in settings.bookmarks {
-            let unavailable = bm.isWebLink ? false : !pathExists(bm.path)
+        for bm in settings.bookmarks where !bm.isWebLink {
+            let unavailable = !pathExists(bm.path)
             favChildren.append(
                 SidebarNode(
                     id: "bm-\(bm.id.uuidString)",
                     kind: .bookmark,
                     title: bm.displayTitle,
                     iconName: bm.iconName,
-                    path: bm.isWebLink ? (bm.webURL ?? bm.path) : bm.path,
+                    path: bm.path,
                     subtitle: bm.displaySubtitle,
                     bookmarkID: bm.id,
                     bookmark: bm,
@@ -5570,6 +5732,52 @@ public final class AppState {
             matches($0.title)
                 || ($0.subtitle.map(matches) ?? false)
                 || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)
+        }
+
+        // 1.25 网页书签（All Bookmarks / Favourites / 用户集合）
+        let webBookmarks = settings.bookmarks.filter(\.isWebLink)
+        let starredWebCount = webBookmarks.filter(\.isStarred).count
+        var bookmarkChildren: [SidebarNode] = []
+        let allBookmarksTitle = GotooL10n.text("bookmarks.scope.all", defaultValue: "All Bookmarks")
+        if matches(allBookmarksTitle) || matches(BookmarksLocationURL.localizedTitle) {
+            bookmarkChildren.append(
+                SidebarNode(
+                    id: "bm-scope-all",
+                    kind: .location,
+                    title: allBookmarksTitle,
+                    iconName: "bookmark.fill",
+                    path: BookmarksLocationURL.allURL.absoluteString,
+                    subtitle: webBookmarks.isEmpty ? nil : "\(webBookmarks.count)"
+                )
+            )
+        }
+        let favouritesTitle = GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites")
+        if matches(favouritesTitle) || matches(BookmarksLocationURL.localizedTitle) {
+            bookmarkChildren.append(
+                SidebarNode(
+                    id: "bm-scope-fav",
+                    kind: .location,
+                    title: favouritesTitle,
+                    iconName: "star.fill",
+                    path: BookmarksLocationURL.favouritesURL.absoluteString,
+                    subtitle: starredWebCount == 0 ? nil : "\(starredWebCount)"
+                )
+            )
+        }
+        for col in settings.bookmarkCollections {
+            guard matches(col.name) else { continue }
+            let count = webBookmarks.filter { $0.collectionID == col.id }.count
+            bookmarkChildren.append(
+                SidebarNode(
+                    id: "bm-col-\(col.id.uuidString)",
+                    kind: .bookmarkCollection,
+                    title: col.name,
+                    iconName: col.iconName,
+                    path: BookmarksLocationURL.make(collectionID: col.id).absoluteString,
+                    subtitle: count == 0 ? nil : "\(count)",
+                    bookmarkCollectionID: col.id
+                )
+            )
         }
 
         // 1.5 项目集线器（可选分节，无项目时不显示；已归档项目独立归入可折叠分组）
@@ -6051,6 +6259,16 @@ public final class AppState {
         var sections: [SidebarNode] = []
         if !favChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
+        }
+        if !bookmarkChildren.isEmpty {
+            sections.append(
+                SidebarNode(
+                    id: "sec-bookmarks",
+                    kind: .section,
+                    title: BookmarksLocationURL.localizedTitle,
+                    children: bookmarkChildren
+                )
+            )
         }
         if !hubChildren.isEmpty {
             sections.append(

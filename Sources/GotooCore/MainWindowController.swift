@@ -2024,6 +2024,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         sidebarView.onDeleteProjectHub = { [weak self] id in self?.deleteProjectHubAndHandleOpenPanes(id: id) }
         sidebarView.onDropToProjectHub = { [weak self] hubID, urls in self?.pinURLsToProjectHub(urls, hubID: hubID) }
+        sidebarView.onCreateBookmarkCollection = { [weak self] in self?.promptCreateBookmarkCollection() }
+        sidebarView.onRenameBookmarkCollection = { [weak self] id in self?.promptRenameBookmarkCollection(id: id) }
+        sidebarView.onDeleteBookmarkCollection = { [weak self] id in self?.deleteBookmarkCollectionAndHandleOpenPanes(id: id) }
+        sidebarView.onAssignBookmarkToCollection = { [weak self] bookmarkID, collectionID in
+            guard let self else { return }
+            self.state.assignBookmark(id: bookmarkID, toCollection: collectionID)
+            self.syncWorkspace()
+        }
+        sidebarView.onDropWebURLsToBookmarkCollection = { [weak self] urls, collectionID in
+            guard let self else { return }
+            var capturedCount = 0
+            for url in urls {
+                if self.state.captureWebBookmark(url: url, collectionID: collectionID) != nil {
+                    capturedCount += 1
+                }
+            }
+            if capturedCount > 0 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("bookmarks.status.capturedCount", defaultValue: "Saved %lld bookmark(s)"),
+                        Int64(capturedCount)
+                    ),
+                    severity: .info
+                )
+            }
+            self.syncWorkspace()
+        }
         sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
         sidebarView.onConnectServer = { [weak self] id in self?.connectSavedServer(id: id) }
         sidebarView.onConnectServerSFTP = { [weak self] id in
@@ -3045,6 +3072,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self else { return }
                 self.sidebarView.setNodes(self.state.sidebarNodes)
                 self.syncSidebarWidthToOptimalIfAuto()
+                if let tab = self.state.activeTab {
+                    for pane in tab.visiblePanes where pane.isShowingBookmarks {
+                        self.workspaceGrid.paneView(for: pane.id)?.browserView.refreshBookmarksViewIfVisible()
+                    }
+                }
             })
         observerIDs.append(
             state.observe(.syncletProgress) { [weak self] in
@@ -3847,6 +3879,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if pane.isShowingHome {
             return HomeLocationURL.localizedTitle
         }
+        if pane.isShowingBookmarks {
+            if let target = BookmarksLocationURL.parse(pane.currentURL) {
+                switch target {
+                case .all:
+                    return BookmarksLocationURL.localizedTitle
+                case .favourites:
+                    return BookmarksLocationURL.localizedFavouritesTitle
+                case .collection(let id):
+                    return state.bookmarkCollection(id: id)?.name ?? BookmarksLocationURL.localizedTitle
+                }
+            }
+            return BookmarksLocationURL.localizedTitle
+        }
         if pane.isShowingAboutMac {
             return AboutMacLocationURL.localizedTitle
         }
@@ -4314,6 +4359,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        if let bookmarksTarget = BookmarksLocationURL.parse(url) {
+            let resolvedTitle: String
+            switch bookmarksTarget {
+            case .all:
+                resolvedTitle = BookmarksLocationURL.localizedTitle
+            case .favourites:
+                resolvedTitle = BookmarksLocationURL.localizedFavouritesTitle
+            case .collection(let collectionID):
+                resolvedTitle = state.bookmarkCollection(id: collectionID)?.name ?? BookmarksLocationURL.localizedTitle
+            }
+            var wasBrowsingArchive = false
+            var hadSearchState = false
+            state.updatePane(id: paneID) { pane in
+                wasBrowsingArchive = pane.activeArchiveURL != nil
+                hadSearchState = Self.hasActiveSearchUIState(pane)
+                if effectiveRecordHistory && pane.currentURL.absoluteString != url.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = url
+                pane.resetSearchState()
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                pane.entries = []
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                pane.activeArchiveURL = nil
+                pane.archiveInternalPath = ""
+                pane.archiveAllEntries = []
+                pane.loadState = .idle
+                pane.activePaneTab.customTitle = resolvedTitle
+            }
+            if wasBrowsingArchive {
+                ArchivePreviewCache.shared.evictSession(paneID)
+                ArchiveSessionPasswordStore.shared.clearSession(paneID)
+            }
+            if !fromSync {
+                state.setActivePane(id: paneID)
+            }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            return
+        }
+
         if let parsed = CloudLocationURL.parse(url) {
             loadCloudDirectory(
                 paneID: paneID,
@@ -4627,6 +4721,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+            syncWorkspace()
+            syncToolbarAndStatus()
+            onLoaded?()
+            return
+        }
+        if BookmarksLocationURL.isBookmarksURL(pane.currentURL) {
             syncWorkspace()
             syncToolbarAndStatus()
             onLoaded?()
@@ -9647,6 +9747,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func pasteHere(forceMove: Bool = false) {
         guard let pane = state.activePane else { return }
         let destination: PasteDestination
+        if let bookmarksTarget = BookmarksLocationURL.parse(pane.currentURL) {
+            let targetCollectionID: UUID?
+            switch bookmarksTarget {
+            case .collection(let id): targetCollectionID = id
+            case .all, .favourites: targetCollectionID = nil
+            }
+            if state.captureBookmarkFromClipboard(collectionID: targetCollectionID) != nil {
+                syncWorkspace()
+            } else {
+                state.setStatus(
+                    GotooL10n.text("bookmarks.status.noClipboardURL", defaultValue: "Copy a web URL first to add a bookmark"),
+                    severity: .info
+                )
+            }
+            return
+        }
         if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
             destination = .projectHub(hubID: hubID)
         } else if pane.isBrowsingArchive {
@@ -15328,6 +15444,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let hubID = node.projectHubID {
                 navigate(to: ProjectHubLocationURL.make(hubID: hubID))
             }
+        case .bookmarkCollection:
+            if let colID = node.bookmarkCollectionID {
+                navigate(to: BookmarksLocationURL.collectionURL(id: colID))
+            }
         case .synclet:
             if let presetID = node.syncPresetID {
                 runSynclet(id: presetID, trigger: .manual)
@@ -15402,6 +15522,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else if let path = node.path {
                 if path.hasPrefix("\(HomeLocationURL.scheme)://") {
                     navigate(to: HomeLocationURL.startURL)
+                } else if path.hasPrefix("\(BookmarksLocationURL.scheme)://"), let bookmarksURL = URL(string: path) {
+                    navigate(to: bookmarksURL)
                 } else {
                     navigate(to: URL(fileURLWithPath: path))
                 }
@@ -24738,11 +24860,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             return
         }
+        if node.kind == .bookmarkCollection, let colID = node.bookmarkCollectionID {
+            state.addTab(url: BookmarksLocationURL.collectionURL(id: colID))
+            reloadAllVisiblePanes()
+            syncTabBar()
+            return
+        }
         if let path = node.path {
-            let url =
-                path.hasPrefix("\(HomeLocationURL.scheme)://")
-                ? HomeLocationURL.startURL
-                : URL(fileURLWithPath: path)
+            let url: URL
+            if path.hasPrefix("\(HomeLocationURL.scheme)://") {
+                url = HomeLocationURL.startURL
+            } else if path.hasPrefix("\(BookmarksLocationURL.scheme)://"), let bookmarksURL = URL(string: path) {
+                url = bookmarksURL
+            } else {
+                url = URL(fileURLWithPath: path)
+            }
             state.addTab(url: url)
             reloadAllVisiblePanes()
             syncTabBar()
@@ -24864,6 +24996,61 @@ extension MainWindowController {
         state.deleteProjectHub(id: id)
         if activePaneIsHub, let pid = state.activePane?.id {
             navigatePane(pid, to: FileManager.default.homeDirectoryForCurrentUser)
+        } else {
+            syncWorkspace()
+        }
+    }
+
+    public func openBookmarks(target: BookmarksLocationURL.Target = .all) {
+        navigate(to: BookmarksLocationURL.make(target))
+    }
+
+    public func promptCreateBookmarkCollection() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("bookmarks.collection.createTitle", defaultValue: "New Bookmark Collection")
+            let message = GotooL10n.text(
+                "bookmarks.collection.createMessage",
+                defaultValue: "Organize saved web links into a collection."
+            )
+            let initial = GotooL10n.text("bookmarks.collection.defaultName", defaultValue: "Collection")
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: initial) else { return }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let collection = self.state.createBookmarkCollection(name: trimmed)
+            self.navigate(to: BookmarksLocationURL.collectionURL(id: collection.id))
+        }
+    }
+
+    public func promptRenameBookmarkCollection(id: UUID) {
+        guard let existing = state.bookmarkCollection(id: id) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("bookmarks.collection.renameTitle", defaultValue: "Rename Collection")
+            let message = GotooL10n.text(
+                "bookmarks.collection.renameMessage",
+                defaultValue: "Enter a new name for this bookmark collection."
+            )
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: existing.name) else { return }
+            self.state.renameBookmarkCollection(id: id, name: name)
+            self.syncTabBar()
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
+        }
+    }
+
+    public func deleteBookmarkCollectionAndHandleOpenPanes(id: UUID) {
+        let affectedPaneIDs = (state.activeTab?.panes ?? []).compactMap { pane -> UUID? in
+            if case .collection(let openID) = BookmarksLocationURL.parse(pane.currentURL), openID == id {
+                return pane.id
+            }
+            return nil
+        }
+        state.deleteBookmarkCollection(id: id)
+        if !affectedPaneIDs.isEmpty {
+            for pid in affectedPaneIDs {
+                navigatePane(pid, to: BookmarksLocationURL.allURL)
+            }
         } else {
             syncWorkspace()
         }

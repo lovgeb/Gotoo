@@ -719,6 +719,9 @@ public struct UserSettings: Codable, Sendable {
 
     public var bookmarks: [SavedBookmark] = []
     public var bookmarkCollections: [BookmarkCollection] = []
+    public var bookmarksLayoutMode: BookmarkLayoutMode = .grid
+    public var bookmarksSortOrder: BookmarkSortOrder = .dateAdded
+    public var enableGlobalBookmarkCapture: Bool = false
     public var projectHubs: [ProjectHub] = []
     public var smartFolders: [SmartFolder] = []
     public var workspaces: [SavedWorkspace] = []
@@ -835,7 +838,8 @@ public struct UserSettings: Codable, Sendable {
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
         case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground, colorfulSidebarIcons
-        case bookmarks, bookmarkCollections, projectHubs, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
+        case bookmarks, bookmarkCollections, bookmarksLayoutMode, bookmarksSortOrder, enableGlobalBookmarkCapture, projectHubs, smartFolders, workspaces,
+            activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
             savedServers, shortcutPreset,
             customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
@@ -1006,6 +1010,9 @@ public struct UserSettings: Codable, Sendable {
 
         bookmarks = try c.decodeIfPresent([SavedBookmark].self, forKey: .bookmarks) ?? []
         bookmarkCollections = try c.decodeIfPresent([BookmarkCollection].self, forKey: .bookmarkCollections) ?? []
+        bookmarksLayoutMode = (try? c.decodeIfPresent(BookmarkLayoutMode.self, forKey: .bookmarksLayoutMode)) ?? .grid
+        bookmarksSortOrder = (try? c.decodeIfPresent(BookmarkSortOrder.self, forKey: .bookmarksSortOrder)) ?? .dateAdded
+        enableGlobalBookmarkCapture = try c.decodeIfPresent(Bool.self, forKey: .enableGlobalBookmarkCapture) ?? false
         projectHubs = try c.decodeIfPresent([ProjectHub].self, forKey: .projectHubs) ?? []
         smartFolders = try c.decodeIfPresent([SmartFolder].self, forKey: .smartFolders) ?? []
         workspaces = try c.decodeIfPresent([SavedWorkspace].self, forKey: .workspaces) ?? []
