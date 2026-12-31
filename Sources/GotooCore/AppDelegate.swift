@@ -243,6 +243,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         service.startScheduler()
         ProfileSyncCoordinator.shared.configureFromSettings()
+        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: state.settings.enableGlobalBookmarkCapture)
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -302,6 +303,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         NetworkService.disconnectAllSFTP()
         LocalRuntimeActionService.shared.stopAllManagedRuntimes()
         TailscaleEmbeddedManager.shared.shutdownSync()
+        GlobalBookmarkCaptureService.shared.unregister()
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -773,7 +775,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         editMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b",
-                mods: [.command, .option], actionID: .duplicate))
+                mods: [.command, .shift], actionID: .duplicate))
         editMenu.addItem(.separator())
         editMenu.addItem(
             makeItem(
@@ -1256,6 +1258,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 actionID: .goHome))
         goMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.go.bookmarks", defaultValue: "Bookmarks", comment: "Bookmarks workspace menu item"), #selector(openBookmarks), key: "b",
+                mods: [.command, .option], actionID: .openBookmarks))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.go.globalBookmarkCapture",
+                    defaultValue: "Enable Global Bookmark Capture (⌃⌥⌘B)",
+                    comment: "Toggle opt-in global bookmark capture hotkey"
+                ),
+                #selector(toggleGlobalBookmarkCapture)
+            ))
+        goMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d",
                 mods: [.command, .option, .shift], actionID: .goDesktop))
         goMenu.addItem(
@@ -1674,6 +1689,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 state.resolvedTheme.isDark
                 ? GotooL10n.text("menu.view.switchToLightMode", defaultValue: "Switch to Light Mode", comment: "Switch to light mode menu item")
                 : GotooL10n.text("menu.view.switchToDarkMode", defaultValue: "Switch to Dark Mode", comment: "Switch to dark mode menu item")
+            return true
+        }
+        if action == #selector(toggleGlobalBookmarkCapture) {
+            menuItem.state = state.settings.enableGlobalBookmarkCapture ? .on : .off
             return true
         }
 
@@ -2205,6 +2224,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func goForward() { activeController?.goForward() }
     @objc private func goUp() { activeController?.goUp() }
     @objc private func goHome() { activeController?.goHome() }
+    @objc private func openBookmarks() { activeController?.openBookmarks() }
+    @objc private func toggleGlobalBookmarkCapture() {
+        let next = !activeState.settings.enableGlobalBookmarkCapture
+        activeState.setGlobalBookmarkCaptureEnabled(next)
+        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: next)
+    }
     @objc private func goDesktop() { activeController?.goDesktop() }
     @objc private func goDocuments() { activeController?.goDocuments() }
     @objc private func goDownloads() { activeController?.goDownloads() }

@@ -92,6 +92,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case goForward
     case goUp
     case goHome
+    case openBookmarks
     case goDesktop
     case goDocuments
     case goDownloads
@@ -150,6 +151,7 @@ public enum ShortcutPreset: String, CaseIterable, Codable, Sendable {
                 .goDesktop: KeyBinding(key: "d", modifiers: [.command, .shift]),
                 .connectServer: KeyBinding(key: "k", modifiers: [.command, .shift]),
                 .cycleLayout: KeyBinding(key: "b", modifiers: [.command, .option]),
+                .openBookmarks: KeyBinding(key: "b", modifiers: [.command, .option, .shift]),
                 .toggleDarkMode: KeyBinding(key: "d", modifiers: [.command, .option, .shift]),
             ]
         }
@@ -453,7 +455,7 @@ public enum ShortcutRegistry {
             action: .duplicate,
             title: GotooL10n.text("shortcuts.action.duplicate", defaultValue: "Duplicate"),
             category: catEdit,
-            defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])
+            defaultBinding: KeyBinding(key: "b", modifiers: [.command, .shift])
         ),
         ShortcutDescriptor(
             action: .rename,
@@ -866,6 +868,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.goHome", defaultValue: "Home"),
             category: catNavigation,
             defaultBinding: KeyBinding(key: "h", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .openBookmarks,
+            title: GotooL10n.text("shortcuts.action.openBookmarks", defaultValue: "Bookmarks"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])
         ),
         ShortcutDescriptor(
             action: .goDesktop,

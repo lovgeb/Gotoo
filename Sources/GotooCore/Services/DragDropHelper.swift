@@ -381,9 +381,23 @@ public enum FileDragDrop {
         [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
     }
 
-    /// 侧栏收藏与项目集线器可接收的拖拽类型（本地文件/文件夹、网页 URL 与文本链接）。
+    /// 书签卡片拖拽到侧栏集合的专用剪贴板类型（携带 SavedBookmark UUID 字符串）。
+    nonisolated public static let bookmarkIDPasteboardType = NSPasteboard.PasteboardType("com.gotoo.bookmark-id")
+
+    /// 侧栏收藏与项目集线器可接收的拖拽类型（本地文件/文件夹、网页 URL、书签 ID 与文本链接）。
     nonisolated public static var acceptedBookmarkAndHubDraggedTypes: [NSPasteboard.PasteboardType] {
-        [.fileURL, .URL, .string]
+        [bookmarkIDPasteboardType, .fileURL, .URL, .string]
+    }
+
+    /// 从拖拽信息中提取书签 ID（用于将书签卡片拖放到侧栏集合）。
+    nonisolated public static func draggedBookmarkID(from info: NSDraggingInfo) -> UUID? {
+        guard let raw = info.draggingPasteboard.string(forType: bookmarkIDPasteboardType)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty
+        else {
+            return nil
+        }
+        return UUID(uuidString: raw)
     }
 
     /// 应用内拖拽支持的源操作掩码（含 `.link` 以支持拖入侧栏收藏/路径栏）。

@@ -61,6 +61,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onAboutMacRefreshRequested: (() -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
     public var onHomeCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
+    public var onBookmarksCreateCollection: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             loadStateOverlay.announcementService = announcementService
@@ -76,6 +77,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let projectHubView = ProjectHubView(frame: .zero)
     public let homeStartView = HomeStartView(frame: .zero)
     public let aboutThisMacView = AboutThisMacView(frame: .zero)
+    public let bookmarksView = BookmarksView(frame: .zero)
     public var disableLiveQuickLookView: Bool = false {
         didSet {
             galleryView.disableLiveQuickLookView = disableLiveQuickLookView
@@ -173,6 +175,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         loadStateOverlay.setTypographyTier(tier)
         homeStartView.setTypographyTier(tier)
         aboutThisMacView.setTypographyTier(tier)
+        bookmarksView.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -185,7 +188,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private func setup() {
         clipsToBounds = true
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView, bookmarksView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -433,6 +436,46 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         aboutThisMacView.onCopiedText = { [weak self] text in self?.onAboutMacCopiedText?(text) }
         aboutThisMacView.onFocused = { [weak self] in self?.onFocused?() }
 
+        bookmarksView.onOpenURL = { url in
+            NSWorkspace.shared.open(url)
+        }
+        bookmarksView.onToggleStar = { [weak self] id in
+            AppState.shared.toggleBookmarkStar(id: id)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onEditTags = { [weak self] id, tags in
+            AppState.shared.setBookmarkTags(id: id, tags: tags)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onAssignCollection = { [weak self] id, colID in
+            AppState.shared.assignBookmark(id: id, toCollection: colID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onRemoveBookmark = { [weak self] id in
+            AppState.shared.removeBookmark(id: id)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onPasteURLRequested = { [weak self] colID in
+            _ = AppState.shared.captureBookmarkFromClipboard(collectionID: colID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onDropWebURLs = { [weak self] urls, colID in
+            for url in urls {
+                _ = AppState.shared.captureWebBookmark(url: url, collectionID: colID)
+            }
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onLayoutModeChanged = { mode in
+            AppState.shared.setBookmarksLayoutMode(mode)
+        }
+        bookmarksView.onSortOrderChanged = { order in
+            AppState.shared.setBookmarksSortOrder(order)
+        }
+        bookmarksView.onCreateCollectionRequested = { [weak self] in
+            self?.onBookmarksCreateCollection?()
+        }
+        bookmarksView.onFocused = { [weak self] in self?.onFocused?() }
+
         let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
             guard let self else { return }
             if action == .clearFilter {
@@ -539,7 +582,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private var fileViews: [NSView] {
-        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView]
+        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView, bookmarksView]
     }
 
     public var isShowingHomeStartView: Bool {
@@ -552,6 +595,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         lastPane?.isShowingAboutMac == true
             && lastPane?.isSearching != true
             && lastPane?.activeSmartFolderID == nil
+    }
+
+    public var isShowingBookmarksView: Bool {
+        lastPane?.isShowingBookmarks == true
+            && lastPane?.isSearching != true
+            && lastPane?.activeSmartFolderID == nil
+    }
+
+    public func refreshBookmarksViewIfVisible() {
+        guard let pane = lastPane, let target = BookmarksLocationURL.parse(pane.currentURL) else { return }
+        let settings = AppState.shared.settings
+        bookmarksView.update(
+            target: target,
+            bookmarks: settings.bookmarks,
+            collections: settings.bookmarkCollections,
+            layoutMode: settings.bookmarksLayoutMode,
+            sortOrder: settings.bookmarksSortOrder
+        )
     }
 
     private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
@@ -569,7 +630,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
         let showingHome = isShowingHomeStartView
         let showingAboutMac = isShowingAboutThisMacView
-        let showingSpecial = isHub || showingHome || showingAboutMac
+        let showingBookmarks = isShowingBookmarksView
+        let showingSpecial = isHub || showingHome || showingAboutMac || showingBookmarks
         let hideHub = isCovered || !isHub
         projectHubView.isHidden = hideHub
         if hideHub {
@@ -577,6 +639,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         homeStartView.isHidden = isCovered || isHub || !showingHome
         aboutThisMacView.isHidden = isCovered || isHub || showingHome || !showingAboutMac
+        bookmarksView.isHidden = isCovered || isHub || showingHome || showingAboutMac || !showingBookmarks
         listView.isHidden = isCovered || showingSpecial || (mode != .list)
         iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)
         galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)
@@ -654,8 +717,18 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
             projectHubView.update(hub: AppState.shared.projectHub(id: hubID))
         }
+        if let bookmarksTarget = BookmarksLocationURL.parse(pane.currentURL) {
+            let settings = AppState.shared.settings
+            bookmarksView.update(
+                target: bookmarksTarget,
+                bookmarks: settings.bookmarks,
+                collections: settings.bookmarkCollections,
+                layoutMode: settings.bookmarksLayoutMode,
+                sortOrder: settings.bookmarksSortOrder
+            )
+        }
         showMode(pane.viewMode, pushEntries: false)
-        if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+        if ProjectHubLocationURL.isHubURL(pane.currentURL) || BookmarksLocationURL.isBookmarksURL(pane.currentURL) {
             needsEntriesPushOnReveal = false
         } else if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
             needsEntriesPushOnReveal = false
@@ -969,6 +1042,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             window?.makeFirstResponder(aboutThisMacView)
             return
         }
+        if isShowingBookmarksView {
+            window?.makeFirstResponder(bookmarksView)
+            return
+        }
         switch currentMode {
         case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
         case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)
@@ -1028,6 +1105,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         loadStateOverlay.applyTheme()
         homeStartView.applyTheme()
         aboutThisMacView.applyTheme()
+        bookmarksView.applyTheme()
         applyQuickFilterTheme()
     }
 

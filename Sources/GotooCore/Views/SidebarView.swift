@@ -24,6 +24,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onRemoveBookmark: ((UUID) -> Void)?
     public var onToggleBookmarkStar: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
+    public var onCreateBookmarkCollection: (() -> Void)?
+    public var onRenameBookmarkCollection: ((UUID) -> Void)?
+    public var onDeleteBookmarkCollection: ((UUID) -> Void)?
+    public var onAssignBookmarkToCollection: ((UUID, UUID?) -> Void)?
+    public var onDropWebURLsToBookmarkCollection: (([URL], UUID?) -> Void)?
     public var onRenameSmartFolder: ((UUID) -> Void)?
     public var onEditSmartFolder: ((UUID) -> Void)?
     public var onDuplicateSmartFolder: ((SmartFolder) -> Void)?
@@ -920,7 +925,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     private func bestAnchorSelectableRow() -> Int? {
         if let selectedPath {
-            let isVirtual = selectedPath.hasPrefix("\(CloudLocationURL.scheme)://")
+            let isVirtual =
+                selectedPath.hasPrefix("\(CloudLocationURL.scheme)://")
+                || selectedPath.hasPrefix("\(BookmarksLocationURL.scheme)://")
             let target = isVirtual ? selectedPath : URL(fileURLWithPath: selectedPath).standardizedFileURL.path
             var bestRow: Int?
             var bestLen = -1
@@ -930,7 +937,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                     let p = node.path
                 else { continue }
                 let candidate =
-                    p.hasPrefix("\(CloudLocationURL.scheme)://")
+                    (p.hasPrefix("\(CloudLocationURL.scheme)://") || p.hasPrefix("\(BookmarksLocationURL.scheme)://"))
                     ? p
                     : URL(fileURLWithPath: p).standardizedFileURL.path
                 let matchesExact = (candidate == target)
@@ -1591,6 +1598,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let isVirtual =
             path.hasPrefix("\(CloudLocationURL.scheme)://")
             || path.hasPrefix("\(HomeLocationURL.scheme)://")
+            || path.hasPrefix("\(BookmarksLocationURL.scheme)://")
         let normalizedTarget = isVirtual ? path : URL(fileURLWithPath: path).standardizedFileURL.path
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
@@ -1602,6 +1610,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 let isCandidateVirtual =
                     p.hasPrefix("\(CloudLocationURL.scheme)://")
                     || p.hasPrefix("\(HomeLocationURL.scheme)://")
+                    || p.hasPrefix("\(BookmarksLocationURL.scheme)://")
                 let candidate =
                     isCandidateVirtual
                     ? p
@@ -2020,6 +2029,22 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         guard let node = item as? SidebarNode else {
             return []
         }
+        if node.kind == .bookmarkCollection || node.id == "bm-scope-all" || node.id == "sec-bookmarks" {
+            if FileDragDrop.draggedBookmarkID(from: info) != nil {
+                if index != NSOutlineViewDropOnItemIndex {
+                    outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+                }
+                return .move
+            }
+            let droppedWeb = FileDragDrop.droppedURLsIncludingWeb(from: info).filter {
+                LinkMetadataService.isSupportedWebURL($0)
+            }
+            guard !droppedWeb.isEmpty else { return [] }
+            if index != NSOutlineViewDropOnItemIndex {
+                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            return .link
+        }
         if node.kind == .projectHub {
             let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
             guard !dropped.isEmpty else { return [] }
@@ -2083,6 +2108,19 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     public func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         guard let node = item as? SidebarNode else {
             return false
+        }
+        if node.kind == .bookmarkCollection || node.id == "bm-scope-all" || node.id == "sec-bookmarks" {
+            let targetCollectionID: UUID? = (node.kind == .bookmarkCollection) ? node.bookmarkCollectionID : nil
+            if let bookmarkID = FileDragDrop.draggedBookmarkID(from: info) {
+                onAssignBookmarkToCollection?(bookmarkID, targetCollectionID)
+                return true
+            }
+            let droppedWeb = FileDragDrop.droppedURLsIncludingWeb(from: info).filter {
+                LinkMetadataService.isSupportedWebURL($0)
+            }
+            guard !droppedWeb.isEmpty else { return false }
+            onDropWebURLsToBookmarkCollection?(droppedWeb, targetCollectionID)
+            return true
         }
         if node.kind == .projectHub, let hubID = node.projectHubID {
             let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
@@ -2226,6 +2264,36 @@ extension SidebarView: NSMenuDelegate {
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
+            }
+        case .bookmarkCollection:
+            if let colID = node.bookmarkCollectionID {
+                let createItem = NSMenuItem(
+                    title: GotooL10n.text("bookmarks.collection.newEllipsis", defaultValue: "New Collection…"),
+                    action: #selector(ctxCreateBookmarkCollection),
+                    keyEquivalent: ""
+                )
+                createItem.target = self
+                menu.addItem(createItem)
+
+                let renameItem = NSMenuItem(
+                    title: GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"),
+                    action: #selector(ctxRenameBookmarkCollection(_:)),
+                    keyEquivalent: ""
+                )
+                renameItem.target = self
+                renameItem.representedObject = colID
+                menu.addItem(renameItem)
+
+                menu.addItem(.separator())
+
+                let delItem = NSMenuItem(
+                    title: GotooL10n.text("bookmarks.collection.delete", defaultValue: "Delete Collection"),
+                    action: #selector(ctxDeleteBookmarkCollection(_:)),
+                    keyEquivalent: ""
+                )
+                delItem.target = self
+                delItem.representedObject = colID
+                menu.addItem(delItem)
             }
         case .projectHub:
             if let hubID = node.projectHubID {
@@ -2895,14 +2963,24 @@ extension SidebarView: NSMenuDelegate {
                 menu.addItem(.separator())
             }
             if let path = node.path {
-                let reveal = NSMenuItem(
-                    title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
-                    action: #selector(ctxRevealPath(_:)),
-                    keyEquivalent: ""
-                )
-                reveal.target = self
-                reveal.representedObject = path
-                menu.addItem(reveal)
+                if path.hasPrefix("\(BookmarksLocationURL.scheme)://") {
+                    let createItem = NSMenuItem(
+                        title: GotooL10n.text("bookmarks.collection.newEllipsis", defaultValue: "New Collection…"),
+                        action: #selector(ctxCreateBookmarkCollection),
+                        keyEquivalent: ""
+                    )
+                    createItem.target = self
+                    menu.addItem(createItem)
+                } else {
+                    let reveal = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                        action: #selector(ctxRevealPath(_:)),
+                        keyEquivalent: ""
+                    )
+                    reveal.target = self
+                    reveal.representedObject = path
+                    menu.addItem(reveal)
+                }
             }
             if node.kind == .location, let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
                 menu.addItem(.separator())
@@ -2922,6 +3000,14 @@ extension SidebarView: NSMenuDelegate {
             }
         case .section:
             switch node.id {
+            case "sec-bookmarks":
+                let createItem = NSMenuItem(
+                    title: GotooL10n.text("bookmarks.collection.newEllipsis", defaultValue: "New Collection…"),
+                    action: #selector(ctxCreateBookmarkCollection),
+                    keyEquivalent: ""
+                )
+                createItem.target = self
+                menu.addItem(createItem)
             case "sec-cloud":
                 let addCloud = NSMenuItem(
                     title: GotooL10n.text("sidebar.menu.connectCloud", defaultValue: "Connect Cloud Drive…"),
@@ -3129,6 +3215,13 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxDeleteProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteProjectHub?(id) } }
     @objc private func ctxToggleBookmarkStar(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onToggleBookmarkStar?(id) } }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
+    @objc private func ctxCreateBookmarkCollection() { onCreateBookmarkCollection?() }
+    @objc private func ctxRenameBookmarkCollection(_ s: NSMenuItem) {
+        if let id = s.representedObject as? UUID { onRenameBookmarkCollection?(id) }
+    }
+    @objc private func ctxDeleteBookmarkCollection(_ s: NSMenuItem) {
+        if let id = s.representedObject as? UUID { onDeleteBookmarkCollection?(id) }
+    }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
     @objc private func ctxRunSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRunSynclet?(id) } }
     @objc private func ctxEditSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onEditSynclet?(id) } }
@@ -3635,6 +3728,7 @@ public final class SidebarCellView: NSTableCellView {
         switch node.id {
         case "sec-tag": return "tag.fill"
         case "sec-fav": return "star.fill"
+        case "sec-bookmarks": return "bookmark.fill"
         case "sec-hub": return "square.grid.2x2.fill"
         case "sec-hub-archived": return "archivebox.fill"
         case "sec-ws": return "square.stack.3d.up.fill"

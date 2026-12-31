@@ -1073,6 +1073,81 @@ public enum HomeLocationURL {
     }
 }
 
+public enum BookmarksLocationURL {
+    public static let scheme = "gotoo-bookmarks"
+    public static let allHost = "all"
+    public static let favouritesHost = "favourites"
+    public static let collectionHost = "collection"
+
+    public enum Target: Hashable, Sendable {
+        case all
+        case favourites
+        case collection(UUID)
+    }
+
+    public static let allURL: URL = make(.all)
+    public static let favouritesURL: URL = make(.favourites)
+
+    public static func make(_ target: Target) -> URL {
+        var comps = URLComponents()
+        comps.scheme = scheme
+        switch target {
+        case .all:
+            comps.host = allHost
+        case .favourites:
+            comps.host = favouritesHost
+        case .collection(let id):
+            comps.host = collectionHost
+            comps.path = "/\(id.uuidString.lowercased())"
+        }
+        if let url = comps.url {
+            return url
+        }
+        switch target {
+        case .all:
+            return URL(string: "\(scheme)://\(allHost)") ?? URL(fileURLWithPath: "/")
+        case .favourites:
+            return URL(string: "\(scheme)://\(favouritesHost)") ?? URL(fileURLWithPath: "/")
+        case .collection(let id):
+            return URL(string: "\(scheme)://\(collectionHost)/\(id.uuidString.lowercased())") ?? URL(fileURLWithPath: "/")
+        }
+    }
+
+    public static func make(collectionID: UUID) -> URL {
+        make(.collection(collectionID))
+    }
+
+    public static func parse(_ url: URL) -> Target? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch host {
+        case allHost, "":
+            return host.isEmpty ? nil : .all
+        case favouritesHost, "favorites":
+            return .favourites
+        case collectionHost:
+            let comps = url.pathComponents.filter { $0 != "/" }
+            if let first = comps.first, let id = UUID(uuidString: first) {
+                return .collection(id)
+            }
+            return nil
+        default:
+            if let id = UUID(uuidString: host) {
+                return .collection(id)
+            }
+            return nil
+        }
+    }
+
+    public static func isBookmarksURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+
+    public static var localizedTitle: String {
+        GotooL10n.text("bookmarks.title", defaultValue: "Bookmarks")
+    }
+}
+
 public enum AboutMacLocationURL {
     public static let scheme = "gotoo-about-mac"
     public static let overviewHost = "overview"
@@ -1691,6 +1766,35 @@ public struct HashTarget: Identifiable, Hashable, Sendable {
 
 // MARK: - 持久化收藏 / 工作区 / 标签页组 / 服务器
 
+public enum BookmarkContentType: String, CaseIterable, Codable, Hashable, Sendable {
+    case article
+    case video
+    case image
+    case file
+}
+
+public enum BookmarkLayoutMode: String, CaseIterable, Codable, Hashable, Sendable {
+    case grid
+    case headlines
+    case masonry
+    case list
+}
+
+public enum BookmarkSortOrder: String, CaseIterable, Codable, Hashable, Sendable {
+    case dateAdded
+    case title
+    case domain
+}
+
+public enum BookmarkFilterKind: String, CaseIterable, Codable, Hashable, Sendable {
+    case all
+    case articles
+    case videos
+    case images
+    case files
+    case favourites
+}
+
 public struct WebLinkMetadata: Codable, Hashable, Sendable {
     public var urlString: String
     public var title: String?
@@ -1698,6 +1802,8 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
     public var host: String?
     public var previewImagePath: String?
     public var fetchedAt: Date?
+    public var descriptionText: String?
+    public var contentType: BookmarkContentType?
 
     public init(
         urlString: String,
@@ -1705,7 +1811,9 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
         siteName: String? = nil,
         host: String? = nil,
         previewImagePath: String? = nil,
-        fetchedAt: Date? = nil
+        fetchedAt: Date? = nil,
+        descriptionText: String? = nil,
+        contentType: BookmarkContentType? = nil
     ) {
         self.urlString = urlString
         self.title = title
@@ -1713,10 +1821,12 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
         self.host = host ?? URL(string: urlString)?.host
         self.previewImagePath = previewImagePath
         self.fetchedAt = fetchedAt
+        self.descriptionText = descriptionText
+        self.contentType = contentType
     }
 
     private enum CodingKeys: String, CodingKey {
-        case urlString, title, siteName, host, previewImagePath, fetchedAt
+        case urlString, title, siteName, host, previewImagePath, fetchedAt, descriptionText, contentType
     }
 
     public init(from decoder: Decoder) throws {
@@ -1727,6 +1837,8 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
         host = try c.decodeIfPresent(String.self, forKey: .host) ?? URL(string: urlString)?.host
         previewImagePath = try c.decodeIfPresent(String.self, forKey: .previewImagePath)
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt)
+        descriptionText = try c.decodeIfPresent(String.self, forKey: .descriptionText)
+        contentType = try c.decodeIfPresent(BookmarkContentType.self, forKey: .contentType)
     }
 
     public var displayTitle: String {
@@ -1812,6 +1924,7 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var tags: [String]
     public var linkMetadata: WebLinkMetadata?
     public var linkedHubID: UUID?
+    public var createdAt: Date?
     public var updatedAt: Date?
 
     public init(
@@ -1826,6 +1939,7 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         tags: [String] = [],
         linkMetadata: WebLinkMetadata? = nil,
         linkedHubID: UUID? = nil,
+        createdAt: Date? = nil,
         updatedAt: Date? = nil
     ) {
         self.id = id
@@ -1839,11 +1953,12 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         self.tags = tags
         self.linkMetadata = linkMetadata
         self.linkedHubID = linkedHubID
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, updatedAt
+        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1867,7 +1982,22 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
         linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    public var effectiveContentType: BookmarkContentType {
+        if let explicit = linkMetadata?.contentType {
+            return explicit
+        }
+        if let url = resolvedWebURL {
+            return LinkMetadataService.classifyContentType(url: url, ogType: nil, mimeType: nil)
+        }
+        return .file
+    }
+
+    public var effectiveCreatedAt: Date {
+        createdAt ?? updatedAt ?? .distantPast
     }
 
     public var isWebLink: Bool {
@@ -3150,6 +3280,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case section
     case location
     case bookmark
+    case bookmarkCollection
     case smartFolder
     case volume
     case cloud
@@ -3193,6 +3324,7 @@ public final class SidebarNode: Identifiable {
     public var syncPreset: SyncPreset?
     public var bookmarkID: UUID?
     public var bookmark: SavedBookmark?
+    public var bookmarkCollectionID: UUID?
     public var smartFolderID: UUID?
     public var smartFolder: SmartFolder?
     public var serverID: UUID?
@@ -3230,6 +3362,7 @@ public final class SidebarNode: Identifiable {
         syncPreset: SyncPreset? = nil,
         bookmarkID: UUID? = nil,
         bookmark: SavedBookmark? = nil,
+        bookmarkCollectionID: UUID? = nil,
         smartFolderID: UUID? = nil,
         smartFolder: SmartFolder? = nil,
         serverID: UUID? = nil,
@@ -3266,6 +3399,7 @@ public final class SidebarNode: Identifiable {
         self.syncPreset = syncPreset
         self.bookmarkID = bookmarkID
         self.bookmark = bookmark
+        self.bookmarkCollectionID = bookmarkCollectionID
         self.smartFolderID = smartFolderID
         self.smartFolder = smartFolder
         self.serverID = serverID
@@ -3526,6 +3660,9 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         }
         if AboutMacLocationURL.isAboutMacURL(currentURL) {
             return AboutMacLocationURL.localizedTitle
+        }
+        if BookmarksLocationURL.isBookmarksURL(currentURL) {
+            return BookmarksLocationURL.localizedTitle
         }
         if activeCloudAccountID != nil {
             return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
@@ -3991,6 +4128,10 @@ public struct PaneState: Identifiable, Sendable {
         AboutMacLocationURL.isAboutMacURL(currentURL)
     }
 
+    public var isShowingBookmarks: Bool {
+        BookmarksLocationURL.isBookmarksURL(currentURL)
+    }
+
     public var searchBackend: PaneSearchBackend {
         if activeCloudAccountID != nil {
             return .cloud
@@ -4435,6 +4576,12 @@ public struct WindowTab: Identifiable, Sendable {
         }
         if AboutMacLocationURL.isAboutMacURL(active.currentURL) {
             return AboutMacLocationURL.localizedTitle
+        }
+        if BookmarksLocationURL.isBookmarksURL(active.currentURL) {
+            if let title = active.activePaneTab.customTitle, !title.isEmpty {
+                return title
+            }
+            return BookmarksLocationURL.localizedTitle
         }
         if active.activeCloudAccountID != nil {
             return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent

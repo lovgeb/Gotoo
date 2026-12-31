@@ -718,6 +718,51 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             return
         }
 
+        if let target = BookmarksLocationURL.parse(url) {
+            let accent = AppState.shared.resolvedTheme.accent
+            var crumbs: [(title: String, url: URL, symbol: String?)] = [
+                (BookmarksLocationURL.localizedTitle, BookmarksLocationURL.allURL, "bookmark.fill")
+            ]
+            switch target {
+            case .all:
+                break
+            case .favourites:
+                crumbs.append((
+                    GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites"),
+                    BookmarksLocationURL.favouritesURL,
+                    "star.fill"
+                ))
+            case .collection(let colID):
+                let name =
+                    AppState.shared.bookmarkCollection(id: colID)?.name
+                    ?? GotooL10n.text("bookmark.collection.untitled", defaultValue: "Untitled Collection")
+                let icon = AppState.shared.bookmarkCollection(id: colID)?.iconName ?? BookmarkCollection.defaultIconName
+                crumbs.append((name, BookmarksLocationURL.make(collectionID: colID), icon))
+            }
+            for (idx, crumb) in crumbs.enumerated() {
+                if idx > 0 {
+                    let chev = ChevronView(frame: .zero)
+                    scrollContainer.addSubview(chev)
+                    chevronViews.append(chev)
+                }
+                let isLast = (idx == crumbs.count - 1)
+                let btn = SegmentButton(
+                    title: crumb.title,
+                    url: crumb.url,
+                    isLast: isLast,
+                    hasSiblingMenu: false,
+                    leadingSymbol: crumb.symbol,
+                    leadingSymbolTint: idx == 0 ? accent : nil
+                )
+                btn.typographyTier = typographyTier
+                btn.onClick = { [weak self] targetURL in self?.onNavigate?(targetURL) }
+                scrollContainer.addSubview(btn)
+                segmentViews.append(btn)
+            }
+            layoutSegments()
+            return
+        }
+
         if let parsedArchive = ArchiveLocationURL.parse(url) {
             let parentDir = parsedArchive.archiveURL.deletingLastPathComponent().standardizedFileURL
             let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
