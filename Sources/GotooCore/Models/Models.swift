@@ -4734,7 +4734,101 @@ public extension Array {
     }
 }
 
-// MARK: - 新建文件模板 / 快捷启动 / 文件规则着色
+// MARK: - 新建文件格式预设 / 模板 / 快捷启动 / 文件规则着色
+
+/// 行内新建文件快速格式预设（Text / Markdown / Rich Text / HTML / JSON / CSV）。
+public enum NewFileFormatPreset: String, CaseIterable, Hashable, Sendable {
+    case txt
+    case md
+    case rtf
+    case html
+    case json
+    case csv
+
+    public var fileExtension: String { rawValue }
+
+    public var localizedTitle: String {
+        switch self {
+        case .txt:
+            return GotooL10n.text("newFile.format.txt", defaultValue: "Text")
+        case .md:
+            return GotooL10n.text("newFile.format.md", defaultValue: "Markdown")
+        case .rtf:
+            return GotooL10n.text("newFile.format.rtf", defaultValue: "Rich Text")
+        case .html:
+            return GotooL10n.text("newFile.format.html", defaultValue: "HTML")
+        case .json:
+            return GotooL10n.text("newFile.format.json", defaultValue: "JSON")
+        case .csv:
+            return GotooL10n.text("newFile.format.csv", defaultValue: "CSV")
+        }
+    }
+
+    public var toolTip: String {
+        "\(localizedTitle) (.\(fileExtension))"
+    }
+
+    /// 空白新建文件在提交为该格式时需要写入的最小头部字节（仅 `.rtf` 需要最小 RTF 头）。
+    public var emptyFileStarterData: Data? {
+        switch self {
+        case .rtf:
+            return Data("{\\rtf1\\ansi\\deff0\n}".utf8)
+        case .txt, .md, .html, .json, .csv:
+            return nil
+        }
+    }
+
+    public static func matching(fileExtension: String) -> NewFileFormatPreset? {
+        let normalized =
+            fileExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        guard !normalized.isEmpty else { return nil }
+        return NewFileFormatPreset(rawValue: normalized)
+    }
+
+    public static func matching(fileName: String) -> NewFileFormatPreset? {
+        let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let ext = (trimmed as NSString).pathExtension
+        return matching(fileExtension: ext)
+    }
+
+    /// 仅替换末尾扩展名并保留已输入的主文件名；若输入为空则回退为 `untitled.<ext>`。
+    public static func replacingExtension(in fileName: String, with preset: NewFileFormatPreset) -> String {
+        let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "untitled.\(preset.fileExtension)"
+        }
+        let ns = trimmed as NSString
+        let ext = ns.pathExtension
+        var stem: String
+        if !ext.isEmpty {
+            stem = ns.deletingPathExtension
+        } else {
+            stem = trimmed
+            while stem.count > 1 && stem.hasSuffix(".") {
+                stem.removeLast()
+            }
+        }
+        if stem.isEmpty || stem == "." {
+            stem = "untitled"
+        }
+        return "\(stem).\(preset.fileExtension)"
+    }
+
+    /// 返回新文件名的 UTF-16 主文件名选区范围（不含扩展名）。
+    public static func stemSelectionRange(for fileName: String) -> NSRange {
+        InlineRenameOverlayField.stemSelectionRange(for: fileName, isDirectory: false)
+    }
+
+    /// 应用格式预设并同时返回更新后的文件名与 UTF-16 主文件名选区范围。
+    public static func applying(_ preset: NewFileFormatPreset, to fileName: String) -> (fileName: String, stemRange: NSRange) {
+        let updated = replacingExtension(in: fileName, with: preset)
+        return (updated, stemSelectionRange(for: updated))
+    }
+}
 
 public struct NewFileTemplate: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
