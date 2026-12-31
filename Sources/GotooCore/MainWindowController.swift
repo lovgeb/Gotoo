@@ -11421,44 +11421,273 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return performLocalMoveToTrash(sel, targetPaneID: targetPaneID)
     }
 
+    internal static func nextSelectionAfterRemoving(
+        _ removedURLs: Set<URL>,
+        from entries: [FileEntry]
+    ) -> URL? {
+        nextSelectionAfterRemoving(removedURLs, fromEntryURLs: entries.map(\.url))
+    }
+
+    internal static func nextSelectionAfterRemoving(
+        _ removedURLs: Set<URL>,
+        fromEntryURLs entryURLs: [URL]
+    ) -> URL? {
+        guard !removedURLs.isEmpty, !entryURLs.isEmpty else { return nil }
+        let normalize: (URL) -> String = { url in
+            url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+        }
+        let removedKeys = Set(removedURLs.map(normalize))
+        guard let firstRemovedIndex = entryURLs.firstIndex(where: { removedKeys.contains(normalize($0)) }) else {
+            return nil
+        }
+        for index in firstRemovedIndex..<entryURLs.count where !removedKeys.contains(normalize(entryURLs[index])) {
+            return entryURLs[index]
+        }
+        if firstRemovedIndex > 0 {
+            for index in stride(from: firstRemovedIndex - 1, through: 0, by: -1) {
+                if !removedKeys.contains(normalize(entryURLs[index])) {
+                    return entryURLs[index]
+                }
+            }
+        }
+        return nil
+    }
+
+    private func reloadAfterLocalTrash(
+        removedURLs: Set<URL>,
+        parentDirs: Set<URL>,
+        targetPaneID: UUID?,
+        paneEntryURLs: [URL]
+    ) {
+        let nextSelectionURL = Self.nextSelectionAfterRemoving(removedURLs, fromEntryURLs: paneEntryURLs)
+        let nextSelectionSet: Set<URL>? = nextSelectionURL.map { [$0] }
+        if let pid = targetPaneID, paneExists(id: pid), nextSelectionSet == nil {
+            state.updatePane(id: pid) {
+                $0.selection = []
+                $0.resolvedSelectedEntries = []
+            }
+        }
+        for dir in parentDirs {
+            reloadVisiblePanesMatching(url: dir)
+        }
+        if let pid = targetPaneID, paneExists(id: pid) {
+            reloadPane(pid, selecting: nextSelectionSet)
+        }
+        resyncVisibleLocalPanes()
+    }
+
     @discardableResult
     private func performLocalMoveToTrash(_ sel: [FileEntry], targetPaneID: UUID?) -> Task<Void, Never> {
         let urls = sel.map(\.url)
-        let count = sel.count
         let parentDirs = Set(urls.map { $0.deletingLastPathComponent() })
-        return Task.detached(priority: .userInitiated) { [weak self] in
-            let result = FileService.trashURLsReturningTrashed(urls)
-            await MainActor.run {
-                guard let self else { return }
-                switch result {
-                case .success(let trashedPairs):
-                    if !trashedPairs.isEmpty {
-                        self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+        let paneEntryURLs =
+            targetPaneID.flatMap { pid in
+                state.activeTab?.panes.first(where: { $0.id == pid })?.entries.map(\.url)
+            } ?? []
+        return Task { @MainActor [weak self] in
+            let partial = await Task.detached(priority: .userInitiated) {
+                FileService.trashURLsReturningPartialResult(urls)
+            }.value
+            guard let self else { return }
+            if !partial.trashed.isEmpty {
+                let trashedPairs = partial.trashed
+                self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                let trashedOriginals = Set(trashedPairs.map(\.original))
+                let trashedParents = Set(trashedPairs.map { $0.original.deletingLastPathComponent() })
+                self.reloadAfterLocalTrash(
+                    removedURLs: trashedOriginals,
+                    parentDirs: trashedParents.isEmpty ? parentDirs : trashedParents,
+                    targetPaneID: targetPaneID,
+                    paneEntryURLs: paneEntryURLs
+                )
+                if partial.failures.isEmpty {
+                    let undoAction = StatusAction(title: "撤销") { [weak self] in
+                        self?.undoLastFileOp()
                     }
-                    if let pid = targetPaneID, self.paneExists(id: pid) {
-                        self.state.updatePane(id: pid) {
-                            $0.selection = []
-                            $0.resolvedSelectedEntries = []
-                        }
+                    self.state.setStatus("已移到废纸篓：\(trashedPairs.count) 项", severity: .success, action: undoAction)
+                }
+            }
+            if !partial.failures.isEmpty {
+                let summary =
+                    partial.errorMessage
+                    ?? GotooL10n.text("trash.failure.sheet.title", defaultValue: "Could Not Move to Trash")
+                self.state.setStatus(summary, severity: .error)
+                await self.presentTrashFailureRecovery(
+                    failures: partial.failures,
+                    targetPaneID: targetPaneID,
+                    paneEntryURLs: paneEntryURLs
+                )
+            }
+        }
+    }
+
+    internal func presentTrashFailureRecovery(
+        failures: [FileService.PartialTrashFailure],
+        targetPaneID: UUID?,
+        paneEntryURLs: [URL],
+        finderTrashExecutor: (@Sendable ([URL]) -> FileService.FinderTrashStatus)? = nil
+    ) async {
+        guard !failures.isEmpty else { return }
+        let lockedURLs = failures.filter { $0.reason == .locked }.map(\.url)
+        let hasLocked = !lockedURLs.isEmpty
+        let hasReadOnlyFolder = failures.contains { $0.reason == .readOnlyFolder }
+        let hasSecurityBlocked = failures.contains { $0.reason == .securityBlocked }
+        let failedURLs = failures.map(\.url)
+
+        let explanation: String
+        if hasLocked {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.locked",
+                defaultValue: "One or more items are locked. You can unlock them and try moving them to Trash again, or let Finder move them."
+            )
+        } else if hasReadOnlyFolder {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.readOnlyFolder",
+                defaultValue: "The containing folder is read-only. You can try moving the items to Trash with Finder to authenticate."
+            )
+        } else if hasSecurityBlocked {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.securityBlocked",
+                defaultValue: "macOS privacy or security software blocked moving these items to Trash. You can try moving them with Finder."
+            )
+        } else {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.other",
+                defaultValue: "Some items could not be moved to Trash directly. You can try moving them with Finder."
+            )
+        }
+
+        var detailLines = failures.prefix(5).map(\.message)
+        if failures.count > 5 {
+            detailLines.append(
+                String(
+                    format: GotooL10n.text("trash.failure.moreItems", defaultValue: "…and %lld more item(s)"),
+                    Int64(failures.count - 5)
+                )
+            )
+        }
+        let message = "\(explanation)\n\n\(detailLines.joined(separator: "\n"))"
+        let title = GotooL10n.text("trash.failure.sheet.title", defaultValue: "Could Not Move to Trash")
+        let unlockTitle = GotooL10n.text("trash.failure.action.unlockAndTrash", defaultValue: "Unlock and Move to Trash")
+        let finderTitle = GotooL10n.text("trash.failure.action.moveWithFinder", defaultValue: "Move with Finder")
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+
+        let buttons = hasLocked ? [unlockTitle, finderTitle, cancelTitle] : [finderTitle, cancelTitle]
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: title,
+            message: message,
+            buttons: buttons,
+            style: .warning
+        )
+
+        let shouldUnlockAndRetry = hasLocked && response == .alertFirstButtonReturn
+        let shouldMoveWithFinder =
+            (hasLocked && response == .alertSecondButtonReturn)
+            || (!hasLocked && response == .alertFirstButtonReturn)
+
+        if shouldUnlockAndRetry {
+            let unlockAndRetryResult: Result<FileService.PartialTrashResult, FileOpError> =
+                await Task.detached(priority: .userInitiated) {
+                    switch FileService.setLocked(false, for: lockedURLs) {
+                    case .failure(let err):
+                        return .failure(err)
+                    case .success:
+                        return .success(FileService.trashURLsReturningPartialResult(failedURLs))
                     }
-                    for dir in parentDirs {
-                        self.reloadVisiblePanesMatching(url: dir)
-                    }
-                    if let pid = targetPaneID, self.paneExists(id: pid) {
-                        self.reloadPane(pid)
-                    }
-                    self.resyncVisibleLocalPanes()
-                    let undoAction: StatusAction? =
-                        trashedPairs.isEmpty
-                        ? nil
-                        : StatusAction(title: "撤销") { [weak self] in
+                }.value
+            switch unlockAndRetryResult {
+            case .failure(let err):
+                state.setStatus(err.inlineSummary, severity: .error)
+            case .success(let retryPartial):
+                let currentEntries =
+                    targetPaneID.flatMap { pid in
+                        state.activeTab?.panes.first(where: { $0.id == pid })?.entries.map(\.url)
+                    } ?? paneEntryURLs
+                let entriesForNextSelection = currentEntries.isEmpty ? paneEntryURLs : currentEntries
+                if !retryPartial.trashed.isEmpty {
+                    let trashedPairs = retryPartial.trashed
+                    let undoLabel = String(
+                        format: GotooL10n.text("trash.undo.label", defaultValue: "Move %lld item(s) to Trash"),
+                        Int64(trashedPairs.count)
+                    )
+                    state.undoService.record(.trashed(trashedPairs, label: undoLabel))
+                    let trashedOriginals = Set(trashedPairs.map(\.original))
+                    let trashedParents = Set(trashedPairs.map { $0.original.deletingLastPathComponent() })
+                    reloadAfterLocalTrash(
+                        removedURLs: trashedOriginals,
+                        parentDirs: trashedParents,
+                        targetPaneID: targetPaneID,
+                        paneEntryURLs: entriesForNextSelection
+                    )
+                    if retryPartial.failures.isEmpty {
+                        let undoAction = StatusAction(
+                            title: GotooL10n.text("trash.undo.action", defaultValue: "Undo")
+                        ) { [weak self] in
                             self?.undoLastFileOp()
                         }
-                    self.state.setStatus("已移到废纸篓：\(count) 项", severity: .success, action: undoAction)
-                case .failure(let err):
-                    self.state.setStatus(err.inlineSummary, severity: .error)
-                    UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err, for: self.window)
+                        state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "trash.failure.unlockRetry.success",
+                                    defaultValue: "Unlocked and moved %lld item(s) to Trash"
+                                ),
+                                Int64(trashedPairs.count)
+                            ),
+                            severity: .success,
+                            action: undoAction
+                        )
+                    }
                 }
+                if !retryPartial.failures.isEmpty {
+                    let retryError =
+                        retryPartial.errorMessage
+                        ?? GotooL10n.text("trash.failure.sheet.title", defaultValue: "Could Not Move to Trash")
+                    state.setStatus(retryError, severity: .error)
+                }
+            }
+            return
+        }
+
+        if shouldMoveWithFinder {
+            let executor = finderTrashExecutor ?? { FileService.trashViaFinderAppleEvent($0) }
+            let finderStatus = await Task.detached(priority: .userInitiated) {
+                executor(failedURLs)
+            }.value
+            switch finderStatus {
+            case .trashed:
+                let currentEntries =
+                    targetPaneID.flatMap { pid in
+                        state.activeTab?.panes.first(where: { $0.id == pid })?.entries.map(\.url)
+                    } ?? paneEntryURLs
+                let entriesForNextSelection = currentEntries.isEmpty ? paneEntryURLs : currentEntries
+                let parentDirs = Set(failedURLs.map { $0.deletingLastPathComponent() })
+                reloadAfterLocalTrash(
+                    removedURLs: Set(failedURLs),
+                    parentDirs: parentDirs,
+                    targetPaneID: targetPaneID,
+                    paneEntryURLs: entriesForNextSelection
+                )
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "trash.failure.finder.success",
+                            defaultValue: "Moved %lld item(s) to Trash with Finder"
+                        ),
+                        Int64(failedURLs.count)
+                    ),
+                    severity: .success
+                )
+            case .automationDenied:
+                state.setStatus(
+                    GotooL10n.text(
+                        "trash.failure.finder.automationDenied",
+                        defaultValue: "Allow Gotoo to control Finder in System Settings → Privacy & Security → Automation to move items to Trash with Finder."
+                    ),
+                    severity: .error
+                )
+            case .failed(let errorMessage):
+                state.setStatus(errorMessage, severity: .error)
             }
         }
     }
