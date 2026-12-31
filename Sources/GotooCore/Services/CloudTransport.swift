@@ -628,9 +628,14 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
             uploadSource = nil
         }
 
-        let uploadStream = uploadSource.flatMap { ThrottledUploadStream(source: $0) }
-        let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = uploadSource.map { source in
-            { ThrottledUploadStream(source: source) }
+        let uploadStream: ThrottledUploadStream?
+        let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
+        if let uploadSource {
+            uploadStream = ThrottledUploadStream(source: uploadSource)
+            makeUploadStream = { ThrottledUploadStream(source: uploadSource) }
+        } else {
+            uploadStream = nil
+            makeUploadStream = nil
         }
 
         let taskBox = LockedTaskBox()
