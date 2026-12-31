@@ -5,7 +5,7 @@ import Testing
 @testable import GotooCore
 
 @Suite("Preferences Status Banner, Close Flush & Download Guard Tests", .serialized)
-struct PreferencesStatusBannerAndCloseGuardTests {
+struct PreferencesStatusBannerCloseGuardTests {
 
     @MainActor
     private final class PullHoldController {
