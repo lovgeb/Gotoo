@@ -206,6 +206,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var isEmptyingTrash = false
 
     public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
+    internal private(set) var isToolbarAIActivityActiveForTesting = false
     internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
     internal var activeGhostDiffWindowForTesting: GhostDiffWindowController? { ghostDiffWindow }
 
@@ -19306,11 +19307,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ghostDiffWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
+    private func reportEmptyGhostDiffPlanStatus(for validated: AIActionPlan) {
+        if let reason = validated.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            let openAISettingsAction = StatusAction(
+                title: GotooL10n.text("welcome.ai.openPrefsButton", defaultValue: "Open AI Settings…")
+            ) { [weak self] in
+                self?.showPreferences(page: .ai)
+            }
+            state.setStatus(reason, severity: .error, action: openAISettingsAction)
+            return
+        }
+        if validated.privacySkippedCount > 0 {
+            let count = validated.privacySkippedCount
+            let itemWord = count == 1 ? "item" : "items"
+            state.setStatus(
+                "No actionable file changes (\(count) sensitive \(itemWord) skipped by privacy rules).",
+                severity: .info
+            )
+            return
+        }
+        let trimmedSummary = validated.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSummary.isEmpty {
+            state.setStatus(trimmedSummary, severity: .info)
+            return
+        }
+        state.setStatus("No file changes needed.", severity: .info)
+    }
+
     public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)? = nil) {
         let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: state.settings.ai)
         let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai, allowedRoots: allowedRoots)
         guard !validated.operations.isEmpty else {
-            state.setStatus("当前规划没有可执行的安全文件变更（已屏蔽敏感路径）", severity: .info)
+            reportEmptyGhostDiffPlanStatus(for: validated)
             return
         }
         if ghostDiffWindow != nil {
@@ -19321,16 +19349,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         showGhostDiffWindow(for: validated, onAfterApprove: onAfterApprove)
     }
 
-    private func presentNextQueuedGhostDiff() {
+    internal func presentNextQueuedGhostDiff() {
+        var lastEmptyValidatedPlan: AIActionPlan?
         while !pendingGhostDiffQueue.isEmpty {
             let next = pendingGhostDiffQueue.removeFirst()
             let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: next.plan, settings: state.settings.ai)
             let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai, allowedRoots: allowedRoots)
             guard !validated.operations.isEmpty else {
+                lastEmptyValidatedPlan = validated
                 continue
             }
             showGhostDiffWindow(for: validated, onAfterApprove: next.onAfterApprove)
             return
+        }
+        if let lastEmptyValidatedPlan {
+            reportEmptyGhostDiffPlanStatus(for: lastEmptyValidatedPlan)
         }
     }
 
@@ -19792,13 +19825,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         presentBottomAIPanel(mode: .timeline)
     }
 
+    internal func aiOrganizeIneligibilityReason(for pane: PaneState) -> String? {
+        if pane.isSearching {
+            return "AI Organize is unavailable in search results. Switch to a local folder first."
+        }
+        if pane.activeServerID != nil {
+            return "AI Organize only supports local folders and is unavailable on remote servers."
+        }
+        if pane.activeCloudAccountID != nil {
+            return "AI Organize only supports local folders and is unavailable on cloud drives."
+        }
+        if !pane.currentURL.isFileURL {
+            return "AI Organize only supports local folders."
+        }
+        return nil
+    }
+
     public func promptAIOrganizeActiveFolder() {
-        guard let pane = state.activePane,
-            !pane.isSearching,
-            pane.activeServerID == nil,
-            pane.activeCloudAccountID == nil,
-            pane.currentURL.isFileURL
-        else { return }
+        guard let pane = state.activePane else { return }
+        if let reason = aiOrganizeIneligibilityReason(for: pane) {
+            state.setStatus(reason, severity: .info)
+            return
+        }
         palette.open(
             relativeTo: window,
             activeEntries: pane.entries,
@@ -19811,6 +19859,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         activeAIIntentTask?.cancel()
         activeAIIntentTask = nil
         aiIntentGeneration &+= 1
+        isToolbarAIActivityActiveForTesting = false
         toolbarView.setAIActivity(false)
         statusBar.clearInlineAction()
         state.setStatus("已取消 AI 规划", severity: .info)
@@ -19818,6 +19867,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func runAIIntent(_ intent: String, customCommand: CustomAICommand? = nil) {
         guard let pane = state.activePane else { return }
+        if let reason = aiOrganizeIneligibilityReason(for: pane) {
+            state.setStatus(reason, severity: .info)
+            return
+        }
         let rawIntent = intent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawIntent.isEmpty else { return }
 
@@ -19849,6 +19902,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let plannerOverride = aiIntentPlannerOverrideForTesting
         let statusTitle = customCommand?.title.isEmpty == false ? customCommand!.title : rawIntent
 
+        isToolbarAIActivityActiveForTesting = true
         toolbarView.setAIActivity(true)
         statusBar.setInlineAction(title: "取消", tooltip: "取消当前 AI 规划任务") { [weak self] in
             self?.cancelActiveAIIntent()
@@ -19871,6 +19925,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             await MainActor.run {
                 guard !Task.isCancelled, self.aiIntentGeneration == gen else { return }
                 self.activeAIIntentTask = nil
+                self.isToolbarAIActivityActiveForTesting = false
                 self.toolbarView.setAIActivity(false)
                 self.statusBar.clearInlineAction()
                 self.presentGhostDiff(for: plan)
