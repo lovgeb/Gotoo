@@ -57,6 +57,7 @@ public enum NotificationActivationAction: Sendable, Equatable {
     case openTailscalePreferences
     case openTasks
     case openSyncPreset(UUID)
+    case openConnectServer
 }
 
 /// 通知路由决策结果，区分静默屏蔽、仅更新角标/符号、状态栏与角标提示、以及系统通知中心投递。
@@ -191,6 +192,8 @@ public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
             case .openSyncPreset(let presetID):
                 userInfo[activationKindUserInfoKey] = "openSyncPreset"
                 userInfo[syncPresetIDUserInfoKey] = presetID.uuidString
+            case .openConnectServer:
+                userInfo[activationKindUserInfoKey] = "openConnectServer"
             }
         } else if let revealURL = payload.revealURL, revealURL.isFileURL {
             userInfo[revealPathUserInfoKey] = revealURL.standardizedFileURL.path
@@ -820,6 +823,8 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
             } else {
                 resolvedAction = nil
             }
+        case "openConnectServer":
+            resolvedAction = .openConnectServer
         case "revealURL":
             if let revealPath, !revealPath.isEmpty {
                 resolvedAction = .revealURL(URL(fileURLWithPath: revealPath).standardizedFileURL)

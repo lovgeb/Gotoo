@@ -9,6 +9,7 @@ let package = Package(
         .library(name: "GotooAI", targets: ["GotooAI"]),
         .library(name: "GotooCore", targets: ["GotooCore"]),
         .executable(name: "Gotoo", targets: ["Gotoo"]),
+        .executable(name: "GotooDropletLauncher", targets: ["GotooDropletLauncher"]),
     ],
     targets: [
         .target(
@@ -34,6 +35,10 @@ let package = Package(
             name: "Gotoo",
             dependencies: ["GotooCore", "GotooAI"],
             path: "Sources/GotooApp"
+        ),
+        .executableTarget(
+            name: "GotooDropletLauncher",
+            path: "Sources/GotooDropletLauncher"
         ),
         .testTarget(
             name: "GotooAITests",

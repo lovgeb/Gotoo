@@ -32,6 +32,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onConnectServerSFTP: ((UUID) -> Void)?
     public var onConnectServerSSH: ((UUID) -> Void)?
     public var onOpenExternalSSHForServer: ((UUID) -> Void)?
+    public var onExportServerDroplet: ((UUID) -> Void)?
     public var onConnectSSHConfigHost: ((SSHConfigHostEntry) -> Void)?
     public var onOpenSFTPForSSHConfigHost: ((SSHConfigHostEntry) -> Void)?
     public var onConnectTailscaleNode: ((TailscaleNode, Bool, Bool) -> Void)?
@@ -2605,6 +2606,26 @@ extension SidebarView: NSMenuDelegate {
                 menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
 
                 menu.addItem(.separator())
+                let dropletSupported = srv.map { DropletExportService.isSupportedProtocol($0.kind) } ?? false
+                let dropletItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.saveAsDroplet", defaultValue: "Save as Droplet…"),
+                    action: dropletSupported ? #selector(ctxExportServerDroplet(_:)) : nil,
+                    keyEquivalent: ""
+                )
+                dropletItem.target = self
+                dropletItem.representedObject = sid
+                dropletItem.isEnabled = dropletSupported
+                if !dropletSupported, let kind = srv?.kind {
+                    dropletItem.toolTip = DropletExportService.unsupportedReason(for: kind)
+                } else {
+                    dropletItem.toolTip = GotooL10n.text(
+                        "connectServer.saveAsDropletTip",
+                        defaultValue: "Export a standalone macOS upload droplet app for Desktop or Dock"
+                    )
+                }
+                menu.addItem(dropletItem)
+
+                menu.addItem(.separator())
                 let del = NSMenuItem(
                     title: GotooL10n.text("sidebar.menu.deleteServer", defaultValue: "Delete Server Configuration"),
                     action: #selector(ctxDeleteServer(_:)),
@@ -3126,6 +3147,7 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxConnectServerSFTP(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServerSFTP?(id) } }
     @objc private func ctxConnectServerSSH(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServerSSH?(id) } }
     @objc private func ctxOpenExternalSSHForServer(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onOpenExternalSSHForServer?(id) } }
+    @objc private func ctxExportServerDroplet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onExportServerDroplet?(id) } }
     @objc private func ctxDeleteServer(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteServer?(id) } }
 
     @objc private func ctxConnectSSHConfig(_ s: NSMenuItem) {
