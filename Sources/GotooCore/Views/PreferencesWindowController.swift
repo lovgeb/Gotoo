@@ -2809,7 +2809,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         for rule in settings.fileTypeEditorRules {
             let ruleID = rule.id
-            let ruleTitle = rule.displayExtensions.isEmpty
+            let ruleTitle =
+                rule.displayExtensions.isEmpty
                 ? GotooL10n.text("prefs.general.editorRules.noExtensions", defaultValue: "(No extensions)")
                 : rule.displayExtensions
             let expandedAppPath = (rule.applicationPath as NSString).expandingTildeInPath
