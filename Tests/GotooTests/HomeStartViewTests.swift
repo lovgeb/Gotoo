@@ -1943,7 +1943,8 @@ struct HomeStartViewTests {
         initial.colorfulSidebarIcons = false
 
         var latest = initial
-        let controller = HomeCustomizePopoverController(customization: initial) { updated in
+        let controller = HomeCustomizePopoverController(customization: initial)
+        controller.onCustomizationChanged = { updated in
             latest = updated
         }
         _ = controller.view
@@ -1954,7 +1955,7 @@ struct HomeStartViewTests {
         #expect(controller.colorfulSidebarIconsSwitchForTesting.isOn == false)
 
         controller.imageStyleSegmentedForTesting.selectedIndex = 1
-        controller.imageStyleSegmentedForTesting.onSelectionChanged?(1)
+        controller.imageStyleSegmentedForTesting.onSelect?(1)
         #expect(latest.background.imageStyle == .mosaic)
 
         controller.matchSidebarSwitchForTesting.isOn = true
