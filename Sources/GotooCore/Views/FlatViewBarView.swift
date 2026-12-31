@@ -26,7 +26,7 @@ public final class FlatViewBarView: NSView, GotooThemeable, TextScaleResponsive 
     private let exitButton = GotooPillButton(
         title: GotooL10n.text("flatViewBar.exitButton.title", defaultValue: "Exit Flat View"),
         symbol: "xmark",
-        style: .secondary,
+        style: .neutral,
         tooltip: GotooL10n.text("flatViewBar.exitButton.tooltip", defaultValue: "Exit Flat View")
     )
 

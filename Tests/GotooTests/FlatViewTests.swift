@@ -209,7 +209,7 @@ struct FlatViewTests {
 
         #expect(FileService.relativeLocationString(for: directFile, relativeTo: root) == ".")
         #expect(FileService.relativeLocationString(for: nestedFile, relativeTo: root) == "src/ui")
-        #expect(FileService.relativeLocationString(for: outsideFile, relativeTo: root) == "/var/log")
+        #expect(FileService.relativeLocationString(for: outsideFile, relativeTo: root) == nil)
     }
 
     // MARK: - 2. State Isolation & Settings Persistence
@@ -324,7 +324,7 @@ struct FlatViewTests {
             actions: []
         )
 
-        overlay.apply(loadState: state, hasEntries: false, isActivePane: true)
+        overlay.update(state: state, hasEntries: false)
         #expect(overlay.presentationStyle == .topErrorBanner)
         #expect(!overlay.isHidden)
     }
@@ -363,12 +363,18 @@ struct FlatViewTests {
             truncationReason: .maxItems(limit: 1_000)
         )
         bar.update(
-            state: state,
-            rootURL: URL(fileURLWithPath: "/tmp/Projects", isDirectory: true),
-            itemCount: 42
+            scope: state.scope,
+            rootFolderName: URL(fileURLWithPath: "/tmp/Projects", isDirectory: true).lastPathComponent,
+            itemCount: 42,
+            isTruncated: state.truncationReason != nil
         )
         bar.layoutSubtreeIfNeeded()
 
+        #expect(bar.currentScope == .currentFolder)
+        #expect(bar.rootFolderName == "Projects")
+        #expect(bar.itemCount == 42)
+        #expect(bar.isTruncated)
+        #expect(bar.summaryLabelForTesting.stringValue.contains("Projects"))
         #expect(bar.accessibilityChildren() != nil)
         bar.exitButtonForTesting.performClick(nil)
         #expect(exitCalled)

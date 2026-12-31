@@ -2046,8 +2046,8 @@ public final class ToolbarView: NSView {
                         title: action.localizedTitle,
                         symbol: action.symbolName,
                         shortcut: shortcutDisplay(.toggleFlatView),
-                        isEnabled: currentSelectionState.canToggleFlatView,
                         isToggledOn: currentSelectionState.isFlatViewActive,
+                        isEnabled: currentSelectionState.canToggleFlatView,
                         showsCheckmark: true
                     ) { [weak self] in
                         self?.onToggleFlatView?()
