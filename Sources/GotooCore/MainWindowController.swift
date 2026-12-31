@@ -5419,7 +5419,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func persistSortPreferenceIfEnabled(for pane: PaneState) {
-        guard state.settings.rememberFolderSort, !pane.isSearching, pane.activeSmartFolderID == nil else { return }
+        guard state.settings.rememberFolderSort, pane.supportsFolderViewOptions else { return }
         let sortKey = pane.sortKey
         let sortAscending = pane.sortAscending
         let groupBy = pane.groupBy
@@ -5544,7 +5544,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func resetFolderSortToDefault(paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
-            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            pane.supportsFolderViewOptions
         else { return }
         let targetURL = pane.currentURL
         state.updateSettings { $0.clearFolderSortPreference(for: targetURL) }
@@ -5652,8 +5653,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func setAlwaysOpenInViewMode(_ alwaysOpen: Bool, paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
             let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-            !pane.isSearching,
-            pane.activeSmartFolderID == nil
+            pane.supportsFolderViewOptions
         else { return }
         let targetURL = pane.currentURL
         let currentMode = pane.viewMode
@@ -5669,8 +5669,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func setFolderIconScaleLevel(_ level: Int, paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
             let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-            !pane.isSearching,
-            pane.activeSmartFolderID == nil
+            pane.supportsFolderViewOptions
         else { return }
         let clamped = max(-2, min(4, level))
         let targetURL = pane.currentURL
@@ -5695,8 +5694,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard columnID != "name",
             let pid = paneID ?? state.activePane?.id,
             let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-            !pane.isSearching,
-            pane.activeSmartFolderID == nil
+            pane.supportsFolderViewOptions
         else { return }
         let targetURL = pane.currentURL
         if state.settings.rememberFolderSort {
@@ -5741,8 +5739,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func setFolderCalculateAllSizes(_ enabled: Bool, paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
             let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-            !pane.isSearching,
-            pane.activeSmartFolderID == nil
+            pane.supportsFolderViewOptions
         else { return }
         let targetURL = pane.currentURL
         if state.settings.rememberFolderSort {
@@ -5763,7 +5760,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func applyActiveFolderViewOptionsAsDefaults() {
-        guard let pane = state.activePane, !pane.isSearching, pane.activeSmartFolderID == nil else { return }
+        guard let pane = state.activePane, pane.supportsFolderViewOptions else { return }
         let targetURL = pane.currentURL
         let effectiveScale = state.settings.resolvedIconScaleLevel(for: targetURL)
         let effectiveCols = state.settings.resolvedVisibleListColumns(for: targetURL)

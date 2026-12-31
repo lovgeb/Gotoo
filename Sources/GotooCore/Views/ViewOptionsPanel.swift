@@ -19,6 +19,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
 
     public private(set) var trackedDirectoryURL: URL?
     public private(set) var isSearchMode: Bool = false
+    public private(set) var isReadOnlyMode: Bool = false
 
     public var isVisible: Bool { panel.isVisible }
 
@@ -194,11 +195,12 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         isSyncingControls = true
         defer { isSyncingControls = false }
 
-        let wasSearchMode = isSearchMode
+        let wasReadOnlyMode = isReadOnlyMode
 
         guard let pane else {
             trackedDirectoryURL = nil
             isSearchMode = false
+            isReadOnlyMode = false
             panel.title = GotooL10n.text("viewOptions.windowTitle", defaultValue: "View Options")
             folderBadgeLabel.stringValue = ""
             searchNoticeLabel.isHidden = true
@@ -210,17 +212,30 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
 
         let dir = pane.currentURL
         trackedDirectoryURL = dir
+        let isVirtualScreen = pane.isCustomVirtualScreen
         isSearchMode = pane.isSearching || pane.activeSmartFolderID != nil
+        isReadOnlyMode = !pane.supportsFolderViewOptions
 
         let folderName = Self.displayName(for: pane)
         panel.title = folderName
-        folderBadgeLabel.stringValue =
-            isSearchMode
-            ? GotooL10n.text("viewOptions.searchResultsHeader", defaultValue: "Search Results (Read-Only)")
-            : (dir.isFileURL ? dir.standardizedFileURL.path : dir.absoluteString)
-        searchNoticeLabel.isHidden = !isSearchMode
+        if isSearchMode {
+            folderBadgeLabel.stringValue = GotooL10n.text("viewOptions.searchResultsHeader", defaultValue: "Search Results (Read-Only)")
+            searchNoticeLabel.stringValue = GotooL10n.text(
+                "viewOptions.searchReadOnlyHint",
+                defaultValue: "Per-folder overrides are disabled while viewing search results."
+            )
+        } else if isVirtualScreen {
+            folderBadgeLabel.stringValue = GotooL10n.text("viewOptions.virtualScreenHeader", defaultValue: "Virtual Screen (Read-Only)")
+            searchNoticeLabel.stringValue = GotooL10n.text(
+                "viewOptions.virtualScreenReadOnlyHint",
+                defaultValue: "Per-folder view options are unavailable on this screen."
+            )
+        } else {
+            folderBadgeLabel.stringValue = dir.isFileURL ? dir.standardizedFileURL.path : dir.absoluteString
+        }
+        searchNoticeLabel.isHidden = !isReadOnlyMode
 
-        let saved = settings.folderSortPreferences[UserSettings.sortLocationKey(for: dir)]
+        let saved = isReadOnlyMode ? nil : settings.folderSortPreferences[UserSettings.sortLocationKey(for: dir)]
         let alwaysOpenFormat = GotooL10n.text("viewOptions.alwaysOpenInFormat", defaultValue: "Always open in %@ view")
         alwaysOpenCheckBox.title = String(format: alwaysOpenFormat, pane.viewMode.localizedTitle)
         alwaysOpenCheckBox.isChecked = (saved?.alwaysOpenInViewMode == true) || (saved?.alwaysOpenInViewMode == nil && saved?.viewMode != nil)
@@ -233,13 +248,13 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
             selectedIndex: pane.sortAscending ? 0 : 1
         )
 
-        let effectiveIconScale = isSearchMode ? settings.defaultIconScaleLevel : settings.resolvedIconScaleLevel(for: dir)
+        let effectiveIconScale = isReadOnlyMode ? settings.defaultIconScaleLevel : settings.resolvedIconScaleLevel(for: dir)
         iconSizeSlider.integerValue = effectiveIconScale
         let extentText = Self.iconExtentText(forScaleLevel: effectiveIconScale)
         iconSizeValueLabel.stringValue = extentText
         iconSizeSlider.setAccessibilityValueDescription(extentText)
 
-        let effectiveColumns = Set(isSearchMode ? settings.resolvedVisibleListColumns(for: nil) : settings.resolvedVisibleListColumns(for: dir))
+        let effectiveColumns = Set(isReadOnlyMode ? settings.resolvedVisibleListColumns(for: nil) : settings.resolvedVisibleListColumns(for: dir))
         for (colID, checkBox) in columnCheckBoxes {
             if isSearchMode && colID == "location" {
                 checkBox.isChecked = true
@@ -248,16 +263,16 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
             }
         }
 
-        let effectiveCalcSizes = isSearchMode ? settings.calculateAllFolderSizes : settings.resolvedCalculateAllFolderSizes(for: dir)
+        let effectiveCalcSizes = isReadOnlyMode ? settings.calculateAllFolderSizes : settings.resolvedCalculateAllFolderSizes(for: dir)
         calculateAllSizesCheckBox.isChecked = effectiveCalcSizes
 
-        let canReset = !isSearchMode && settings.hasCustomSortPreference(for: dir)
-        setEditableControlsEnabled(!isSearchMode, canReset: canReset)
+        let canReset = !isReadOnlyMode && settings.hasCustomSortPreference(for: dir)
+        setEditableControlsEnabled(!isReadOnlyMode, canReset: canReset)
         updatePanelGeometryForCurrentScale(allowShrink: false)
         layoutControls()
         rebuildKeyViewLoop()
 
-        if !wasSearchMode && isSearchMode && isVisible {
+        if !wasReadOnlyMode && isReadOnlyMode && isVisible {
             announcementService.announce(
                 searchNoticeLabel.stringValue,
                 priority: .medium,
@@ -356,7 +371,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         alwaysOpenCheckBox.title = GotooL10n.text("viewOptions.alwaysOpenInDefault", defaultValue: "Always open in current view")
         alwaysOpenCheckBox.titleFont = labelFont
         alwaysOpenCheckBox.onToggle = { [weak self] checked in
-            guard let self, !self.isSyncingControls, !self.isSearchMode else { return }
+            guard let self, !self.isSyncingControls, !self.isReadOnlyMode else { return }
             self.onAlwaysOpenInViewModeChanged?(checked)
         }
 
@@ -364,7 +379,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         viewModeLabel.stringValue = GotooL10n.text("viewOptions.viewMode", defaultValue: "View Mode")
         viewModePopUp.setCases(ViewMode.allCases, selected: .list, title: { $0.localizedTitle })
         viewModePopUp.onSelect = { [weak self] idx, _ in
-            guard let self, !self.isSyncingControls, !self.isSearchMode, let mode = ViewMode.allCases[safe: idx] else { return }
+            guard let self, !self.isSyncingControls, !self.isReadOnlyMode, let mode = ViewMode.allCases[safe: idx] else { return }
             self.onViewModeChanged?(mode)
         }
         GotooAccessibilityHelpers.associateLabel(viewModeLabel, with: viewModePopUp)
@@ -373,7 +388,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         groupByLabel.stringValue = GotooL10n.text("viewOptions.groupBy", defaultValue: "Group By")
         groupByPopUp.setCases(GroupByKey.allCases, selected: .none, title: { $0.localizedTitle })
         groupByPopUp.onSelect = { [weak self] idx, _ in
-            guard let self, !self.isSyncingControls, !self.isSearchMode, let grp = GroupByKey.allCases[safe: idx] else { return }
+            guard let self, !self.isSyncingControls, !self.isReadOnlyMode, let grp = GroupByKey.allCases[safe: idx] else { return }
             self.onGroupByChanged?(grp)
         }
         GotooAccessibilityHelpers.associateLabel(groupByLabel, with: groupByPopUp)
@@ -382,7 +397,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         sortKeyLabel.stringValue = GotooL10n.text("viewOptions.sortBy", defaultValue: "Sort By")
         sortKeyPopUp.setCases(SortKey.allCases, selected: .name, title: { $0.localizedTitle })
         sortKeyPopUp.onSelect = { [weak self] idx, _ in
-            guard let self, !self.isSyncingControls, !self.isSearchMode, let key = SortKey.allCases[safe: idx] else { return }
+            guard let self, !self.isSyncingControls, !self.isReadOnlyMode, let key = SortKey.allCases[safe: idx] else { return }
             self.onSortKeyChanged?(key)
         }
         GotooAccessibilityHelpers.associateLabel(sortKeyLabel, with: sortKeyPopUp)
@@ -390,7 +405,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         sortOrderLabel.font = labelFont
         sortOrderLabel.stringValue = GotooL10n.text("viewOptions.sortOrder", defaultValue: "Sort Order")
         sortOrderPopUp.onSelect = { [weak self] idx, _ in
-            guard let self, !self.isSyncingControls, !self.isSearchMode else { return }
+            guard let self, !self.isSyncingControls, !self.isReadOnlyMode else { return }
             self.onSortAscendingChanged?(idx == 0)
         }
         GotooAccessibilityHelpers.associateLabel(sortOrderLabel, with: sortOrderPopUp)
@@ -424,7 +439,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
             )
             cb.titleFont = labelFont
             cb.onToggle = { [weak self] checked in
-                guard let self, !self.isSyncingControls, !self.isSearchMode else { return }
+                guard let self, !self.isSyncingControls, !self.isReadOnlyMode else { return }
                 self.onToggleListColumn?(colID, checked)
             }
             return (colID, cb)
@@ -433,7 +448,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         calculateAllSizesCheckBox.title = GotooL10n.text("viewOptions.calculateAllSizes", defaultValue: "Calculate all sizes")
         calculateAllSizesCheckBox.titleFont = labelFont
         calculateAllSizesCheckBox.onToggle = { [weak self] checked in
-            guard let self, !self.isSyncingControls, !self.isSearchMode else { return }
+            guard let self, !self.isSyncingControls, !self.isReadOnlyMode else { return }
             self.onCalculateAllSizesChanged?(checked)
         }
 
@@ -726,7 +741,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
     }
 
     @objc private func iconSizeSliderChanged(_ sender: NSSlider) {
-        guard !isSyncingControls, !isSearchMode else { return }
+        guard !isSyncingControls, !isReadOnlyMode else { return }
         let level = max(-2, min(4, sender.integerValue))
         let extentText = Self.iconExtentText(forScaleLevel: level)
         iconSizeValueLabel.stringValue = extentText
@@ -735,18 +750,27 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
     }
 
     @objc private func resetFolderClicked() {
-        guard !isSearchMode else { return }
+        guard !isReadOnlyMode else { return }
         onResetFolderToDefaults?()
     }
 
     @objc private func useAsDefaultsClicked() {
-        guard !isSearchMode else { return }
+        guard !isReadOnlyMode else { return }
         onUseAsDefaults?()
     }
 
     private static func displayName(for pane: PaneState) -> String {
         if pane.isSearching {
             return GotooL10n.text("viewOptions.searchResultsTitle", defaultValue: "Search Results")
+        }
+        if pane.isShowingHome {
+            return HomeLocationURL.localizedTitle
+        }
+        if pane.isShowingAboutMac {
+            return AboutMacLocationURL.localizedTitle
+        }
+        if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+            return pane.activePaneTab.displayTitle
         }
         let url = pane.currentURL
         if url.isFileURL {
@@ -785,6 +809,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
     internal var calculateAllSizesCheckBoxForTesting: GotooCheckBox { calculateAllSizesCheckBox }
     internal var useAsDefaultsButtonForTesting: GotooPillButton { useAsDefaultsButton }
     internal var resetFolderButtonForTesting: GotooPillButton { resetFolderButton }
+    internal var folderBadgeLabelForTesting: NSTextField { folderBadgeLabel }
     internal var searchNoticeLabelForTesting: NSTextField { searchNoticeLabel }
     internal var viewModeLabelForTesting: NSTextField { viewModeLabel }
     internal var groupByLabelForTesting: NSTextField { groupByLabel }

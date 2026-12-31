@@ -3991,6 +3991,14 @@ public struct PaneState: Identifiable, Sendable {
         AboutMacLocationURL.isAboutMacURL(currentURL)
     }
 
+    public var isCustomVirtualScreen: Bool {
+        isShowingHome || isShowingAboutMac || ProjectHubLocationURL.isHubURL(currentURL)
+    }
+
+    public var supportsFolderViewOptions: Bool {
+        !isSearching && activeSmartFolderID == nil && !isCustomVirtualScreen
+    }
+
     public var searchBackend: PaneSearchBackend {
         if activeCloudAccountID != nil {
             return .cloud
