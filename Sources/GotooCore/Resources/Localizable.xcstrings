@@ -42171,6 +42171,40 @@
         }
       }
     },
+    "plugin.agents.error.embeddedLaunchFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to launch agent in embedded terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在内置终端中启动代理"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidAgent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported or missing AI agent identifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持或缺少 AI 代理标识"
+          }
+        }
+      }
+    },
     "plugin.agents.error.invalidCopyDirectory": {
       "extractionState": "manual",
       "localizations": {
@@ -42184,6 +42218,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法解析源目录或目标目录"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidServerName": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid MCP server name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 MCP 服务器名称"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidSharePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP configuration path could not be validated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法校验 MCP 配置文件路径"
           }
         }
       }
@@ -42205,6 +42273,40 @@
         }
       }
     },
+    "plugin.agents.error.invalidTargetClient": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported target MCP client"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的目标 MCP 客户端"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidTargetJSON": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target configuration file is not a valid JSON object"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标配置文件不是有效的 JSON 对象"
+          }
+        }
+      }
+    },
     "plugin.agents.error.listenerNotFound": {
       "extractionState": "manual",
       "localizations": {
@@ -42218,6 +42320,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到与此进程匹配的活跃本地监听端口"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.mcpConflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP server \"%@\" already exists in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 服务器“%@”已存在于 %@ 中"
           }
         }
       }
@@ -42256,6 +42375,40 @@
         }
       }
     },
+    "plugin.agents.error.sameShareTarget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target agent config file is the same as the source config file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标代理配置文件与源配置文件相同"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.serverNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP server definition was not found in the source config"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在源配置中未找到该 MCP 服务器定义"
+          }
+        }
+      }
+    },
     "plugin.agents.error.stopFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -42290,6 +42443,57 @@
         }
       }
     },
+    "plugin.agents.error.terminalHostUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal host is unavailable in this window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前窗口中终端宿主不可用"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.undoNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo snapshot is no longer available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销快照已不可用"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.unreadableTargetConfig": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read existing target MCP configuration file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取现有的目标 MCP 配置文件"
+          }
+        }
+      }
+    },
     "plugin.agents.error.unrecognizedConfigPath": {
       "extractionState": "manual",
       "localizations": {
@@ -42307,6 +42511,23 @@
         }
       }
     },
+    "plugin.agents.error.unsafeLaunchPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Working directory or executable path contains unsafe control characters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作目录或可执行文件路径包含不安全的控制字符"
+          }
+        }
+      }
+    },
     "plugin.agents.status.alreadyStopped": {
       "extractionState": "manual",
       "localizations": {
@@ -42320,6 +42541,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "进程已停止"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.cliNotInstalled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ CLI (%@) is not installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装 %@ CLI（%@）"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.launchedInEmbedded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started %@ in embedded terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在内置终端中启动 %@"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.launchedInTerminal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started %@ in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %2$@ 中启动 %1$@"
           }
         }
       }
@@ -43961,6 +44233,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "检查 AI 代理与 MCP 配置"
+          }
+        }
+      }
+    },
+    "plugin.permission.agentsConfigWrite": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modify AI agent and MCP configurations"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改 AI 代理与 MCP 配置"
+          }
+        }
+      }
+    },
+    "plugin.permission.agentsLaunch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch AI coding agents in terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在终端中启动 AI 编程代理"
           }
         }
       }

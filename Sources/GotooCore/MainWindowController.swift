@@ -6198,6 +6198,62 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    public func launchTerminalCommand(
+        in directory: URL,
+        executablePath: String,
+        displayTitle: String
+    ) -> Result<String, PluginBridgeError> {
+        switch state.settings.terminalLaunchMode {
+        case .embedded:
+            rightPanelAutoOpenedFromFileSelection = false
+            rightPanelMode = .terminal
+            state.markSSHAlertsSeen()
+            rightPanelContainer.setMode(.terminal, notify: false)
+            setRightPanelVisible(true, preferredMinWidth: 340)
+            let launched = terminalPanel.runAllowlistedCommand(
+                in: directory,
+                executablePath: executablePath,
+                shell: state.settings.embeddedTerminalShell,
+                fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                fontFamily: state.settings.terminalFontFamily
+            )
+            if launched {
+                let message = String(
+                    format: GotooL10n.text(
+                        "plugin.agents.status.launchedInEmbedded",
+                        defaultValue: "Started %@ in embedded terminal"
+                    ),
+                    displayTitle
+                )
+                state.setStatus(message, severity: .success)
+                return .success(message)
+            }
+            return .failure(
+                PluginBridgeError(
+                    code: "launch_failed",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.embeddedLaunchFailed",
+                        defaultValue: "Unable to launch agent in embedded terminal"
+                    )
+                )
+            )
+        case .externalApp, .customCommand:
+            switch TerminalService.launchExternalCommand(
+                executablePath: executablePath,
+                workingDirectory: directory,
+                settings: state.settings,
+                displayTitle: displayTitle
+            ) {
+            case .success(let message):
+                state.setStatus(message, severity: .success)
+                return .success(message)
+            case .failure(let error):
+                state.setStatus(error.message, severity: .error)
+                return .failure(PluginBridgeError(code: "launch_failed", message: error.message))
+            }
+        }
+    }
+
     public var isShowingRightPanelPlugin: Bool {
         previewVisible && rightPanelMode == .plugin
     }

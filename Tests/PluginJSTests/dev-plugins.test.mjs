@@ -30,7 +30,9 @@ const PLUGINS = [
       "ui.status",
       "system.localhost.read",
       "system.localhost.stop",
-      "agents.config.read"
+      "agents.config.read",
+      "agents.config.write",
+      "agents.launch"
     ]
   }
 ];
@@ -160,6 +162,11 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
 
     agentsI18n.setLocale(locale);
     assertLabelInName(
+      agentsI18n.t("action.launchAgent.label"),
+      agentsI18n.t("action.launchAgent.ariaLabel"),
+      `ai-agents #launch-agent-btn (${locale})`
+    );
+    assertLabelInName(
       agentsI18n.t("action.copySetup.label"),
       agentsI18n.t("action.copySetup.ariaLabel"),
       `ai-agents #copy-setup-btn (${locale})`
@@ -170,6 +177,17 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
       `ai-agents #refresh-btn (${locale})`
     );
     assertLabelInName(agentsI18n.t("action.retry"), agentsI18n.t("action.retryTitle"), `ai-agents .retry-btn (${locale})`);
+    assertLabelInName(agentsI18n.t("action.undo"), agentsI18n.t("action.undoTitle"), `ai-agents #toast-action-btn (${locale})`);
+    assertLabelInName(
+      agentsI18n.t("launcher.copyInstall"),
+      agentsI18n.t("launcher.copyInstallTitle", { command: "npm install -g @openai/codex" }),
+      `ai-agents launcher copyInstall (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("mcp.share"),
+      agentsI18n.t("mcp.shareTitle", { name: "gotoo" }),
+      `ai-agents mcp share (${locale})`
+    );
     assertLabelInName(
       agentsI18n.t("localhost.copyUrl"),
       agentsI18n.t("localhost.copyUrlTitle", { url: "http://localhost:3000" }),
@@ -210,7 +228,31 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
   assert.match(pkgHtml, /id="sort-btn"[\s\S]*?aria-label="Size\b/);
   assert.match(pkgHtml, /id="refresh-btn"[\s\S]*?aria-label="Refresh\b/);
   assert.match(pkgJs, /sortBtn\.setAttribute\(\s*"aria-label"/, "must sync #sort-btn aria-label when toggling sort mode");
+  assert.match(agentsHtml, /id="launch-agent-btn"[\s\S]*?aria-label="Start Agent\b/);
   assert.match(agentsHtml, /id="copy-setup-btn"[\s\S]*?aria-label="Copy Setup\b/);
+});
+
+test("ai-agents UI wires Usage section, Start Agent launcher popover, and reversible MCP sharing with Undo toast", () => {
+  const root = path.join(BUILTIN_DIR, "ai-agents");
+  const html = fs.readFileSync(path.join(root, "ui/index.html"), "utf8");
+  const js = fs.readFileSync(path.join(root, "ui/app.js"), "utf8");
+  const css = fs.readFileSync(path.join(root, "ui/style.css"), "utf8");
+
+  assert.ok(html.includes('id="usage-section"'), "must render #usage-section");
+  assert.ok(html.includes('id="launch-agent-btn"'), "must render #launch-agent-btn");
+  assert.ok(html.includes('id="launcher-popover"'), "must render #launcher-popover");
+  assert.ok(html.includes('id="toast-action-btn"'), "must render #toast-action-btn for Undo");
+
+  assert.match(js, /agents\.usage\(/, "must call gotoo.agents.usage");
+  assert.match(js, /agents\.launch\(/, "must call gotoo.agents.launch");
+  assert.match(js, /agents\.shareMCP\(/, "must call gotoo.agents.shareMCP");
+  assert.match(js, /agents\.undoMCPShare\(/, "must call gotoo.agents.undoMCPShare");
+  assert.match(js, /usageError/, "must track usageError state");
+
+  assert.match(css, /\.usage-metrics-row\b/, "must style usage summary metrics row");
+  assert.match(css, /\.launcher-popover\b/, "must style launcher popover");
+  assert.match(css, /\.share-drawer\b/, "must style inline MCP share drawer");
+  assert.match(css, /\.toast-action-btn\b/, "must style toast Undo action button");
 });
 
 test("built-in plugin stylesheets enforce 24px target minimums, fluid text scaling, and prefers-reduced-motion", () => {

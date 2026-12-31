@@ -8,7 +8,7 @@
     "name": "Gotoo Official",
     "url": "https://github.com/gotoo-app/gotoo"
   },
-  "description": "Monitor active localhost dev servers with safe stop confirmation, inspect MCP server cards, and reveal or copy per-project Claude Code, Codex, Cursor, Gemini CLI, and Copilot setups.",
+  "description": "Track local AI token usage and estimated costs, launch coding agents in the active folder, monitor localhost dev servers, share MCP servers across agents with Undo, and manage project configs for Claude Code, Codex, Cursor, Gemini CLI, Copilot, OpenCode, and Antigravity.",
   "symbolName": "cpu",
   "kind": [
     "widget"
@@ -33,20 +33,22 @@
     "ui.status",
     "system.localhost.read",
     "system.localhost.stop",
-    "agents.config.read"
+    "agents.config.read",
+    "agents.config.write",
+    "agents.launch"
   ],
   "settingsSchema": [],
   "localizations": {
     "en": {
       "name": "AI Agents",
-      "description": "Monitor active localhost dev servers with safe stop confirmation, inspect MCP server cards, and reveal or copy per-project Claude Code, Codex, Cursor, Gemini CLI, and Copilot setups.",
+      "description": "Track local AI token usage and estimated costs, launch coding agents in the active folder, monitor localhost dev servers, share MCP servers across agents with Undo, and manage project configs for Claude Code, Codex, Cursor, Gemini CLI, Copilot, OpenCode, and Antigravity.",
       "widget": {
         "tabTitle": "AI Agents"
       }
     },
     "zh-Hans": {
       "name": "AI 代理",
-      "description": "监控活跃本地开发服务器（带安全停止确认）、查看 MCP 服务器卡片，并定位或复制当前项目中的 Claude Code、Codex、Cursor、Gemini CLI 与 Copilot 配置。",
+      "description": "统计本地 AI Token 用量与预估费用、在当前文件夹一键启动编程代理、监控本地开发服务器、跨代理分享 MCP 服务器（支持撤销），并管理 Claude Code、Codex、Cursor、Gemini CLI、Copilot、OpenCode 与 Antigravity 项目配置。",
       "widget": {
         "tabTitle": "AI 代理"
       }

@@ -252,6 +252,161 @@ public enum TerminalService {
         }
     }
 
+    /// Builds a shell-quoted PTY command to change to `workingDirectory` and run an allowlisted `binaryPath`.
+    /// Returns `nil` if either path contains ASCII control characters.
+    public static func safeAgentLaunchCommand(
+        binaryPath: String,
+        workingDirectory: String,
+        shellPath: String
+    ) -> String? {
+        guard let quotedDir = shellQuoteForPTY(workingDirectory, shellPath: shellPath),
+            let quotedBin = shellQuoteForPTY(binaryPath, shellPath: shellPath)
+        else {
+            return nil
+        }
+        switch normalizedShellName(from: shellPath) {
+        case "nu":
+            return " cd \(quotedDir); ^\(quotedBin)\r"
+        case "fish":
+            return " cd -- \(quotedDir); and \(quotedBin)\r"
+        default:
+            return " cd -- \(quotedDir) && \(quotedBin)\r"
+        }
+    }
+
+    /// Launches an allowlisted CLI executable in an external terminal app at `workingDirectory`.
+    @MainActor
+    public static func launchExternalCommand(
+        executablePath: String,
+        workingDirectory: URL,
+        settings: UserSettings,
+        displayTitle: String,
+        forceAppPath: String? = nil
+    ) -> Result<String, FileOpError> {
+        guard let quotedDir = shellQuoteForPTY(workingDirectory.path, shellPath: "/bin/zsh"),
+            let quotedBin = shellQuoteForPTY(executablePath, shellPath: "/bin/zsh")
+        else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "plugin.agents.error.unsafeLaunchPath",
+                        defaultValue: "Working directory or executable path contains unsafe control characters"
+                    )
+                )
+            )
+        }
+
+        let fm = FileManager.default
+        let resolvedAppPath: String
+        if let forceAppPath {
+            let expanded = (forceAppPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            resolvedAppPath = fm.fileExists(atPath: expanded) ? expanded : systemDefaultTerminalPath
+        } else {
+            let expanded = (settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            resolvedAppPath = (!expanded.isEmpty && fm.fileExists(atPath: expanded)) ? expanded : systemDefaultTerminalPath
+        }
+
+        let appURL = URL(fileURLWithPath: resolvedAppPath)
+        let lowerName = appURL.lastPathComponent.lowercased()
+        let terminalName = displayNameForApp(at: resolvedAppPath)
+
+        if lowerName.contains("alacritty") {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-na", resolvedAppPath, "--args", "--working-directory", workingDirectory.path, "-e", executablePath]
+            process.currentDirectoryURL = workingDirectory
+            do {
+                try process.run()
+                return .success(
+                    String(
+                        format: GotooL10n.text(
+                            "plugin.agents.status.launchedInTerminal",
+                            defaultValue: "Started %@ in %@"
+                        ),
+                        displayTitle,
+                        terminalName
+                    )
+                )
+            } catch {
+                return .failure(FileOpError.from(error, action: displayTitle))
+            }
+        }
+
+        if lowerName.contains("kitty") {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-na", resolvedAppPath, "--args", "--directory", workingDirectory.path, executablePath]
+            process.currentDirectoryURL = workingDirectory
+            do {
+                try process.run()
+                return .success(
+                    String(
+                        format: GotooL10n.text(
+                            "plugin.agents.status.launchedInTerminal",
+                            defaultValue: "Started %@ in %@"
+                        ),
+                        displayTitle,
+                        terminalName
+                    )
+                )
+            } catch {
+                return .failure(FileOpError.from(error, action: displayTitle))
+            }
+        }
+
+        if lowerName.contains("wezterm") {
+            let cliURL = appURL.appendingPathComponent("Contents/MacOS/wezterm")
+            if fm.isExecutableFile(atPath: cliURL.path) {
+                let process = Process()
+                process.executableURL = cliURL
+                process.arguments = ["start", "--cwd", workingDirectory.path, "--", executablePath]
+                process.currentDirectoryURL = workingDirectory
+                do {
+                    try process.run()
+                    return .success(
+                        String(
+                            format: GotooL10n.text(
+                                "plugin.agents.status.launchedInTerminal",
+                                defaultValue: "Started %@ in %@"
+                            ),
+                            displayTitle,
+                            terminalName
+                        )
+                    )
+                } catch {
+                    return .failure(FileOpError.from(error, action: displayTitle))
+                }
+            }
+        }
+
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("GotooAgentLaunch", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let scriptURL = tmpDir.appendingPathComponent("agent-\(UUID().uuidString.prefix(8)).command")
+            let content = """
+                #!/bin/zsh
+                cd -- \(quotedDir) || exit 1
+                exec \(quotedBin)
+                """
+            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open([scriptURL], withApplicationAt: appURL, configuration: cfg)
+            return .success(
+                String(
+                    format: GotooL10n.text(
+                        "plugin.agents.status.launchedInTerminal",
+                        defaultValue: "Started %@ in %@"
+                    ),
+                    displayTitle,
+                    terminalName
+                )
+            )
+        } catch {
+            return .failure(FileOpError.from(error, action: displayTitle))
+        }
+    }
+
     public static func buildCustomCommand(template: String, folder: URL) -> String {
         QuickLaunchService.expandVariables(
             template.trimmingCharacters(in: .whitespacesAndNewlines),

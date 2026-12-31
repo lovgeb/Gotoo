@@ -36,6 +36,8 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
     case systemLocalhostRead = "system.localhost.read"
     case systemLocalhostStop = "system.localhost.stop"
     case agentsConfigRead = "agents.config.read"
+    case agentsConfigWrite = "agents.config.write"
+    case agentsLaunch = "agents.launch"
 
     public var displayTitle: String {
         switch self {
@@ -69,6 +71,10 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
             return GotooL10n.text("plugin.permission.systemLocalhostStop", defaultValue: "Stop user-owned localhost dev servers")
         case .agentsConfigRead:
             return GotooL10n.text("plugin.permission.agentsConfigRead", defaultValue: "Inspect AI agent and MCP configurations")
+        case .agentsConfigWrite:
+            return GotooL10n.text("plugin.permission.agentsConfigWrite", defaultValue: "Modify AI agent and MCP configurations")
+        case .agentsLaunch:
+            return GotooL10n.text("plugin.permission.agentsLaunch", defaultValue: "Launch AI coding agents in terminal")
         }
     }
 
@@ -80,7 +86,9 @@ public enum PluginPermission: String, CaseIterable, Codable, Hashable, Sendable 
             .systemPackagesRead,
             .systemLocalhostRead,
             .systemLocalhostStop,
-            .agentsConfigRead:
+            .agentsConfigRead,
+            .agentsConfigWrite,
+            .agentsLaunch:
             return true
         case .themeRead, .workspaceChooseFolder, .storageLocal, .clipboardWrite, .uiStatus, .remindersSchedule, .aiChat, .mcpInvoke:
             return false
