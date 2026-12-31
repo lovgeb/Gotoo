@@ -478,16 +478,6 @@ struct RemoteChecksumServiceTests {
             _ = (localURL, relativePath, snapshot, isCancelled)
         }
 
-        func writeFromLocalFile(
-            _ localURL: URL,
-            relativePath: String,
-            snapshot: SyncFileSnapshot?,
-            directoryCache: SyncDirectoryCache?,
-            isCancelled: @escaping @Sendable () -> Bool
-        ) async throws {
-            _ = (localURL, relativePath, snapshot, directoryCache, isCancelled)
-        }
-
         func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
             _ = (relativePath, snapshot, isCancelled)
         }
