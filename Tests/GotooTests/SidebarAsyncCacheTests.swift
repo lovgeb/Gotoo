@@ -425,7 +425,7 @@ struct SidebarAsyncCacheTests {
 
         let fetchCounter = LockedTestCounter()
         controller.fetchItemsOverrideForTesting = { path, _ in
-            fetchCounter.record(isMainThread: Thread.isMainThread)
+            fetchCounter.record(isMainThread: true)
             return [
                 SidebarFavoritePreviewItem(
                     url: URL(fileURLWithPath: path).appendingPathComponent("recent.txt"),
