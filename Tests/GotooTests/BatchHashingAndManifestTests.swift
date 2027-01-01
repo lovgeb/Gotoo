@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GotooAI
 @testable import GotooCore
+import os
 import Testing
 
 @Suite("Batch Hashing & Manifest Verification")
@@ -302,10 +303,14 @@ struct BatchHashingAndManifestTests {
         batchWC.setShowMismatchesOnly(false)
         #expect(batchWC.displayedBatchRows.count == 4)
 
-        // Algorithm switching updates displayed digest
+        // Algorithm switching backfills missing local digests on demand
+        #expect(batchWC.batchRows[0].hashResult?.md5.isEmpty == true)
         batchWC.setAlgorithm(.md5)
         #expect(batchWC.selectedAlgorithm == .md5)
+        await batchWC.waitForActiveHashTaskForTesting()
         #expect(batchWC.batchRows[0].digestText(for: .md5) == "5d41402abc4b2a76b9719d911017c592")
+        #expect(batchWC.batchRows[0].digestText(for: .sha256) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        #expect(batchWC.batchRows[0].state == .match)
 
         // Export manifest writes valid GNU format for computed rows
         let exportedURL = root.appendingPathComponent("MD5SUMS")
@@ -831,5 +836,291 @@ struct BatchHashingAndManifestTests {
         scheduler.advance(by: 2.0)
         let copyAnnouncement = try #require(poster.messages.last)
         #expect(!copyAnnouncement.isEmpty)
+    }
+
+    // MARK: - Selective Algorithms, zlib CRC32, Parallel Batch Hashing & Benchmark
+
+    @Test("Supports selective algorithms in computeHashes and preserves exact zlib CRC32 vectors")
+    func selectiveAlgorithmsAndZlibCRC32ExactVectors() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let emptyFile = root.appendingPathComponent("empty.bin")
+        let helloFile = root.appendingPathComponent("hello.txt")
+        let multiChunkFile = root.appendingPathComponent("multichunk.bin")
+
+        try Data().write(to: emptyFile)
+        try Data("hello".utf8).write(to: helloFile)
+        let multiChunkData = Data((0..<(600 * 1024)).map { UInt8(($0 * 31 + 17) & 0xFF) })
+        try multiChunkData.write(to: multiChunkFile)
+
+        // Empty file vectors
+        guard case .success(let emptyAll) = FileService.computeHashes(for: emptyFile) else {
+            Issue.record("Expected empty file computeHashes to succeed")
+            return
+        }
+        #expect(emptyAll.md5 == "d41d8cd98f00b204e9800998ecf8427e")
+        #expect(emptyAll.sha1 == "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+        #expect(emptyAll.sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        #expect(emptyAll.crc32 == "00000000")
+
+        // Selective SHA-256 only leaves other five digests empty
+        guard case .success(let helloSHA256Only) = FileService.computeHashes(for: helloFile, algorithms: [.sha256]) else {
+            Issue.record("Expected selective SHA-256 computeHashes to succeed")
+            return
+        }
+        #expect(helloSHA256Only.sha256 == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        #expect(helloSHA256Only.md5.isEmpty)
+        #expect(helloSHA256Only.sha1.isEmpty)
+        #expect(helloSHA256Only.sha384.isEmpty)
+        #expect(helloSHA256Only.sha512.isEmpty)
+        #expect(helloSHA256Only.crc32.isEmpty)
+
+        // Selective CRC32 only matches IEEE 802.3 vector and leaves other five empty
+        guard case .success(let helloCRC32Only) = FileService.computeHashes(for: helloFile, algorithms: [.crc32]) else {
+            Issue.record("Expected selective CRC32 computeHashes to succeed")
+            return
+        }
+        #expect(helloCRC32Only.crc32 == "3610a686")
+        #expect(helloCRC32Only.md5.isEmpty)
+        #expect(helloCRC32Only.sha1.isEmpty)
+        #expect(helloCRC32Only.sha256.isEmpty)
+        #expect(helloCRC32Only.sha384.isEmpty)
+        #expect(helloCRC32Only.sha512.isEmpty)
+
+        // Multi-chunk zlib CRC32 matches classic byte-by-byte IEEE 802.3 table calculation
+        var expectedTableCRC: UInt32 = 0xFFFF_FFFF
+        for byte in multiChunkData {
+            let idx = Int((expectedTableCRC ^ UInt32(byte)) & 0xFF)
+            expectedTableCRC = FileService.crc32Table[idx] ^ (expectedTableCRC >> 8)
+        }
+        let expectedCRCHex = String(format: "%08x", expectedTableCRC ^ 0xFFFF_FFFF)
+
+        guard case .success(let multiAll) = FileService.computeHashes(for: multiChunkFile) else {
+            Issue.record("Expected multi-chunk computeHashes to succeed")
+            return
+        }
+        #expect(multiAll.byteCount == Int64(multiChunkData.count))
+        #expect(multiAll.crc32 == expectedCRCHex)
+
+        // Incremental FileService.updateCRC32 across uneven chunk slices produces identical result
+        var incrementalCRC: UInt32 = 0xFFFF_FFFF
+        var offset = 0
+        let sliceSizes = [1, 17, 4096, 131_071, 262_144]
+        var sliceIdx = 0
+        while offset < multiChunkData.count {
+            let len = min(sliceSizes[sliceIdx % sliceSizes.count], multiChunkData.count - offset)
+            incrementalCRC = FileService.updateCRC32(incrementalCRC, data: multiChunkData[offset..<(offset + len)])
+            offset += len
+            sliceIdx += 1
+        }
+        #expect(String(format: "%08x", incrementalCRC ^ 0xFFFF_FFFF) == expectedCRCHex)
+    }
+
+    @Test("computeBatchHashesAsync preserves target order, error resilience, monotonic progress, and cancellation")
+    func computeBatchHashesAsyncOrderResilienceProgressAndCancellation() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var targets: [BatchHashTarget] = []
+        let missingIndex = 5
+        for idx in 0..<12 {
+            let name = String(format: "item-%02d.bin", idx)
+            let url = root.appendingPathComponent(name)
+            if idx == missingIndex {
+                targets.append(BatchHashTarget(url: url, relativePath: name, rootURL: root, byteCount: 1024))
+                continue
+            }
+            let size = idx % 3 == 0 ? 0 : (idx % 3 == 1 ? 64 : 320 * 1024)
+            let data = Data((0..<size).map { UInt8(($0 + idx * 13) & 0xFF) })
+            try data.write(to: url)
+            targets.append(BatchHashTarget(url: url, relativePath: name, rootURL: root, byteCount: Int64(size)))
+        }
+
+        let serialBaseline = FileService.computeBatchHashes(for: targets)
+        let recordedProgress = OSAllocatedUnfairLock(initialState: [BatchHashProgress]())
+        let asyncResults = await FileService.computeBatchHashesAsync(
+            for: targets,
+            algorithms: Set(ChecksumAlgorithm.allCases),
+            maxConcurrency: 4,
+            onProgress: { progress in
+                recordedProgress.withLock { $0.append(progress) }
+            }
+        )
+
+        #expect(asyncResults.count == targets.count)
+        #expect(asyncResults.map(\.target.relativePath) == targets.map(\.relativePath))
+
+        for idx in 0..<targets.count {
+            if idx == missingIndex {
+                let isFailure: Bool
+                if case .failure = asyncResults[idx].result {
+                    isFailure = true
+                } else {
+                    isFailure = false
+                }
+                #expect(isFailure)
+            } else {
+                guard case .success(let expected) = serialBaseline[idx].result,
+                    case .success(let actual) = asyncResults[idx].result
+                else {
+                    Issue.record("Expected item \(idx) to succeed in both serial and async runs")
+                    continue
+                }
+                #expect(actual == expected)
+            }
+        }
+
+        let snapshots = recordedProgress.withLock { $0 }
+        #expect(!snapshots.isEmpty)
+        var maxFiles = 0
+        var maxBytes: Int64 = 0
+        for snap in snapshots {
+            #expect(snap.totalFiles == targets.count)
+            #expect(snap.completedFiles >= maxFiles)
+            #expect(snap.completedBytes >= maxBytes)
+            maxFiles = snap.completedFiles
+            maxBytes = snap.completedBytes
+        }
+        #expect(snapshots.last?.completedFiles == targets.count)
+
+        // Selective algorithm mode computes only requested digest
+        let singleAlgoResults = await FileService.computeBatchHashesAsync(for: targets, algorithms: [.sha256])
+        if case .success(let h1) = singleAlgoResults[1].result {
+            #expect(!h1.sha256.isEmpty)
+            #expect(h1.md5.isEmpty)
+            #expect(h1.crc32.isEmpty)
+        } else {
+            Issue.record("Expected item 1 selective async hash to succeed")
+        }
+
+        // Pre-cancelled token returns empty results immediately
+        let cancelToken = ToolOperationCancelToken()
+        cancelToken.cancel()
+        let cancelled = await FileService.computeBatchHashesAsync(for: targets, isCancelled: cancelToken.isCancelledClosure)
+        #expect(cancelled.isEmpty)
+    }
+
+    @MainActor
+    @Test("exportManifest skips empty digests before backfill and succeeds after on-demand backfill")
+    func exportManifestSkipsEmptyDigestsBeforeBackfillAndSucceedsAfter() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = root.appendingPathComponent("alpha.txt")
+        try Data("hello".utf8).write(to: fileA)
+
+        let manifestURL = root.appendingPathComponent("SHA256SUMS")
+        try "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  alpha.txt\n"
+            .write(to: manifestURL, atomically: true, encoding: .utf8)
+
+        let batchWC = FileHashWindowController(urls: [manifestURL])
+        defer { batchWC.window?.close() }
+        await batchWC.waitForActiveHashTaskForTesting()
+
+        #expect(batchWC.batchRows.count == 1)
+        #expect(batchWC.batchRows[0].state == .match)
+        #expect(batchWC.batchRows[0].hashResult?.sha1.isEmpty == true)
+
+        // Switching to SHA-1 and cancelling before backfill completes leaves empty SHA-1 digest,
+        // so exportManifest must fail cleanly instead of writing blank digests.
+        batchWC.setAlgorithm(.sha1)
+        batchWC.cancelHashing()
+        let emptyExportURL = root.appendingPathComponent("SHA1SUMS")
+        if case .success = batchWC.exportManifest(to: emptyExportURL) {
+            Issue.record("Expected exportManifest to fail when no rows have a digest for selected algorithm")
+        }
+
+        // Switching to CRC32 and awaiting backfill populates CRC32 and exports a valid SFV manifest.
+        batchWC.setAlgorithm(.crc32)
+        await batchWC.waitForActiveHashTaskForTesting()
+        #expect(batchWC.batchRows[0].digestText(for: .crc32) == "3610a686")
+        #expect(batchWC.batchRows[0].state == .match)
+
+        let sfvExportURL = root.appendingPathComponent("checksums.sfv")
+        if case .success(let count) = batchWC.exportManifest(to: sfvExportURL) {
+            #expect(count == 1)
+            let sfvText = try String(contentsOf: sfvExportURL, encoding: .utf8)
+            #expect(sfvText.contains("alpha.txt 3610A686"))
+        } else {
+            Issue.record("Expected SFV exportManifest to succeed after CRC32 backfill")
+        }
+    }
+
+    @Test("Parallel batch hashing and selective manifest hashing outperform serial 6-algorithm baseline on a 32x4MB corpus")
+    func batchHashingMultiFileCorpusRegressionAndBenchmark() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileCount = 32
+        let fileSize = 4 * 1024 * 1024
+        var baseChunk = Data(count: 256 * 1024)
+        baseChunk.withUnsafeMutableBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for idx in 0..<bytes.count {
+                bytes[idx] = UInt8((idx &* 131 &+ 7) & 0xFF)
+            }
+        }
+
+        var targets: [BatchHashTarget] = []
+        targets.reserveCapacity(fileCount)
+        for idx in 0..<fileCount {
+            let name = String(format: "corpus-%02d.bin", idx)
+            let url = root.appendingPathComponent(name)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            var firstChunk = baseChunk
+            firstChunk[0] = UInt8(idx & 0xFF)
+            try handle.write(contentsOf: firstChunk)
+            for _ in 1..<(fileSize / baseChunk.count) {
+                try handle.write(contentsOf: baseChunk)
+            }
+            targets.append(
+                BatchHashTarget(
+                    url: url,
+                    relativePath: name,
+                    rootURL: root,
+                    byteCount: Int64(fileSize)
+                )
+            )
+        }
+
+        let clock = ContinuousClock()
+
+        let serialStart = clock.now
+        let serialAll = FileService.computeBatchHashes(for: targets)
+        let serialAllDuration = clock.now - serialStart
+
+        let parallelAllStart = clock.now
+        let parallelAll = await FileService.computeBatchHashesAsync(for: targets)
+        let parallelAllDuration = clock.now - parallelAllStart
+
+        let parallelSingleStart = clock.now
+        let parallelSingle = await FileService.computeBatchHashesAsync(for: targets, algorithms: [.sha256])
+        let parallelSingleDuration = clock.now - parallelSingleStart
+
+        #expect(serialAll.count == fileCount)
+        #expect(parallelAll.count == fileCount)
+        #expect(parallelSingle.count == fileCount)
+
+        for idx in 0..<fileCount {
+            guard case .success(let expected) = serialAll[idx].result,
+                case .success(let actualAll) = parallelAll[idx].result,
+                case .success(let actualSingle) = parallelSingle[idx].result
+            else {
+                Issue.record("Expected corpus file \(idx) to hash successfully in all modes")
+                return
+            }
+            #expect(actualAll == expected)
+            #expect(actualSingle.sha256 == expected.sha256)
+            #expect(actualSingle.md5.isEmpty)
+            #expect(actualSingle.crc32.isEmpty)
+        }
+
+        #expect(parallelSingleDuration < serialAllDuration)
+        if ProcessInfo.processInfo.activeProcessorCount >= 2 {
+            #expect(parallelAllDuration < serialAllDuration)
+        }
     }
 }

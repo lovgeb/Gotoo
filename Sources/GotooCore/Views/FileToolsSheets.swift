@@ -1084,6 +1084,7 @@ public final class FileHashWindowController:
                 channel: .fileTools,
                 element: window
             )
+            backfillMissingLocalDigestsIfNeeded(for: algorithm)
             fetchMissingRemoteDigestsIfNeeded(for: algorithm)
         }
     }
@@ -1565,34 +1566,33 @@ public final class FileHashWindowController:
                     }
                     self.rebuildDisplayedBatchRowsAndReload()
                 }
-                let results = await BlockingIOExecutor.run(qos: .userInitiated) {
-                    FileService.computeBatchHashes(
-                        for: targets,
-                        isCancelled: token.isCancelledClosure,
-                        onProgress: { progress in
-                            let message = String(
-                                format: GotooL10n.text(
-                                    "fileTools.hash.batch.progressFormat",
-                                    defaultValue: "%lld / %lld · %@"
-                                ),
-                                Int64(progress.completedFiles),
-                                Int64(progress.totalFiles),
-                                progress.currentRelativePath
-                            )
-                            let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
-                            let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
-                            let snapshot = ToolOperationProgress.determinate(
-                                completed: completedUnit,
-                                total: totalUnit,
-                                message: message
-                            )
-                            throttler.emit(snapshot, handler: progressHandler)
-                        },
-                        onItemCompleted: { idx, item in
-                            itemCoalescer.enqueue(rowIndex: idx, item: item, flushHandler: batchFlushHandler)
-                        }
-                    )
-                }
+                let results = await FileService.computeBatchHashesAsync(
+                    for: targets,
+                    algorithms: Set(ChecksumAlgorithm.allCases),
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { progress in
+                        let message = String(
+                            format: GotooL10n.text(
+                                "fileTools.hash.batch.progressFormat",
+                                defaultValue: "%lld / %lld · %@"
+                            ),
+                            Int64(progress.completedFiles),
+                            Int64(progress.totalFiles),
+                            progress.currentRelativePath
+                        )
+                        let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
+                        let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
+                        let snapshot = ToolOperationProgress.determinate(
+                            completed: completedUnit,
+                            total: totalUnit,
+                            message: message
+                        )
+                        throttler.emit(snapshot, handler: progressHandler)
+                    },
+                    onItemCompleted: { idx, item in
+                        itemCoalescer.enqueue(rowIndex: idx, item: item, flushHandler: batchFlushHandler)
+                    }
+                )
 
                 guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
                 itemCoalescer.cancelAndClear()
@@ -2350,35 +2350,46 @@ public final class FileHashWindowController:
                 self.rebuildDisplayedBatchRowsAndReload()
             }
 
-            let results = await BlockingIOExecutor.run(qos: .userInitiated) {
-                FileService.computeBatchHashes(
-                    for: targets,
-                    isCancelled: token.isCancelledClosure,
-                    onProgress: { progress in
-                        let message = String(
-                            format: GotooL10n.text(
-                                "fileTools.hash.batch.progressFormat",
-                                defaultValue: "%lld / %lld · %@"
-                            ),
-                            Int64(progress.completedFiles),
-                            Int64(progress.totalFiles),
-                            progress.currentRelativePath
-                        )
-                        let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
-                        let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
-                        let snapshot = ToolOperationProgress.determinate(
-                            completed: completedUnit,
-                            total: totalUnit,
-                            message: message
-                        )
-                        throttler.emit(snapshot, handler: progressHandler)
-                    },
-                    onItemCompleted: { targetIdx, item in
-                        guard let rowIndex = rowIndexByTargetIndex[safe: targetIdx] else { return }
-                        itemCoalescer.enqueue(rowIndex: rowIndex, item: item, flushHandler: batchFlushHandler)
-                    }
-                )
+            var requiredAlgorithms: Set<ChecksumAlgorithm> = []
+            for rowIndex in rowIndexByTargetIndex {
+                if let expectedAlgorithm = self.batchRows[safe: rowIndex]?.expectedAlgorithm {
+                    requiredAlgorithms.insert(expectedAlgorithm)
+                } else {
+                    requiredAlgorithms.insert(self.selectedAlgorithm)
+                }
             }
+            if requiredAlgorithms.isEmpty {
+                requiredAlgorithms.insert(self.selectedAlgorithm)
+            }
+
+            let results = await FileService.computeBatchHashesAsync(
+                for: targets,
+                algorithms: requiredAlgorithms,
+                isCancelled: token.isCancelledClosure,
+                onProgress: { progress in
+                    let message = String(
+                        format: GotooL10n.text(
+                            "fileTools.hash.batch.progressFormat",
+                            defaultValue: "%lld / %lld · %@"
+                        ),
+                        Int64(progress.completedFiles),
+                        Int64(progress.totalFiles),
+                        progress.currentRelativePath
+                    )
+                    let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
+                    let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
+                    let snapshot = ToolOperationProgress.determinate(
+                        completed: completedUnit,
+                        total: totalUnit,
+                        message: message
+                    )
+                    throttler.emit(snapshot, handler: progressHandler)
+                },
+                onItemCompleted: { targetIdx, item in
+                    guard let rowIndex = rowIndexByTargetIndex[safe: targetIdx] else { return }
+                    itemCoalescer.enqueue(rowIndex: rowIndex, item: item, flushHandler: batchFlushHandler)
+                }
+            )
 
             guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
             itemCoalescer.cancelAndClear()
@@ -2396,23 +2407,148 @@ public final class FileHashWindowController:
             self.rebuildDisplayedBatchRowsAndReload()
             self.updateSelectedRowDetail(relayout: true)
             self.updateBatchSummaryStatus(announce: true)
+            if !requiredAlgorithms.contains(self.selectedAlgorithm) {
+                self.backfillMissingLocalDigestsIfNeeded(for: self.selectedAlgorithm)
+            }
         }
     }
 
-    private func applyBatchItemResult(_ item: BatchHashItemResult, atRowIndex rowIndex: Int) {
+    private func backfillMissingLocalDigestsIfNeeded(for algorithm: ChecksumAlgorithm) {
+        guard hashTask == nil else { return }
+
+        var targets: [BatchHashTarget] = []
+        var rowIndexByTargetIndex: [Int] = []
+        for (rowIndex, row) in batchRows.enumerated() {
+            guard batchRemoteTargetByRowID[row.id] == nil,
+                let url = row.url,
+                url.isFileURL,
+                let existing = row.hashResult,
+                algorithm.digest(from: existing).isEmpty
+            else {
+                continue
+            }
+            rowIndexByTargetIndex.append(rowIndex)
+            targets.append(
+                BatchHashTarget(
+                    url: url,
+                    relativePath: row.relativePath,
+                    rootURL: batchRootURL,
+                    byteCount: max(0, row.byteCount ?? existing.byteCount)
+                )
+            )
+        }
+        guard !targets.isEmpty else { return }
+
+        let targetsSnapshot = targets
+        let rowIndices = rowIndexByTargetIndex
+
+        stopActiveHashTask()
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        let itemCoalescer = BatchItemUpdateCoalescer(minInterval: 0.05)
+        hashCancelToken = token
+        activeBatchItemCoalescer = itemCoalescer
+
+        operationBar.startDeterminate(
+            status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
+            fraction: 0.0
+        )
+
+        let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
+            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+            self.operationBar.update(progress: snap)
+        }
+        let batchFlushHandler: @MainActor @Sendable ([BatchItemUpdateCoalescer.Entry]) -> Void = { [weak self] batch in
+            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+            for entry in batch {
+                self.applyBatchItemResult(entry.item, atRowIndex: entry.rowIndex, preserveExistingOnFailure: true)
+            }
+            self.rebuildDisplayedBatchRowsAndReload()
+        }
+
+        hashTask = Task { @MainActor [weak self] in
+            let results = await FileService.computeBatchHashesAsync(
+                for: targetsSnapshot,
+                algorithms: [algorithm],
+                isCancelled: token.isCancelledClosure,
+                onProgress: { progress in
+                    let message = String(
+                        format: GotooL10n.text(
+                            "fileTools.hash.batch.progressFormat",
+                            defaultValue: "%lld / %lld · %@"
+                        ),
+                        Int64(progress.completedFiles),
+                        Int64(progress.totalFiles),
+                        progress.currentRelativePath
+                    )
+                    let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
+                    let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
+                    let snapshot = ToolOperationProgress.determinate(
+                        completed: completedUnit,
+                        total: totalUnit,
+                        message: message
+                    )
+                    throttler.emit(snapshot, handler: progressHandler)
+                },
+                onItemCompleted: { targetIdx, item in
+                    guard let rowIndex = rowIndices[safe: targetIdx] else { return }
+                    itemCoalescer.enqueue(rowIndex: rowIndex, item: item, flushHandler: batchFlushHandler)
+                }
+            )
+
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            itemCoalescer.cancelAndClear()
+            if self.activeBatchItemCoalescer === itemCoalescer {
+                self.activeBatchItemCoalescer = nil
+            }
+            for (targetIdx, item) in results.enumerated() {
+                if let rowIndex = rowIndices[safe: targetIdx] {
+                    self.applyBatchItemResult(item, atRowIndex: rowIndex, preserveExistingOnFailure: true)
+                }
+            }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.rebuildDisplayedBatchRowsAndReload()
+            self.updateSelectedRowDetail(relayout: true)
+            if !self.showMismatchesOnly {
+                self.updateBatchSummaryStatus(announce: false)
+            }
+            if self.selectedAlgorithm != algorithm {
+                self.backfillMissingLocalDigestsIfNeeded(for: self.selectedAlgorithm)
+                self.fetchMissingRemoteDigestsIfNeeded(for: self.selectedAlgorithm)
+            }
+        }
+    }
+
+    private func applyBatchItemResult(
+        _ item: BatchHashItemResult,
+        atRowIndex rowIndex: Int,
+        preserveExistingOnFailure: Bool = false
+    ) {
         guard batchRows.indices.contains(rowIndex) else { return }
         switch item.result {
         case .success(let hash):
-            batchRows[rowIndex].hashResult = hash
-            batchRows[rowIndex].byteCount = hash.byteCount
+            let mergedHash: FileHashResult
+            if let existing = batchRows[rowIndex].hashResult {
+                mergedHash = existing.merging(hash)
+            } else {
+                mergedHash = hash
+            }
+            batchRows[rowIndex].hashResult = mergedHash
+            batchRows[rowIndex].byteCount = mergedHash.byteCount
             if let expected = batchRows[rowIndex].expectedDigest {
                 let algo = batchRows[rowIndex].expectedAlgorithm ?? selectedAlgorithm
-                let actual = algo.digest(from: hash).lowercased()
+                let actual = algo.digest(from: mergedHash).lowercased()
                 batchRows[rowIndex].state = actual == expected.lowercased() ? .match : .mismatch
             } else {
                 batchRows[rowIndex].state = .computed
             }
         case .failure(let err):
+            if preserveExistingOnFailure, batchRows[rowIndex].hashResult != nil {
+                return
+            }
             batchRows[rowIndex].state = .error(err.message)
         }
     }
@@ -2489,7 +2625,9 @@ public final class FileHashWindowController:
     public func exportManifest(to destinationURL: URL) -> Result<Int, FileOpError> {
         let exportable: [(relativePath: String, digest: String)] = batchRows.compactMap { row in
             guard let hash = row.hashResult else { return nil }
-            return (row.relativePath, selectedAlgorithm.digest(from: hash))
+            let digest = selectedAlgorithm.digest(from: hash)
+            guard !digest.isEmpty else { return nil }
+            return (row.relativePath, digest)
         }
         guard !exportable.isEmpty else {
             return .failure(
