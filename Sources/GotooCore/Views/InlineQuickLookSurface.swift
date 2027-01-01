@@ -47,6 +47,8 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         }
     }
     public var onDisplayModeChanged: ((DisplayMode) -> Void)?
+    /// Optional provider resolving already-cached local preview URLs (e.g. `RemotePreviewCache`).
+    public var materializedLocalURLProvider: ((FileEntry) -> URL?)?
 
     public var codeFont: NSFont = DesignTokens.fontMonospace(11.5) {
         didSet {
@@ -256,6 +258,13 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         return super.performKeyEquivalent(with: event)
     }
 
+    private func resolvedMaterializedURL(for entry: FileEntry) -> URL? {
+        if let provided = materializedLocalURLProvider?(entry) {
+            return provided
+        }
+        return Self.resolvedLocalMaterializedURL(for: entry)
+    }
+
     public static func resolvedLocalMaterializedURL(for entry: FileEntry) -> URL? {
         if entry.cloudSyncState == .cloudOnly {
             return nil
@@ -340,7 +349,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         codeCard.isHidden = true
         codeBottomFade.isHidden = true
 
-        let materializedURL = Self.resolvedLocalMaterializedURL(for: entry)
+        let materializedURL = resolvedMaterializedURL(for: entry)
         guard let previewURL = materializedURL else {
             quickLook?.isHidden = true
             quickLook?.previewItem = nil

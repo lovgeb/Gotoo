@@ -1,5 +1,11 @@
 import AppKit
 
+public enum PreviewRemoteDownloadState: Equatable, Sendable {
+    case idle
+    case downloading(progress: Double?)
+    case failed(message: String)
+}
+
 /// 右侧预览与检查器面板（QuickLook + 文本/代码内联预览 + 图像尺寸/POSIX权限 + Finder 标签 + 异步文件夹大小 + 多选摘要）。
 @MainActor
 public final class PreviewPanelView: NSView {
@@ -19,6 +25,12 @@ public final class PreviewPanelView: NSView {
     public var onNavigateToURL: ((URL) -> Void)?
     public var onShowInfo: (([FileEntry]) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
+    /// Optional provider resolving already-cached local preview URLs (e.g. `RemotePreviewCache`).
+    public var materializedLocalURLProvider: ((FileEntry) -> URL?)? {
+        didSet {
+            previewSurface.materializedLocalURLProvider = materializedLocalURLProvider
+        }
+    }
 
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
@@ -40,6 +52,7 @@ public final class PreviewPanelView: NSView {
     nonisolated(unsafe) private var sizeTask: Task<Void, Never>?
     nonisolated(unsafe) private var remoteSizeTask: Task<Void, Never>?
     private var isCalculatingRemoteSize = false
+    private var remoteDownloadStates: [String: PreviewRemoteDownloadState] = [:]
 
     private let panelCard = FramedPanelCardView(frame: .zero)
     private var cardContainer: NSView { panelCard.contentContainer }
@@ -58,8 +71,13 @@ public final class PreviewPanelView: NSView {
     private let lazyPreviewStack = NSStackView()
     private let lazyActionContainer = NSStackView()
     private let lazyCloudIcon = NSImageView()
+    private let lazyProgressSpinner = NSProgressIndicator(frame: .zero)
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
-    private let downloadPreviewBtn = GotooPillButton(title: "下载并预览 (≤ 8 MB)", symbol: "icloud.and.arrow.down", style: .accent)
+    private static let idleDownloadTitle = "下载并预览 (≤ 8 MB)"
+    private static let idleDownloadTooltip = "下载云端文件并在检查器中预览 (≤ 8 MB)"
+    private static let idleDownloadStatus = "未下载到本地，不自动下载以节省流量与空间"
+
+    private let downloadPreviewBtn = GotooPillButton(title: PreviewPanelView.idleDownloadTitle, symbol: "icloud.and.arrow.down", style: .accent)
     private let calculateRemoteSizeBtn = GotooPillButton(
         title: GotooL10n.text("preview.remoteSize.calculate", defaultValue: "Calculate Size"),
         symbol: "arrow.clockwise",
@@ -265,8 +283,34 @@ public final class PreviewPanelView: NSView {
     internal var lazyPreviewDocumentViewForTesting: NSView { lazyPreviewDocView }
     internal var lazyPreviewStackForTesting: NSStackView { lazyPreviewStack }
     internal var lazyStatusLabelForTesting: NSTextField { lazyStatusLabel }
+    internal var lazyProgressSpinnerForTesting: NSProgressIndicator { lazyProgressSpinner }
     internal var sizeRowTextForTesting: String { sizeRow.valueText }
+    internal var pathRowTextForTesting: String { pathRow.valueText }
     internal var lazyStatusTextForTesting: String { lazyStatusLabel.stringValue }
+    public func remoteDownloadState(for entryID: String) -> PreviewRemoteDownloadState {
+        remoteDownloadStates[entryID] ?? .idle
+    }
+    public func setRemoteDownloadState(_ state: PreviewRemoteDownloadState, for entryID: String) {
+        let previous = remoteDownloadStates[entryID] ?? .idle
+        if state == .idle {
+            remoteDownloadStates.removeValue(forKey: entryID)
+        } else {
+            remoteDownloadStates[entryID] = state
+        }
+        guard previous != state else { return }
+        if currentEntries.count == 1,
+            currentEntries[0].id == entryID,
+            !lazyPreviewBox.isHidden,
+            !downloadPreviewBtn.isHidden
+        {
+            applyLazyDownloadUIState(for: currentEntries[0])
+            syncLazyPreviewDocumentSize()
+        }
+    }
+    public func clearRemoteDownloadState(for entryID: String) {
+        setRemoteDownloadState(.idle, for: entryID)
+    }
+    public func triggerDownloadForPreviewForTesting() { actDownloadForPreview() }
     public func triggerCalculateRemoteSizeForTesting() { actCalculateRemoteSize() }
     public func waitForRemoteSizeTaskForTesting() async { await remoteSizeTask?.value }
     public var isClearTagButtonCompactIconOnlyForTesting: Bool { clearTagBtn.compactIconOnly }
@@ -493,6 +537,15 @@ public final class PreviewPanelView: NSView {
         lazyCloudIcon.setContentHuggingPriority(.required, for: .vertical)
         lazyCloudIcon.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        lazyProgressSpinner.style = .spinning
+        lazyProgressSpinner.controlSize = .small
+        lazyProgressSpinner.isIndeterminate = true
+        lazyProgressSpinner.isDisplayedWhenStopped = false
+        lazyProgressSpinner.isHidden = true
+        lazyProgressSpinner.translatesAutoresizingMaskIntoConstraints = false
+        lazyProgressSpinner.setContentHuggingPriority(.required, for: .vertical)
+        lazyProgressSpinner.setContentCompressionResistancePriority(.required, for: .vertical)
+
         lazyStatusLabel.alignment = .center
         lazyStatusLabel.font = DesignTokens.fontSmall(11.5)
         lazyStatusLabel.lineBreakMode = .byWordWrapping
@@ -504,7 +557,7 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.cornerRadius = DesignTokens.radiusControl
         downloadPreviewBtn.horizontalPadding = 12
         downloadPreviewBtn.verticalPadding = 5
-        downloadPreviewBtn.toolTip = "下载云端文件并在检查器中预览 (≤ 8 MB)"
+        downloadPreviewBtn.toolTip = Self.idleDownloadTooltip
         downloadPreviewBtn.target = self
         downloadPreviewBtn.action = #selector(actDownloadForPreview)
         downloadPreviewBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -534,6 +587,7 @@ public final class PreviewPanelView: NSView {
         lazyActionContainer.addArrangedSubview(openWebLinkBtn)
 
         lazyPreviewStack.addArrangedSubview(lazyCloudIcon)
+        lazyPreviewStack.addArrangedSubview(lazyProgressSpinner)
         lazyPreviewStack.addArrangedSubview(lazyStatusLabel)
         lazyPreviewStack.addArrangedSubview(lazyActionContainer)
         lazyPreviewStack.setCustomSpacing(10, after: lazyStatusLabel)
@@ -1599,6 +1653,14 @@ public final class PreviewPanelView: NSView {
         folderTreeView.applyTheme()
         lazyCloudIcon.contentTintColor = theme.inkSecondary
         lazyStatusLabel.textColor = theme.inkSecondary
+        if currentEntries.count == 1,
+            !lazyPreviewBox.isHidden,
+            !downloadPreviewBtn.isHidden,
+            case .failed = remoteDownloadState(for: currentEntries[0].id)
+        {
+            lazyCloudIcon.contentTintColor = theme.danger
+            lazyStatusLabel.textColor = theme.danger
+        }
         metaCard.backgroundColor = .clear
         metaCard.borderColor = .clear
         metaDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
@@ -1684,6 +1746,7 @@ public final class PreviewPanelView: NSView {
             folderTreeView.clear()
             folderTreeView.isHidden = true
             emptyPreviewBox.isHidden = false
+            stopLazyProgressSpinner()
             lazyPreviewBox.isHidden = true
             for row in prioritizedMetaRows {
                 setMetaRow(row, dataVisible: false)
@@ -1716,6 +1779,7 @@ public final class PreviewPanelView: NSView {
             previewSurface.showFallbackImage(NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil))
             folderTreeView.clear()
             folderTreeView.isHidden = true
+            stopLazyProgressSpinner()
             lazyPreviewBox.isHidden = true
             let knownBytes = entries.compactMap(\.fileSize).reduce(0, +)
             kindRow.setValue("多项选择")
@@ -1776,12 +1840,17 @@ public final class PreviewPanelView: NSView {
             if let imgPath = cachedPreviewPath, let img = NSImage(contentsOfFile: imgPath) {
                 previewSurface.isHidden = false
                 previewSurface.showFallbackImage(img)
+                stopLazyProgressSpinner()
                 lazyPreviewBox.isHidden = true
             } else {
                 previewSurface.clear()
                 previewSurface.isHidden = true
+                stopLazyProgressSpinner()
                 lazyPreviewBox.isHidden = false
+                lazyCloudIcon.isHidden = false
+                lazyCloudIcon.contentTintColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyCloudIcon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+                lazyStatusLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyStatusLabel.stringValue = entry.url.host ?? entry.url.absoluteString
                 downloadPreviewBtn.isHidden = true
                 calculateRemoteSizeBtn.isHidden = true
@@ -1859,7 +1928,11 @@ public final class PreviewPanelView: NSView {
                     entry.isRemote
                     && !entry.isArchiveMember
                     && !CloudLocationURL.isCloudURL(entry.url)
+                stopLazyProgressSpinner()
+                lazyCloudIcon.isHidden = false
+                lazyCloudIcon.contentTintColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyCloudIcon.image = NSImage(systemSymbolName: "icloud", accessibilityDescription: "云端文件夹")
+                lazyStatusLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyStatusLabel.stringValue =
                     canCalculateRemoteSize
                     ? GotooL10n.text("preview.remoteSize.folderPrompt", defaultValue: "Remote folder — double-click to open")
@@ -1868,12 +1941,15 @@ public final class PreviewPanelView: NSView {
                 calculateRemoteSizeBtn.isHidden = !canCalculateRemoteSize
                 syncCalculateRemoteSizeButtonState()
             } else if entry.isGoogleWorkspaceDoc || (entry.fileSize ?? 0) <= maxPreviewBytes {
-                lazyCloudIcon.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "云端文件")
-                lazyStatusLabel.stringValue = "未下载到本地，不自动下载以节省流量与空间"
                 downloadPreviewBtn.isHidden = false
                 calculateRemoteSizeBtn.isHidden = true
+                applyLazyDownloadUIState(for: entry)
             } else {
+                stopLazyProgressSpinner()
+                lazyCloudIcon.isHidden = false
+                lazyCloudIcon.contentTintColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyCloudIcon.image = NSImage(systemSymbolName: "exclamationmark.icloud", accessibilityDescription: "大文件")
+                lazyStatusLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyStatusLabel.stringValue = "文件较大，请双击或右键下载后查看"
                 downloadPreviewBtn.isHidden = true
                 calculateRemoteSizeBtn.isHidden = true
@@ -1884,6 +1960,8 @@ public final class PreviewPanelView: NSView {
             return
         }
 
+        remoteDownloadStates.removeValue(forKey: entry.id)
+        stopLazyProgressSpinner()
         lazyPreviewBox.isHidden = true
         let previewURL = localMaterializedURL ?? entry.url
         let showFolderTree =
@@ -2172,7 +2250,100 @@ public final class PreviewPanelView: NSView {
     }
 
     private func resolvedLocalMaterializedURL(for entry: FileEntry) -> URL? {
-        InlineQuickLookSurface.resolvedLocalMaterializedURL(for: entry)
+        if let provided = materializedLocalURLProvider?(entry) {
+            return provided
+        }
+        return InlineQuickLookSurface.resolvedLocalMaterializedURL(for: entry)
+    }
+
+    private func stopLazyProgressSpinner() {
+        lazyProgressSpinner.stopAnimation(nil)
+        lazyProgressSpinner.isHidden = true
+    }
+
+    private func applyLazyDownloadUIState(for entry: FileEntry) {
+        let theme = AppState.shared.resolvedTheme
+        let state = remoteDownloadState(for: entry.id)
+        switch state {
+        case .idle:
+            stopLazyProgressSpinner()
+            lazyCloudIcon.isHidden = false
+            lazyCloudIcon.contentTintColor = theme.inkSecondary
+            lazyCloudIcon.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "云端文件")
+            lazyStatusLabel.textColor = theme.inkSecondary
+            lazyStatusLabel.stringValue = Self.idleDownloadStatus
+            downloadPreviewBtn.isEnabled = true
+            downloadPreviewBtn.title = Self.idleDownloadTitle
+            downloadPreviewBtn.symbolName = "icloud.and.arrow.down"
+            downloadPreviewBtn.toolTip = Self.idleDownloadTooltip
+            downloadPreviewBtn.setAccessibilityLabel(Self.idleDownloadTooltip)
+        case .downloading(let progress):
+            lazyCloudIcon.isHidden = true
+            lazyProgressSpinner.isHidden = false
+            lazyProgressSpinner.startAnimation(nil)
+            lazyStatusLabel.textColor = theme.inkSecondary
+            if let progress {
+                let percent = Int((min(max(progress, 0), 1) * 100).rounded())
+                lazyStatusLabel.stringValue = String(
+                    format: GotooL10n.text(
+                        "preview.download.downloadingPercent",
+                        defaultValue: "Downloading preview… %d%%"
+                    ),
+                    percent
+                )
+            } else {
+                lazyStatusLabel.stringValue = GotooL10n.text(
+                    "preview.download.downloading",
+                    defaultValue: "Downloading preview…"
+                )
+            }
+            downloadPreviewBtn.isEnabled = false
+            downloadPreviewBtn.title = GotooL10n.text(
+                "preview.download.button.downloading",
+                defaultValue: "Downloading…"
+            )
+            downloadPreviewBtn.symbolName = "arrow.down.circle"
+            let downloadingTip = GotooL10n.text(
+                "preview.download.tooltip.downloading",
+                defaultValue: "Downloading preview…"
+            )
+            downloadPreviewBtn.toolTip = downloadingTip
+            downloadPreviewBtn.setAccessibilityLabel(downloadingTip)
+        case .failed(let message):
+            stopLazyProgressSpinner()
+            lazyCloudIcon.isHidden = false
+            lazyCloudIcon.contentTintColor = theme.danger
+            lazyCloudIcon.image = NSImage(
+                systemSymbolName: "exclamationmark.triangle",
+                accessibilityDescription: GotooL10n.text(
+                    "preview.download.error.iconA11y",
+                    defaultValue: "Preview download failed"
+                )
+            )
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            lazyStatusLabel.textColor = theme.danger
+            lazyStatusLabel.stringValue =
+                trimmed.isEmpty
+                ? GotooL10n.text(
+                    "preview.download.error.generic",
+                    defaultValue: "Preview download failed. Click to retry."
+                )
+                : trimmed
+            downloadPreviewBtn.isEnabled = true
+            downloadPreviewBtn.title = GotooL10n.text(
+                "preview.download.button.retry",
+                defaultValue: "Retry Download"
+            )
+            downloadPreviewBtn.symbolName = "arrow.clockwise"
+            let retryTip = GotooL10n.text(
+                "preview.download.tooltip.retry",
+                defaultValue: "Retry downloading preview (≤ 8 MB)"
+            )
+            downloadPreviewBtn.toolTip = retryTip
+            downloadPreviewBtn.setAccessibilityLabel(retryTip)
+        }
+        downloadPreviewBtn.invalidateIntrinsicContentSize()
+        downloadPreviewBtn.needsDisplay = true
     }
 
     private static func displayPath(for url: URL) -> String {
@@ -2283,7 +2454,14 @@ public final class PreviewPanelView: NSView {
         }
     }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
-    @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }
+    @objc private func actDownloadForPreview() {
+        guard currentEntries.count == 1, let first = currentEntries.first else { return }
+        if case .downloading = remoteDownloadState(for: first.id) {
+            return
+        }
+        setRemoteDownloadState(.downloading(progress: nil), for: first.id)
+        onDownloadForPreview?(first)
+    }
 
     private func actOpenInfoForExtendedAttributes() {
         guard !currentEntries.isEmpty else { return }
