@@ -531,15 +531,15 @@ extension AIAgentWorkspaceInspectorService {
         }
     }
 
-    private nonisolated static func parseClaudeCodeJSONL(
-        data: Data,
-        fileURL: URL,
-        fallbackDate: Date
-    ) -> [ParsedUsageEvent] {
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        let fallbackProject = inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
-        var events: [ParsedUsageEvent] = []
+    private nonisolated static func fallbackProjectName(for fileURL: URL) -> String {
+        inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
+    }
 
+    private nonisolated static func forEachJSONLObject(
+        in data: Data,
+        _ body: ([String: Any]) -> Void
+    ) {
+        guard let text = String(data: data, encoding: .utf8) else { return }
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("{"),
@@ -548,35 +548,70 @@ extension AIAgentWorkspaceInspectorService {
             else {
                 continue
             }
+            body(obj)
+        }
+    }
 
+    private nonisolated static func makeUsageEvent(
+        agent: AIAgentKind,
+        timestamp: Date,
+        model: String,
+        project: String,
+        inputTokens: Int64,
+        outputTokens: Int64,
+        cacheReadTokens: Int64,
+        cacheWriteTokens: Int64 = 0
+    ) -> ParsedUsageEvent? {
+        guard inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens > 0 else {
+            return nil
+        }
+        return ParsedUsageEvent(
+            agent: agent,
+            timestamp: timestamp,
+            model: model,
+            project: project,
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+            cacheReadTokens: cacheReadTokens,
+            cacheWriteTokens: cacheWriteTokens
+        )
+    }
+
+    private nonisolated static func parseClaudeCodeJSONL(
+        data: Data,
+        fileURL: URL,
+        fallbackDate: Date
+    ) -> [ParsedUsageEvent] {
+        let fallbackProject = fallbackProjectName(for: fileURL)
+        var events: [ParsedUsageEvent] = []
+
+        forEachJSONLObject(in: data) { obj in
             let message = obj["message"] as? [String: Any]
             let usage = (message?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any])
-            guard let usage else { continue }
+            guard let usage else { return }
 
             let input = int64Value(usage["input_tokens"])
             let output = int64Value(usage["output_tokens"])
             let cacheRead = int64Value(usage["cache_read_input_tokens"])
             let cacheWrite = int64Value(usage["cache_creation_input_tokens"])
-            guard input + output + cacheRead + cacheWrite > 0 else { continue }
-
             let model = normalizedModelName(
                 (message?["model"] as? String) ?? (obj["model"] as? String) ?? "claude-sonnet-4"
             )
             let project = projectName(fromCWD: obj["cwd"] as? String, fallback: fallbackProject)
             let ts = parseTimestamp(obj["timestamp"] ?? message?["timestamp"]) ?? fallbackDate
 
-            events.append(
-                ParsedUsageEvent(
-                    agent: .claudeCode,
-                    timestamp: ts,
-                    model: model,
-                    project: project,
-                    inputTokens: input,
-                    outputTokens: output,
-                    cacheReadTokens: cacheRead,
-                    cacheWriteTokens: cacheWrite
-                )
-            )
+            if let event = makeUsageEvent(
+                agent: .claudeCode,
+                timestamp: ts,
+                model: model,
+                project: project,
+                inputTokens: input,
+                outputTokens: output,
+                cacheReadTokens: cacheRead,
+                cacheWriteTokens: cacheWrite
+            ) {
+                events.append(event)
+            }
         }
         return events
     }
@@ -586,20 +621,11 @@ extension AIAgentWorkspaceInspectorService {
         fileURL: URL,
         fallbackDate: Date
     ) -> [ParsedUsageEvent] {
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
         var currentModel = "codex-mini"
-        var currentProject = inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
+        var currentProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
 
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("{"),
-                let lineData = trimmed.data(using: .utf8),
-                let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-            else {
-                continue
-            }
-
+        forEachJSONLObject(in: data) { obj in
             let payload = (obj["payload"] as? [String: Any]) ?? obj
             if let cwd = (payload["cwd"] as? String) ?? (obj["cwd"] as? String), !cwd.isEmpty {
                 currentProject = projectName(fromCWD: cwd, fallback: currentProject)
@@ -614,27 +640,26 @@ extension AIAgentWorkspaceInspectorService {
                 ?? (info?["total_token_usage"] as? [String: Any])
                 ?? (payload["usage"] as? [String: Any])
                 ?? (obj["usage"] as? [String: Any])
-            guard let usage else { continue }
+            guard let usage else { return }
 
             let input = int64Value(usage["input_tokens"])
             let output = int64Value(usage["output_tokens"]) + int64Value(usage["reasoning_output_tokens"])
             let cacheRead = int64Value(usage["cached_input_tokens"] ?? usage["cache_read_input_tokens"])
             let cacheWrite = int64Value(usage["cache_creation_input_tokens"])
-            guard input + output + cacheRead + cacheWrite > 0 else { continue }
-
             let ts = parseTimestamp(obj["timestamp"] ?? payload["timestamp"]) ?? fallbackDate
-            events.append(
-                ParsedUsageEvent(
-                    agent: .codex,
-                    timestamp: ts,
-                    model: currentModel,
-                    project: currentProject,
-                    inputTokens: input,
-                    outputTokens: output,
-                    cacheReadTokens: cacheRead,
-                    cacheWriteTokens: cacheWrite
-                )
-            )
+
+            if let event = makeUsageEvent(
+                agent: .codex,
+                timestamp: ts,
+                model: currentModel,
+                project: currentProject,
+                inputTokens: input,
+                outputTokens: output,
+                cacheReadTokens: cacheRead,
+                cacheWriteTokens: cacheWrite
+            ) {
+                events.append(event)
+            }
         }
         return events
     }
@@ -644,8 +669,35 @@ extension AIAgentWorkspaceInspectorService {
         fileURL: URL,
         fallbackDate: Date
     ) -> [ParsedUsageEvent] {
-        let fallbackProject = inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
+        let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
+
+        func parseGeminiObject(
+            _ obj: [String: Any],
+            defaultModel: String,
+            project: String,
+            fallbackTimestampRaw: Any? = nil
+        ) -> ParsedUsageEvent? {
+            guard let tokens = (obj["tokens"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) else {
+                return nil
+            }
+            let input = int64Value(tokens["input"] ?? tokens["input_tokens"] ?? tokens["promptTokenCount"])
+            let output =
+                int64Value(tokens["output"] ?? tokens["output_tokens"] ?? tokens["candidatesTokenCount"])
+                + int64Value(tokens["thoughts"] ?? tokens["thoughtsTokenCount"])
+            let cacheRead = int64Value(tokens["cached"] ?? tokens["cachedContentTokenCount"])
+            let model = normalizedModelName((obj["model"] as? String) ?? defaultModel)
+            let ts = parseTimestamp(obj["timestamp"] ?? fallbackTimestampRaw) ?? fallbackDate
+            return makeUsageEvent(
+                agent: .geminiCLI,
+                timestamp: ts,
+                model: model,
+                project: project,
+                inputTokens: input,
+                outputTokens: output,
+                cacheReadTokens: cacheRead
+            )
+        }
 
         if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let project = projectName(
@@ -653,65 +705,27 @@ extension AIAgentWorkspaceInspectorService {
                 fallback: fallbackProject
             )
             let rootModel = (root["model"] as? String) ?? "gemini-2.5-pro"
+            let rootTimestamp = root["lastUpdated"] ?? root["startTime"]
             if let messages = root["messages"] as? [[String: Any]] {
                 for msg in messages {
-                    guard let tokens = (msg["tokens"] as? [String: Any]) ?? (msg["usage"] as? [String: Any]) else {
-                        continue
+                    if let event = parseGeminiObject(
+                        msg,
+                        defaultModel: rootModel,
+                        project: project,
+                        fallbackTimestampRaw: rootTimestamp
+                    ) {
+                        events.append(event)
                     }
-                    let input = int64Value(tokens["input"] ?? tokens["input_tokens"] ?? tokens["promptTokenCount"])
-                    let output =
-                        int64Value(tokens["output"] ?? tokens["output_tokens"] ?? tokens["candidatesTokenCount"])
-                        + int64Value(tokens["thoughts"] ?? tokens["thoughtsTokenCount"])
-                    let cacheRead = int64Value(tokens["cached"] ?? tokens["cachedContentTokenCount"])
-                    guard input + output + cacheRead > 0 else { continue }
-                    let model = normalizedModelName((msg["model"] as? String) ?? rootModel)
-                    let ts = parseTimestamp(msg["timestamp"] ?? root["lastUpdated"] ?? root["startTime"]) ?? fallbackDate
-                    events.append(
-                        ParsedUsageEvent(
-                            agent: .geminiCLI,
-                            timestamp: ts,
-                            model: model,
-                            project: project,
-                            inputTokens: input,
-                            outputTokens: output,
-                            cacheReadTokens: cacheRead,
-                            cacheWriteTokens: 0
-                        )
-                    )
                 }
             }
             return events
         }
 
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("{"),
-                let lineData = trimmed.data(using: .utf8),
-                let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                let tokens = (obj["tokens"] as? [String: Any]) ?? (obj["usage"] as? [String: Any])
-            else {
-                continue
-            }
-            let input = int64Value(tokens["input"] ?? tokens["input_tokens"])
-            let output = int64Value(tokens["output"] ?? tokens["output_tokens"]) + int64Value(tokens["thoughts"])
-            let cacheRead = int64Value(tokens["cached"])
-            guard input + output + cacheRead > 0 else { continue }
-            let model = normalizedModelName((obj["model"] as? String) ?? "gemini-2.5-pro")
+        forEachJSONLObject(in: data) { obj in
             let project = projectName(fromCWD: obj["cwd"] as? String, fallback: fallbackProject)
-            let ts = parseTimestamp(obj["timestamp"]) ?? fallbackDate
-            events.append(
-                ParsedUsageEvent(
-                    agent: .geminiCLI,
-                    timestamp: ts,
-                    model: model,
-                    project: project,
-                    inputTokens: input,
-                    outputTokens: output,
-                    cacheReadTokens: cacheRead,
-                    cacheWriteTokens: 0
-                )
-            )
+            if let event = parseGeminiObject(obj, defaultModel: "gemini-2.5-pro", project: project) {
+                events.append(event)
+            }
         }
         return events
     }
@@ -721,28 +735,18 @@ extension AIAgentWorkspaceInspectorService {
         fileURL: URL,
         fallbackDate: Date
     ) -> [ParsedUsageEvent] {
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        let fallbackProject = inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
+        let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
 
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("{"),
-                let lineData = trimmed.data(using: .utf8),
-                let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-            else {
-                continue
-            }
+        forEachJSONLObject(in: data) { obj in
             let nestedData = obj["data"] as? [String: Any]
             let usage = (nestedData?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any])
-            guard let usage else { continue }
+            guard let usage else { return }
 
             let input = int64Value(usage["inputTokens"] ?? usage["input_tokens"] ?? usage["prompt_tokens"])
             let output = int64Value(usage["outputTokens"] ?? usage["output_tokens"] ?? usage["completion_tokens"])
             let cacheRead = int64Value(usage["cacheReadTokens"] ?? usage["cache_read_tokens"])
             let cacheWrite = int64Value(usage["cacheWriteTokens"] ?? usage["cache_write_tokens"])
-            guard input + output + cacheRead + cacheWrite > 0 else { continue }
-
             let model = normalizedModelName(
                 (nestedData?["model"] as? String) ?? (obj["model"] as? String) ?? "gpt-4.1"
             )
@@ -751,18 +755,19 @@ extension AIAgentWorkspaceInspectorService {
                 fallback: fallbackProject
             )
             let ts = parseTimestamp(obj["timestamp"] ?? nestedData?["timestamp"]) ?? fallbackDate
-            events.append(
-                ParsedUsageEvent(
-                    agent: .copilot,
-                    timestamp: ts,
-                    model: model,
-                    project: project,
-                    inputTokens: input,
-                    outputTokens: output,
-                    cacheReadTokens: cacheRead,
-                    cacheWriteTokens: cacheWrite
-                )
-            )
+
+            if let event = makeUsageEvent(
+                agent: .copilot,
+                timestamp: ts,
+                model: model,
+                project: project,
+                inputTokens: input,
+                outputTokens: output,
+                cacheReadTokens: cacheRead,
+                cacheWriteTokens: cacheWrite
+            ) {
+                events.append(event)
+            }
         }
         return events
     }
@@ -772,7 +777,7 @@ extension AIAgentWorkspaceInspectorService {
         fileURL: URL,
         fallbackDate: Date
     ) -> [ParsedUsageEvent] {
-        let fallbackProject = inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
+        let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
 
         func parseSingleObject(_ obj: [String: Any]) {
@@ -784,8 +789,6 @@ extension AIAgentWorkspaceInspectorService {
             let output = int64Value(tokens["output"] ?? tokens["output_tokens"]) + int64Value(tokens["reasoning"])
             let cacheRead = int64Value(cacheDict?["read"] ?? tokens["cacheRead"] ?? tokens["cache_read_tokens"])
             let cacheWrite = int64Value(cacheDict?["write"] ?? tokens["cacheWrite"] ?? tokens["cache_write_tokens"])
-            guard input + output + cacheRead + cacheWrite > 0 else { return }
-
             let model = normalizedModelName(
                 (obj["modelID"] as? String) ?? (obj["model"] as? String) ?? "claude-sonnet-4"
             )
@@ -798,18 +801,19 @@ extension AIAgentWorkspaceInspectorService {
             let ts =
                 parseTimestamp(timeDict?["created"] ?? obj["created"] ?? obj["timestamp"] ?? obj["createdAt"])
                 ?? fallbackDate
-            events.append(
-                ParsedUsageEvent(
-                    agent: .openCode,
-                    timestamp: ts,
-                    model: model,
-                    project: project,
-                    inputTokens: input,
-                    outputTokens: output,
-                    cacheReadTokens: cacheRead,
-                    cacheWriteTokens: cacheWrite
-                )
-            )
+
+            if let event = makeUsageEvent(
+                agent: .openCode,
+                timestamp: ts,
+                model: model,
+                project: project,
+                inputTokens: input,
+                outputTokens: output,
+                cacheReadTokens: cacheRead,
+                cacheWriteTokens: cacheWrite
+            ) {
+                events.append(event)
+            }
         }
 
         if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -817,17 +821,7 @@ extension AIAgentWorkspaceInspectorService {
             return events
         }
 
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("{"),
-                let lineData = trimmed.data(using: .utf8),
-                let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-            else {
-                continue
-            }
-            parseSingleObject(obj)
-        }
+        forEachJSONLObject(in: data, parseSingleObject)
         return events
     }
 
