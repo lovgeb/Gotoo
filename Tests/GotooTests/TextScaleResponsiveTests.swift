@@ -512,7 +512,7 @@ struct TextScaleResponsiveTests {
                     operation: op,
                     fileName: "very-long-quarterly-financial-summary-report-2026.pdf",
                     reason: "Permission denied while moving into protected destination directory"
-                ),
+                )
             ]
         )
         let errorSheet = AIExecutionErrorSheetController(report: report, originalPlan: plan)

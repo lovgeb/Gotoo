@@ -1621,7 +1621,9 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             label.cell?.isScrollable = false
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.toolTip = text
-            let isPerm = item.reason.contains("权限") || item.reason.lowercased().contains("permission")  // l10n-ignore: bilingual permission error keyword match
+            let isPerm =
+                item.reason.contains("权限")  // l10n-ignore: bilingual permission error keyword match
+                || item.reason.lowercased().contains("permission")
             let icon = GotooCenteredSymbolView(
                 symbol: isPerm ? "lock" : "exclamationmark.triangle",
                 pointSize: 12,
