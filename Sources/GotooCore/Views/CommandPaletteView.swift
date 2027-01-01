@@ -1069,7 +1069,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     ),
                     subtitle: "\(ql.kind.localizedTitle) · \(ql.target)",
                     icon: ql.symbolName,
-                    shortcut: "",
+                    shortcut: ql.shortcut?.displayString ?? "",
                     payload: .action("quickLaunch:\(ql.id.uuidString)")
                 ))
         }
