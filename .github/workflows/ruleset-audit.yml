@@ -1,0 +1,77 @@
+name: Ruleset Audit
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'Ruleset rollout phase to verify against live main ruleset 29447647'
+        required: true
+        default: 'phase1'
+        type: choice
+        options:
+          - phase1
+          - phase2
+  pull_request:
+    paths:
+      - '.github/workflows/lint.yml'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/ruleset-audit.yml'
+      - 'scripts/verify-main-ruleset.sh'
+      - 'scripts/check-ruleset-gate-parity.sh'
+      - '.github/rulesets/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ruleset-audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate-name-parity:
+    name: Ruleset Gate-Name Parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify workflow gate names match ruleset script
+        shell: bash
+        run: ./scripts/check-ruleset-gate-parity.sh
+
+  live-ruleset-audit:
+    name: Live Main Ruleset Audit
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify live main ruleset (29447647)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+          INPUT_PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+
+          PHASE="${INPUT_PHASE:-phase1}"
+          case "${PHASE}" in
+            phase1|phase2)
+              ;;
+            *)
+              echo "::error::Invalid ruleset phase '${PHASE}': expected phase1 or phase2." >&2
+              exit 1
+              ;;
+          esac
+
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::Missing required repository secret RULESET_AUDIT_TOKEN. Configure a read-only fine-grained PAT or GitHub App token scoped to this repository with 'Administration: Read' (administration: read) permission." >&2
+            exit 1
+          fi
+
+          ./scripts/verify-main-ruleset.sh verify --phase "${PHASE}"
