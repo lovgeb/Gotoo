@@ -1032,7 +1032,7 @@ public final class FileHashWindowController:
         window?.close()
     }
 
-    private func stopActiveHashTask() {
+    private func stopActiveHashTask(stopOperationBar: Bool = true) {
         activeBatchItemCoalescer?.cancelAndClear()
         activeBatchItemCoalescer = nil
         hashCancelToken?.cancel()
@@ -1040,7 +1040,9 @@ public final class FileHashWindowController:
         hashTask?.cancel()
         hashTask = nil
         hashGeneration &+= 1
-        operationBar.stop(hide: true)
+        if stopOperationBar {
+            operationBar.stop(hide: true)
+        }
     }
 
     public func cancelHashing() {
@@ -2442,7 +2444,7 @@ public final class FileHashWindowController:
         let targetsSnapshot = targets
         let rowIndices = rowIndexByTargetIndex
 
-        stopActiveHashTask()
+        stopActiveHashTask(stopOperationBar: false)
         let generation = hashGeneration
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
@@ -2452,7 +2454,8 @@ public final class FileHashWindowController:
 
         operationBar.startDeterminate(
             status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
-            fraction: 0.0
+            fraction: 0.0,
+            announce: false
         )
 
         let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
