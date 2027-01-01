@@ -783,7 +783,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             resyncVisibleLocalPanes()
         }
         let env = ProcessInfo.processInfo.environment
-        if shouldRunAutoStashWatcher && env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
+        if shouldRunAutoStashWatcher && env["GOTOO_SNAPSHOT"] == nil && !AppState.isRunningUnitTests {
             autoStashService.ensureWatchersActiveAndScan()
         }
     }
@@ -23998,7 +23998,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let env = ProcessInfo.processInfo.environment
-        let skipLiveWatcher = !forceStartInTests && (env["GOTOO_SNAPSHOT"] != nil || env["XCTestConfigurationFilePath"] != nil)
+        let skipLiveWatcher = !forceStartInTests && (env["GOTOO_SNAPSHOT"] != nil || AppState.isRunningUnitTests)
         if shouldRunAutoStashWatcher && !skipLiveWatcher {
             autoStashService.configure(enabled: true, directoryPaths: state.settings.autoStashDirectories)
         } else {
@@ -24010,7 +24010,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
         let env = ProcessInfo.processInfo.environment
-        guard env["GOTOO_SNAPSHOT"] == nil, env["XCTestConfigurationFilePath"] == nil else { return }
+        guard env["GOTOO_SNAPSHOT"] == nil, !AppState.isRunningUnitTests else { return }
         stashExpiryTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))

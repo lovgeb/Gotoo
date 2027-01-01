@@ -74,6 +74,8 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
+        defer { controller.window?.close() }
         let tab = state.addTab(url: dir)
         defer { state.closeTab(id: tab.id, force: true) }
 
@@ -114,6 +116,8 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
+        defer { controller.window?.close() }
         let tab = state.addTab(url: dir)
         defer { state.closeTab(id: tab.id, force: true) }
 
@@ -162,8 +166,10 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
         defer {
             controller.currentPreferencesWindow?.close()
+            controller.window?.close()
         }
 
         let fallbackMessage = "Ollama is not running; unable to reach local model."
@@ -201,6 +207,8 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
+        defer { controller.window?.close() }
         let plan = AIActionPlan(
             origin: .intentOmnibar,
             title: "Organize",
@@ -231,6 +239,8 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
+        defer { controller.window?.close() }
         let summaryText = "All files are already grouped by project."
         let plan = AIActionPlan(
             origin: .intentOmnibar,
@@ -261,6 +271,8 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
+        defer { controller.window?.close() }
         let plan = AIActionPlan(
             origin: .intentOmnibar,
             title: "Organize",
@@ -295,16 +307,19 @@ struct AIOrganizePaneGuardsAndStatusTests {
             state.setStatus(previousStatus, severity: .info, announce: false)
         }
 
+        let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
+        defer {
+            controller.currentPreferencesWindow?.close()
+            controller.activeGhostDiffWindowForTesting?.close()
+            controller.window?.close()
+        }
+
         func runQueuedEmptyScenario(
             fallbackReason: String?,
             privacySkippedCount: Int,
             summary: String
-        ) throws -> MainWindowController {
-            let controller = MainWindowController()
-            defer {
-                controller.activeGhostDiffWindowForTesting?.close()
-                controller.window?.close()
-            }
+        ) throws {
             let activeSrc = try makeTempFile(in: dir, name: "active-\(UUID().uuidString).txt")
             let activeDst = dir.appendingPathComponent("active-renamed-\(UUID().uuidString).txt")
             let queuedSrc = try makeTempFile(in: dir, name: "queued-\(UUID().uuidString).txt")
@@ -349,26 +364,24 @@ struct AIOrganizePaneGuardsAndStatusTests {
 
             controller.activeGhostDiffWindowForTesting?.close()
             #expect(controller.activeGhostDiffWindowForTesting == nil)
-            return controller
         }
 
         // 1. fallbackReason -> .error + AI settings action
         let fallbackReason = "Cloud API key is missing."
-        let fallbackController = try runQueuedEmptyScenario(
+        try runQueuedEmptyScenario(
             fallbackReason: fallbackReason,
             privacySkippedCount: 1,
             summary: "Ignored summary"
         )
-        defer { fallbackController.currentPreferencesWindow?.close() }
         #expect(state.statusSeverity == .error)
         #expect(state.statusMessage == fallbackReason)
         let action = try #require(state.statusAction)
         action.handler()
-        #expect(fallbackController.currentPreferencesWindow?.selectedPageID == .ai)
-        fallbackController.currentPreferencesWindow?.close()
+        #expect(controller.currentPreferencesWindow?.selectedPageID == .ai)
+        controller.currentPreferencesWindow?.close()
 
         // 2. privacySkippedCount > 0 -> .info reporting skipped count
-        _ = try runQueuedEmptyScenario(
+        try runQueuedEmptyScenario(
             fallbackReason: nil,
             privacySkippedCount: 2,
             summary: "Ignored summary"
@@ -380,7 +393,7 @@ struct AIOrganizePaneGuardsAndStatusTests {
 
         // 3. non-empty summary -> .info with summary
         let summaryText = "Nothing left to move in folder."
-        _ = try runQueuedEmptyScenario(
+        try runQueuedEmptyScenario(
             fallbackReason: nil,
             privacySkippedCount: 0,
             summary: summaryText
@@ -390,7 +403,7 @@ struct AIOrganizePaneGuardsAndStatusTests {
         #expect(state.statusMessage == summaryText)
 
         // 4. empty summary -> neutral no-changes message without mentioning sensitive paths
-        _ = try runQueuedEmptyScenario(
+        try runQueuedEmptyScenario(
             fallbackReason: nil,
             privacySkippedCount: 0,
             summary: ""
@@ -417,8 +430,10 @@ struct AIOrganizePaneGuardsAndStatusTests {
         }
 
         let controller = MainWindowController()
+        controller.disableLiveQuickLookView = true
         defer {
             controller.activeGhostDiffWindowForTesting?.close()
+            controller.window?.close()
         }
 
         let activeSrc = try makeTempFile(in: dir, name: "active.txt")

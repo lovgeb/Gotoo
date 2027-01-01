@@ -411,7 +411,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
         }
         refreshServiceStatusCard()
-        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let isRunningTests = SettingsStore.isRunningUnitTests
         var initialPage: PreferencesPageID = .general
         if restoreLastCategory && !isRunningTests,
             let savedRaw = UserDefaults.standard.string(forKey: Self.lastPageDefaultsKey),
@@ -937,7 +937,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let shouldPreserveScroll = preserveScroll ?? (page == selectedPage && page != .shortcuts && scrollToSection == nil && !bodyDoc.subviews.isEmpty)
         let savedScrollOrigin = shouldPreserveScroll ? bodyScroll.contentView.bounds.origin : .zero
         selectedPage = page
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+        if !SettingsStore.isRunningUnitTests {
             UserDefaults.standard.set(page.rawValue, forKey: Self.lastPageDefaultsKey)
         }
         window?.title = String(format: GotooL10n.text("prefs.window.pageTitleFormat", defaultValue: "%@ — Gotoo Settings"), page.title)
@@ -1514,8 +1514,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        refreshIndexCountAsync()
-        probeMCPAsync()
+        if !shouldSkipAutomaticLiveProbes {
+            refreshIndexCountAsync()
+        }
+        if !shouldSkipAutomaticLiveProbes || mcpProbeRunnerForTesting != nil {
+            probeMCPAsync()
+        }
         return y
     }
 
@@ -4897,7 +4901,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         if skipNextMCPStatusRefresh {
             skipNextMCPStatusRefresh = false
-        } else {
+        } else if !shouldSkipAutomaticLiveProbes || mcpClientHomeDirectoryForTesting != nil {
             refreshMCPClientStatuses()
         }
 
@@ -4955,8 +4959,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSettingGroup(mcpRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        refreshIndexCountAsync()
         if !shouldSkipAutomaticLiveProbes {
+            refreshIndexCountAsync()
             probeEnginesAsync()
         }
         if !shouldSkipAutomaticLiveProbes || mcpProbeRunnerForTesting != nil {
@@ -8849,7 +8853,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private var shouldSkipAutomaticLiveProbes: Bool {
-        ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil || SettingsStore.isRunningUnitTests
+        let env = ProcessInfo.processInfo.environment
+        return env["GOTOO_SNAPSHOT"] != nil || env["CI"] != nil || SettingsStore.isRunningUnitTests
     }
 
     private func probeEnginesAsync(force: Bool = false) {
