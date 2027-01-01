@@ -1839,7 +1839,7 @@ public final class TaskQueue {
             case .failure(let err):
                 let pairs = task.completedPairs
                 task.completedPairs = []
-                if !pairs.isEmpty && (task.kind == .move || task.kind == .copy) {
+                if !pairs.isEmpty && (task.kind == .move || task.kind == .copy || task.kind == .extract) {
                     onTransferCompleted?(task.kind, pairs)
                 }
                 let staged = task.stagedErrorEntries
