@@ -132,15 +132,22 @@ public final class PeekWindowController: GotooAccessibleWindowController, NSWind
     public func present(
         in hostView: NSView,
         selection: [FileEntry],
-        folderEntries: [FileEntry]
+        folderEntries: [FileEntry],
+        initialHexMode: Bool = false
     ) {
-        present(relativeTo: hostView.window, selection: selection, folderEntries: folderEntries)
+        present(
+            relativeTo: hostView.window,
+            selection: selection,
+            folderEntries: folderEntries,
+            initialHexMode: initialHexMode
+        )
     }
 
     public func present(
         relativeTo anchorWindow: NSWindow?,
         selection: [FileEntry],
-        folderEntries: [FileEntry]
+        folderEntries: [FileEntry],
+        initialHexMode: Bool = false
     ) {
         let resolved = InWindowPeekPolicy.steppingList(selection: selection, folderEntries: folderEntries)
         guard !resolved.entries.isEmpty else { return }
@@ -162,7 +169,7 @@ public final class PeekWindowController: GotooAccessibleWindowController, NSWind
 
         let initialEntry = entries[currentIndex]
         panel.title = initialEntry.name
-        view.display(entry: initialEntry, index: currentIndex, total: entries.count)
+        view.display(entry: initialEntry, index: currentIndex, total: entries.count, preferHexMode: initialHexMode)
 
         let wasVisible = panel.isVisible
         if !wasVisible {

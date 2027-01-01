@@ -897,6 +897,11 @@ public final class FileGalleryView: NSView, TextScaleResponsive {
                 format: GotooL10n.text("gallery.a11y.announce.livePreview", defaultValue: "Quick Look preview ready for %@"),
                 entry.name
             )
+        case .hex:
+            message = String(
+                format: GotooL10n.text("hex.a11y.previewNamed", defaultValue: "Hex preview of %@"),
+                entry.name
+            )
         case .thumbnail, .empty:
             return
         }

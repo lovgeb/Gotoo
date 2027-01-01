@@ -176,7 +176,15 @@ public final class PreviewPanelView: NSView {
         tooltip: GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
     )
     private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
+    private let hexBtn = GotooPillButton(
+        title: GotooL10n.text("hex.action.hex", defaultValue: "Hex"),
+        symbol: "number.square",
+        style: .neutral,
+        tooltip: GotooL10n.text("hex.inspector.tooltip.toggle", defaultValue: "Toggle Hex View"),
+        isToggleable: true
+    )
     private let similarBtn = GotooPillButton(title: "查找相似", symbol: "sparkles", style: .neutral, tooltip: "查找相似文件")
+    private var isHexModeEnabled = false
     private var actionBarHeightConstraints: [NSLayoutConstraint] = []
     private var headerIconTopConstraint: NSLayoutConstraint?
     private var headerIconWidthConstraint: NSLayoutConstraint?
@@ -265,11 +273,18 @@ public final class PreviewPanelView: NSView {
         return frames
     }
     public var isActionBarCompactIconOnly: Bool {
-        shareBtn.compactIconOnly && quickActionsBtn.compactIconOnly && hashBtn.compactIconOnly && similarBtn.compactIconOnly
+        shareBtn.compactIconOnly
+            && quickActionsBtn.compactIconOnly
+            && hashBtn.compactIconOnly
+            && hexBtn.compactIconOnly
+            && similarBtn.compactIconOnly
     }
+    public var isHexModeActiveForTesting: Bool { isHexModeEnabled }
+    internal var inlineQuickLookSurfaceForTesting: InlineQuickLookSurface { previewSurface }
     internal var shareButtonForTesting: GotooPillButton { shareBtn }
     internal var quickActionsButtonForTesting: GotooPillButton { quickActionsBtn }
     internal var hashButtonForTesting: GotooPillButton { hashBtn }
+    internal var hexButtonForTesting: GotooPillButton { hexBtn }
     internal var similarButtonForTesting: GotooPillButton { similarBtn }
     public var isDownloadButtonCompactIconOnlyForTesting: Bool { downloadPreviewBtn.compactIconOnly }
     public var isCalculateRemoteSizeButtonCompactIconOnlyForTesting: Bool { calculateRemoteSizeBtn.compactIconOnly }
@@ -888,6 +903,7 @@ public final class PreviewPanelView: NSView {
             (shareBtn, #selector(actShare)),
             (quickActionsBtn, #selector(actQuickActions)),
             (hashBtn, #selector(actHash)),
+            (hexBtn, #selector(actToggleHex)),
             (similarBtn, #selector(actSimilar)),
         ] {
             btn.font = DesignTokens.fontMedium(11)
@@ -1078,7 +1094,7 @@ public final class PreviewPanelView: NSView {
         clearTagBtn.font = scale.microFont
 
         let symPt: CGFloat = (tier == .standard) ? 11.5 : 11.0
-        for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
+        for btn in [shareBtn, quickActionsBtn, hashBtn, hexBtn, similarBtn] {
             btn.font = btnFont
             btn.symbolPointSize = symPt
             btn.needsDisplay = true
@@ -1513,10 +1529,11 @@ public final class PreviewPanelView: NSView {
             openWebLinkBtn.horizontalPadding = 8
 
             actionBar.distribution = .fillEqually
-            for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
+            for btn in [shareBtn, quickActionsBtn, hashBtn, hexBtn, similarBtn] {
                 btn.compactIconOnly = true
                 btn.horizontalPadding = 5
             }
+            previewSurface.setHexCompactRows(true)
             for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
                 btn.compactIconOnly = true
                 btn.horizontalPadding = 4
@@ -1535,10 +1552,11 @@ public final class PreviewPanelView: NSView {
             openWebLinkBtn.horizontalPadding = 12
 
             actionBar.distribution = .fillEqually
-            for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
+            for btn in [shareBtn, quickActionsBtn, hashBtn, hexBtn, similarBtn] {
                 btn.compactIconOnly = false
                 btn.horizontalPadding = 8
             }
+            previewSurface.setHexCompactRows(false)
             for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
                 btn.compactIconOnly = false
                 btn.horizontalPadding = 6
@@ -1671,7 +1689,7 @@ public final class PreviewPanelView: NSView {
         refreshTagButtonsAppearance(compact: isCompactInspector)
         tagTokenField.applyTheme()
         updateTagBarEnabled(!FileService.localFileURLs(from: currentEntries).isEmpty)
-        for btn in [downloadPreviewBtn, calculateRemoteSizeBtn, openWebLinkBtn, clearTagBtn, shareBtn, quickActionsBtn, hashBtn, similarBtn] {
+        for btn in [downloadPreviewBtn, calculateRemoteSizeBtn, openWebLinkBtn, clearTagBtn, shareBtn, quickActionsBtn, hashBtn, hexBtn, similarBtn] {
             btn.needsDisplay = true
         }
         needsDisplay = true
@@ -1756,6 +1774,9 @@ public final class PreviewPanelView: NSView {
             shareBtn.isEnabled = false
             quickActionsBtn.isEnabled = false
             hashBtn.isEnabled = false
+            hexBtn.isEnabled = false
+            isHexModeEnabled = false
+            hexBtn.isToggledOn = false
             similarBtn.isEnabled = false
             return
         }
@@ -1803,6 +1824,9 @@ public final class PreviewPanelView: NSView {
             shareBtn.isEnabled = hasLocalMaterialized
             quickActionsBtn.isEnabled = hasLocalMaterialized
             hashBtn.isEnabled = entries.contains(where: \.isHashableItem)
+            hexBtn.isEnabled = false
+            isHexModeEnabled = false
+            hexBtn.isToggledOn = false
             similarBtn.isEnabled = false
             return
         }
@@ -1831,6 +1855,9 @@ public final class PreviewPanelView: NSView {
             setMetaRow(pathRow, dataVisible: true)
 
             hashBtn.isEnabled = false
+            hexBtn.isEnabled = false
+            isHexModeEnabled = false
+            hexBtn.isToggledOn = false
             similarBtn.isEnabled = false
             codeCard.isHidden = true
             folderTreeView.clear()
@@ -1902,9 +1929,20 @@ public final class PreviewPanelView: NSView {
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
 
         let isLocalMaterialized = QuickActionsService.isLocalMaterializedEntry(entry)
+        let canInspectHex =
+            !entry.isDirectory
+            && !entry.isEffectiveFolder
+            && !entry.isSymlink
+            && localMaterializedURL != nil
+            && (localMaterializedURL?.isFileURL == true)
         shareBtn.isEnabled = isLocalMaterialized
         quickActionsBtn.isEnabled = isLocalMaterialized
         hashBtn.isEnabled = entry.isHashableItem
+        hexBtn.isEnabled = canInspectHex
+        if !canInspectHex {
+            isHexModeEnabled = false
+            hexBtn.isToggledOn = false
+        }
         similarBtn.isEnabled = !entry.isDirectory && !entry.isRemote
 
         if entry.isDirectory {
@@ -1979,6 +2017,16 @@ public final class PreviewPanelView: NSView {
             previewSurface.isHidden = true
             folderTreeView.isHidden = false
             folderTreeView.showLoading(for: previewURL)
+        } else if isHexModeEnabled && canInspectHex {
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
+            codeCard.isHidden = true
+            previewSurface.isHidden = false
+            previewSurface.setHexCompactRows(isCompactInspector)
+            if !previewSurface.displayHex(for: entry) {
+                isHexModeEnabled = false
+                hexBtn.isToggledOn = false
+            }
         } else {
             folderTreeView.clear()
             folderTreeView.isHidden = true
@@ -2071,6 +2119,9 @@ public final class PreviewPanelView: NSView {
                 self.sizeRow.setValue("\(sizeTxt) (\(dirStats.itemCount) 项)")
             } else if isDirectory && !isRemote {
                 self.sizeRow.setValue("—")
+            }
+            if self.isHexModeEnabled {
+                return
             }
             if showFolderTree {
                 if let folderTree {
@@ -2454,6 +2505,43 @@ public final class PreviewPanelView: NSView {
         }
     }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
+
+    public func setHexModeEnabled(_ enabled: Bool) {
+        guard currentEntries.count == 1, let entry = currentEntries.first else {
+            isHexModeEnabled = false
+            hexBtn.isToggledOn = false
+            return
+        }
+        let localURL = resolvedLocalMaterializedURL(for: entry)
+        let canInspectHex = !entry.isDirectory && !entry.isEffectiveFolder && !entry.isSymlink && localURL != nil && (localURL?.isFileURL == true)
+        guard canInspectHex else {
+            isHexModeEnabled = false
+            hexBtn.isToggledOn = false
+            return
+        }
+        isHexModeEnabled = enabled
+        hexBtn.isToggledOn = enabled
+        if enabled {
+            clearMarkdownPreviewState()
+            codeCard.isHidden = true
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
+            lazyPreviewBox.isHidden = true
+            previewSurface.isHidden = false
+            previewSurface.setHexCompactRows(isCompactInspector)
+            if !previewSurface.displayHex(for: entry) {
+                isHexModeEnabled = false
+                hexBtn.isToggledOn = false
+            }
+            refreshAdaptiveVerticalLayout()
+        } else {
+            update(entries: currentEntries, forceReload: true)
+        }
+    }
+
+    @objc private func actToggleHex() {
+        setHexModeEnabled(!isHexModeEnabled)
+    }
     @objc private func actDownloadForPreview() {
         guard currentEntries.count == 1, let first = currentEntries.first else { return }
         if case .downloading = remoteDownloadState(for: first.id) {

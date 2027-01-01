@@ -8,7 +8,72 @@ internal enum POSIXRegularFileIO {
         case symlinkLoop
         case notRegularFile
         case exceedsMaxBytes
+        case invalidRange
         case posix(Int32)
+    }
+
+    static func readRangeNoFollow(
+        at targetURL: URL,
+        offset: Int64,
+        length: Int
+    ) throws(ReadError) -> (data: Data, fileSize: Int64) {
+        guard offset >= 0, length >= 0 else {
+            throw .invalidRange
+        }
+
+        let fd = Darwin.open(targetURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT {
+                throw .notFound
+            }
+            if err == ELOOP {
+                throw .symlinkLoop
+            }
+            throw .posix(err)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw .posix(errno)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw .notRegularFile
+        }
+        let fileSize = Int64(st.st_size)
+        guard fileSize >= 0, offset <= fileSize else {
+            throw .invalidRange
+        }
+        if length == 0 || offset == fileSize {
+            return (Data(), fileSize)
+        }
+
+        let remaining = fileSize - offset
+        let targetCount = Int(min(Int64(length), remaining))
+        guard targetCount > 0 else {
+            return (Data(), fileSize)
+        }
+
+        var buffer = [UInt8](repeating: 0, count: targetCount)
+        var totalRead = 0
+        while totalRead < targetCount {
+            let currentOffset = off_t(offset + Int64(totalRead))
+            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                return Darwin.pread(fd, base.advanced(by: totalRead), targetCount - totalRead, currentOffset)
+            }
+            if bytesRead < 0 {
+                let err = errno
+                if err == EINTR { continue }
+                throw .posix(err)
+            }
+            if bytesRead == 0 {
+                break
+            }
+            totalRead += bytesRead
+        }
+        return (Data(buffer.prefix(totalRead)), fileSize)
     }
 
     static func readRegularFileNoFollow(

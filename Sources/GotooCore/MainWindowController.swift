@@ -8984,6 +8984,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    public func openQuickLookPanelInHexMode(for targetURL: URL? = nil) {
+        quickLookOverrideURLs = nil
+        if QLPreviewPanel.sharedPreviewPanelExists(),
+            let panel = QLPreviewPanel.shared(),
+            panel.isVisible
+        {
+            cancelRemoteQuickLookDownload()
+            archiveQuickLookTask?.cancel()
+            panel.orderOut(nil)
+        }
+        inWindowPeekController.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
+        if let targetURL {
+            let entry = FileService.makeEntry(for: targetURL)
+            inWindowPeekController.present(
+                relativeTo: window,
+                selection: [entry],
+                folderEntries: [entry],
+                initialHexMode: true
+            )
+            return
+        }
+        guard !activeSelection.isEmpty else { return }
+        inWindowPeekController.present(
+            relativeTo: window,
+            selection: activeSelection,
+            folderEntries: state.activePane?.entries ?? activeSelection,
+            initialHexMode: true
+        )
+    }
+
     public func toggleSystemQuickLookPanel() {
         quickLookOverrideURLs = nil
         if inWindowPeekController.isVisible {
@@ -17614,6 +17644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .runQuickLaunch(let id):
             runQuickLaunch(id: id)
         case .quickLook: toggleQuickLookPanel()
+        case .viewAsHex: openQuickLookPanelInHexMode()
         case .rename: renameSelected()
         case .batchRename: showBatchRename(entries: sel)
         case .copy: copySelected()
@@ -18470,6 +18501,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 ),
                 severity: .success
             )
+        }
+        ctrl.onOpenInHexViewer = { [weak self] url in
+            self?.openQuickLookPanelInHexMode(for: url)
         }
         fileDiffWindows.append(ctrl)
         ctrl.showWindow(nil)

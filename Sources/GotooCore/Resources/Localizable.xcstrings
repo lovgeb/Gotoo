@@ -16222,6 +16222,22 @@
         }
       }
     },
+    "contextMenu.viewAsHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View as Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以十六进制查看"
+          }
+        }
+      }
+    },
     "convert.action.start": {
       "comment": "Primary button title in Convert & Shrink window",
       "localizations": {
@@ -24653,6 +24669,22 @@
         }
       }
     },
+    "fileDiff.binary.hexExcerptTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex Excerpt Around First Difference"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首个差异字节附近的十六进制片段"
+          }
+        }
+      }
+    },
     "fileDiff.binary.identicalTitle": {
       "localizations": {
         "en": {
@@ -24697,6 +24729,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "SHA-256 摘要一致，未发现任何差异字节。"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.openLeftHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Left in Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用十六进制查看左侧"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.openLeftHexTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect left file in Peek Hex mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在快速预览十六进制模式中查看左侧文件"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.openRightHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Right in Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用十六进制查看右侧"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.openRightHexTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect right file in Peek Hex mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在快速预览十六进制模式中查看右侧文件"
           }
         }
       }
@@ -33604,22 +33700,6 @@
         }
       }
     },
-    "folderSync.preset.deleted": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deleted sync preset \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已删除同步预设「%@」"
-          }
-        }
-      }
-    },
     "folderSync.preset.deleteFailedAction": {
       "localizations": {
         "en": {
@@ -33648,6 +33728,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法删除预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.deleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted sync preset \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除同步预设「%@」"
           }
         }
       }
@@ -33844,38 +33940,6 @@
         }
       }
     },
-    "folderSync.preset.saved": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved sync preset \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存同步预设「%@」"
-          }
-        }
-      }
-    },
-    "folderSync.preset.savedStatus": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved Synclet \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存同步预设「%@」"
-          }
-        }
-      }
-    },
     "folderSync.preset.saveFailedAction": {
       "localizations": {
         "en": {
@@ -33904,6 +33968,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法保存预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.saved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved sync preset \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存同步预设「%@」"
+          }
+        }
+      }
+    },
+    "folderSync.preset.savedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Synclet \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存同步预设「%@」"
           }
         }
       }
@@ -36465,6 +36561,614 @@
           "stringUnit": {
             "state": "translated",
             "value": "不是文件夹：%@"
+          }
+        }
+      }
+    },
+    "hex.a11y.previewNamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex preview of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的十六进制预览"
+          }
+        }
+      }
+    },
+    "hex.a11y.table": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hexadecimal byte table"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "十六进制字节表"
+          }
+        }
+      }
+    },
+    "hex.a11y.tableHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click or drag bytes to select and copy as hex or ASCII"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按或拖选字节以复制为十六进制或 ASCII"
+          }
+        }
+      }
+    },
+    "hex.a11y.viewer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex Viewer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "十六进制查看器"
+          }
+        }
+      }
+    },
+    "hex.action.copyASCII": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII"
+          }
+        }
+      }
+    },
+    "hex.action.copyHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制十六进制"
+          }
+        }
+      }
+    },
+    "hex.action.findNext": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查找"
+          }
+        }
+      }
+    },
+    "hex.action.go": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳转"
+          }
+        }
+      }
+    },
+    "hex.action.hex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "十六进制"
+          }
+        }
+      }
+    },
+    "hex.column.ascii": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII"
+          }
+        }
+      }
+    },
+    "hex.column.hex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "十六进制"
+          }
+        }
+      }
+    },
+    "hex.column.offset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偏移"
+          }
+        }
+      }
+    },
+    "hex.empty.unreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read local regular file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取本地常规文件"
+          }
+        }
+      }
+    },
+    "hex.empty.zeroBytes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty file (0 bytes)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空文件（0 字节）"
+          }
+        }
+      }
+    },
+    "hex.inspector.tooltip.toggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Hex View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换十六进制视图"
+          }
+        }
+      }
+    },
+    "hex.peek.a11y.showingDefault": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing default preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示默认预览"
+          }
+        }
+      }
+    },
+    "hex.peek.a11y.showingHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing Hex view"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在显示十六进制视图"
+          }
+        }
+      }
+    },
+    "hex.peek.tooltip.defaultView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Preview (⌘1)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认预览 (⌘1)"
+          }
+        }
+      }
+    },
+    "hex.peek.tooltip.toggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex View (⌘2)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "十六进制视图 (⌘2)"
+          }
+        }
+      }
+    },
+    "hex.placeholder.offset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offset (0x0)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偏移 (0x0)"
+          }
+        }
+      }
+    },
+    "hex.placeholder.searchHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex bytes (e.g. 4D 5A)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "十六进制字节（如 4D 5A）"
+          }
+        }
+      }
+    },
+    "hex.placeholder.searchUTF8": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UTF-8 text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UTF-8 文本"
+          }
+        }
+      }
+    },
+    "hex.searchMode.hex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hex"
+          }
+        }
+      }
+    },
+    "hex.searchMode.utf8": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UTF-8"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UTF-8"
+          }
+        }
+      }
+    },
+    "hex.status.copiedASCII": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied ASCII"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 ASCII"
+          }
+        }
+      }
+    },
+    "hex.status.copiedHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制十六进制"
+          }
+        }
+      }
+    },
+    "hex.status.foundAtOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match at 0x%llX"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配位置 0x%llX"
+          }
+        }
+      }
+    },
+    "hex.status.invalidOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid offset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效偏移"
+          }
+        }
+      }
+    },
+    "hex.status.invalidPattern": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid pattern"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效搜索模式"
+          }
+        }
+      }
+    },
+    "hex.status.jumpedToOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offset 0x%llX"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偏移 0x%llX"
+          }
+        }
+      }
+    },
+    "hex.status.notFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到"
+          }
+        }
+      }
+    },
+    "hex.status.searchFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索失败"
+          }
+        }
+      }
+    },
+    "hex.status.searching": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在搜索…"
+          }
+        }
+      }
+    },
+    "hex.tooltip.copyASCII": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy selected bytes as ASCII text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将所选字节复制为 ASCII 文本"
+          }
+        }
+      }
+    },
+    "hex.tooltip.copyHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy selected bytes as hexadecimal (⌘C)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将所选字节复制为十六进制 (⌘C)"
+          }
+        }
+      }
+    },
+    "hex.tooltip.findNext": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find next matching byte sequence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查找下一个匹配的字节序列"
+          }
+        }
+      }
+    },
+    "hex.tooltip.jumpOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump to byte offset (0x... or decimal)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳转到字节偏移（0x... 或十进制）"
+          }
+        }
+      }
+    },
+    "hex.tooltip.searchMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Hex / UTF-8 search mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换十六进制 / UTF-8 搜索模式"
           }
         }
       }
@@ -51576,6 +52280,86 @@
         }
       }
     },
+    "prefs.ai.models.closeConfirmCancelDownload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Download & Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消下载并关闭"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmKeepDownloading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Downloading"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续下载"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmMessageGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing Settings will cancel the active Ollama model download. Do you want to cancel the download and close Settings?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置窗口将取消正在进行的 Ollama 模型下载。确定要取消下载并关闭设置吗？"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmMessageNamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing Settings will cancel the active download for %@. Do you want to cancel the download and close Settings?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置窗口将取消正在下载的模型「%@」。确定要取消下载并关闭设置吗？"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Download in Progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型正在下载"
+          }
+        }
+      }
+    },
     "prefs.ai.models.contextBadge": {
       "localizations": {
         "en": {
@@ -51684,86 +52468,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "超出本机显存"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmCancelDownload": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel Download & Close"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消下载并关闭"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmKeepDownloading": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Downloading"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续下载"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmMessageGeneric": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Closing Settings will cancel the active Ollama model download. Do you want to cancel the download and close Settings?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭设置窗口将取消正在进行的 Ollama 模型下载。确定要取消下载并关闭设置吗？"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmMessageNamed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Closing Settings will cancel the active download for %@. Do you want to cancel the download and close Settings?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭设置窗口将取消正在下载的模型「%@」。确定要取消下载并关闭设置吗？"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model Download in Progress"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型正在下载"
           }
         }
       }
@@ -65417,6 +66121,22 @@
         }
       }
     },
+    "prefs.status.terminalMemoryCleared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared local terminal command memory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清空本地终端命令记忆"
+          }
+        }
+      }
+    },
     "prefs.statusBanner.dismiss": {
       "localizations": {
         "en": {
@@ -65493,22 +66213,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "成功"
-          }
-        }
-      }
-    },
-    "prefs.status.terminalMemoryCleared": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cleared local terminal command memory"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已清空本地终端命令记忆"
           }
         }
       }
@@ -84656,22 +85360,6 @@
         }
       }
     },
-    "welcome.a11y.bookmarksImported": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Imported %lld server bookmark(s)."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已导入 %lld 个服务器书签。"
-          }
-        }
-      }
-    },
     "welcome.a11y.bookmarkSourcesDetected": {
       "localizations": {
         "en": {
@@ -84700,6 +85388,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "书签来源检测完成：未发现本地来源。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.bookmarksImported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %lld server bookmark(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %lld 个服务器书签。"
           }
         }
       }

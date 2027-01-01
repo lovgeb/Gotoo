@@ -771,7 +771,7 @@ public enum SSHHostKeyService {
             switch error {
             case .notFound:
                 return nil
-            case .symlinkLoop, .notRegularFile, .exceedsMaxBytes:
+            case .symlinkLoop, .notRegularFile, .exceedsMaxBytes, .invalidRange:
                 throw invalidKnownHostsPathError()
             case .posix(let code):
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))

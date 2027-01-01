@@ -12,12 +12,13 @@ public enum InWindowPeekContentKind: Equatable, Sendable {
     case folder
     case markdown(URL)
     case quickLook(URL)
+    case hex(URL)
 
     public var isNonDownloadingPlaceholder: Bool {
         switch self {
         case .activeDownload, .cloudOnly, .unmaterializedRemote, .unmaterializedArchive:
             return true
-        case .folder, .markdown, .quickLook:
+        case .folder, .markdown, .quickLook, .hex:
             return false
         }
     }
@@ -108,6 +109,8 @@ public enum InWindowPeekPolicy {
             return NSSize(width: 560, height: 420)
         case .markdown:
             return NSSize(width: 760, height: 680)
+        case .hex:
+            return NSSize(width: 820, height: 620)
         case .quickLook(let url):
             guard !entry.isRemote,
                 entry.cloudSyncState != .cloudOnly,
@@ -350,11 +353,27 @@ public enum InWindowPeekPolicy {
             return GotooL10n.text("peek.availability.remote", defaultValue: "Remote only")
         case .unmaterializedArchive:
             return GotooL10n.text("peek.availability.archive", defaultValue: "Inside archive")
-        case .folder, .markdown, .quickLook:
+        case .folder, .markdown, .quickLook, .hex:
             if entry.cloudSyncState == .materialized {
                 return GotooL10n.text("peek.availability.downloaded", defaultValue: "Downloaded")
             }
             return GotooL10n.text("peek.availability.local", defaultValue: "On this Mac")
+        }
+    }
+
+    /// Returns a materialized local regular file URL eligible for Hex mode without triggering downloads.
+    public static func hexEligibleURL(
+        for entry: FileEntry,
+        defaultKind: InWindowPeekContentKind
+    ) -> URL? {
+        guard !entry.isSymlink, !entry.isEffectiveFolder, !entry.isDirectory else {
+            return nil
+        }
+        switch defaultKind {
+        case .quickLook(let url), .markdown(let url), .hex(let url):
+            return url.isFileURL ? url : nil
+        case .activeDownload, .cloudOnly, .unmaterializedRemote, .unmaterializedArchive, .folder:
+            return nil
         }
     }
 }
@@ -418,11 +437,14 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     public private(set) var currentSizingMode: PeekSizingMode = .fixed
     public private(set) var isInfoDrawerVisible: Bool = false
     public private(set) var isShowingMarkdownSource: Bool = false
+    public private(set) var isHexModeActive: Bool = false
     public private(set) var isActionBarCompactIconOnly: Bool = false
     public private(set) var isTopBarFaded: Bool = false
     public private(set) var filmstripEntries: [FileEntry] = []
 
     public var topBarIdleFadeDelay: Duration = .seconds(2.5)
+
+    private var defaultContentKind: InWindowPeekContentKind?
 
     private var markdownRawText: String = ""
     private var markdownIsTruncatedLargeFile: Bool = false
@@ -468,6 +490,13 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         symbol: "chevron.left.forwardslash.chevron.right",
         style: .neutral,
         tooltip: GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source"),
+        isToggleable: true
+    )
+    private let hexToggleBtn = GotooPillButton(
+        title: GotooL10n.text("hex.action.hex", defaultValue: "Hex"),
+        symbol: "number.square",
+        style: .neutral,
+        tooltip: GotooL10n.text("hex.peek.tooltip.toggle", defaultValue: "Hex View (⌘2)"),
         isToggleable: true
     )
     private let markdownEditBtn = GotooPillButton(
@@ -518,6 +547,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     // Content area
     private let contentHost = NSView(frame: .zero)
     private let quickLookSurface = InlineQuickLookSurface(frame: .zero)
+    private let hexViewer = HexViewerView(frame: .zero)
 
     // Markdown preview surface
     private let markdownScrollView = GotooScrollView(frame: .zero)
@@ -643,6 +673,8 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     internal var counterLabelForTesting: NSTextField { counterLabel }
     internal var bottomBarViewForTesting: NSView { bottomBar }
     internal var markdownSourceButtonForTesting: GotooPillButton { markdownSourceBtn }
+    internal var hexToggleButtonForTesting: GotooPillButton { hexToggleBtn }
+    internal var hexViewerForTesting: HexViewerView { hexViewer }
     internal var topBarViewForTesting: NSView { topBar }
     internal var isMenuOpenForTesting: Bool { isMenuOpen }
     internal var hasPendingTopBarFadeTaskForTesting: Bool { topBarFadeTask != nil }
@@ -745,6 +777,10 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         markdownSourceBtn.setAccessibilityLabel(
             GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source")
         )
+        configureActionButton(hexToggleBtn, action: #selector(actToggleHexMode), horizontalPadding: 8)
+        hexToggleBtn.setAccessibilityLabel(
+            GotooL10n.text("hex.peek.tooltip.toggle", defaultValue: "Hex View (⌘2)")
+        )
         configureActionButton(markdownEditBtn, action: #selector(actEditMarkdown), horizontalPadding: 9)
         configureActionButton(openBtn, action: #selector(actOpen), horizontalPadding: 8)
         configureActionButton(openWithBtn, action: #selector(actOpenWith), horizontalPadding: 8)
@@ -756,9 +792,11 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
         markdownSourceBtn.isHidden = true
         markdownEditBtn.isHidden = true
+        hexToggleBtn.isHidden = true
 
         topBar.addSubview(titleLabel)
         topBar.addSubview(sizingModeBtn)
+        topBar.addSubview(hexToggleBtn)
         topBar.addSubview(markdownSourceBtn)
         topBar.addSubview(markdownEditBtn)
         topBar.addSubview(openBtn)
@@ -774,6 +812,14 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             self?.handleKeyEvent(event) ?? false
         }
         contentHost.addSubview(quickLookSurface)
+
+        hexViewer.showsToolbar = true
+        hexViewer.layoutMode = .standard16
+        hexViewer.isHidden = true
+        hexViewer.onNavigationKeyDown = { [weak self] event in
+            self?.handleKeyEvent(event) ?? false
+        }
+        contentHost.addSubview(hexViewer)
 
         // Markdown view
         markdownTextView.isEditable = false
@@ -948,6 +994,10 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             action: .showInfo
         )
         closeBtn.toolTip = "\(GotooL10n.text("peek.action.close", defaultValue: "Close")) (Esc)"
+        hexToggleBtn.toolTip =
+            isHexModeActive
+            ? GotooL10n.text("hex.peek.tooltip.defaultView", defaultValue: "Default Preview (⌘1)")
+            : GotooL10n.text("hex.peek.tooltip.toggle", defaultValue: "Hex View (⌘2)")
         stepPrevBtn.toolTip = "\(GotooL10n.text("peek.nav.previous", defaultValue: "Previous Item")) (←)"
         stepNextBtn.toolTip = "\(GotooL10n.text("peek.nav.next", defaultValue: "Next Item")) (→)"
     }
@@ -1101,13 +1151,15 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
     // MARK: - Display & State Updates
 
-    public func display(entry: FileEntry, index: Int, total: Int) {
+    public func display(entry: FileEntry, index: Int, total: Int, preferHexMode: Bool = false) {
         cancelAllBackgroundTasks()
         currentEntry = entry
         currentIndex = index
         totalCount = total
         isShowingMarkdownSource = false
         markdownSourceBtn.isToggledOn = false
+        isHexModeActive = false
+        hexToggleBtn.isToggledOn = false
         loadedPermissionsEntryID = nil
         markdownRawText = ""
         markdownIsTruncatedLargeFile = false
@@ -1124,12 +1176,19 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             revealTopBar(animated: false)
         }
 
-        let initialKind = InWindowPeekPolicy.resolveContentKind(
+        let resolvedDefaultKind = InWindowPeekPolicy.resolveContentKind(
             for: entry,
             ubiquitousStateProvider: { _ in nil },
             materializedLocalURLProvider: materializedLocalURLProvider
                 ?? { InWindowPeekPolicy.resolvedMaterializedURLWithoutDownloading(for: $0) }
         )
+        defaultContentKind = resolvedDefaultKind
+        let initialKind: InWindowPeekContentKind
+        if preferHexMode, let hexURL = InWindowPeekPolicy.hexEligibleURL(for: entry, defaultKind: resolvedDefaultKind) {
+            initialKind = .hex(hexURL)
+        } else {
+            initialKind = resolvedDefaultKind
+        }
         currentContentKind = initialKind
         applyActionButtonStates(for: entry, contentKind: initialKind)
         hideAllContentSurfaces()
@@ -1143,7 +1202,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
         let deferPresentationForCloudProbe: Bool
         switch initialKind {
-        case .markdown, .quickLook:
+        case .markdown, .quickLook, .hex:
             deferPresentationForCloudProbe = needsCloudProbe && InWindowPeekPolicy.isCloudManagedPath(entry.url)
         case .activeDownload, .cloudOnly, .unmaterializedRemote, .unmaterializedArchive, .folder:
             deferPresentationForCloudProbe = false
@@ -1153,6 +1212,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             isAwaitingCloudProbe = true
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = true
         } else {
             presentContent(for: entry, kind: initialKind)
         }
@@ -1195,10 +1255,15 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     }
 
     private func presentContent(for entry: FileEntry, kind: InWindowPeekContentKind) {
+        let baseKind = defaultContentKind ?? kind
+        let canUseHex = InWindowPeekPolicy.hexEligibleURL(for: entry, defaultKind: baseKind) != nil
         switch kind {
         case .activeDownload:
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = true
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             showPlaceholder(
                 symbol: "arrow.down.circle",
                 title: GotooL10n.text("peek.placeholder.downloading.title", defaultValue: "Still downloading"),
@@ -1208,6 +1273,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         case .cloudOnly:
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = true
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             showPlaceholder(
                 symbol: "icloud.and.arrow.down",
                 title: GotooL10n.text("peek.placeholder.cloudOnly.title", defaultValue: "In iCloud only. Open it to download it."),
@@ -1217,6 +1285,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         case .unmaterializedRemote:
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = true
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             showPlaceholder(
                 symbol: "icloud.and.arrow.down",
                 title: GotooL10n.text("peek.placeholder.remote.title", defaultValue: "Stored remotely. Open it to download it."),
@@ -1226,6 +1297,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         case .unmaterializedArchive:
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = true
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             showPlaceholder(
                 symbol: "doc.zipper",
                 title: GotooL10n.text("peek.placeholder.archive.title", defaultValue: "Inside archive. Open it to extract it."),
@@ -1235,16 +1309,33 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         case .folder:
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = true
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             showFolderSummary(for: entry)
         case .markdown(let mdURL):
             markdownSourceBtn.isHidden = false
             markdownEditBtn.isHidden = false
+            hexToggleBtn.isHidden = !canUseHex
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             showMarkdownPreview(for: mdURL)
         case .quickLook:
             markdownSourceBtn.isHidden = true
             markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = !canUseHex
+            isHexModeActive = false
+            hexToggleBtn.isToggledOn = false
             quickLookSurface.isHidden = false
             quickLookSurface.display(entry: entry)
+        case .hex(let hexURL):
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            hexToggleBtn.isHidden = false
+            isHexModeActive = true
+            hexToggleBtn.isToggledOn = true
+            hexViewer.isHidden = false
+            _ = hexViewer.load(url: hexURL)
         }
     }
 
@@ -1357,9 +1448,45 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         setShowingMarkdownSource(!isShowingMarkdownSource)
     }
 
+    public func setHexMode(_ enabled: Bool) {
+        guard let entry = currentEntry, !isAwaitingCloudProbe else { return }
+        let baseKind = defaultContentKind ?? currentContentKind ?? .folder
+        if enabled {
+            guard let hexURL = InWindowPeekPolicy.hexEligibleURL(for: entry, defaultKind: baseKind) else {
+                return
+            }
+            if isHexModeActive, case .hex(let activeURL) = currentContentKind, activeURL == hexURL {
+                return
+            }
+            cancelMarkdownTasks()
+            hideAllContentSurfaces()
+            currentContentKind = .hex(hexURL)
+            presentContent(for: entry, kind: .hex(hexURL))
+            refreshTooltips()
+            needsLayout = true
+            rebuildKeyViewLoop()
+            postAnnouncement(GotooL10n.text("hex.peek.a11y.showingHex", defaultValue: "Showing Hex view"))
+        } else {
+            guard isHexModeActive else { return }
+            hideAllContentSurfaces()
+            currentContentKind = baseKind
+            presentContent(for: entry, kind: baseKind)
+            refreshTooltips()
+            needsLayout = true
+            rebuildKeyViewLoop()
+            postAnnouncement(GotooL10n.text("hex.peek.a11y.showingDefault", defaultValue: "Showing default preview"))
+        }
+    }
+
+    public func toggleHexMode() {
+        setHexMode(!isHexModeActive)
+    }
+
     private func hideAllContentSurfaces() {
         quickLookSurface.clear()
         quickLookSurface.isHidden = true
+        hexViewer.clear()
+        hexViewer.isHidden = true
         markdownScrollView.isHidden = true
         folderSummaryView.isHidden = true
         placeholderView.isHidden = true
@@ -1370,6 +1497,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         hideAllContentSurfaces()
         markdownSourceBtn.isHidden = true
         markdownEditBtn.isHidden = true
+        hexToggleBtn.isHidden = true
+        isHexModeActive = false
+        hexToggleBtn.isToggledOn = false
         switch state {
         case .downloading:
             let title = GotooL10n.text("peek.placeholder.remote.downloading.title", defaultValue: "Downloading preview…")
@@ -1660,6 +1790,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
     internal func cancelAllBackgroundTasks() {
         displayToken = UUID()
+        hexViewer.cancelSearch()
         cancelFolderCountTask()
         cancelCloudProbeTask()
         cancelPermissionsTask()
@@ -1721,6 +1852,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             openBtn,
             markdownEditBtn,
             markdownSourceBtn,
+            hexToggleBtn,
         ]
     }
 
@@ -1850,6 +1982,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         }
 
         let collapsibleButtons = [
+            hexToggleBtn,
             markdownSourceBtn,
             markdownEditBtn,
             openBtn,
@@ -1903,6 +2036,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     private func layoutContentHost() {
         let b = contentHost.bounds
         quickLookSurface.frame = b
+        hexViewer.frame = b
         markdownScrollView.frame = b
         markdownTextView.textContainer?.containerSize = NSSize(
             width: max(200, b.width - 40),
@@ -2015,6 +2149,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
         for btn in [
             sizingModeBtn,
+            hexToggleBtn,
             markdownSourceBtn,
             markdownEditBtn,
             openBtn,
@@ -2044,6 +2179,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         if !markdownScrollView.isHidden {
             renderMarkdownContent()
         }
+        hexViewer.applyTextScale()
         needsLayout = true
     }
 
@@ -2091,9 +2227,11 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         ]
 
         quickLookSurface.applyTheme()
+        hexViewer.applyTheme()
 
         for btn in [
             sizingModeBtn,
+            hexToggleBtn,
             markdownSourceBtn,
             markdownEditBtn,
             openBtn,
@@ -2154,15 +2292,22 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     @discardableResult
     internal func handleKeyEvent(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let editingHexInput = !hexViewer.isHidden && hexViewer.isEditingTextInput
         if mods.isEmpty {
             switch event.keyCode {
-            case 49, 53:  // Space, Esc
+            case 53:  // Esc
+                onDismiss?()
+                return true
+            case 49:  // Space
+                if editingHexInput { return false }
                 onDismiss?()
                 return true
             case 123:  // Left arrow
+                if editingHexInput { return false }
                 onStepPrevious?()
                 return true
             case 124:  // Right arrow
+                if editingHexInput { return false }
                 onStepNext?()
                 return true
             default:
@@ -2170,6 +2315,14 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             }
         }
         if mods == .command, let ch = event.charactersIgnoringModifiers?.lowercased() {
+            if ch == "1" {
+                setHexMode(false)
+                return true
+            }
+            if ch == "2" {
+                setHexMode(true)
+                return true
+            }
             if ch == "y" {
                 onRequestSystemQuickLook?()
                 return true
@@ -2245,6 +2398,10 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
     @objc private func actToggleMarkdownSource() {
         toggleMarkdownSource()
+    }
+
+    @objc private func actToggleHexMode() {
+        toggleHexMode()
     }
 
     @objc private func actEditMarkdown() {
