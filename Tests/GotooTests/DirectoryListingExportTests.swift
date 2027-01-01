@@ -4,7 +4,6 @@ import Testing
 
 @Suite("Directory Listing Copy & Export")
 struct DirectoryListingExportTests {
-
     private func makeUTCDate(
         year: Int,
         month: Int,
@@ -26,8 +25,7 @@ struct DirectoryListingExportTests {
     }
 
     private func makeTempDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("gotoo-listing-export-\(UUID().uuidString)", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-listing-export-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -206,7 +204,7 @@ struct DirectoryListingExportTests {
     }
 
     @Test("Outputs empty cells instead of placeholders for directories and remote/cloud entries with nil metadata")
-    func outputsEmptyCellsForNilMetadata() {
+    func outputsEmptyCellsForNilMetadata() throws {
         let dirEntry = FileEntry(
             url: URL(fileURLWithPath: "/tmp/docs", isDirectory: true),
             name: "docs",
@@ -231,7 +229,7 @@ struct DirectoryListingExportTests {
             ownerName: nil,
             groupName: nil
         )
-        let cloudURL = URL(string: "gotoo-cloud://acc1/folder/item")!
+        let cloudURL = try #require(URL(string: "gotoo-cloud://acc1/folder/item"))
         let cloudEntry = FileEntry(
             url: cloudURL,
             name: "Budget.xlsx",
