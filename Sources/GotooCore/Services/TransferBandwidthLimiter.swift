@@ -63,9 +63,8 @@ public final class TransferBandwidthLimiter: Sendable {
     }
 
     deinit {
-        let (uploadTimer, downloadTimer, pendingWaiters): (
-            DispatchSourceTimer?, DispatchSourceTimer?, [CheckedContinuation<Void, any Error>]
-        ) = lock.withLock {
+        typealias DeinitSnapshot = (DispatchSourceTimer?, DispatchSourceTimer?, [CheckedContinuation<Void, any Error>])
+        let (uploadTimer, downloadTimer, pendingWaiters): DeinitSnapshot = lock.withLock {
             let upTimer = uploadBucket.timer
             let downTimer = downloadBucket.timer
             uploadBucket.timer = nil
