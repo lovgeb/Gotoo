@@ -242,10 +242,8 @@ public struct QuickLaunchShellResult: Equatable, Sendable {
         let primary = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = primary.isEmpty ? stdout.trimmingCharacters(in: .whitespacesAndNewlines) : primary
         guard !source.isEmpty else { return "" }
-        let firstLine = source
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty }) ?? ""
+        let lines = source.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        let firstLine = lines.first(where: { !$0.isEmpty }) ?? ""
         if firstLine.count > 160 {
             return String(firstLine.prefix(160)) + "…"
         }

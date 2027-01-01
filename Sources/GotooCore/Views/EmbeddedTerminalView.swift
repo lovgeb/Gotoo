@@ -2549,7 +2549,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         onExit: (@MainActor (Int32) -> Void)? = nil
     ) -> Bool {
         let dir = workingDirectory.isFileURL ? workingDirectory.standardizedFileURL : FileManager.default.homeDirectoryForCurrentUser
-        applyFont(size: fontSize, family: fontFamily)
+        applyFont(familyName: fontFamily, size: fontSize)
         targetActiveDirectory = dir
 
         let tabTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Quick Launch" : title
