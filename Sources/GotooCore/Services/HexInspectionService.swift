@@ -550,11 +550,13 @@ public final class HexPageCache {
         }
         let pageOffset = pageIndex * Int64(pageSize)
         guard pageOffset >= 0, pageOffset < fileSize else { return nil }
-        guard let (data, updatedSize) = try? POSIXRegularFileIO.readRangeNoFollow(
-            at: url,
-            offset: pageOffset,
-            length: pageSize
-        ) else {
+        guard
+            let (data, updatedSize) = try? POSIXRegularFileIO.readRangeNoFollow(
+                at: url,
+                offset: pageOffset,
+                length: pageSize
+            )
+        else {
             return nil
         }
         fileSize = updatedSize
