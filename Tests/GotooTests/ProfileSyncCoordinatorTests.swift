@@ -1,7 +1,39 @@
 import Foundation
+import os
 import Testing
 
 @testable import GotooCore
+
+private final class ProfileSyncTestGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var isOpen = false
+
+    func open() {
+        condition.lock()
+        isOpen = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    @discardableResult
+    func wait(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        while !isOpen {
+            if !condition.wait(until: deadline) {
+                return isOpen
+            }
+        }
+        return true
+    }
+
+    func waitAsync(timeout: TimeInterval = 3.0) async -> Bool {
+        await BlockingIOExecutor.run(qos: .userInitiated) {
+            self.wait(timeout: timeout)
+        }
+    }
+}
 
 @Suite("Cross-Mac Profile Sync Coordinator", .serialized)
 struct ProfileSyncCoordinatorTests {
@@ -442,5 +474,311 @@ struct ProfileSyncCoordinatorTests {
 
         let syncthingMatches = PreferenceSearchIndex.search("syncthing")
         #expect(syncthingMatches.contains(where: { $0.pageID == .locations }))
+    }
+
+    // MARK: - 7. Async Hydration, BlockingIOExecutor Offload & Serialized Persistence
+
+    @MainActor
+    @Test("Init returns without MainActor disk read and merges early tombstone edits with persisted state")
+    func earlyTombstoneEditsMergeWithPersistedStateAndRefreshStatus() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-profile-sync-hydrate-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let syncFolder = tempDir.appendingPathComponent("SyncFolder", isDirectory: true)
+        let stateURL = tempDir.appendingPathComponent("profile-sync-state.json")
+
+        let persistedLastSynced = Date(timeIntervalSince1970: 1_700_003_000)
+        let tOld = Date(timeIntervalSince1970: 1_700_002_500)
+        let tNew = Date(timeIntervalSince1970: 1_700_003_500)
+        let persistedKeptID = UUID()
+        let persistedClearedID = UUID()
+        let newBookmarkID = UUID()
+        let newPresetID = UUID()
+
+        let persistedState = ProfileSyncLocalState(
+            deviceID: "persisted-mac-device",
+            lastSyncedAt: persistedLastSynced,
+            bookmarkTombstones: [
+                persistedKeptID: tOld,
+                persistedClearedID: tOld,
+            ]
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(persistedState).write(to: stateURL, options: .atomic)
+
+        let loaderEntered = ProfileSyncTestGate()
+        let allowHydration = ProfileSyncTestGate()
+        let loaderRanOnMainThread = OSAllocatedUnfairLock(initialState: true)
+
+        let store = MockMacStore(snapshot: ProfileSyncSnapshot(), enabled: true, folderPath: syncFolder.path)
+        let coordinator = ProfileSyncCoordinator.makeForTesting(
+            stateFileURL: stateURL,
+            debounceDuration: .seconds(30),
+            syncEnabledProvider: { store.enabled },
+            configuredFolderPathProvider: { store.folderPath },
+            snapshotProvider: { store.snapshot },
+            applyMergedHandler: { store.snapshot = $0 },
+            localStateLoader: { url in
+                loaderRanOnMainThread.withLock { $0 = Thread.isMainThread }
+                loaderEntered.open()
+                _ = allowHydration.wait(timeout: 5.0)
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                return try? decoder.decode(ProfileSyncLocalState.self, from: data)
+            }
+        )
+
+        // Init returned immediately on MainActor while hydration is still blocked on BlockingIOExecutor.
+        #expect(coordinator.deviceID != "persisted-mac-device")
+        #expect(coordinator.lastSyncedAt == nil)
+
+        // Start observing without running sync yet, then apply early tombstone mutations before hydration finishes.
+        coordinator.start(folderURL: syncFolder)
+        coordinator.scheduleSync(debounced: true)
+        #expect(coordinator.status == .idle)
+
+        coordinator.recordBookmarkDeletion(id: newBookmarkID, at: tNew)
+        coordinator.clearBookmarkTombstone(id: persistedClearedID)
+        coordinator.recordSyncPresetDeletion(id: newPresetID, at: tNew)
+
+        #expect(await loaderEntered.waitAsync(timeout: 3.0))
+        allowHydration.open()
+        await coordinator.waitForPendingStateWork()
+
+        #expect(loaderRanOnMainThread.withLock { $0 } == false)
+        #expect(coordinator.deviceID == "persisted-mac-device")
+        #expect(coordinator.lastSyncedAt == persistedLastSynced)
+        #expect(coordinator.status == .synced(persistedLastSynced))
+
+        let mergedState = coordinator.localStateForTesting
+        #expect(mergedState.bookmarkTombstones[persistedKeptID] == tOld)
+        #expect(mergedState.bookmarkTombstones[persistedClearedID] == nil)
+        #expect(mergedState.bookmarkTombstones[newBookmarkID] == tNew)
+        #expect(mergedState.syncPresetTombstones[newPresetID] == tNew)
+
+        coordinator.stop()
+
+        let diskData = try Data(contentsOf: stateURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let persistedOnDisk = try decoder.decode(ProfileSyncLocalState.self, from: diskData)
+        #expect(persistedOnDisk == mergedState)
+    }
+
+    @Test("Slow coordinated sync I/O on BlockingIOExecutor does not starve Swift cooperative tasks")
+    func slowSyncIODoesNotStarveCooperativePool() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-profile-sync-pool-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let workerCount = max(8, ProcessInfo.processInfo.activeProcessorCount * 2)
+        let enteredCount = OSAllocatedUnfairLock(initialState: 0)
+        let ranOnMainThread = OSAllocatedUnfairLock(initialState: false)
+        let timedOutWaiters = OSAllocatedUnfairLock(initialState: 0)
+        let releaseGate = ProfileSyncTestGate()
+        let syncTime = Date(timeIntervalSince1970: 1_700_004_000)
+
+        let coordinators: [ProfileSyncCoordinator] = await MainActor.run {
+            (0..<workerCount).map { idx in
+                let folder = tempDir.appendingPathComponent("sync-\(idx)", isDirectory: true)
+                let stateURL = tempDir.appendingPathComponent("state-\(idx).json")
+                let store = MockMacStore(snapshot: ProfileSyncSnapshot(), enabled: true, folderPath: folder.path)
+                return ProfileSyncCoordinator.makeForTesting(
+                    stateFileURL: stateURL,
+                    debounceDuration: .milliseconds(20),
+                    syncEnabledProvider: { store.enabled },
+                    configuredFolderPathProvider: { store.folderPath },
+                    snapshotProvider: { store.snapshot },
+                    applyMergedHandler: { store.snapshot = $0 },
+                    onBeforeCoordinatedSyncIO: { _ in
+                        if Thread.isMainThread {
+                            ranOnMainThread.withLock { $0 = true }
+                        }
+                        enteredCount.withLock { $0 += 1 }
+                        if !releaseGate.wait(timeout: 5.0) {
+                            timedOutWaiters.withLock { $0 += 1 }
+                        }
+                    }
+                )
+            }
+        }
+
+        let results = await withTaskGroup(of: ProfileSyncResult.self, returning: [ProfileSyncResult].self) { group in
+            for coordinator in coordinators {
+                group.addTask {
+                    await coordinator.syncNow(now: syncTime)
+                }
+            }
+
+            let waitStart = ContinuousClock.now
+            while enteredCount.withLock({ $0 }) < workerCount && ContinuousClock.now - waitStart < .seconds(3) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(enteredCount.withLock { $0 } == workerCount)
+
+            // Independent cooperative tasks must complete promptly while all sync I/O workers are blocked.
+            let probeStart = ContinuousClock.now
+            let probeSum = await withTaskGroup(of: Int.self, returning: Int.self) { probeGroup in
+                for value in 1...16 {
+                    probeGroup.addTask { value }
+                }
+                var sum = 0
+                for await value in probeGroup {
+                    sum += value
+                }
+                return sum
+            }
+            let probeElapsed = ContinuousClock.now - probeStart
+
+            releaseGate.open()
+
+            var collected: [ProfileSyncResult] = []
+            for await result in group {
+                collected.append(result)
+            }
+
+            #expect(probeSum == 136)
+            #expect(probeElapsed < .seconds(1))
+            return collected
+        }
+
+        #expect(results.count == workerCount)
+        #expect(results.allSatisfy(\.succeeded))
+        #expect(ranOnMainThread.withLock { $0 } == false)
+        #expect(timedOutWaiters.withLock { $0 } == 0)
+    }
+
+    @MainActor
+    @Test("Rapid tombstone mutations and concurrent sync serialize state writes and preserve final state on disk")
+    func rapidTombstoneUpdatesAndConcurrentSyncPreserveFinalState() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-profile-sync-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let syncFolder = tempDir.appendingPathComponent("SyncFolder", isDirectory: true)
+        let stateURL = tempDir.appendingPathComponent("profile-sync-state.json")
+        let store = MockMacStore(snapshot: ProfileSyncSnapshot(), enabled: true, folderPath: syncFolder.path)
+
+        let firstSaveEntered = ProfileSyncTestGate()
+        let allowFirstSave = ProfileSyncTestGate()
+        let syncIOEntered = ProfileSyncTestGate()
+        let allowSyncIO = ProfileSyncTestGate()
+
+        struct SaveMetrics: Sendable {
+            var active = 0
+            var maxConcurrent = 0
+            var totalSaves = 0
+            var gatedFirstSave = false
+            var ranOnMainThread = false
+        }
+        let metrics = OSAllocatedUnfairLock(initialState: SaveMetrics())
+
+        let coordinator = ProfileSyncCoordinator.makeForTesting(
+            stateFileURL: stateURL,
+            debounceDuration: .milliseconds(20),
+            syncEnabledProvider: { store.enabled },
+            configuredFolderPathProvider: { store.folderPath },
+            snapshotProvider: { store.snapshot },
+            applyMergedHandler: { store.snapshot = $0 },
+            localStateSaver: { state, url in
+                let shouldGate = metrics.withLock { m -> Bool in
+                    if Thread.isMainThread {
+                        m.ranOnMainThread = true
+                    }
+                    m.active += 1
+                    m.maxConcurrent = max(m.maxConcurrent, m.active)
+                    m.totalSaves += 1
+                    if !m.gatedFirstSave {
+                        m.gatedFirstSave = true
+                        return true
+                    }
+                    return false
+                }
+                defer {
+                    metrics.withLock { $0.active -= 1 }
+                }
+                if shouldGate {
+                    firstSaveEntered.open()
+                    _ = allowFirstSave.wait(timeout: 5.0)
+                }
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                encoder.dateEncodingStrategy = .iso8601
+                if let data = try? encoder.encode(state) {
+                    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? data.write(to: url, options: .atomic)
+                }
+            },
+            onBeforeCoordinatedSyncIO: { _ in
+                syncIOEntered.open()
+                _ = allowSyncIO.wait(timeout: 5.0)
+            }
+        )
+
+        await coordinator.waitForPendingStateWork()
+
+        let baseTime = Date(timeIntervalSince1970: 1_700_005_000)
+        var bookmarkIDs: [UUID] = []
+        for idx in 0..<25 {
+            let id = UUID()
+            bookmarkIDs.append(id)
+            coordinator.recordBookmarkDeletion(id: id, at: baseTime.addingTimeInterval(TimeInterval(idx)))
+        }
+
+        // Wait until the first save is active, then fire more rapid mutations that must coalesce.
+        #expect(await firstSaveEntered.waitAsync(timeout: 3.0))
+        for idx in 0..<10 {
+            coordinator.clearBookmarkTombstone(id: bookmarkIDs[idx])
+        }
+        let workspaceID = UUID()
+        let serverID = UUID()
+        coordinator.recordWorkspaceDeletion(id: workspaceID, at: baseTime.addingTimeInterval(40))
+        coordinator.recordServerDeletion(id: serverID, at: baseTime.addingTimeInterval(41))
+
+        allowFirstSave.open()
+        await coordinator.waitForPendingStateWork()
+
+        let afterBurstMetrics = metrics.withLock { $0 }
+        #expect(afterBurstMetrics.maxConcurrent == 1)
+        #expect(afterBurstMetrics.ranOnMainThread == false)
+        #expect(afterBurstMetrics.totalSaves < 37)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let burstDiskState = try decoder.decode(ProfileSyncLocalState.self, from: Data(contentsOf: stateURL))
+        #expect(burstDiskState == coordinator.localStateForTesting)
+        #expect(burstDiskState.bookmarkTombstones.count == 15)
+        #expect(burstDiskState.workspaceTombstones[workspaceID] == baseTime.addingTimeInterval(40))
+        #expect(burstDiskState.serverTombstones[serverID] == baseTime.addingTimeInterval(41))
+
+        // Record a tombstone while performSync is actively executing on BlockingIOExecutor.
+        let syncTime = baseTime.addingTimeInterval(100)
+        let duringSyncID = UUID()
+        let duringSyncTime = baseTime.addingTimeInterval(101)
+        let syncTask = Task { @MainActor in
+            await coordinator.syncNow(now: syncTime)
+        }
+
+        #expect(await syncIOEntered.waitAsync(timeout: 3.0))
+        coordinator.recordBookmarkDeletion(id: duringSyncID, at: duringSyncTime)
+        allowSyncIO.open()
+
+        let syncResult = await syncTask.value
+        await coordinator.waitForPendingStateWork()
+
+        #expect(syncResult.succeeded)
+        #expect(metrics.withLock { $0.maxConcurrent } == 1)
+        #expect(coordinator.localStateForTesting.bookmarkTombstones[duringSyncID] == duringSyncTime)
+
+        let finalDiskState = try decoder.decode(ProfileSyncLocalState.self, from: Data(contentsOf: stateURL))
+        #expect(finalDiskState == coordinator.localStateForTesting)
+        #expect(finalDiskState.bookmarkTombstones[duringSyncID] == duringSyncTime)
     }
 }
