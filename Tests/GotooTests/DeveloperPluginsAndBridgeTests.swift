@@ -330,6 +330,8 @@ struct DeveloperPluginsAndBridgeTests {
         #expect(PluginPermission.systemLocalhostRead.isSensitive == true)
         #expect(PluginPermission.systemLocalhostStop.isSensitive == true)
         #expect(PluginPermission.agentsConfigRead.isSensitive == true)
+        #expect(PluginPermission.agentsConfigWrite.isSensitive == true)
+        #expect(PluginPermission.agentsLaunch.isSensitive == true)
 
         PluginManager.shared.reloadAll()
         let packagesPlugin = try #require(PluginManager.shared.plugin(id: "com.gotoo.packages"))
@@ -348,6 +350,8 @@ struct DeveloperPluginsAndBridgeTests {
         #expect(agentsPlugin.manifest.hasPermission(.systemLocalhostRead))
         #expect(agentsPlugin.manifest.hasPermission(.systemLocalhostStop))
         #expect(agentsPlugin.manifest.hasPermission(.agentsConfigRead))
+        #expect(agentsPlugin.manifest.hasPermission(.agentsConfigWrite))
+        #expect(agentsPlugin.manifest.hasPermission(.agentsLaunch))
     }
 
     @MainActor
@@ -962,5 +966,984 @@ struct DeveloperPluginsAndBridgeTests {
         let pip = try #require(managers.first(where: { $0["id"] as? String == "pip" }))
         #expect(pip["status"] as? String == "failed")
         #expect(pip["errorMessage"] as? String == "pip3: broken environment")
+    }
+
+    @Test("DeveloperPackageInspectorService detects Homebrew orphan dependencies, cask roots, multi-keg installs, and custom taps")
+    func homebrewOrphanGraphAndMultiKegDetection() throws {
+        let brewJSON = """
+            {
+              "formulae": [
+                {
+                  "name": "ripgrep",
+                  "full_name": "homebrew/core/ripgrep",
+                  "tap": "homebrew/core",
+                  "desc": "Fast search tool",
+                  "dependencies": ["pcre2"],
+                  "versions": { "stable": "14.1.0" },
+                  "installed": [{
+                    "version": "14.1.0",
+                    "installed_on_request": true,
+                    "runtime_dependencies": [{ "full_name": "pcre2" }]
+                  }]
+                },
+                {
+                  "name": "pcre2",
+                  "tap": "homebrew/core",
+                  "dependencies": ["zlib"],
+                  "versions": { "stable": "10.43" },
+                  "installed": [{ "version": "10.43", "installed_on_request": false }]
+                },
+                {
+                  "name": "zlib",
+                  "tap": "homebrew/core",
+                  "versions": { "stable": "1.3.1" },
+                  "installed": [{ "version": "1.3.1", "installed_on_request": false }]
+                },
+                {
+                  "name": "orphan-parent",
+                  "tap": "homebrew/core",
+                  "dependencies": ["orphan-child"],
+                  "versions": { "stable": "1.0.0" },
+                  "installed": [{ "version": "1.0.0", "installed_on_request": false }]
+                },
+                {
+                  "name": "orphan-child",
+                  "tap": "homebrew/core",
+                  "versions": { "stable": "0.5.0" },
+                  "installed": [{ "version": "0.5.0", "installed_on_request": false }]
+                },
+                {
+                  "name": "cask-dep-tool",
+                  "tap": "homebrew/core",
+                  "versions": { "stable": "2.0.0" },
+                  "installed": [{ "version": "2.0.0", "installed_on_request": false }]
+                },
+                {
+                  "name": "bun",
+                  "full_name": "oven-sh/bun/bun",
+                  "tap": "oven-sh/bun",
+                  "versions": { "stable": "1.2.0" },
+                  "installed": [
+                    { "version": "1.1.0", "installed_on_request": true },
+                    { "version": "1.2.0", "installed_on_request": true }
+                  ]
+                }
+              ],
+              "casks": [
+                {
+                  "token": "ghostty",
+                  "tap": "homebrew/cask",
+                  "installed": "1.1.0",
+                  "depends_on": { "formula": ["cask-dep-tool"] },
+                  "artifacts": [{ "app": ["Ghostty.app"] }]
+                }
+              ]
+            }
+            """
+        let data = Data(brewJSON.utf8)
+        let items = DeveloperPackageInspectorService.parseHomebrewJSON(data, cellarBasePath: "/opt/homebrew/Cellar")
+        #expect(items.count == 8)
+
+        let ripgrep = try #require(items.first(where: { $0.name == "ripgrep" }))
+        #expect(ripgrep.isOrphanDependency == false)
+        #expect(ripgrep.tap == "homebrew/core")
+
+        // Direct and transitive dependencies of an explicit formula are not orphans.
+        let pcre2 = try #require(items.first(where: { $0.name == "pcre2" }))
+        #expect(pcre2.isOrphanDependency == false)
+        let zlib = try #require(items.first(where: { $0.name == "zlib" }))
+        #expect(zlib.isOrphanDependency == false)
+
+        // Unreachable dependency chain is flagged as orphaned.
+        let orphanParent = try #require(items.first(where: { $0.name == "orphan-parent" }))
+        #expect(orphanParent.isOrphanDependency == true)
+        let orphanChild = try #require(items.first(where: { $0.name == "orphan-child" }))
+        #expect(orphanChild.isOrphanDependency == true)
+
+        // Formula depended on by an installed cask is protected from orphan detection.
+        let caskDep = try #require(items.first(where: { $0.name == "cask-dep-tool" }))
+        #expect(caskDep.isOrphanDependency == false)
+
+        // Multi-keg formula is flagged as a duplicate group and preserves custom tap.
+        let bun = try #require(items.first(where: { $0.name == "bun" }))
+        #expect(bun.duplicateGroupKey == "bun")
+        #expect(bun.tap == "oven-sh/bun")
+
+        // Cask app artifact extraction works without extra subprocesses.
+        let appNames = DeveloperPackageInspectorService.parseHomebrewCaskAppNames(data)
+        #expect(appNames["homebrew-cask:ghostty"] == ["Ghostty.app"])
+    }
+
+    @Test("DeveloperPackageInspectorService groups versioned formulae, multi-keg installs, and cross-manager duplicates")
+    func duplicateVersionGroupingAcrossManagers() throws {
+        #expect(DeveloperPackageInspectorService.normalizedDuplicateBaseName("node@24") == "node")
+        #expect(DeveloperPackageInspectorService.normalizedDuplicateBaseName("python@3.12") == "python")
+        #expect(DeveloperPackageInspectorService.normalizedDuplicateBaseName("@openai/codex") == "@openai/codex")
+
+        let input = [
+            DeveloperPackageItem(
+                id: "homebrew:node",
+                name: "node",
+                manager: .homebrew,
+                version: "23.0.0",
+                uninstallCommand: "brew uninstall node"
+            ),
+            DeveloperPackageItem(
+                id: "homebrew:node@24",
+                name: "node@24",
+                manager: .homebrew,
+                version: "24.1.0",
+                uninstallCommand: "brew uninstall node@24"
+            ),
+            DeveloperPackageItem(
+                id: "homebrew:ripgrep",
+                name: "ripgrep",
+                manager: .homebrew,
+                version: "14.1.0",
+                uninstallCommand: "brew uninstall ripgrep"
+            ),
+            DeveloperPackageItem(
+                id: "cargo:ripgrep",
+                name: "ripgrep",
+                manager: .cargo,
+                version: "14.1.0",
+                uninstallCommand: "cargo uninstall ripgrep"
+            ),
+            DeveloperPackageItem(
+                id: "homebrew:git",
+                name: "git",
+                manager: .homebrew,
+                version: "2.46.0",
+                uninstallCommand: "brew uninstall git",
+                duplicateGroupKey: "git"
+            ),
+            DeveloperPackageItem(
+                id: "npm:typescript",
+                name: "typescript",
+                manager: .npm,
+                version: "5.8.2",
+                uninstallCommand: "npm uninstall -g typescript"
+            ),
+        ]
+
+        let annotated = DeveloperPackageInspectorService.annotateDuplicates(input)
+        let node = try #require(annotated.first(where: { $0.id == "homebrew:node" }))
+        let node24 = try #require(annotated.first(where: { $0.id == "homebrew:node@24" }))
+        let rgBrew = try #require(annotated.first(where: { $0.id == "homebrew:ripgrep" }))
+        let rgCargo = try #require(annotated.first(where: { $0.id == "cargo:ripgrep" }))
+        let git = try #require(annotated.first(where: { $0.id == "homebrew:git" }))
+        let ts = try #require(annotated.first(where: { $0.id == "npm:typescript" }))
+
+        #expect(node.duplicateGroupKey == "node")
+        #expect(node24.duplicateGroupKey == "node")
+        #expect(rgBrew.duplicateGroupKey == "ripgrep")
+        #expect(rgCargo.duplicateGroupKey == "ripgrep")
+        #expect(git.duplicateGroupKey == "git")
+        #expect(ts.duplicateGroupKey == nil)
+    }
+
+    @Test("DeveloperPackageInspectorService classifies 90-day unused threshold and handles missing timestamps gracefully")
+    func unusedClassificationAndBridgeSerialization() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let days89Ago = now.addingTimeInterval(-89 * 86_400)
+        let days90Ago = now.addingTimeInterval(-90 * 86_400)
+        let days120Ago = now.addingTimeInterval(-120 * 86_400)
+
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: nil, referenceDate: now) == false)
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: days89Ago, referenceDate: now) == false)
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: days90Ago, referenceDate: now) == true)
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: days120Ago, referenceDate: now) == true)
+
+        let item = DeveloperPackageItem(
+            id: "homebrew:old-tool",
+            name: "old-tool",
+            manager: .homebrew,
+            version: "1.0.0",
+            installReason: "dependency",
+            uninstallCommand: "brew uninstall old-tool",
+            isOrphanDependency: true,
+            duplicateGroupKey: "old-tool",
+            lastUsedAt: "2026-01-01T00:00:00Z",
+            isUnused: true,
+            tap: "homebrew/core"
+        )
+        let dict = item.toBridgeDictionary()
+        #expect(dict["isOrphanDependency"] as? Bool == true)
+        #expect(dict["duplicateGroupKey"] as? String == "old-tool")
+        #expect(dict["lastUsedAt"] as? String == "2026-01-01T00:00:00Z")
+        #expect(dict["isUnused"] as? Bool == true)
+        #expect(dict["tap"] as? String == "homebrew/core")
+
+        let report = PackageInspectionReport(
+            scannedAt: "2026-06-01T00:00:00Z",
+            managers: [PackageManagerSummary(manager: .homebrew, available: true, packageCount: 1, totalSizeBytes: 0)],
+            packages: [item]
+        )
+        #expect(report.orphanCount == 1)
+        #expect(report.duplicateCount == 1)
+        #expect(report.unusedCount == 1)
+        let payload = report.toBridgePayload()
+        #expect(payload["orphanCount"] as? Int == 1)
+        #expect(payload["duplicateCount"] as? Int == 1)
+        #expect(payload["unusedCount"] as? Int == 1)
+    }
+
+    @Test("DeveloperPackageInspectorService formats deterministic Brewfile and multi-manager setup list")
+    func deterministicBrewfileFormatting() {
+        let report = PackageInspectionReport(
+            scannedAt: "2026-06-01T12:00:00Z",
+            managers: [],
+            packages: [
+                DeveloperPackageItem(
+                    id: "homebrew:ripgrep",
+                    name: "ripgrep",
+                    manager: .homebrew,
+                    version: "14.1.0",
+                    installReason: "explicit",
+                    uninstallCommand: "brew uninstall ripgrep",
+                    tap: "homebrew/core"
+                ),
+                DeveloperPackageItem(
+                    id: "homebrew:bun",
+                    name: "bun",
+                    manager: .homebrew,
+                    version: "1.2.0",
+                    installReason: "explicit",
+                    uninstallCommand: "brew uninstall bun",
+                    tap: "oven-sh/bun"
+                ),
+                DeveloperPackageItem(
+                    id: "homebrew:pcre2",
+                    name: "pcre2",
+                    manager: .homebrew,
+                    version: "10.43",
+                    installReason: "dependency",
+                    uninstallCommand: "brew uninstall pcre2",
+                    tap: "homebrew/core"
+                ),
+                DeveloperPackageItem(
+                    id: "homebrew-cask:ghostty",
+                    name: "ghostty",
+                    manager: .homebrew,
+                    version: "1.1.0",
+                    installReason: "cask",
+                    uninstallCommand: "brew uninstall --cask ghostty",
+                    tap: "homebrew/cask"
+                ),
+                DeveloperPackageItem(
+                    id: "npm:typescript",
+                    name: "typescript",
+                    manager: .npm,
+                    version: "5.8.2",
+                    installReason: "global",
+                    uninstallCommand: "npm uninstall -g typescript"
+                ),
+                DeveloperPackageItem(
+                    id: "pip:ruff",
+                    name: "ruff",
+                    manager: .pip,
+                    version: "0.9.1",
+                    installReason: "installed",
+                    uninstallCommand: "pip3 uninstall -y ruff"
+                ),
+                DeveloperPackageItem(
+                    id: "pipx:httpie",
+                    name: "httpie",
+                    manager: .pipx,
+                    version: "3.2.4",
+                    installReason: "isolated-cli",
+                    uninstallCommand: "pipx uninstall httpie"
+                ),
+                DeveloperPackageItem(
+                    id: "cargo:bat",
+                    name: "bat",
+                    manager: .cargo,
+                    version: "0.24.0",
+                    installReason: "binary-crate",
+                    uninstallCommand: "cargo uninstall bat"
+                ),
+                DeveloperPackageItem(
+                    id: "rubygems:bundler",
+                    name: "bundler",
+                    manager: .rubygems,
+                    version: "2.5.11",
+                    installReason: "default",
+                    uninstallCommand: "gem uninstall bundler"
+                ),
+                DeveloperPackageItem(
+                    id: "rubygems:cocoapods",
+                    name: "cocoapods",
+                    manager: .rubygems,
+                    version: "1.16.2",
+                    installReason: "installed",
+                    uninstallCommand: "gem uninstall cocoapods"
+                ),
+                DeveloperPackageItem(
+                    id: "go:golangci-lint",
+                    name: "golangci-lint",
+                    manager: .go,
+                    version: "v1.62.2",
+                    installReason: "go-install",
+                    uninstallCommand: "rm -i /Users/dev/go/bin/golangci-lint",
+                    description: "github.com/golangci/golangci-lint"
+                ),
+            ]
+        )
+
+        let output = DeveloperPackageInspectorService.formatSetupList(from: report)
+        #expect(output.contains("tap \"oven-sh/bun\""))
+        #expect(!output.contains("tap \"homebrew/core\""))
+        #expect(!output.contains("tap \"homebrew/cask\""))
+        #expect(output.contains("brew \"oven-sh/bun/bun\""))
+        #expect(output.contains("brew \"ripgrep\""))
+        #expect(!output.contains("brew \"pcre2\""))
+        #expect(output.contains("cask \"ghostty\""))
+        #expect(output.contains("# npm install -g typescript"))
+        #expect(output.contains("# pip3 install ruff"))
+        #expect(output.contains("# pipx install httpie"))
+        #expect(output.contains("# cargo install bat"))
+        #expect(output.contains("# gem install cocoapods"))
+        #expect(!output.contains("# gem install bundler"))
+        #expect(output.contains("# go install github.com/golangci/golangci-lint@v1.62.2"))
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler packages.exportList enforces permission gating, saves Brewfile via NSSavePanel, and preserves allowedSaveExtensions")
+    func bridgePackagesExportListPermissionAndSavePanel() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-bridge-pkg-export")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let host = MockHostContext()
+        host.activeDir = root
+
+        // Ensure allowedSaveExtensions was not weakened for generic workspace.saveFile.
+        #expect(!PluginBridgeHandler.allowedSaveExtensions.contains(""))
+        if case .success = PluginBridgeHandler.validateSafeFileName("Brewfile") {
+            Issue.record("Expected generic validateSafeFileName to continue rejecting extensionless Brewfile")
+        }
+
+        // Unprivileged plugin is denied packages.exportList.
+        let deniedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.example.no-pkg-export",
+                name: "No Export",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.themeRead]
+            ),
+            rootURL: root,
+            source: .installed,
+            isEnabled: true
+        )
+        let deniedHandler = PluginBridgeHandler(
+            plugin: deniedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-denied", isDirectory: true)
+        )
+        let deniedRes = await deniedHandler.handleRequest(method: "packages.exportList", params: [:])
+        switch deniedRes {
+        case .success:
+            Issue.record("Expected packages.exportList to be denied without system.packages.read")
+        case .failure(let error):
+            #expect(error.code == "permission_denied")
+        }
+
+        // Privileged plugin can format and save Brewfile through NSSavePanel.
+        let privilegedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.gotoo.packages",
+                name: "Packages",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.systemPackagesRead]
+            ),
+            rootURL: root,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let handler = PluginBridgeHandler(
+            plugin: privilegedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-priv", isDirectory: true)
+        )
+        handler.packagesInspectorForTesting = { _ in
+            PackageInspectionReport(
+                scannedAt: "2026-06-01T12:00:00Z",
+                managers: [
+                    PackageManagerSummary(manager: .homebrew, available: true, packageCount: 2, totalSizeBytes: 2048)
+                ],
+                packages: [
+                    DeveloperPackageItem(
+                        id: "homebrew:jq",
+                        name: "jq",
+                        manager: .homebrew,
+                        version: "1.7.1",
+                        installReason: "explicit",
+                        uninstallCommand: "brew uninstall jq",
+                        tap: "homebrew/core"
+                    ),
+                    DeveloperPackageItem(
+                        id: "homebrew-cask:ghostty",
+                        name: "ghostty",
+                        manager: .homebrew,
+                        version: "1.1.0",
+                        installReason: "cask",
+                        uninstallCommand: "brew uninstall --cask ghostty",
+                        tap: "homebrew/cask"
+                    ),
+                ]
+            )
+        }
+
+        // Action "format" returns Brewfile content without opening NSSavePanel.
+        let formatPayload = try await handler.handleRequest(
+            method: "packages.exportList",
+            params: ["action": "format"]
+        ).get()
+        let formattedContent = try #require(formatPayload["content"] as? String)
+        #expect(formattedContent.contains("brew \"jq\""))
+        #expect(formattedContent.contains("cask \"ghostty\""))
+        #expect(formatPayload["defaultFileName"] as? String == "Brewfile")
+
+        // Cancellation returns saved=false, cancelled=true.
+        handler.packagesExportSavePanelForTesting = { panel in
+            #expect(panel.nameFieldStringValue == "Brewfile")
+            return nil
+        }
+        let cancelledPayload = try await handler.handleRequest(method: "packages.exportList", params: [:]).get()
+        #expect(cancelledPayload["saved"] as? Bool == false)
+        #expect(cancelledPayload["cancelled"] as? Bool == true)
+
+        // Confirmed save writes valid Brewfile to user-selected URL.
+        let outputURL = root.appendingPathComponent("Brewfile")
+        handler.packagesExportSavePanelForTesting = { panel in
+            #expect(panel.nameFieldStringValue == "Brewfile")
+            return outputURL
+        }
+        let savedPayload = try await handler.handleRequest(method: "packages.exportList", params: [:]).get()
+        #expect(savedPayload["saved"] as? Bool == true)
+        #expect(savedPayload["cancelled"] as? Bool == false)
+        #expect(savedPayload["fileName"] as? String == "Brewfile")
+        let written = try String(contentsOf: outputURL, encoding: .utf8)
+        #expect(written.contains("brew \"jq\""))
+        #expect(written.contains("cask \"ghostty\""))
+
+        // Blocked system directory is rejected even if returned by panel.
+        handler.packagesExportSavePanelForTesting = { _ in
+            URL(fileURLWithPath: "/System/Brewfile")
+        }
+        let blockedRes = await handler.handleRequest(method: "packages.exportList", params: [:])
+        switch blockedRes {
+        case .success:
+            Issue.record("Expected /System/Brewfile to be rejected")
+        case .failure(let error):
+            #expect(error.code == "unsafe_path")
+        }
+    }
+
+    @Test("AIAgentWorkspaceInspectorService discovers OpenCode and Antigravity workspace and global configs")
+    func openCodeAndAntigravityDiscovery() throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-agents-opencode-ag")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = root.appendingPathComponent("App", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+
+        let openCodeJSON = """
+            {
+              "mcp": {
+                "filesystem": {
+                  "type": "local",
+                  "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+                  "environment": { "OC_TOKEN": "hidden-opencode-secret" }
+                }
+              }
+            }
+            """
+        try Data(openCodeJSON.utf8).write(to: project.appendingPathComponent("opencode.json"))
+
+        let agDir = project.appendingPathComponent(".antigravity", isDirectory: true)
+        try FileManager.default.createDirectory(at: agDir, withIntermediateDirectories: true)
+        try Data("# Antigravity Rules".utf8).write(to: agDir.appendingPathComponent("rules.md"))
+
+        let agGlobalDir = fakeHome.appendingPathComponent(".gemini/antigravity", isDirectory: true)
+        try FileManager.default.createDirectory(at: agGlobalDir, withIntermediateDirectories: true)
+        let agMCP = """
+            {
+              "mcpServers": {
+                "ag-docs": {
+                  "command": "uvx",
+                  "args": ["mcp-docs"],
+                  "env": { "AG_KEY": "hidden-ag-secret" }
+                }
+              }
+            }
+            """
+        try Data(agMCP.utf8).write(to: agGlobalDir.appendingPathComponent("mcp_config.json"))
+
+        let report = AIAgentWorkspaceInspectorService.inspectWorkspace(
+            workspaceDirectory: project,
+            homeDirectory: fakeHome,
+            includeGlobalMCP: true
+        )
+
+        let discoveredAgents = Set(report.configs.map(\.agent))
+        #expect(discoveredAgents.contains(.openCode))
+        #expect(discoveredAgents.contains(.antigravity))
+
+        let ocServer = try #require(report.mcpServers.first(where: { $0.name == "filesystem" }))
+        #expect(ocServer.clientId == "opencode")
+        #expect(ocServer.command == "npx")
+        #expect(ocServer.args == ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
+        #expect(ocServer.envKeys == ["OC_TOKEN"])
+
+        let agServer = try #require(report.mcpServers.first(where: { $0.name == "ag-docs" }))
+        #expect(agServer.clientId == "antigravity")
+        #expect(agServer.scope == "global")
+        #expect(agServer.envKeys == ["AG_KEY"])
+
+        #expect(SystemIntegrationService.MCPClientKind.allCases.contains(.openCode))
+        #expect(SystemIntegrationService.MCPClientKind.allCases.contains(.antigravity))
+    }
+
+    @Test("AIAgentWorkspaceInspectorService parses local usage logs across 5 agents, rejects symlink escapes, and caches unchanged files")
+    func localUsageAnalyticsParsingRangesAndCache() throws {
+        AIAgentWorkspaceInspectorService.clearUsageCache()
+        defer { AIAgentWorkspaceInspectorService.clearUsageCache() }
+
+        let root = try Self.makeTempDir(prefix: "gotoo-usage-analytics")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let outsideDir = root.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+
+        let referenceDate = try #require(formatter.date(from: "2026-06-15T14:00:00Z"))
+        let todayISO = "2026-06-15T10:30:00Z"
+        let threeDaysAgoISO = "2026-06-12T09:00:00Z"
+        let twentyDaysAgoISO = "2026-05-26T16:00:00Z"
+
+        // 1. Claude Code JSONL (today + malformed line)
+        let claudeDir = fakeHome.appendingPathComponent(".claude/projects/-Users-dev-Gotoo", isDirectory: true)
+        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        let claudeJSONL = """
+            {"timestamp":"\(todayISO)","cwd":"/Users/dev/Gotoo","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":200,"cache_creation_input_tokens":100}}}
+            not-valid-json-should-be-skipped
+            """
+        try Data(claudeJSONL.utf8).write(to: claudeDir.appendingPathComponent("session.jsonl"))
+
+        // 2. Codex JSONL (3 days ago -> in Week and Month, not Today)
+        let codexDir = fakeHome.appendingPathComponent(".codex/sessions/2026/06/12", isDirectory: true)
+        try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        let codexJSONL = """
+            {"timestamp":"\(threeDaysAgoISO)","cwd":"/Users/dev/API","model":"gpt-5-codex","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2000,"output_tokens":800,"cached_input_tokens":400}}}}
+            """
+        try Data(codexJSONL.utf8).write(to: codexDir.appendingPathComponent("rollout.jsonl"))
+
+        // 3. Gemini CLI JSON (20 days ago -> in Month only)
+        let geminiDir = fakeHome.appendingPathComponent(".gemini/tmp/proj-a/chats", isDirectory: true)
+        try FileManager.default.createDirectory(at: geminiDir, withIntermediateDirectories: true)
+        let geminiJSON = """
+            {
+              "messages": [
+                {
+                  "timestamp": "\(twentyDaysAgoISO)",
+                  "model": "gemini-2.5-pro",
+                  "tokens": { "input": 3000, "output": 1000, "cached": 500 }
+                }
+              ]
+            }
+            """
+        try Data(geminiJSON.utf8).write(to: geminiDir.appendingPathComponent("session-1.json"))
+
+        // 4. Copilot CLI JSONL (today)
+        let copilotDir = fakeHome.appendingPathComponent(".copilot/session-state", isDirectory: true)
+        try FileManager.default.createDirectory(at: copilotDir, withIntermediateDirectories: true)
+        let copilotJSONL = """
+            {"timestamp":"\(todayISO)","cwd":"/Users/dev/Gotoo","model":"gpt-4o","usage":{"prompt_tokens":400,"completion_tokens":100}}
+            """
+        try Data(copilotJSONL.utf8).write(to: copilotDir.appendingPathComponent("events.jsonl"))
+
+        // 5. OpenCode JSON (today)
+        let openCodeDir = fakeHome.appendingPathComponent(".local/share/opencode/storage/message", isDirectory: true)
+        try FileManager.default.createDirectory(at: openCodeDir, withIntermediateDirectories: true)
+        let openCodeJSON = """
+            {
+              "created": "\(todayISO)",
+              "project": "Gotoo",
+              "modelID": "claude-haiku-3-5",
+              "tokens": { "input": 600, "output": 200, "cache": { "read": 50, "write": 25 } }
+            }
+            """
+        try Data(openCodeJSON.utf8).write(to: openCodeDir.appendingPathComponent("msg-1.json"))
+
+        // 6. Symlink escape outside home directory (must be ignored)
+        let outsideFile = outsideDir.appendingPathComponent("escaped.jsonl")
+        let escapedJSONL = """
+            {"timestamp":"\(todayISO)","cwd":"/Outside","message":{"model":"claude-opus-4","usage":{"input_tokens":999999,"output_tokens":999999}}}
+            """
+        try Data(escapedJSONL.utf8).write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(
+            at: claudeDir.appendingPathComponent("escape.jsonl"),
+            withDestinationURL: outsideFile
+        )
+
+        let firstReport = AIAgentWorkspaceInspectorService.inspectLocalUsage(
+            homeDirectory: fakeHome,
+            referenceDate: referenceDate,
+            calendar: utcCalendar
+        )
+        #expect(firstReport.filesScanned == 5)
+        #expect(firstReport.cacheHits == 0)
+
+        // Today: Claude (1000+500+200+100=1800) + Copilot (400+100=500) + OpenCode (600+200+50+25=875) = 3175
+        #expect(firstReport.today.totals.totalTokens == 3175)
+        #expect(firstReport.today.totals.estimatedCostUSD > 0)
+        #expect(firstReport.today.byAgent.count == 3)
+
+        // Week: Today (3175) + Codex (2000+800+400=3200) = 6375
+        #expect(firstReport.week.totals.totalTokens == 6375)
+        #expect(firstReport.week.byAgent.count == 4)
+
+        // Month: Week (6375) + Gemini (3000+1000+500=4500) = 10875
+        #expect(firstReport.month.totals.totalTokens == 10875)
+        #expect(firstReport.month.byAgent.count == 5)
+        #expect(firstReport.month.byDay.count == 3)
+        #expect(firstReport.month.byModel.contains(where: { $0.key == "gemini-2.5-pro" }))
+
+        // Second scan hits cache for all 5 unchanged files
+        let secondReport = AIAgentWorkspaceInspectorService.inspectLocalUsage(
+            homeDirectory: fakeHome,
+            referenceDate: referenceDate,
+            calendar: utcCalendar
+        )
+        #expect(secondReport.filesScanned == 5)
+        #expect(secondReport.cacheHits == 5)
+        #expect(secondReport.month.totals == firstReport.month.totals)
+    }
+
+    @Test("Allowlisted CLI detection and TerminalService.safeAgentLaunchCommand quoting work safely")
+    func allowlistedCLIDetectionAndSafeQuoting() throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-cli-detect")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let binDir = root.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+        let fakeClaude = binDir.appendingPathComponent("claude")
+        try Data("#!/bin/sh\necho claude\n".utf8).write(to: fakeClaude)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeClaude.path)
+
+        let options = AIAgentWorkspaceInspectorService.detectLaunchableAgents(
+            homeDirectory: root,
+            cliSearchDirectories: [binDir]
+        )
+        let claudeOpt = try #require(options.first(where: { $0.agent == .claudeCode }))
+        #expect(claudeOpt.installed == true)
+        #expect(claudeOpt.executablePath != nil)
+
+        let codexOpt = try #require(options.first(where: { $0.agent == .codex }))
+        #expect(codexOpt.installed == false)
+        #expect(codexOpt.executablePath == nil)
+        #expect(codexOpt.installCommand.contains("@openai/codex"))
+
+        // Quoting spaces and single quotes safely
+        let zshCmd = try #require(
+            TerminalService.safeAgentLaunchCommand(
+                binaryPath: "/opt/homebrew/bin/claude",
+                workingDirectory: "/tmp/My Project's Folder",
+                shellPath: "/bin/zsh"
+            )
+        )
+        #expect(zshCmd.contains("cd --"))
+        #expect(zshCmd.contains("'/opt/homebrew/bin/claude'"))
+        #expect(zshCmd.hasSuffix("\r"))
+
+        let fishCmd = try #require(
+            TerminalService.safeAgentLaunchCommand(
+                binaryPath: "/opt/homebrew/bin/codex",
+                workingDirectory: "/tmp/work",
+                shellPath: "/opt/homebrew/bin/fish"
+            )
+        )
+        #expect(fishCmd.contains("; and "))
+
+        // Control characters must be rejected
+        #expect(
+            TerminalService.safeAgentLaunchCommand(
+                binaryPath: "/opt/homebrew/bin/claude\nrm -rf /",
+                workingDirectory: "/tmp/work",
+                shellPath: "/bin/zsh"
+            ) == nil
+        )
+    }
+
+    @Test("Cross-agent MCP sharing merges JSON and Codex TOML atomically, preserves secret env inside Swift, detects conflicts, and undoes byte-for-byte")
+    func crossAgentMCPSharingAndReversibleUndo() throws {
+        AIAgentWorkspaceInspectorService.clearMCPShareSnapshots()
+        defer { AIAgentWorkspaceInspectorService.clearMCPShareSnapshots() }
+
+        let root = try Self.makeTempDir(prefix: "gotoo-mcp-share")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let project = root.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+
+        let sourceMCP = project.appendingPathComponent(".mcp.json")
+        let sourceJSON = """
+            {
+              "mcpServers": {
+                "gotoo": {
+                  "command": "/usr/local/bin/gotoo-mcp",
+                  "args": ["--stdio"],
+                  "env": {
+                    "SECRET_TOKEN": "top-secret-42"
+                  }
+                }
+              }
+            }
+            """
+        try Data(sourceJSON.utf8).write(to: sourceMCP)
+
+        // Pre-existing Cursor config to verify byte-for-byte Undo
+        let cursorDir = fakeHome.appendingPathComponent(".cursor", isDirectory: true)
+        try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
+        let cursorConfig = cursorDir.appendingPathComponent("mcp.json")
+        let originalCursorBytes = Data("{\n  \"mcpServers\": {\n    \"existing\": {\"command\": \"echo\"}\n  }\n}\n".utf8)
+        try originalCursorBytes.write(to: cursorConfig)
+
+        // 1. Share to Cursor (JSON mcpServers)
+        let cursorShare = try AIAgentWorkspaceInspectorService.shareMCPServer(
+            serverName: "gotoo",
+            sourceConfigPath: sourceMCP.path,
+            targetClient: .cursor,
+            overwrite: false,
+            homeDirectory: fakeHome,
+            workspaceDirectory: project
+        ).get()
+        #expect(cursorShare.createdFile == false)
+        #expect(cursorShare.overwritten == false)
+
+        // Secret env value was copied strictly inside Swift into Cursor config
+        let cursorAfterText = try String(contentsOf: cursorConfig, encoding: .utf8)
+        #expect(cursorAfterText.contains("top-secret-42"))
+        #expect(cursorAfterText.contains("existing"))
+
+        // Bridge payload never leaks secret value
+        let sharePayloadJSON = try JSONSerialization.data(withJSONObject: cursorShare.toBridgePayload())
+        let sharePayloadStr = String(decoding: sharePayloadJSON, as: UTF8.self)
+        #expect(sharePayloadStr.contains("top-secret-42") == false)
+
+        // Duplicate share without overwrite returns conflict
+        let conflictResult = AIAgentWorkspaceInspectorService.shareMCPServer(
+            serverName: "gotoo",
+            sourceConfigPath: sourceMCP.path,
+            targetClient: .cursor,
+            overwrite: false,
+            homeDirectory: fakeHome,
+            workspaceDirectory: project
+        )
+        switch conflictResult {
+        case .success:
+            Issue.record("Expected conflict when sharing existing MCP server without overwrite")
+        case .failure(let error):
+            #expect(error.code == "conflict")
+        }
+
+        // Undo restores exact pre-write bytes
+        let cursorUndo = try AIAgentWorkspaceInspectorService.undoMCPShare(shareId: cursorShare.shareId).get()
+        #expect(cursorUndo.undone == true)
+        #expect(cursorUndo.removedCreatedFile == false)
+        let restoredCursorBytes = try Data(contentsOf: cursorConfig)
+        #expect(restoredCursorBytes == originalCursorBytes)
+
+        // 2. Share to Codex (TOML, newly created file) -> verify TOML & Undo removes file
+        let codexShare = try AIAgentWorkspaceInspectorService.shareMCPServer(
+            serverName: "gotoo",
+            sourceConfigPath: sourceMCP.path,
+            targetClient: .codex,
+            overwrite: false,
+            homeDirectory: fakeHome,
+            workspaceDirectory: project
+        ).get()
+        #expect(codexShare.createdFile == true)
+        let codexConfig = fakeHome.appendingPathComponent(".codex/config.toml")
+        let codexText = try String(contentsOf: codexConfig, encoding: .utf8)
+        #expect(codexText.contains("[mcp_servers.gotoo]"))
+        #expect(codexText.contains("[mcp_servers.gotoo.env]"))
+        #expect(codexText.contains("top-secret-42"))
+
+        let codexUndo = try AIAgentWorkspaceInspectorService.undoMCPShare(shareId: codexShare.shareId).get()
+        #expect(codexUndo.undone == true)
+        #expect(codexUndo.removedCreatedFile == true)
+        #expect(FileManager.default.fileExists(atPath: codexConfig.path) == false)
+
+        // 3. Share to OpenCode (JSON "mcp" container with command array + environment)
+        let openCodeShare = try AIAgentWorkspaceInspectorService.shareMCPServer(
+            serverName: "gotoo",
+            sourceConfigPath: sourceMCP.path,
+            targetClient: .openCode,
+            overwrite: false,
+            homeDirectory: fakeHome,
+            workspaceDirectory: project
+        ).get()
+        let openCodeConfig = fakeHome.appendingPathComponent(".config/opencode/opencode.json")
+        let openCodeData = try Data(contentsOf: openCodeConfig)
+        let openCodeObj = try #require(try JSONSerialization.jsonObject(with: openCodeData) as? [String: Any])
+        let mcpMap = try #require(openCodeObj["mcp"] as? [String: Any])
+        let gotooEntry = try #require(mcpMap["gotoo"] as? [String: Any])
+        #expect(gotooEntry["command"] as? [String] == ["/usr/local/bin/gotoo-mcp", "--stdio"])
+        let envMap = try #require(gotooEntry["environment"] as? [String: String])
+        #expect(envMap["SECRET_TOKEN"] == "top-secret-42")
+        _ = try AIAgentWorkspaceInspectorService.undoMCPShare(shareId: openCodeShare.shareId).get()
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler gates agents.usage, agents.launch, agents.shareMCP, and agents.undoMCPShare")
+    func bridgeAgentsUsageLaunchAndShareRPCs() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-bridge-agents-ext")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let projectDir = root.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+
+        let host = MockHostContext()
+        host.activeDir = projectDir
+
+        // Denied plugin without agents.* permissions
+        let deniedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.example.denied-agents",
+                name: "Denied",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.themeRead]
+            ),
+            rootURL: root,
+            source: .installed,
+            isEnabled: true
+        )
+        let deniedHandler = PluginBridgeHandler(
+            plugin: deniedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-denied", isDirectory: true)
+        )
+        for method in ["agents.usage", "agents.launch", "agents.shareMCP", "agents.undoMCPShare"] {
+            let res = await deniedHandler.handleRequest(method: method, params: [:])
+            switch res {
+            case .success:
+                Issue.record("Expected \(method) to be denied")
+            case .failure(let error):
+                #expect(error.code == "permission_denied")
+            }
+        }
+
+        // Authorized plugin with mocked hooks
+        let authorizedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.gotoo.test-agents-ext",
+                name: "Agents Ext",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.agentsConfigRead, .agentsConfigWrite, .agentsLaunch]
+            ),
+            rootURL: root,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let handler = PluginBridgeHandler(
+            plugin: authorizedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-auth", isDirectory: true)
+        )
+        handler.agentUsageInspectorForTesting = {
+            AgentUsageReport(
+                scannedAt: "2026-06-15T14:00:00Z",
+                today: AgentUsageRangeReport(
+                    totals: AgentUsageTotals(inputTokens: 1000, outputTokens: 250, estimatedCostUSD: 0.01, entryCount: 1)
+                ),
+                filesScanned: 1,
+                cacheHits: 0
+            )
+        }
+        handler.agentLaunchOptionResolverForTesting = { agent in
+            AgentLaunchOption(
+                agent: agent,
+                displayName: agent.displayName,
+                binaryName: "claude",
+                installed: true,
+                executablePath: "/opt/homebrew/bin/claude",
+                installCommand: "npm install -g @anthropic-ai/claude-code"
+            )
+        }
+        handler.agentTerminalLauncherForTesting = { _, _, _ in
+            .success("Started Claude Code")
+        }
+        handler.mcpServerSharerForTesting = { serverName, _, targetClient, overwrite in
+            .success(
+                MCPShareResult(
+                    shareId: "share-123",
+                    serverName: serverName,
+                    targetClientId: targetClient.rawValue,
+                    targetClientDisplayName: targetClient.displayName,
+                    targetConfigPath: "/tmp/cursor-mcp.json",
+                    createdFile: false,
+                    overwritten: overwrite
+                )
+            )
+        }
+        handler.mcpShareUndoerForTesting = { shareId in
+            .success(
+                MCPShareUndoResult(
+                    undone: true,
+                    shareId: shareId,
+                    targetConfigPath: "/tmp/cursor-mcp.json",
+                    removedCreatedFile: false
+                )
+            )
+        }
+
+        let usagePayload = try await handler.handleRequest(method: "agents.usage", params: [:]).get()
+        #expect(usagePayload["filesScanned"] as? Int == 1)
+
+        let launchPayload = try await handler.handleRequest(
+            method: "agents.launch",
+            params: ["agent": "claude_code"]
+        ).get()
+        #expect(launchPayload["launched"] as? Bool == true)
+
+        let sharePayload = try await handler.handleRequest(
+            method: "agents.shareMCP",
+            params: [
+                "serverName": "gotoo",
+                "sourceConfigPath": projectDir.appendingPathComponent(".mcp.json").path,
+                "targetClientId": "cursor",
+            ]
+        ).get()
+        #expect(sharePayload["shareId"] as? String == "share-123")
+
+        let undoPayload = try await handler.handleRequest(
+            method: "agents.undoMCPShare",
+            params: ["shareId": "share-123"]
+        ).get()
+        #expect(undoPayload["undone"] as? Bool == true)
     }
 }

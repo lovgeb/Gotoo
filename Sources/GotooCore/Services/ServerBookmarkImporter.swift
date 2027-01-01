@@ -186,11 +186,170 @@ public enum ServerBookmarkImportError: LocalizedError, Equatable, Sendable {
     }
 }
 
+public struct DetectedBookmarkSource: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let format: BookmarkImportSourceFormat
+    public let url: URL
+    public let displayPath: String
+    public let estimatedItemCount: Int?
+
+    public init(
+        format: BookmarkImportSourceFormat,
+        url: URL,
+        displayPath: String? = nil,
+        estimatedItemCount: Int? = nil
+    ) {
+        let standardized = url.standardizedFileURL
+        self.id = "\(format.rawValue):\(standardized.path)"
+        self.format = format
+        self.url = standardized
+        self.displayPath = displayPath ?? (standardized.path as NSString).abbreviatingWithTildeInPath
+        self.estimatedItemCount = estimatedItemCount
+    }
+}
+
 // MARK: - Pure-Swift Bookmark Importer
 
 /// Pure-Swift importer for FileZilla `sitemanager.xml`, Cyberduck `.duck` files/folders,
 /// Transmit exports, ForkLift exports, and `~/.ssh/config`.
 public enum ServerBookmarkImporter {
+
+    // MARK: - Read-Only Installed Source Detection
+
+    /// Checks standard macOS bookmark store locations for FileZilla, Cyberduck, and `~/.ssh/config`.
+    /// Strictly read-only: never reads file contents or extracts passwords before user confirmation,
+    /// and silently skips unreadable paths when Full Disk Access is not granted.
+    public static func detectInstalledBookmarkSources(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        fileManager: FileManager = .default
+    ) -> [DetectedBookmarkSource] {
+        let standardizedHome = homeDirectory.standardizedFileURL
+        var detected: [DetectedBookmarkSource] = []
+        var seenPaths: Set<String> = []
+
+        func abbreviatedDisplayPath(for url: URL) -> String {
+            let path = url.standardizedFileURL.path
+            let homePath = standardizedHome.path
+            if path == homePath {
+                return "~"
+            }
+            if path.hasPrefix(homePath + "/") {
+                return "~" + path.dropFirst(homePath.count)
+            }
+            return (path as NSString).abbreviatingWithTildeInPath
+        }
+
+        func isReadableNonEmptyRegularFile(at url: URL) -> Bool {
+            var isDir: ObjCBool = false
+            let path = url.path
+            guard fileManager.fileExists(atPath: path, isDirectory: &isDir),
+                !isDir.boolValue,
+                fileManager.isReadableFile(atPath: path)
+            else {
+                return false
+            }
+            guard let attrs = try? fileManager.attributesOfItem(atPath: path),
+                let size = (attrs[.size] as? NSNumber)?.intValue,
+                size > 0
+            else {
+                return false
+            }
+            return true
+        }
+
+        func countReadableCyberduckBookmarks(in directoryURL: URL) -> Int {
+            var isDir: ObjCBool = false
+            let path = directoryURL.path
+            guard fileManager.fileExists(atPath: path, isDirectory: &isDir),
+                isDir.boolValue,
+                fileManager.isReadableFile(atPath: path),
+                let enumerator = fileManager.enumerator(
+                    at: directoryURL.standardizedFileURL,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
+                return 0
+            }
+            var count = 0
+            for case let fileURL as URL in enumerator {
+                if fileURL.pathExtension.lowercased() == "duck",
+                    fileManager.isReadableFile(atPath: fileURL.path)
+                {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        // 1. FileZilla sitemanager.xml (standard macOS ~/.config/filezilla and legacy ~/.filezilla)
+        let fileZillaCandidates: [URL] = [
+            standardizedHome.appendingPathComponent(".config/filezilla/sitemanager.xml", isDirectory: false),
+            standardizedHome.appendingPathComponent(".filezilla/sitemanager.xml", isDirectory: false),
+        ]
+        for candidate in fileZillaCandidates {
+            let standardized = candidate.standardizedFileURL
+            if seenPaths.insert(standardized.path).inserted,
+                isReadableNonEmptyRegularFile(at: standardized)
+            {
+                detected.append(
+                    DetectedBookmarkSource(
+                        format: .fileZilla,
+                        url: standardized,
+                        displayPath: abbreviatedDisplayPath(for: standardized),
+                        estimatedItemCount: nil
+                    )
+                )
+                break
+            }
+        }
+
+        // 2. Cyberduck bookmark directories (direct download, App Store group container, legacy sandbox)
+        let cyberduckCandidates: [URL] = [
+            standardizedHome.appendingPathComponent("Library/Application Support/Cyberduck/Bookmarks", isDirectory: true),
+            standardizedHome.appendingPathComponent(
+                "Library/Group Containers/G69SCX94XU.duck/Library/Application Support/duck/Bookmarks",
+                isDirectory: true
+            ),
+            standardizedHome.appendingPathComponent(
+                "Library/Containers/ch.sudo.cyberduck/Data/Library/Application Support/Cyberduck/Bookmarks",
+                isDirectory: true
+            ),
+        ]
+        for candidate in cyberduckCandidates {
+            let standardized = candidate.standardizedFileURL
+            guard seenPaths.insert(standardized.path).inserted else { continue }
+            let duckCount = countReadableCyberduckBookmarks(in: standardized)
+            if duckCount > 0 {
+                detected.append(
+                    DetectedBookmarkSource(
+                        format: .cyberduck,
+                        url: standardized,
+                        displayPath: abbreviatedDisplayPath(for: standardized),
+                        estimatedItemCount: duckCount
+                    )
+                )
+                break
+            }
+        }
+
+        // 3. OpenSSH client configuration (~/.ssh/config)
+        let sshConfigURL = standardizedHome.appendingPathComponent(".ssh/config", isDirectory: false).standardizedFileURL
+        if seenPaths.insert(sshConfigURL.path).inserted,
+            isReadableNonEmptyRegularFile(at: sshConfigURL)
+        {
+            detected.append(
+                DetectedBookmarkSource(
+                    format: .sshConfig,
+                    url: sshConfigURL,
+                    displayPath: abbreviatedDisplayPath(for: sshConfigURL),
+                    estimatedItemCount: nil
+                )
+            )
+        }
+
+        return detected
+    }
 
     // MARK: - Auto-Detection & File/Folder Entry Point
 
@@ -411,6 +570,8 @@ public enum ServerBookmarkImporter {
         let basePath = normalizeRemotePath(rawPath, kind: mapped.kind)
         let keyFile = expandTildeIfNeeded(stringValue(dict["Private Key File"]) ?? stringValue(dict["PrivateKeyFile"]))
         let password = stringValue(dict["Password"])
+        let rawWebURL = stringValue(dict["Web URL"]) ?? stringValue(dict["WebURL"])
+        let webURL = ServerConnectionConfig.normalizedWebURL(rawWebURL)
 
         let config = ServerConnectionConfig(
             name: displayName,
@@ -424,7 +585,8 @@ public enum ServerBookmarkImporter {
             sshIdentityFile: (mapped.kind == .sftp || mapped.kind == .ssh) ? keyFile : nil,
             proxyJump: nil,
             useTailscaleSSH: false,
-            groupPath: effectiveGroupPath
+            groupPath: effectiveGroupPath,
+            webURL: webURL
         )
         let candidate = ImportedServerCandidate(
             config: config,
@@ -844,6 +1006,16 @@ public enum ServerBookmarkImporter {
                 ?? stringValue(dict["keyFile"])
                 ?? stringValue(dict["identityFile"])
         )
+        let rawWebURL =
+            stringValue(dict["rootURL"])
+            ?? stringValue(dict["RootURL"])
+            ?? stringValue(dict["webURL"])
+            ?? stringValue(dict["WebURL"])
+        let webURL = ServerConnectionConfig.normalizedWebURL(rawWebURL)
+        let rawWebRootPath =
+            stringValue(dict["webRootPath"])
+            ?? stringValue(dict["WebRootPath"])
+        let webRootPath = ServerConnectionConfig.normalizedWebRootPath(rawWebRootPath)
 
         let config = ServerConnectionConfig(
             name: displayName,
@@ -857,7 +1029,9 @@ public enum ServerBookmarkImporter {
             sshIdentityFile: (mapped.kind == .sftp || mapped.kind == .ssh) ? keyFile : nil,
             proxyJump: nil,
             useTailscaleSSH: false,
-            groupPath: itemGroupPath
+            groupPath: itemGroupPath,
+            webURL: webURL,
+            webRootPath: webRootPath
         )
         candidates.append(
             ImportedServerCandidate(

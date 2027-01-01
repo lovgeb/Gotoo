@@ -420,4 +420,170 @@ struct GoToFolderTests {
         let expectedPrefix = GotooL10n.text("commandPalette.recentFolder.titlePrefix", defaultValue: "Recent Folder: ")
         #expect(palette.filteredTitlesForTesting.contains("\(expectedPrefix)\(dir.lastPathComponent)"))
     }
+
+    // MARK: - 9. Missing-Segment Diagnosis, Fuzzy Typo Ranking & Folder Creation
+
+    @Test("PathCompletionEngine computes Damerau-Levenshtein distance including adjacent transpositions")
+    func damerauLevenshteinDistanceAccuracy() {
+        #expect(PathCompletionEngine.damerauLevenshteinDistance("Documents", "Documents") == 0)
+        #expect(PathCompletionEngine.damerauLevenshteinDistance("Docuemnts", "Documents") == 1)
+        #expect(PathCompletionEngine.damerauLevenshteinDistance("Documets", "Documents") == 1)
+        #expect(PathCompletionEngine.damerauLevenshteinDistance("Documemts", "Documents") == 1)
+        #expect(PathCompletionEngine.damerauLevenshteinDistance("Downloads", "Documents") > 2)
+    }
+
+    @Test("PathCompletionEngine diagnoses first missing segment, ranks close typos, and preserves trailing subpaths")
+    func missingSegmentDiagnosisAndTrailingSubpath() async throws {
+        let fakeHome = try makeTempDirectory(prefix: "gotoo-diagnose")
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let fm = FileManager.default
+        let docsDir = fakeHome.appendingPathComponent("Documents", isDirectory: true)
+        let specsDir = docsDir.appendingPathComponent("Specs", isDirectory: true)
+        let downloadsDir = fakeHome.appendingPathComponent("Downloads", isDirectory: true)
+        let hiddenDir = fakeHome.appendingPathComponent(".config", isDirectory: true)
+        try fm.createDirectory(at: specsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: hiddenDir, withIntermediateDirectories: true)
+
+        // Transposition typo with trailing subpath -> matches Documents/Specs
+        let diagnosis = try #require(
+            await PathCompletionEngine.diagnoseMissingLocalPath(
+                for: "~/Docuemnts/Specs",
+                homeDirectory: fakeHome,
+                showHiddenFiles: false
+            )
+        )
+        #expect(diagnosis.existingParentURL.standardizedFileURL == fakeHome.standardizedFileURL)
+        #expect(diagnosis.missingSegment == "Docuemnts")
+        #expect(diagnosis.remainingSubpath == "Specs")
+        #expect(diagnosis.requestedURL.standardizedFileURL == fakeHome.appendingPathComponent("Docuemnts/Specs").standardizedFileURL)
+        #expect(diagnosis.suggestedMatchURL?.standardizedFileURL == specsDir.standardizedFileURL)
+        #expect(diagnosis.canCreateFolder == true)
+
+        // validateLocalDestination embeds the same diagnosis in .notFound
+        let validation = await PathCompletionEngine.validateLocalDestination(
+            for: "~/Docuemnts/Specs",
+            homeDirectory: fakeHome,
+            showHiddenFiles: false
+        )
+        if case .notFound(_, let embedded) = validation {
+            #expect(embedded == diagnosis)
+        } else {
+            Issue.record("Expected .notFound with diagnosis, got \(validation)")
+        }
+
+        // Hidden folder typo is matched when leading dot is typed
+        let hiddenDiagnosis = try #require(
+            await PathCompletionEngine.diagnoseMissingLocalPath(
+                for: "~/.conifg",
+                homeDirectory: fakeHome,
+                showHiddenFiles: false
+            )
+        )
+        #expect(hiddenDiagnosis.suggestedMatchURL?.standardizedFileURL == hiddenDir.standardizedFileURL)
+
+        // Completely unrelated segment yields no suggestion but still allows creation
+        let unrelated = try #require(
+            await PathCompletionEngine.diagnoseMissingLocalPath(
+                for: "~/zzzz-brand-new-folder",
+                homeDirectory: fakeHome,
+                showHiddenFiles: false
+            )
+        )
+        #expect(unrelated.missingSegment == "zzzz-brand-new-folder")
+        #expect(unrelated.suggestedMatchURL == nil)
+        #expect(unrelated.canCreateFolder == true)
+    }
+
+    @Test("PathCompletionEngine disables folder creation for read-only parents and file-blocked intermediate segments")
+    func missingSegmentReadOnlyAndFileBlockedGuards() async throws {
+        let root = try makeTempDirectory(prefix: "gotoo-readonly-diagnose")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let fm = FileManager.default
+        let blockingFile = root.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: blockingFile)
+
+        // File blocking an intermediate segment
+        let blockedDiagnosis = try #require(
+            await PathCompletionEngine.diagnoseMissingLocalPath(
+                for: root.appendingPathComponent("notes.txt/child").path,
+                homeDirectory: root
+            )
+        )
+        #expect(blockedDiagnosis.existingParentURL.standardizedFileURL == root.standardizedFileURL)
+        #expect(blockedDiagnosis.missingSegment == "notes.txt")
+        #expect(blockedDiagnosis.remainingSubpath == "child")
+        #expect(blockedDiagnosis.canCreateFolder == false)
+
+        // Read-only parent directory
+        let readOnlyDir = root.appendingPathComponent("locked", isDirectory: true)
+        try fm.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnlyDir.path)
+        }
+
+        let readOnlyDiagnosis = try #require(
+            await PathCompletionEngine.diagnoseMissingLocalPath(
+                for: readOnlyDir.appendingPathComponent("new-child").path,
+                homeDirectory: root
+            )
+        )
+        #expect(readOnlyDiagnosis.existingParentURL.standardizedFileURL == readOnlyDir.standardizedFileURL)
+        #expect(readOnlyDiagnosis.missingSegment == "new-child")
+        #expect(readOnlyDiagnosis.canCreateFolder == false)
+    }
+
+    @Test("PathCompletionEngine.createMissingDirectory creates nested folders and GoToFolderPanel triggers suggestion and creation")
+    @MainActor
+    func goToFolderPanelRecoveryActions() async throws {
+        let fakeHome = try makeTempDirectory(prefix: "gotoo-panel-recovery")
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let projectsDir = fakeHome.appendingPathComponent("Projects", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+
+        let panel = GoToFolderPanel()
+        panel.completionDebounceInterval = 0
+        panel.homeDirectoryProvider = { fakeHome }
+        panel.volumesProvider = { [] }
+
+        var navigatedURLs: [URL] = []
+        panel.onNavigate = { navigatedURLs.append($0) }
+
+        // 1. Typo triggers missing-segment recovery with fuzzy match and create actions
+        panel.open(relativeTo: nil, activeDirectory: fakeHome, initialInput: "~/Porjects")
+        await panel.waitForPendingCompletionForTesting()
+        await panel.submitForTesting(openInNewTab: false)
+
+        #expect(panel.isStatusHintVisibleForTesting)
+        #expect(panel.activeMissingDiagnosisForTesting?.missingSegment == "Porjects")
+        #expect(panel.isSuggestionActionVisibleForTesting)
+        #expect(panel.isCreateFolderActionVisibleForTesting)
+        #expect(panel.suggestionActionTitleForTesting.contains("Projects"))
+
+        // Clicking suggestion navigates directly to Projects
+        await panel.triggerSuggestionActionForTesting()
+        #expect(navigatedURLs.last?.standardizedFileURL == projectsDir.standardizedFileURL)
+
+        // 2. Non-existent nested folder offers Create This Folder and creates + navigates on click
+        let targetNested = fakeHome.appendingPathComponent("NewWorkspace/Alpha", isDirectory: true)
+        panel.open(relativeTo: nil, activeDirectory: fakeHome, initialInput: "~/NewWorkspace/Alpha")
+        await panel.waitForPendingCompletionForTesting()
+        await panel.submitForTesting(openInNewTab: false)
+
+        #expect(panel.isCreateFolderActionVisibleForTesting)
+        await panel.triggerCreateFolderActionForTesting()
+
+        var isDir: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: targetNested.path, isDirectory: &isDir) && isDir.boolValue)
+        #expect(navigatedURLs.last?.standardizedFileURL == targetNested.standardizedFileURL)
+
+        panel.dismiss(restoreFocus: false)
+    }
 }

@@ -9,6 +9,8 @@ public enum AIAgentKind: String, CaseIterable, Codable, Hashable, Sendable {
     case cursor
     case geminiCLI
     case copilot
+    case openCode
+    case antigravity
 
     public var displayName: String {
         switch self {
@@ -22,6 +24,10 @@ public enum AIAgentKind: String, CaseIterable, Codable, Hashable, Sendable {
             return "Gemini CLI"
         case .copilot:
             return "GitHub Copilot"
+        case .openCode:
+            return "OpenCode"
+        case .antigravity:
+            return "Antigravity"
         }
     }
 }
@@ -194,26 +200,35 @@ public struct LocalhostStopResult: Codable, Equatable, Sendable {
     }
 }
 
-/// Aggregated AI agent config and MCP discovery report for a workspace.
+/// Aggregated AI agent config, MCP discovery, usage, and launcher report for a workspace.
 public struct AgentWorkspaceInspectionReport: Codable, Equatable, Sendable {
     public let scannedAt: String
     public let workspacePath: String?
     public let workspaceName: String?
     public let configs: [AgentConfigItem]
     public let mcpServers: [MCPServerCard]
+    public let usage: AgentUsageReport?
+    public let launchableAgents: [AgentLaunchOption]
+    public let shareTargets: [MCPShareTargetOption]
 
     public init(
         scannedAt: String,
         workspacePath: String?,
         workspaceName: String?,
         configs: [AgentConfigItem],
-        mcpServers: [MCPServerCard]
+        mcpServers: [MCPServerCard],
+        usage: AgentUsageReport? = nil,
+        launchableAgents: [AgentLaunchOption] = [],
+        shareTargets: [MCPShareTargetOption] = []
     ) {
         self.scannedAt = scannedAt
         self.workspacePath = workspacePath
         self.workspaceName = workspaceName
         self.configs = configs
         self.mcpServers = mcpServers
+        self.usage = usage
+        self.launchableAgents = launchableAgents
+        self.shareTargets = shareTargets
     }
 
     public func toBridgePayload() -> [String: Any] {
@@ -223,6 +238,9 @@ public struct AgentWorkspaceInspectionReport: Codable, Equatable, Sendable {
             "workspaceName": workspaceName ?? NSNull(),
             "configs": configs.map { $0.toBridgeDictionary() },
             "mcpServers": mcpServers.map { $0.toBridgeDictionary() },
+            "usage": usage?.toBridgeDictionary() ?? NSNull(),
+            "launchableAgents": launchableAgents.map { $0.toBridgeDictionary() },
+            "shareTargets": shareTargets.map { $0.toBridgeDictionary() },
         ]
     }
 }
@@ -274,6 +292,14 @@ public enum AIAgentWorkspaceInspectorService {
         ConfigCandidate(agent: .copilot, relativePath: ".github/copilot-instructions.md", kind: "instructions"),
         ConfigCandidate(agent: .copilot, relativePath: ".github/instructions", kind: "instructions"),
         ConfigCandidate(agent: .copilot, relativePath: ".vscode/mcp.json", kind: "mcp"),
+        ConfigCandidate(agent: .openCode, relativePath: "opencode.json", kind: "settings"),
+        ConfigCandidate(agent: .openCode, relativePath: ".opencode/opencode.json", kind: "settings"),
+        ConfigCandidate(agent: .openCode, relativePath: ".opencode/agents", kind: "commands"),
+        ConfigCandidate(agent: .openCode, relativePath: ".opencode/commands", kind: "commands"),
+        ConfigCandidate(agent: .antigravity, relativePath: ".antigravity/mcp.json", kind: "mcp"),
+        ConfigCandidate(agent: .antigravity, relativePath: ".antigravity/rules", kind: "rules"),
+        ConfigCandidate(agent: .antigravity, relativePath: ".antigravity/rules.md", kind: "rules"),
+        ConfigCandidate(agent: .antigravity, relativePath: ".agent/rules", kind: "rules"),
     ]
 
     private nonisolated static let protectedProcessNames: Set<String> = [
@@ -297,7 +323,8 @@ public enum AIAgentWorkspaceInspectorService {
     public nonisolated static func inspectWorkspace(
         workspaceDirectory: URL?,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        includeGlobalMCP: Bool = true
+        includeGlobalMCP: Bool = true,
+        includeUsage: Bool = false
     ) -> AgentWorkspaceInspectionReport {
         let fm = FileManager()
         let canonicalWorkspace: URL?
@@ -328,6 +355,10 @@ public enum AIAgentWorkspaceInspectorService {
             return lhs.clientDisplayName < rhs.clientDisplayName
         }
 
+        let usage = includeUsage ? inspectLocalUsage(homeDirectory: homeDirectory, fileManager: fm) : nil
+        let launchableAgents = detectLaunchableAgents(homeDirectory: homeDirectory, fileManager: fm)
+        let shareTargets = availableMCPShareTargets(homeDirectory: homeDirectory)
+
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return AgentWorkspaceInspectionReport(
@@ -335,7 +366,10 @@ public enum AIAgentWorkspaceInspectorService {
             workspacePath: canonicalWorkspace?.path,
             workspaceName: canonicalWorkspace?.lastPathComponent,
             configs: configs,
-            mcpServers: mcpServers
+            mcpServers: mcpServers,
+            usage: usage,
+            launchableAgents: launchableAgents,
+            shareTargets: shareTargets
         )
     }
 
@@ -392,6 +426,9 @@ public enum AIAgentWorkspaceInspectorService {
             (".vscode/mcp.json", "copilot", "GitHub Copilot", false),
             (".gemini/settings.json", "geminiCLI", "Gemini CLI", false),
             (".codex/config.toml", "codex", "Codex", true),
+            ("opencode.json", "opencode", "OpenCode", false),
+            (".opencode/opencode.json", "opencode", "OpenCode", false),
+            (".antigravity/mcp.json", "antigravity", "Antigravity", false),
         ]
 
         var cards: [MCPServerCard] = []
@@ -487,25 +524,31 @@ public enum AIAgentWorkspaceInspectorService {
         let serversDict =
             (root["mcpServers"] as? [String: Any])
             ?? (root["servers"] as? [String: Any])
+            ?? (root["mcp"] as? [String: Any])
             ?? [:]
 
         var cards: [MCPServerCard] = []
         for name in serversDict.keys.sorted() {
             guard let entry = serversDict[name] as? [String: Any] else { continue }
-            let command = (entry["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let args = (entry["args"] as? [String]) ?? []
+            var command = (entry["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var args = (entry["args"] as? [String]) ?? []
+            if command == nil, let cmdArray = entry["command"] as? [String], let first = cmdArray.first {
+                command = first.trimmingCharacters(in: .whitespacesAndNewlines)
+                args = Array(cmdArray.dropFirst())
+            }
             let url = ((entry["url"] as? String) ?? (entry["serverUrl"] as? String))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let explicitType = (entry["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let transport: String
             if let explicitType, !explicitType.isEmpty {
-                transport = explicitType
+                transport = explicitType == "local" ? "stdio" : (explicitType == "remote" ? "http" : explicitType)
             } else if let url, !url.isEmpty {
                 transport = url.contains("sse") ? "sse" : "http"
             } else {
                 transport = "stdio"
             }
-            let envKeys = (entry["env"] as? [String: Any])?.keys.sorted() ?? []
+            let envDict = (entry["env"] as? [String: Any]) ?? (entry["environment"] as? [String: Any])
+            let envKeys = envDict?.keys.sorted() ?? []
             cards.append(
                 MCPServerCard(
                     id: "\(scope):\(clientId):\(name)",
@@ -972,7 +1015,7 @@ public enum AIAgentWorkspaceInspectorService {
         protectedProcessNames.contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
-    private nonisolated static func stripTOMLComment(_ line: String) -> String {
+    internal nonisolated static func stripTOMLComment(_ line: String) -> String {
         var inQuotes = false
         var escaped = false
         for idx in line.indices {
@@ -996,7 +1039,7 @@ public enum AIAgentWorkspaceInspectorService {
         return line
     }
 
-    private nonisolated static func trimTOMLQuotes(_ value: String) -> String {
+    internal nonisolated static func trimTOMLQuotes(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.count >= 2,
             (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
@@ -1007,7 +1050,7 @@ public enum AIAgentWorkspaceInspectorService {
         return trimmed
     }
 
-    private nonisolated static func parseTOMLStringArray(_ raw: String) -> [String] {
+    internal nonisolated static func parseTOMLStringArray(_ raw: String) -> [String] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("["), trimmed.hasSuffix("]") else {
             return []

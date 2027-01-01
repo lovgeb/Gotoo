@@ -15,6 +15,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             SystemIntegrationService.MCPClientKind,
             SystemIntegrationService.MCPConfigMutationAction
         ) throws -> SystemIntegrationService.MCPConfigMutationResult
+    public typealias BookmarkSourceDetectorClosure = @Sendable () async -> [DetectedBookmarkSource]
+    public typealias BookmarkImportOpenerClosure = @MainActor (URL?, @escaping @MainActor (BookmarkImportPlanResult) -> Void) -> Void
 
     private final class FlippedContentView: NSView {
         var onCancel: (() -> Void)?
@@ -125,6 +127,108 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
+    private final class DetectedBookmarkSourceRowView: NSView {
+        let source: DetectedBookmarkSource
+        let titleLabel = NSTextField.gotooOpticallyCenteredLabel()
+        let pathLabel = NSTextField.gotooOpticallyCenteredLabel()
+        let importButton: GotooPillButton
+        var onImport: ((DetectedBookmarkSource) -> Void)?
+
+        init(source: DetectedBookmarkSource) {
+            self.source = source
+            self.importButton = GotooPillButton(
+                title: GotooL10n.text("welcome.bookmarks.importRowButton", defaultValue: "Import"),
+                symbol: "square.and.arrow.down",
+                style: .neutral,
+                tooltip: String(
+                    format: GotooL10n.text(
+                        "welcome.bookmarks.importRowTooltip",
+                        defaultValue: "Preview and import bookmarks from %@"
+                    ),
+                    source.format.localizedTitle
+                )
+            )
+            super.init(frame: .zero)
+            wantsLayer = true
+
+            if let count = source.estimatedItemCount, count > 0 {
+                titleLabel.stringValue = String(
+                    format: GotooL10n.text(
+                        "welcome.bookmarks.rowTitleWithCount",
+                        defaultValue: "%@ · %lld"
+                    ),
+                    source.format.localizedTitle,
+                    Int64(count)
+                )
+            } else {
+                titleLabel.stringValue = source.format.localizedTitle
+            }
+            titleLabel.lineBreakMode = .byTruncatingTail
+            pathLabel.stringValue = source.displayPath
+            pathLabel.lineBreakMode = .byTruncatingMiddle
+            pathLabel.toolTip = source.displayPath
+
+            importButton.controlSize = .small
+            importButton.identifier = NSUserInterfaceItemIdentifier("welcome.bookmarks.import.\(source.format.rawValue)")
+            importButton.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text(
+                        "welcome.bookmarks.importRowA11yLabel",
+                        defaultValue: "Import bookmarks from %@"
+                    ),
+                    source.format.localizedTitle
+                )
+            )
+            importButton.target = self
+            importButton.action = #selector(importClicked)
+
+            addSubview(titleLabel)
+            addSubview(pathLabel)
+            addSubview(importButton)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var isFlipped: Bool { true }
+
+        @objc private func importClicked() {
+            onImport?(source)
+        }
+
+        func preferredHeight(forWidth _: CGFloat) -> CGFloat {
+            let titleH = max(16, DesignTokens.scaledDimension(17))
+            let pathH = max(14, DesignTokens.scaledDimension(15))
+            let btnH = max(24, DesignTokens.scaledDimension(24))
+            return max(btnH + 4, titleH + pathH + 2)
+        }
+
+        func layoutSubtree() {
+            let h = bounds.height
+            let btnH = min(h, max(24, DesignTokens.scaledDimension(24)))
+            let btnW = min(max(78, ceil(importButton.intrinsicContentSize.width) + 14), max(78, bounds.width * 0.42))
+            let btnY = floor((h - btnH) / 2)
+            importButton.frame = NSRect(x: bounds.width - btnW, y: btnY, width: btnW, height: btnH)
+
+            let textW = max(80, importButton.frame.minX - 10)
+            let titleH = max(16, DesignTokens.scaledDimension(17))
+            let pathH = max(14, DesignTokens.scaledDimension(15))
+            let stackH = titleH + pathH + 2
+            let startY = max(0, floor((h - stackH) / 2))
+            titleLabel.frame = NSRect(x: 0, y: startY, width: textW, height: titleH)
+            pathLabel.frame = NSRect(x: 0, y: startY + titleH + 2, width: textW, height: pathH)
+        }
+
+        func applyTheme(_ theme: ResolvedTheme) {
+            titleLabel.font = DesignTokens.fontMedium(12)
+            titleLabel.textColor = theme.inkPrimary
+            pathLabel.font = DesignTokens.fontMicro(10.5)
+            pathLabel.textColor = theme.inkTertiary
+            importButton.font = DesignTokens.fontSmall(11.5)
+            importButton.applyTheme()
+            layoutSubtree()
+        }
+    }
+
     private let state: AppState
     private let defaultFileManagerService: DefaultFileManagerService
     private let fullDiskAccessChecker: FullDiskAccessChecker
@@ -132,10 +236,14 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let localRuntimeDetector: LocalRuntimeDetectorClosure
     private let mcpClientDetector: MCPClientDetectorClosure
     private let mcpClientInstaller: MCPClientInstallerClosure
+    private let bookmarkSourceDetector: BookmarkSourceDetectorClosure
 
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var onOpenAIPreferences: (() -> Void)?
+    public var onOpenBookmarkImport: BookmarkImportOpenerClosure?
     public var onDismissed: (() -> Void)?
+
+    private var fallbackBookmarkImportController: BookmarkImportWindowController?
 
     private var hasFullDiskAccess: Bool = false
     private var defaultFileManagerStatus: DefaultFileManagerStatus
@@ -151,6 +259,9 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private var mcpClientDetectGeneration: UInt64 = 0
     private var mcpFeedback: String?
     private var mcpFeedbackIsError: Bool = false
+    private var detectedBookmarkSources: [DetectedBookmarkSource] = []
+    private var isDetectingBookmarkSources: Bool = false
+    private var bookmarkDetectGeneration: UInt64 = 0
     private var didPersistCompletion: Bool = false
 
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
@@ -158,6 +269,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     nonisolated(unsafe) private var observedState: AppState?
     nonisolated(unsafe) private var localAIDetectionTask: Task<Void, Never>?
     nonisolated(unsafe) private var mcpDetectionTask: Task<Void, Never>?
+    nonisolated(unsafe) private var bookmarkDetectionTask: Task<Void, Never>?
     private var defaultFileManagerTask: Task<Void, Never>?
     private var mcpMutationTask: Task<Void, Never>?
 
@@ -213,6 +325,16 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private var mcpClientRows: [MCPClientStatusRowView] = []
     private let openMCPPrefsButton: GotooPillButton
 
+    // Card 6: Remote Servers & Bookmarks
+    private let bookmarkCard = SetupCardView(frame: .zero)
+    private let bookmarkIconView = GotooCenteredSymbolView(symbol: "server.rack", pointSize: 15, weight: .medium)
+    private let bookmarkTitleLabel = NSTextField.gotooOpticallyCenteredLabel()
+    private let bookmarkCountBadge = GotooStatusBadge(frame: .zero)
+    private let bookmarkDescriptionLabel = NSTextField(wrappingLabelWithString: "")
+    private let bookmarkEmptyOrLoadingLabel = NSTextField(wrappingLabelWithString: "")
+    private var bookmarkSourceRows: [DetectedBookmarkSourceRowView] = []
+    private let importBookmarksButton: GotooPillButton
+
     // Footer
     private let skipButton: GotooPillButton
     private let getStartedButton: GotooPillButton
@@ -246,6 +368,13 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var mcpClientRowsForTesting: [MCPClientStatusRowView] { mcpClientRows }
     internal var mcpCardForTesting: NSView { mcpCard }
     internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
+    internal var bookmarkCardForTesting: NSView { bookmarkCard }
+    internal var bookmarkCountBadgeForTesting: GotooStatusBadge { bookmarkCountBadge }
+    internal var detectedBookmarkSourcesForTesting: [DetectedBookmarkSource] { detectedBookmarkSources }
+    internal var bookmarkSourceButtonsForTesting: [BookmarkImportSourceFormat: GotooPillButton] {
+        Dictionary(uniqueKeysWithValues: bookmarkSourceRows.map { ($0.source.format, $0.importButton) })
+    }
+    internal var importBookmarksButtonForTesting: GotooPillButton { importBookmarksButton }
 
     internal func triggerOpenFullDiskAccessSettingsForTesting() {
         openFullDiskAccessSettingsClicked()
@@ -285,6 +414,21 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
+    internal func waitForBookmarkSourceDetectionForTesting() async {
+        if let task = bookmarkDetectionTask {
+            await task.value
+        }
+    }
+
+    internal func triggerImportDetectedSourceForTesting(_ format: BookmarkImportSourceFormat) {
+        guard let source = detectedBookmarkSources.first(where: { $0.format == format }) else { return }
+        openBookmarkImport(preloadingURL: source.url)
+    }
+
+    internal func triggerManualBookmarkImportForTesting() {
+        openBookmarkImport(preloadingURL: nil)
+    }
+
     internal func triggerConnectMCPClientForTesting(
         _ client: SystemIntegrationService.MCPClientKind,
         action: SystemIntegrationService.MCPConfigMutationAction = .install
@@ -304,7 +448,9 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         onOpenAIPreferences: (() -> Void)? = nil,
         onDismissed: (() -> Void)? = nil,
         mcpClientDetector: MCPClientDetectorClosure? = nil,
-        mcpClientInstaller: MCPClientInstallerClosure? = nil
+        mcpClientInstaller: MCPClientInstallerClosure? = nil,
+        bookmarkSourceDetector: BookmarkSourceDetectorClosure? = nil,
+        onOpenBookmarkImport: BookmarkImportOpenerClosure? = nil
     ) {
         self.state = state
         self.defaultFileManagerService = defaultFileManagerService
@@ -329,7 +475,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             ?? { client, action in
                 try SystemIntegrationService.mutateMCPClientConfig(client: client, action: action)
             }
+        self.bookmarkSourceDetector =
+            bookmarkSourceDetector
+            ?? {
+                await Task.detached(priority: .utility) {
+                    ServerBookmarkImporter.detectInstalledBookmarkSources()
+                }.value
+            }
         self.onOpenAIPreferences = onOpenAIPreferences
+        self.onOpenBookmarkImport = onOpenBookmarkImport
         self.onDismissed = onDismissed
         self.defaultFileManagerStatus = defaultFileManagerService.currentStatus()
 
@@ -369,6 +523,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                 defaultValue: "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
             )
         )
+        self.importBookmarksButton = GotooPillButton(
+            title: GotooL10n.text("welcome.bookmarks.importButton", defaultValue: "Import Bookmarks…"),
+            symbol: "square.and.arrow.down",
+            style: .neutral,
+            tooltip: GotooL10n.text(
+                "welcome.bookmarks.importButtonTooltip",
+                defaultValue: "Choose a FileZilla, Cyberduck, Transmit, ForkLift export, or ~/.ssh/config file"
+            )
+        )
         self.skipButton = GotooPillButton(
             title: GotooL10n.text("welcome.button.skip", defaultValue: "Skip for Now"),
             style: .ghost,
@@ -401,6 +564,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         refreshLiveStatus()
         detectLocalRuntimesAsync()
         detectMCPClientsAsync()
+        detectBookmarkSourcesAsync()
         applyTheme()
         rebuildKeyViewLoop()
     }
@@ -413,6 +577,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
         localAIDetectionTask?.cancel()
         mcpDetectionTask?.cancel()
+        bookmarkDetectionTask?.cancel()
         if let id = shortcutsObserverID, let stateRef = observedState {
             Task { @MainActor in
                 stateRef.removeObserver(id)
@@ -433,6 +598,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             roots.append(contentsOf: row.focusableActionButtons)
         }
         roots.append(openMCPPrefsButton)
+        for row in bookmarkSourceRows {
+            roots.append(row.importButton)
+        }
+        roots.append(importBookmarksButton)
         roots.append(skipButton)
         roots.append(getStartedButton)
         return roots
@@ -448,6 +617,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         localAIDetectionTask = nil
         mcpDetectionTask?.cancel()
         mcpDetectionTask = nil
+        bookmarkDetectionTask?.cancel()
+        bookmarkDetectionTask = nil
         defaultFileManagerTask?.cancel()
         defaultFileManagerTask = nil
         mcpMutationTask?.cancel()
@@ -465,6 +636,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         updateFullDiskAccessUI()
         updateShortcutPresetUI()
         updateDefaultFileManagerUI()
+        updateBookmarkCountBadgeUI()
         layoutAll()
     }
 
@@ -507,6 +679,26 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
+    public func detectBookmarkSourcesAsync() {
+        bookmarkDetectGeneration &+= 1
+        let generation = bookmarkDetectGeneration
+        isDetectingBookmarkSources = true
+        updateBookmarkSourcesUI()
+
+        bookmarkDetectionTask?.cancel()
+        let detector = bookmarkSourceDetector
+        bookmarkDetectionTask = Task { @MainActor [weak self] in
+            let detected = await detector()
+            guard let self, !Task.isCancelled, self.bookmarkDetectGeneration == generation else { return }
+            self.isDetectingBookmarkSources = false
+            self.detectedBookmarkSources = detected
+            self.updateBookmarkSourcesUI()
+            self.applyTheme()
+            self.rebuildKeyViewLoop()
+            self.announceBookmarkSourceDetectionSummary(detected)
+        }
+    }
+
     // MARK: - Theme & Text Scale
 
     public func applyTheme() {
@@ -527,7 +719,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         let cardBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         let cardBorderColor = theme.isIncreasedContrast ? theme.strokeStrong.cgColor : theme.hairline.cgColor
-        for card in [fdaCard, shortcutCard, defaultFMCard, aiCard, mcpCard] {
+        for card in [fdaCard, shortcutCard, defaultFMCard, aiCard, mcpCard, bookmarkCard] {
             card.wantsLayer = true
             card.layer?.cornerRadius = DesignTokens.radiusCard
             card.layer?.backgroundColor = theme.surfaceRaised.cgColor
@@ -588,6 +780,20 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             row.applyTheme(theme)
         }
         openMCPPrefsButton.applyTheme()
+
+        // Remote Servers & Bookmarks card
+        bookmarkIconView.tintColor = state.settings.savedServers.isEmpty ? theme.accent : theme.success
+        bookmarkTitleLabel.font = DesignTokens.fontMedium(13)
+        bookmarkTitleLabel.textColor = theme.inkPrimary
+        bookmarkDescriptionLabel.font = DesignTokens.fontBody(12)
+        bookmarkDescriptionLabel.textColor = theme.inkSecondary
+        bookmarkEmptyOrLoadingLabel.font = DesignTokens.fontSmall(11.5)
+        bookmarkEmptyOrLoadingLabel.textColor = theme.inkSecondary
+        bookmarkCountBadge.applyTheme()
+        for row in bookmarkSourceRows {
+            row.applyTheme(theme)
+        }
+        importBookmarksButton.applyTheme()
 
         // Footer
         footerDivider.wantsLayer = true
@@ -725,6 +931,30 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         mcpCard.addSubview(openMCPPrefsButton)
         documentView.addSubview(mcpCard)
 
+        // Card 6: Remote Servers & Bookmarks
+        bookmarkTitleLabel.stringValue = GotooL10n.text(
+            "welcome.bookmarks.title",
+            defaultValue: "Remote Servers & Bookmarks"
+        )
+        bookmarkDescriptionLabel.stringValue = GotooL10n.text(
+            "welcome.bookmarks.description",
+            defaultValue: "Migrate saved SFTP, WebDAV, SMB, FTP, and SSH bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config."
+        )
+        bookmarkEmptyOrLoadingLabel.stringValue = GotooL10n.text(
+            "welcome.bookmarks.checking",
+            defaultValue: "Checking installed bookmark stores…"
+        )
+        importBookmarksButton.target = self
+        importBookmarksButton.action = #selector(importBookmarksClicked)
+        importBookmarksButton.identifier = NSUserInterfaceItemIdentifier("welcome.bookmarks.importBtn")
+        bookmarkCard.addSubview(bookmarkIconView)
+        bookmarkCard.addSubview(bookmarkTitleLabel)
+        bookmarkCard.addSubview(bookmarkCountBadge)
+        bookmarkCard.addSubview(bookmarkDescriptionLabel)
+        bookmarkCard.addSubview(bookmarkEmptyOrLoadingLabel)
+        bookmarkCard.addSubview(importBookmarksButton)
+        documentView.addSubview(bookmarkCard)
+
         // Footer
         skipButton.target = self
         skipButton.action = #selector(skipClicked)
@@ -781,7 +1011,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         y = layoutLocalAICard(x: padX, y: y, width: cardW, pad: cardPad) + cardGap
 
         // Card 5: MCP Clients
-        y = layoutMCPClientsCard(x: padX, y: y, width: cardW, pad: cardPad) + 18
+        y = layoutMCPClientsCard(x: padX, y: y, width: cardW, pad: cardPad) + cardGap
+
+        // Card 6: Remote Servers & Bookmarks
+        y = layoutRemoteServersCard(x: padX, y: y, width: cardW, pad: cardPad) + 18
 
         documentView.frame = NSRect(x: 0, y: 0, width: docW, height: max(scrollView.bounds.height, y))
     }
@@ -987,6 +1220,58 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         return y + cardH
     }
 
+    private func layoutRemoteServersCard(x: CGFloat, y: CGFloat, width: CGFloat, pad: CGFloat) -> CGFloat {
+        let innerW = width - pad * 2
+        let badgeSize = bookmarkCountBadge.intrinsicContentSize
+        let badgeW = min(max(76, ceil(badgeSize.width)), innerW * 0.45)
+        let badgeH = max(DesignTokens.scaledDimension(20), ceil(badgeSize.height))
+        let titleRowH = max(badgeH, DesignTokens.scaledDimension(22))
+
+        bookmarkIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
+        bookmarkCountBadge.frame = NSRect(
+            x: width - pad - badgeW,
+            y: pad + floor((titleRowH - badgeH) / 2),
+            width: badgeW,
+            height: badgeH
+        )
+        bookmarkTitleLabel.frame = NSRect(
+            x: bookmarkIconView.frame.maxX + 8,
+            y: pad,
+            width: max(80, bookmarkCountBadge.frame.minX - (bookmarkIconView.frame.maxX + 16)),
+            height: titleRowH
+        )
+
+        var cursorY = pad + titleRowH + 6
+        let descH = measuredWrappingHeight(bookmarkDescriptionLabel, width: innerW)
+        bookmarkDescriptionLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: descH)
+        cursorY += descH + 8
+
+        if bookmarkSourceRows.isEmpty {
+            bookmarkEmptyOrLoadingLabel.isHidden = false
+            let emptyH = measuredWrappingHeight(bookmarkEmptyOrLoadingLabel, width: innerW)
+            bookmarkEmptyOrLoadingLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: emptyH)
+            cursorY += emptyH + 6
+        } else {
+            bookmarkEmptyOrLoadingLabel.isHidden = true
+            bookmarkEmptyOrLoadingLabel.frame = .zero
+            for row in bookmarkSourceRows {
+                let rowH = row.preferredHeight(forWidth: innerW)
+                row.frame = NSRect(x: pad, y: cursorY, width: innerW, height: rowH)
+                row.layoutSubtree()
+                cursorY += rowH + 6
+            }
+        }
+
+        let btnH = max(26, DesignTokens.scaledDimension(26))
+        let btnW = min(innerW, max(144, ceil(importBookmarksButton.intrinsicContentSize.width) + 18))
+        cursorY += 4
+        importBookmarksButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
+
+        let cardH = cursorY + btnH + pad
+        bookmarkCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
+        return y + cardH
+    }
+
     private func measuredWrappingHeight(_ label: NSTextField, width: CGFloat) -> CGFloat {
         guard width > 0 else { return 18 }
         label.preferredMaxLayoutWidth = width
@@ -1154,6 +1439,78 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private func updateLocalAIRuntimesUI() {
         for row in aiRuntimeRows {
             row.update(status: localRuntimeStatuses[row.runtime], isChecking: isDetectingLocalRuntimes)
+        }
+    }
+
+    private func updateBookmarkCountBadgeUI() {
+        let count = state.settings.savedServers.count
+        let text: String
+        let tone: SemanticChipTone
+        if count > 0 {
+            text = String(
+                format: GotooL10n.text(
+                    "welcome.bookmarks.savedCountBadge",
+                    defaultValue: "%lld Saved"
+                ),
+                Int64(count)
+            )
+            tone = .success
+        } else {
+            text = GotooL10n.text(
+                "welcome.bookmarks.noneSavedBadge",
+                defaultValue: "0 Saved"
+            )
+            tone = .neutralSecondary
+        }
+        bookmarkCountBadge.configure(
+            text: text,
+            tone: tone,
+            surface: .surfaceRaised,
+            style: .compact,
+            showsDefaultHairline: false,
+            cornerRadius: 5
+        )
+    }
+
+    private func updateBookmarkSourcesUI() {
+        if isDetectingBookmarkSources && detectedBookmarkSources.isEmpty {
+            for row in bookmarkSourceRows {
+                row.removeFromSuperview()
+            }
+            bookmarkSourceRows.removeAll()
+            bookmarkEmptyOrLoadingLabel.stringValue = GotooL10n.text(
+                "welcome.bookmarks.checking",
+                defaultValue: "Checking installed bookmark stores…"
+            )
+            return
+        }
+
+        if detectedBookmarkSources.isEmpty {
+            for row in bookmarkSourceRows {
+                row.removeFromSuperview()
+            }
+            bookmarkSourceRows.removeAll()
+            bookmarkEmptyOrLoadingLabel.stringValue = GotooL10n.text(
+                "welcome.bookmarks.noneDetected",
+                defaultValue: "No local bookmark stores detected. Use Import Bookmarks to select an exported ForkLift, Transmit, FileZilla, or Cyberduck file."
+            )
+            return
+        }
+
+        let theme = state.resolvedTheme
+        for row in bookmarkSourceRows {
+            row.removeFromSuperview()
+        }
+        bookmarkSourceRows.removeAll()
+
+        for source in detectedBookmarkSources {
+            let row = DetectedBookmarkSourceRowView(source: source)
+            row.applyTheme(theme)
+            row.onImport = { [weak self] selectedSource in
+                self?.openBookmarkImport(preloadingURL: selectedSource.url)
+            }
+            bookmarkCard.addSubview(row)
+            bookmarkSourceRows.append(row)
         }
     }
 
@@ -1442,6 +1799,30 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         )
     }
 
+    private func announceBookmarkSourceDetectionSummary(_ detected: [DetectedBookmarkSource]) {
+        let summary: String
+        if detected.isEmpty {
+            summary = GotooL10n.text(
+                "welcome.a11y.bookmarkSourcesNone",
+                defaultValue: "Bookmark source check complete: no local stores detected."
+            )
+        } else {
+            summary = String(
+                format: GotooL10n.text(
+                    "welcome.a11y.bookmarkSourcesDetected",
+                    defaultValue: "Bookmark source check complete: %lld detected."
+                ),
+                Int64(detected.count)
+            )
+        }
+        announcementService.announce(
+            summary,
+            priority: .low,
+            channel: .welcome,
+            element: window
+        )
+    }
+
     // MARK: - Actions
 
     @objc private func openFullDiskAccessSettingsClicked() {
@@ -1518,6 +1899,49 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     @objc private func openAIPreferencesClicked() {
         onOpenAIPreferences?()
+    }
+
+    @objc private func importBookmarksClicked() {
+        openBookmarkImport(preloadingURL: nil)
+    }
+
+    private func openBookmarkImport(preloadingURL: URL?) {
+        let handleCompleted: @MainActor (BookmarkImportPlanResult) -> Void = { [weak self] plan in
+            guard let self else { return }
+            self.updateBookmarkCountBadgeUI()
+            self.applyTheme()
+            let importedCount = plan.addedCount + plan.overwrittenCount
+            if importedCount > 0 {
+                let message = String(
+                    format: GotooL10n.text(
+                        "welcome.a11y.bookmarksImported",
+                        defaultValue: "Imported %lld server bookmark(s)."
+                    ),
+                    Int64(importedCount)
+                )
+                self.announcementService.announce(
+                    message,
+                    priority: .medium,
+                    channel: .welcome,
+                    element: self.window
+                )
+            }
+        }
+
+        if let onOpenBookmarkImport {
+            onOpenBookmarkImport(preloadingURL, handleCompleted)
+            return
+        }
+
+        fallbackBookmarkImportController?.close()
+        let controller = BookmarkImportWindowController(announcementService: announcementService)
+        controller.onImportCompleted = handleCompleted
+        fallbackBookmarkImportController = controller
+        if let preloadingURL {
+            controller.loadFromURL(preloadingURL)
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func skipClicked() {

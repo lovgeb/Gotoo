@@ -90,6 +90,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var aboutMacLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var sidebarMacRefreshTask: Task<Void, Never>?
+    private var cachedHomeCustomBackgroundSample: HomeBackdropColorSample?
+    private var cachedHomeCustomBackgroundKey: String = ""
+    private var sidebarBackdropSampleTask: Task<Void, Never>?
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
     private var pendingCompositeSearchFocusCheck = false
@@ -163,7 +166,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var currentFileDiffWindow: FileDiffWindowController? { fileDiffWindows.last }
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
+    private var splitFileWindow: SplitFileWindowController?
+    private var combineFilesWindow: CombineFilesWindowController?
     private var serverWindow: ConnectServerWindowController?
+    private var bookmarkImportWindow: BookmarkImportWindowController?
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
     private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
     private var transientRemotePasswords: [UUID: String] = [:]
@@ -204,8 +210,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
     private var isEmptyingTrash = false
+    private var pendingNewFileFormatSeedURLs: Set<String> = []
 
     public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
+    internal private(set) var isToolbarAIActivityActiveForTesting = false
     internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
     internal var activeGhostDiffWindowForTesting: GhostDiffWindowController? { ghostDiffWindow }
 
@@ -289,6 +297,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
     internal var externalSSHLauncherOverrideForTesting: ((SSHProcessSpec, String?) -> Result<String, FileOpError>)?
     internal var embeddedSSHLauncherOverrideForTesting: ((SSHLaunchTarget, String?) -> Bool)?
+    internal var connectSavedServerOverrideForTesting: ((UUID) -> Void)?
+    internal var bookmarkImportWindowForTesting: BookmarkImportWindowController? { bookmarkImportWindow }
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
     nonisolated(unsafe) private var pruneRemoteSessionsWork: DispatchWorkItem?
 
@@ -603,10 +613,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏[+ 活跃筛选栏] → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
     public func rebuildKeyViewLoop() {
         guard let window else { return }
-        if isInWindowPeekVisible, let overlay = inWindowPeekController.overlayView {
-            overlay.rebuildKeyViewLoop()
-            return
-        }
         var orderedRoots: [NSView] = [
             sidebarZoomButton,
             workspaceSwitcher,
@@ -794,6 +800,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         pruneRemoteSessionsWork = nil
         cancelSidebarSnapAnimation()
         cancelRemoteQuickLookDownload()
+        if inWindowPeekController.isVisible {
+            inWindowPeekController.dismiss()
+        }
         archiveQuickLookTask?.cancel()
         archiveQuickLookTask = nil
         for pane in state.tabs.flatMap(\.panes) {
@@ -1105,7 +1114,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.frame = root.bounds
         mainSplitView.layoutSubtreeIfNeeded()
         layoutRightColumn()
-        inWindowPeekController.syncFrame(to: root.bounds)
     }
 
     private func maxBottomAIPanelHeight() -> CGFloat {
@@ -1857,6 +1865,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onConnectServer = { [weak self] in self?.showConnectServer() }
         toolbarView.onToggleHiddenFiles = { [weak self] in self?.state.toggleShowHiddenFiles() }
         toolbarView.onNewTab = { [weak self] in self?.newTab() }
+        toolbarView.onToggleFlatView = { [weak self] in self?.toggleFlatView() }
         toolbarView.onCustomizeToolbar = { [weak self] anchor in
             self?.showToolbarCustomizer(relativeTo: anchor)
         }
@@ -1992,8 +2001,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onDuplicateSmartFolder = { [weak self] sf in self?.duplicateSmartFolder(sf) }
         sidebarView.onDeleteSmartFolder = { [weak self] id in self?.state.deleteSmartFolder(id: id) }
         sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
+        sidebarView.onLocateBookmark = { [weak self] id in self?.promptLocateBookmark(id: id) }
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
         sidebarView.onToggleBookmarkStar = { [weak self] id in self?.state.toggleBookmarkStar(id: id) }
+        sidebarView.onSelectHoverPreviewItem = { [weak self] url, isDirectory in
+            guard let self else { return }
+            if isDirectory {
+                self.navigate(to: url)
+            } else {
+                self.revealFileInMiddlePane(at: url)
+            }
+        }
         sidebarView.onCreateProjectHub = { [weak self] in self?.promptCreateProjectHub() }
         sidebarView.onRenameProjectHub = { [weak self] id in self?.promptRenameProjectHub(id: id) }
         sidebarView.onArchiveProjectHub = { [weak self] id in
@@ -2006,6 +2024,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         sidebarView.onDeleteProjectHub = { [weak self] id in self?.deleteProjectHubAndHandleOpenPanes(id: id) }
         sidebarView.onDropToProjectHub = { [weak self] hubID, urls in self?.pinURLsToProjectHub(urls, hubID: hubID) }
+        sidebarView.onCreateBookmarkCollection = { [weak self] in self?.promptCreateBookmarkCollection() }
+        sidebarView.onRenameBookmarkCollection = { [weak self] id in self?.promptRenameBookmarkCollection(id: id) }
+        sidebarView.onDeleteBookmarkCollection = { [weak self] id in self?.deleteBookmarkCollectionAndHandleOpenPanes(id: id) }
+        sidebarView.onAssignBookmarkToCollection = { [weak self] bookmarkID, collectionID in
+            guard let self else { return }
+            self.state.assignBookmark(id: bookmarkID, toCollection: collectionID)
+            self.syncWorkspace()
+        }
+        sidebarView.onDropWebURLsToBookmarkCollection = { [weak self] urls, collectionID in
+            guard let self else { return }
+            var capturedCount = 0
+            for url in urls {
+                if self.state.captureWebBookmark(url: url, collectionID: collectionID) != nil {
+                    capturedCount += 1
+                }
+            }
+            if capturedCount > 0 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text("bookmarks.status.capturedCount", defaultValue: "Saved %lld bookmark(s)"),
+                        Int64(capturedCount)
+                    ),
+                    severity: .info
+                )
+            }
+            self.syncWorkspace()
+        }
         sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
         sidebarView.onConnectServer = { [weak self] id in self?.connectSavedServer(id: id) }
         sidebarView.onConnectServerSFTP = { [weak self] id in
@@ -2403,6 +2448,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.workspaceGrid.paneView(for: pane.id)?.browserView.isDownloadsTidyBarDismissed = true
             }
         }
+        paneProxy.onExitFlatViewRequested = { [weak self] pid in
+            self?.exitFlatView(inPane: pid)
+        }
         paneProxy.onOpenSystemSettings = { [weak self] in
             if let self {
                 self.openPrivacyAndSecuritySettings()
@@ -2506,6 +2554,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 severity: .success
             )
         }
+        paneProxy.onAboutMacCopiedPicture = { [weak self] _ in
+            self?.state.setStatus(
+                GotooL10n.text("aboutMac.status.copiedPicture", defaultValue: "Copied Mac Pass image to clipboard"),
+                severity: .success
+            )
+        }
+        paneProxy.onAboutMacSavedPNG = { [weak self] url in
+            self?.state.setStatus(
+                String(
+                    format: GotooL10n.text("aboutMac.status.savedPNG", defaultValue: "Saved Mac Pass PNG to %@"),
+                    url.lastPathComponent
+                ),
+                severity: .success
+            )
+        }
+        paneProxy.onAboutMacSavePNGFailed = { [weak self] message in
+            self?.state.setStatus(
+                String(
+                    format: GotooL10n.text("aboutMac.status.savePNGFailed", defaultValue: "Failed to save Mac Pass PNG: %@"),
+                    message
+                ),
+                severity: .error
+            )
+        }
+        paneProxy.onAboutMacLayoutModeChanged = { [weak self] mode in
+            self?.state.updateSettings { $0.aboutMacLayoutMode = mode }
+        }
         paneProxy.onHomeCustomizationChanged = { [weak self] pid, newCustomization in
             guard let self else { return }
             let previousPinnedPath = self.state.settings.homePinnedFolderPath
@@ -2515,6 +2590,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.workspaceGrid.paneView(for: pane.id)?.browserView.homeStartView.applyCustomization(newCustomization)
                 }
             }
+            self.syncSidebarAppearanceFromHomeCustomization()
             if previousPinnedPath != newCustomization.pinnedFolderPath {
                 if let tab = self.state.activeTab {
                     for pane in tab.visiblePanes where pane.isShowingHome {
@@ -2522,6 +2598,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                 }
             }
+        }
+        paneProxy.onHomeCustomBackgroundSampleChanged = { [weak self] _, sample in
+            guard let self else { return }
+            let bg = self.state.settings.homeBackground
+            let key = self.homeBackgroundSampleCacheKey(for: bg)
+            self.cachedHomeCustomBackgroundSample = sample
+            self.cachedHomeCustomBackgroundKey = (sample != nil) ? key : ""
+            self.syncSidebarAppearanceFromHomeCustomization()
         }
         paneProxy.onEmptyStateAction = { [weak self] pid, action in self?.handlePaneEmptyAction(action, inPane: pid) }
         paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
@@ -2733,6 +2817,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 severity: .success
             )
         }
+        statusBar.onSelectGitFile = { [weak self] fileURL in
+            self?.revealGitChangedFile(at: fileURL)
+        }
         statusBar.onPathEditingEnded = { [weak self] in
             guard let self else { return }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.focusContentView()
@@ -2903,6 +2990,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let created = pairs.map(\.to)
                 let name = created.first?.lastPathComponent ?? "归档"
                 self.state.undoService.record(.createdCopies(created, label: "解压 \(name)"))
+            case .split:
+                let created = pairs.map(\.to)
+                let name = created.first?.lastPathComponent ?? ""
+                let label = String(
+                    format: GotooL10n.text("undo.splitFileFormat", defaultValue: "Split %@"),
+                    name
+                )
+                self.state.undoService.record(.createdCopies(created, label: label))
+            case .combine:
+                let created = pairs.map(\.to)
+                let name = created.first?.lastPathComponent ?? ""
+                let label = String(
+                    format: GotooL10n.text("undo.combineFilesFormat", defaultValue: "Combine %@"),
+                    name
+                )
+                self.state.undoService.record(.createdCopies(created, label: label))
             default:
                 break
             }
@@ -2955,6 +3058,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         observerIDs.append(
             state.observe(.interactionSettings) { [weak self] in
                 self?.syncHoverBarMenusEnabled()
+                self?.syncAboutMacLayoutMode()
             })
         observerIDs.append(
             state.observe(.pluginSettings) { [weak self] in
@@ -2968,6 +3072,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self else { return }
                 self.sidebarView.setNodes(self.state.sidebarNodes)
                 self.syncSidebarWidthToOptimalIfAuto()
+                if let tab = self.state.activeTab {
+                    for pane in tab.visiblePanes where pane.isShowingBookmarks {
+                        self.workspaceGrid.paneView(for: pane.id)?.browserView.refreshBookmarksViewIfVisible()
+                    }
+                }
             })
         observerIDs.append(
             state.observe(.syncletProgress) { [weak self] in
@@ -3068,6 +3177,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncSelectWindow = nil
                 } else if self.compressWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.compressWindow = nil
+                } else if self.splitFileWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.splitFileWindow = nil
+                } else if self.combineFilesWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.combineFilesWindow = nil
                 } else if self.serverWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.serverWindow = nil
                 } else if self.cloudDriveController?.window.map(ObjectIdentifier.init) == closedObjectID {
@@ -3209,6 +3322,86 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - 主题与 UI 同步
 
+    private func homeBackgroundSampleCacheKey(for config: HomeBackgroundConfig) -> String {
+        let roundedBlur = Int(HomeBackgroundConfig.clampBlurRadius(config.blurRadius).rounded())
+        return "\(config.customImagePath)|\(roundedBlur)|\(config.imageStyle.rawValue)"
+    }
+
+    internal func syncSidebarAppearanceFromHomeCustomization() {
+        let bg = state.settings.homeBackground
+        let colorfulIcons = state.settings.colorfulSidebarIcons
+        var sample: HomeBackdropColorSample?
+
+        if bg.matchSidebar && bg.mode == .customImage && !bg.customImagePath.isEmpty {
+            let key = homeBackgroundSampleCacheKey(for: bg)
+            if let tab = state.activeTab {
+                for pane in tab.visiblePanes where pane.isShowingHome {
+                    if let homeSample = workspaceGrid.paneView(for: pane.id)?.browserView.homeStartView.loadedCustomBackgroundSample {
+                        sample = homeSample
+                        cachedHomeCustomBackgroundSample = homeSample
+                        cachedHomeCustomBackgroundKey = key
+                        break
+                    }
+                }
+            }
+            if sample == nil, cachedHomeCustomBackgroundKey == key {
+                sample = cachedHomeCustomBackgroundSample
+            }
+            if sample == nil {
+                sidebarBackdropSampleTask?.cancel()
+                let path = bg.customImagePath
+                let blur = bg.blurRadius
+                let imageStyle = bg.imageStyle
+                sidebarBackdropSampleTask = Task { @MainActor [weak self] in
+                    let loaded = await HomeBackgroundRenderer.loadCustomImage(
+                        path: path,
+                        blurRadius: blur,
+                        imageStyle: imageStyle
+                    )
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.state.settings.homeBackground.mode == .customImage,
+                        self.homeBackgroundSampleCacheKey(for: self.state.settings.homeBackground) == key
+                    else { return }
+                    if let loaded {
+                        self.cachedHomeCustomBackgroundSample = HomeBackdropColorSample(
+                            averageRGB: loaded.averageRGB,
+                            brightestRGB: loaded.brightestRGB,
+                            darkestRGB: loaded.darkestRGB
+                        )
+                        self.cachedHomeCustomBackgroundKey = key
+                    } else {
+                        self.cachedHomeCustomBackgroundSample = nil
+                        self.cachedHomeCustomBackgroundKey = ""
+                    }
+                    let resolvedStyle = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+                        baseTheme: self.state.resolvedTheme,
+                        config: self.state.settings.homeBackground,
+                        customImageLoaded: self.cachedHomeCustomBackgroundSample != nil,
+                        customAverageRGB: self.cachedHomeCustomBackgroundSample?.averageRGB,
+                        customBrightestRGB: self.cachedHomeCustomBackgroundSample?.brightestRGB,
+                        customDarkestRGB: self.cachedHomeCustomBackgroundSample?.darkestRGB,
+                        isWindowActive: self.sidebarView.isWindowActive
+                    )
+                    self.sidebarView.applyBackdropStyle(resolvedStyle, colorfulIcons: self.state.settings.colorfulSidebarIcons)
+                }
+            }
+        } else {
+            sidebarBackdropSampleTask?.cancel()
+            sidebarBackdropSampleTask = nil
+        }
+
+        let style = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+            baseTheme: state.resolvedTheme,
+            config: bg,
+            customImageLoaded: sample != nil,
+            customAverageRGB: sample?.averageRGB,
+            customBrightestRGB: sample?.brightestRGB,
+            customDarkestRGB: sample?.darkestRGB,
+            isWindowActive: sidebarView.isWindowActive
+        )
+        sidebarView.applyBackdropStyle(style, colorfulIcons: colorfulIcons)
+    }
+
     public func applyThemeToAll(includeRegisteredWindows: Bool = true) {
         let theme = state.resolvedTheme
         window?.appearance = theme.appearance
@@ -3220,7 +3413,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspacePopover?.applyTheme()
         viewOptionsPanelController?.applyTheme()
         tabBarView.applyTheme()
-        sidebarView.applyTheme()
+        syncSidebarAppearanceFromHomeCustomization()
         rightPanelContainer.applyTheme()
         stashShelf.applyTheme()
         bottomAIPanel.applyTheme()
@@ -3251,6 +3444,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         goToFolderPanel.applyTextScale()
         quickActionsBarPanel.applyTextScale()
+        inWindowPeekController.applyTextScale()
         viewOptionsPanelController?.applyTextScale()
         toolbarView.hoverCoordinator.applyTextScale()
         statusBar.hoverCoordinator.applyTextScale()
@@ -3601,7 +3795,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             canQuickLookSelection: !selection.isEmpty,
             canGetInfoSelection: !selection.isEmpty || (pane != nil && pane?.isShowingHome == false),
             canShareSelection: !QuickActionsService.localMaterializedURLs(from: selection).isEmpty,
-            showHiddenFiles: state.settings.showHiddenFiles
+            showHiddenFiles: state.settings.showHiddenFiles,
+            canToggleFlatView: pane?.isLocalDirectoryPane == true,
+            isFlatViewActive: pane?.isFlatViewActive == true
         )
     }
 
@@ -3682,6 +3878,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if pane.isShowingHome {
             return HomeLocationURL.localizedTitle
+        }
+        if pane.isShowingBookmarks {
+            if let target = BookmarksLocationURL.parse(pane.currentURL) {
+                switch target {
+                case .all:
+                    return BookmarksLocationURL.localizedTitle
+                case .favourites:
+                    return BookmarksLocationURL.localizedFavouritesTitle
+                case .collection(let id):
+                    return state.bookmarkCollection(id: id)?.name ?? BookmarksLocationURL.localizedTitle
+                }
+            }
+            return BookmarksLocationURL.localizedTitle
         }
         if pane.isShowingAboutMac {
             return AboutMacLocationURL.localizedTitle
@@ -3836,6 +4045,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderPlacement: FolderPlacement,
         showHidden: Bool,
         customHiddenPatterns: [String],
+        flatViewState: FlatViewState? = nil,
         onlyUpdateIfChanged: Bool = false,
         reloadNestedViews: Bool = false,
         selecting pendingSelection: Set<URL>? = nil,
@@ -3854,15 +4064,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             effectivePendingSelection = nil
         }
         let token = beginPaneLoad(for: paneID, preservePendingSelection: effectivePendingSelection != nil)
+        if flatViewState != nil, !onlyUpdateIfChanged {
+            let loadingMessage = GotooL10n.text("flatView.loading.message", defaultValue: "Scanning subfolders for Flat View…")
+            state.updatePane(id: paneID) { p in
+                p.loadState = .loading(source: .localFlatView, message: loadingMessage)
+            }
+            syncWorkspace()
+        }
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
-            let loadResult = await FileService.loadEntriesWithMetadataResultAsync(
-                at: url,
-                showHidden: showHidden,
-                sortKey: sortKey,
-                ascending: ascending,
-                folderPlacement: folderPlacement,
-                customHiddenPatterns: customHiddenPatterns
-            )
+            let loadResult: Result<(entries: [FileEntry], hiddenItemCount: Int, truncationReason: FlatViewTruncationReason?), DirectoryLoadError>
+            if let flatViewState {
+                let flatResult = await FileService.loadFlatEntriesWithMetadataResultAsync(
+                    rootURL: url,
+                    scope: flatViewState.scope,
+                    showHidden: showHidden,
+                    sortKey: sortKey,
+                    ascending: ascending,
+                    folderPlacement: folderPlacement,
+                    customHiddenPatterns: customHiddenPatterns,
+                    options: flatViewState.options
+                )
+                loadResult = flatResult.map {
+                    (entries: $0.entries, hiddenItemCount: $0.hiddenItemCount, truncationReason: $0.truncationReason)
+                }
+            } else {
+                let dirResult = await FileService.loadEntriesWithMetadataResultAsync(
+                    at: url,
+                    showHidden: showHidden,
+                    sortKey: sortKey,
+                    ascending: ascending,
+                    folderPlacement: folderPlacement,
+                    customHiddenPatterns: customHiddenPatterns
+                )
+                loadResult = dirResult.map {
+                    (entries: $0.entries, hiddenItemCount: $0.hiddenItemCount, truncationReason: nil)
+                }
+            }
             guard let self else { return }
             defer {
                 if self.remoteLoadTokenByPane[paneID] == token {
@@ -3876,7 +4113,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 currentPane.activeServerID == nil,
                 !currentPane.isSearching,
                 currentPane.currentURL.isFileURL,
-                currentPane.currentURL.standardizedFileURL.path == targetPath
+                currentPane.currentURL.standardizedFileURL.path == targetPath,
+                currentPane.flatViewState?.scope == flatViewState?.scope
             else {
                 self.pendingSelectionByPane.removeValue(forKey: paneID)
                 return
@@ -3886,6 +4124,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case .success(let payload):
                 let loaded = payload.entries
                 let hiddenCount = payload.hiddenItemCount
+                let truncationReason = payload.truncationReason
                 let latestPlacement = self.state.settings.folderPlacement
                 let finalEntries: [FileEntry]
                 if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
@@ -3904,6 +4143,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     && !wasInErrorState
                     && effectivePendingSelection == nil
                     && currentPane.hiddenItemCount == hiddenCount
+                    && currentPane.flatViewState?.truncationReason == truncationReason
                     && FileEntry.listContentEquals(finalEntries, currentPane.entries)
                 {
                     if reloadNestedViews {
@@ -3935,7 +4175,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.entries = finalEntries
                     p.hiddenItemCount = hiddenCount
                     p.searchSnippets = [:]
-                    p.loadState = .idle
+                    if flatViewState != nil {
+                        p.flatViewState?.truncationReason = truncationReason
+                    }
+                    if let truncationReason {
+                        p.loadState = .failed(
+                            source: .localFlatView,
+                            title: GotooL10n.text("flatView.truncated.title", defaultValue: "Flat View Truncated"),
+                            message: truncationReason.localizedMessage,
+                            actions: []
+                        )
+                    } else {
+                        p.loadState = .idle
+                    }
                     if !matchedSelectionURLs.isEmpty {
                         p.selection = matchedSelectionURLs
                         p.resolvedSelectedEntries = matchedEntries
@@ -4076,6 +4328,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 pane.currentURL = url
                 pane.resetSearchState()
+                pane.resetFlatViewState()
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
                 pane.entries = []
@@ -4091,6 +4344,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let hubName = hub?.name {
                     pane.activePaneTab.customTitle = hubName
                 }
+            }
+            if wasBrowsingArchive {
+                ArchivePreviewCache.shared.evictSession(paneID)
+                ArchiveSessionPasswordStore.shared.clearSession(paneID)
+            }
+            if !fromSync {
+                state.setActivePane(id: paneID)
+            }
+            clearToolbarSearchIfNeeded(for: paneID, hadSearchState: hadSearchState)
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            return
+        }
+
+        if let bookmarksTarget = BookmarksLocationURL.parse(url) {
+            let resolvedTitle: String
+            switch bookmarksTarget {
+            case .all:
+                resolvedTitle = BookmarksLocationURL.localizedTitle
+            case .favourites:
+                resolvedTitle = BookmarksLocationURL.localizedFavouritesTitle
+            case .collection(let collectionID):
+                resolvedTitle = state.bookmarkCollection(id: collectionID)?.name ?? BookmarksLocationURL.localizedTitle
+            }
+            var wasBrowsingArchive = false
+            var hadSearchState = false
+            state.updatePane(id: paneID) { pane in
+                wasBrowsingArchive = pane.activeArchiveURL != nil
+                hadSearchState = Self.hasActiveSearchUIState(pane)
+                if effectiveRecordHistory && pane.currentURL.absoluteString != url.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = url
+                pane.resetSearchState()
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                pane.entries = []
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                pane.activeArchiveURL = nil
+                pane.archiveInternalPath = ""
+                pane.archiveAllEntries = []
+                pane.loadState = .idle
+                pane.activePaneTab.customTitle = resolvedTitle
             }
             if wasBrowsingArchive {
                 ArchivePreviewCache.shared.evictSession(paneID)
@@ -4161,6 +4463,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.archiveInternalPath = ""
                 pane.archiveAllEntries = []
                 pane.resetSearchState()
+                pane.resetFlatViewState()
                 pane.entries = []
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
@@ -4190,6 +4493,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.archiveInternalPath = ""
                 pane.archiveAllEntries = []
                 pane.resetSearchState()
+                pane.resetFlatViewState()
                 pane.entries = []
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
@@ -4231,6 +4535,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             pane.currentURL = std
             pane.resetSearchState()
+            pane.resetFlatViewState()
             if pane.searchScope == .remote {
                 pane.searchScope = .currentFolder
             }
@@ -4421,6 +4726,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             onLoaded?()
             return
         }
+        if BookmarksLocationURL.isBookmarksURL(pane.currentURL) {
+            syncWorkspace()
+            syncToolbarAndStatus()
+            onLoaded?()
+            return
+        }
         if let cloudID = pane.activeCloudAccountID {
             let folderID =
                 pane.cloudFolderID
@@ -4476,10 +4787,126 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             folderPlacement: settings.folderPlacement,
             showHidden: settings.showHiddenFiles,
             customHiddenPatterns: settings.customHiddenPatterns,
+            flatViewState: pane.flatViewState,
             reloadNestedViews: true,
             selecting: pendingSelection,
             updateStatusOnComplete: pane.localLoadError != nil,
             onLoaded: onLoaded
+        )
+    }
+
+    public func toggleFlatView(inPane paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
+        guard pane.isLocalDirectoryPane else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.localOnly", defaultValue: "Flat View is only available in local folders"),
+                severity: .info
+            )
+            return
+        }
+        if pane.isFlatViewActive {
+            exitFlatView(inPane: pid)
+        } else {
+            enterFlatView(inPane: pid, scope: .currentFolder)
+        }
+    }
+
+    public func toggleFlatViewForSelectedFolders(inPane paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
+        guard pane.isLocalDirectoryPane else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.localOnly", defaultValue: "Flat View is only available in local folders"),
+                severity: .info
+            )
+            return
+        }
+        let selectedDirs = pane.selectedEntries
+            .filter { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }
+            .map { $0.url.standardizedFileURL }
+        if !selectedDirs.isEmpty {
+            enterFlatView(inPane: pid, scope: .selectedFolders(selectedDirs))
+        } else if pane.isFlatViewActive {
+            exitFlatView(inPane: pid)
+        } else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.selectFolders", defaultValue: "Select one or more folders to open Flat View for selected folders"),
+                severity: .info
+            )
+        }
+    }
+
+    public func enterFlatView(inPane paneID: UUID? = nil, scope: FlatViewScope) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
+        guard pane.isLocalDirectoryPane else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.localOnly", defaultValue: "Flat View is only available in local folders"),
+                severity: .info
+            )
+            return
+        }
+        let settings = state.settings
+        let flatState = FlatViewState(
+            scope: scope,
+            maxDepth: settings.flatViewMaxDepth,
+            maxItemCount: settings.flatViewMaxItemCount
+        )
+        var hadSearchState = false
+        state.updatePane(id: pid) { p in
+            hadSearchState = Self.hasActiveSearchUIState(p)
+            p.resetSearchState()
+            p.flatViewState = flatState
+            p.selection = []
+            p.resolvedSelectedEntries = []
+        }
+        clearToolbarSearchIfNeeded(for: pid, hadSearchState: hadSearchState)
+        syncWorkspace()
+        syncToolbarAndStatus()
+        scheduleLocalDirectoryLoad(
+            for: pid,
+            url: pane.currentURL,
+            sortKey: pane.sortKey,
+            ascending: pane.sortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            flatViewState: flatState,
+            updateStatusOnComplete: true
+        )
+    }
+
+    public func exitFlatView(inPane paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            pane.flatViewState != nil
+        else { return }
+        state.updatePane(id: pid) { p in
+            p.resetFlatViewState()
+            p.selection = []
+            p.resolvedSelectedEntries = []
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        let settings = state.settings
+        scheduleLocalDirectoryLoad(
+            for: pid,
+            url: pane.currentURL,
+            sortKey: pane.sortKey,
+            ascending: pane.sortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            flatViewState: nil,
+            updateStatusOnComplete: true
         )
     }
 
@@ -4543,7 +4970,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.isShowingAboutMac
             else { return }
 
-            self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView.applySnapshot(fastSnapshot)
+            if let aboutView = self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView {
+                aboutView.setLayoutMode(self.state.settings.aboutMacLayoutMode)
+                aboutView.applySnapshot(fastSnapshot)
+            }
             self.sidebarView.updateMacSummary(
                 SidebarMacSummary(
                     hostName: fastSnapshot.hostName,
@@ -4574,6 +5004,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         aboutMacLoadTaskByPane[paneID] = task
     }
 
+    private func syncAboutMacLayoutMode() {
+        let mode = state.settings.aboutMacLayoutMode
+        guard let tab = state.activeTab else { return }
+        for pane in tab.visiblePanes where pane.isShowingAboutMac {
+            workspaceGrid.paneView(for: pane.id)?.browserView.aboutThisMacView.setLayoutMode(mode)
+        }
+    }
+
     internal func resyncVisibleLocalPanes() {
         guard let tab = state.activeTab else { return }
         let settings = state.settings
@@ -4591,6 +5029,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 folderPlacement: settings.folderPlacement,
                 showHidden: settings.showHiddenFiles,
                 customHiddenPatterns: settings.customHiddenPatterns,
+                flatViewState: pane.flatViewState,
                 onlyUpdateIfChanged: true,
                 reloadNestedViews: true
             )
@@ -4613,6 +5052,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     folderPlacement: settings.folderPlacement,
                     showHidden: settings.showHiddenFiles,
                     customHiddenPatterns: settings.customHiddenPatterns,
+                    flatViewState: pane.flatViewState,
                     reloadNestedViews: true
                 )
             } else {
@@ -5249,7 +5689,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         urls: [URL],
         inPane paneID: UUID,
         directory: URL,
-        beginInlineRename: Bool = false
+        beginInlineRename: Bool = false,
+        showFormatPicker: Bool = false
     ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if pane.viewMode == .columns,
@@ -5261,7 +5702,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let updatedSelection = pv.browserView.columnsView.selectedEntries
             handleSelectionChanged(paneID: paneID, entries: updatedSelection)
             if beginInlineRename {
-                activateInlineRenameOrFallback(for: urls.first, inPane: paneID)
+                activateInlineRenameOrFallback(for: urls.first, inPane: paneID, showFormatPicker: showFormatPicker)
             }
             return
         }
@@ -5269,7 +5710,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let completion: (@MainActor () -> Void)?
         if beginInlineRename {
             completion = { [weak self] in
-                self?.activateInlineRenameOrFallback(for: urls.first, inPane: paneID)
+                self?.activateInlineRenameOrFallback(for: urls.first, inPane: paneID, showFormatPicker: showFormatPicker)
             }
         } else {
             completion = nil
@@ -5290,10 +5731,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             && (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns)
     }
 
-    private func activateInlineRenameOrFallback(for createdURL: URL?, inPane paneID: UUID) {
+    private func activateInlineRenameOrFallback(for createdURL: URL?, inPane paneID: UUID, showFormatPicker: Bool = false) {
         guard let pv = workspaceGrid.paneView(for: paneID) else { return }
         pv.browserView.layoutSubtreeIfNeeded()
-        if pv.browserView.startInlineRename() {
+        if pv.browserView.startInlineRename(showFormatPicker: showFormatPicker) {
             return
         }
         guard let createdURL else { return }
@@ -6146,6 +6587,70 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return url.standardizedFileURL
     }
 
+    public enum GitFileRevealTarget: Equatable, Sendable {
+        case revealFile(URL)
+        case openFolder(URL)
+    }
+
+    public static func resolveGitRevealTarget(
+        for fileURL: URL,
+        repositoryRoot: URL?,
+        fileManager: FileManager = .default
+    ) -> GitFileRevealTarget? {
+        guard fileURL.isFileURL else { return nil }
+        let stdFile = fileURL.standardizedFileURL
+        let stopRoot = repositoryRoot?.standardizedFileURL
+        let stopRootPath = stopRoot?.path
+        let stopRootPrefix = stopRootPath.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+
+        if let stopRootPrefix {
+            guard stdFile.path.hasPrefix(stopRootPrefix) else { return nil }
+        }
+
+        let parentDir = stdFile.deletingLastPathComponent().standardizedFileURL
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: parentDir.path, isDirectory: &isDir), isDir.boolValue {
+            return .revealFile(stdFile)
+        }
+
+        var current = parentDir.deletingLastPathComponent().standardizedFileURL
+        while true {
+            if let stopRootPath, let stopRootPrefix {
+                guard current.path == stopRootPath || current.path.hasPrefix(stopRootPrefix) else {
+                    return nil
+                }
+            }
+
+            var isAncestorDir: ObjCBool = false
+            if fileManager.fileExists(atPath: current.path, isDirectory: &isAncestorDir), isAncestorDir.boolValue {
+                return .openFolder(current)
+            }
+
+            if let stopRootPath, current.path == stopRootPath {
+                return nil
+            }
+
+            let next = current.deletingLastPathComponent().standardizedFileURL
+            if next.path == current.path {
+                return nil
+            }
+            current = next
+        }
+    }
+
+    public func revealGitChangedFile(at fileURL: URL, repositoryRoot: URL? = nil) {
+        let effectiveRepoRoot = repositoryRoot ?? statusBar.currentGitStatus?.repositoryRoot
+        guard let target = Self.resolveGitRevealTarget(for: fileURL, repositoryRoot: effectiveRepoRoot) else {
+            return
+        }
+        switch target {
+        case .revealFile(let url):
+            revealFileInMiddlePane(at: url)
+        case .openFolder(let folderURL):
+            navigate(to: folderURL)
+        }
+    }
+
     public func revealFileInMiddlePane(at fileURL: URL) {
         guard fileURL.isFileURL else { return }
         let stdFile = fileURL.standardizedFileURL
@@ -6196,6 +6701,62 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func writeClipboardText(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    public func launchTerminalCommand(
+        in directory: URL,
+        executablePath: String,
+        displayTitle: String
+    ) -> Result<String, PluginBridgeError> {
+        switch state.settings.terminalLaunchMode {
+        case .embedded:
+            rightPanelAutoOpenedFromFileSelection = false
+            rightPanelMode = .terminal
+            state.markSSHAlertsSeen()
+            rightPanelContainer.setMode(.terminal, notify: false)
+            setRightPanelVisible(true, preferredMinWidth: 340)
+            let launched = terminalPanel.runAllowlistedCommand(
+                in: directory,
+                executablePath: executablePath,
+                shell: state.settings.embeddedTerminalShell,
+                fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                fontFamily: state.settings.terminalFontFamily
+            )
+            if launched {
+                let message = String(
+                    format: GotooL10n.text(
+                        "plugin.agents.status.launchedInEmbedded",
+                        defaultValue: "Started %@ in embedded terminal"
+                    ),
+                    displayTitle
+                )
+                state.setStatus(message, severity: .success)
+                return .success(message)
+            }
+            return .failure(
+                PluginBridgeError(
+                    code: "launch_failed",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.embeddedLaunchFailed",
+                        defaultValue: "Unable to launch agent in embedded terminal"
+                    )
+                )
+            )
+        case .externalApp, .customCommand:
+            switch TerminalService.launchExternalCommand(
+                executablePath: executablePath,
+                workingDirectory: directory,
+                settings: state.settings,
+                displayTitle: displayTitle
+            ) {
+            case .success(let message):
+                state.setStatus(message, severity: .success)
+                return .success(message)
+            case .failure(let error):
+                state.setStatus(error.message, severity: .error)
+                return .failure(PluginBridgeError(code: "launch_failed", message: error.message))
+            }
+        }
     }
 
     public var isShowingRightPanelPlugin: Bool {
@@ -6896,6 +7457,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         statusBar.clearInlineAction()
+        if pane.flatViewState != nil {
+            state.updatePane(id: pid) { $0.resetFlatViewState() }
+        }
         let shouldPreserveSmartFolderPredicate =
             smartFolder == nil
             && effectiveScope == .spotlight
@@ -8154,6 +8718,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         inWindowPeekController.isVisible
     }
 
+    public func isPeekWindow(_ candidate: NSWindow?) -> Bool {
+        guard let candidate else { return false }
+        return inWindowPeekController.isVisible && inWindowPeekController.window === candidate
+    }
+
+    internal var peekWindowControllerForTesting: PeekWindowController {
+        inWindowPeekController
+    }
+
     internal var inWindowPeekOverlayControllerForTesting: InWindowPeekOverlayController {
         inWindowPeekController
     }
@@ -8240,10 +8813,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             panel.orderOut(nil)
             return
         }
-        guard !activeSelection.isEmpty, let hostView = window?.contentView else { return }
+        guard !activeSelection.isEmpty else { return }
         inWindowPeekController.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
         inWindowPeekController.present(
-            in: hostView,
+            relativeTo: window,
             selection: activeSelection,
             folderEntries: state.activePane?.entries ?? activeSelection
         )
@@ -8943,9 +9516,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let uniqueName = FileService.uniqueTarget(dir, "untitled.txt").lastPathComponent
             switch FileService.createNewFile(at: dir, name: uniqueName) {
             case .success(let created):
+                pendingNewFileFormatSeedURLs.insert(created.standardizedFileURL.path)
                 state.undoService.record(.createdCopies([created], label: "新建文件 \(uniqueName)"))
                 state.setStatus("已创建文件：\(uniqueName)", severity: .success)
-                reloadAndSelect(urls: [created], inPane: paneID, directory: dir, beginInlineRename: true)
+                reloadAndSelect(
+                    urls: [created],
+                    inPane: paneID,
+                    directory: dir,
+                    beginInlineRename: true,
+                    showFormatPicker: true
+                )
             case .failure(let err):
                 state.setStatus(err.message, severity: .error)
             }
@@ -9092,6 +9672,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         switch FileService.rename(entry, to: newName) {
         case .success(let newURL):
+            seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
             state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
             state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
             if let pid = paneID {
@@ -9100,6 +9681,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
+    }
+
+    private func seedEmptyNewFileFormatIfNeeded(originalURL: URL, renamedURL: URL) {
+        guard pendingNewFileFormatSeedURLs.remove(originalURL.standardizedFileURL.path) != nil else { return }
+        guard let starterData = NewFileFormatPreset.matching(fileName: renamedURL.lastPathComponent)?.emptyFileStarterData,
+            !starterData.isEmpty
+        else {
+            return
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: renamedURL.path),
+            let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+            fileSize == 0
+        else {
+            return
+        }
+        try? starterData.write(to: renamedURL, options: .atomic)
     }
 
     private func commitInlineRenameInColumn(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) {
@@ -9113,6 +9710,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         switch FileService.rename(entry, to: newName) {
         case .success(let newURL):
+            seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
             state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
             state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
             if let pv = workspaceGrid.paneView(for: paneID) {
@@ -9149,6 +9747,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func pasteHere(forceMove: Bool = false) {
         guard let pane = state.activePane else { return }
         let destination: PasteDestination
+        if let bookmarksTarget = BookmarksLocationURL.parse(pane.currentURL) {
+            let targetCollectionID: UUID?
+            switch bookmarksTarget {
+            case .collection(let id): targetCollectionID = id
+            case .all, .favourites: targetCollectionID = nil
+            }
+            if state.captureBookmarkFromClipboard(collectionID: targetCollectionID) != nil {
+                syncWorkspace()
+            } else {
+                state.setStatus(
+                    GotooL10n.text("bookmarks.status.noClipboardURL", defaultValue: "Copy a web URL first to add a bookmark"),
+                    severity: .info
+                )
+            }
+            return
+        }
         if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
             destination = .projectHub(hubID: hubID)
         } else if pane.isBrowsingArchive {
@@ -9352,6 +9966,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 destinationRemotePath: destRemotePath,
                 paneID: paneID,
                 expectedCutPaths: expectedCutPaths
+            )
+
+        case .copySameServerRemote(let sources, let serverID, let destRemotePath):
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            copySameServerRemoteSources(
+                sources,
+                config: cfg,
+                destinationRemotePath: destRemotePath,
+                paneID: paneID,
+                appendCopySuffix: false
             )
 
         case .stagedCopyRemoteToRemote(let sources, let destServerID, let destRemotePath, let deleteSourceOnSuccess):
@@ -10126,6 +10756,260 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func copySameServerRemoteSources(
+        _ sources: [RemotePasteSource],
+        config cfg: ServerConnectionConfig,
+        destinationRemotePath: String,
+        paneID: UUID,
+        appendCopySuffix: Bool
+    ) {
+        struct CopyCandidate: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+        }
+
+        struct PlannedRemoteCopyTarget: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+            let fromPath: String
+            let toPath: String
+            let resolvedName: String
+            let overwrite: Bool
+        }
+
+        guard !sources.isEmpty else { return }
+        let pwd = resolveServerPassword(for: cfg.id)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let policyOption = state.settings.defaultConflictPolicy
+        let entriesBySource = sources.map { CopyCandidate(source: $0, entry: resolveRemoteEntry(for: $0)) }
+        state.setStatus(
+            GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
+            severity: .info
+        )
+
+        Task { [weak self] in
+            let existingEntries = await PasteRoutingService.listRemoteEntries(
+                config: cfg,
+                remotePath: destinationRemotePath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
+            await Task { @MainActor [weak self] in
+                guard let self else { return }
+                let copyTargets: [PlannedRemoteCopyTarget]
+                if appendCopySuffix {
+                    var reservedNames = Set(existingEntries.map(\.name))
+                    copyTargets = entriesBySource.map { candidate in
+                        let resolvedName = RemoteTransferConflictPlanner.uniqueRemoteCopyName(
+                            candidate.entry.name,
+                            existingNames: reservedNames,
+                            isDirectory: candidate.entry.isDirectory
+                        )
+                        reservedNames.insert(resolvedName)
+                        return PlannedRemoteCopyTarget(
+                            source: candidate.source,
+                            entry: candidate.entry,
+                            fromPath: candidate.source.remotePath,
+                            toPath: self.joinedRemotePath(parent: destinationRemotePath, child: resolvedName),
+                            resolvedName: resolvedName,
+                            overwrite: false
+                        )
+                    }
+                } else {
+                    let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                    guard
+                        let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                            in: self.window,
+                            items: entriesBySource,
+                            nameForItem: { $0.entry.name },
+                            entryForItem: { $0.entry },
+                            existingByName: existingByName,
+                            policyOption: policyOption
+                        )
+                    else {
+                        self.state.setStatus(
+                            GotooL10n.text("paste.status.remoteCopyCancelled", defaultValue: "Remote copy cancelled"),
+                            severity: .info
+                        )
+                        return
+                    }
+                    guard !planned.isEmpty else {
+                        self.state.setStatus(
+                            GotooL10n.text("paste.status.allCopiesSkipped", defaultValue: "Skipped all conflicting copy items"),
+                            severity: .info
+                        )
+                        return
+                    }
+                    copyTargets = planned.map { item in
+                        PlannedRemoteCopyTarget(
+                            source: item.item.source,
+                            entry: item.item.entry,
+                            fromPath: item.item.source.remotePath,
+                            toPath: self.joinedRemotePath(parent: destinationRemotePath, child: item.resolvedName),
+                            resolvedName: item.resolvedName,
+                            overwrite: item.policy == .overwrite
+                        )
+                    }
+                }
+
+                if cfg.kind == .ftp {
+                    self.state.setStatus(
+                        GotooL10n.text(
+                            "paste.status.remoteCopyFallingBackToStaged",
+                            defaultValue: "Server does not support direct copy; falling back to local staged copy…"
+                        ),
+                        severity: .info
+                    )
+                    self.stagedTransferRemoteToRemote(
+                        copyTargets.map(\.source),
+                        destinationConfig: cfg,
+                        destinationRemotePath: destinationRemotePath,
+                        paneID: paneID,
+                        deleteSourceOnSuccess: false,
+                        expectedCutPaths: [],
+                        preplannedResolvedNames: copyTargets.map(\.resolvedName)
+                    )
+                    return
+                }
+
+                let copyTitle = String(
+                    format: GotooL10n.text("paste.task.remoteCopy", defaultValue: "Copy %lld remote items in %@"),
+                    Int64(copyTargets.count),
+                    cfg.name
+                )
+                self.state.setStatus(copyTitle, severity: .info)
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .copy,
+                    title: copyTitle,
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    let total = copyTargets.count
+                    var completed = 0
+                    var failures: [String] = []
+                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
+                    var fallbackTargets: [PlannedRemoteCopyTarget] = []
+
+                    for (idx, target) in copyTargets.enumerated() {
+                        let canContinue =
+                            taskItem.isPaused
+                            ? await BlockingIOExecutor.run { taskItem.pauseGate.waitIfPaused() }
+                            : taskItem.pauseGate.waitIfPaused()
+                        if !canContinue || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(
+                                FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
+                            )
+                        }
+
+                        let res = await PasteRoutingService.copyRemoteItem(
+                            config: cfg,
+                            fromPath: target.fromPath,
+                            toPath: target.toPath,
+                            overwrite: target.overwrite,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            isCancelled: { taskItem.isCancelled }
+                        )
+                        switch res {
+                        case .success:
+                            completed += 1
+                            onProgress(Double(completed) / Double(max(1, total)), Int64(completed), Int64(total))
+                        case .failure(.cancelled):
+                            return .failure(
+                                FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
+                            )
+                        case .failure(.unsupported):
+                            fallbackTargets = Array(copyTargets[idx...])
+                        case .failure(.failed(let err)):
+                            failures.append("\(target.entry.name): \(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: target.entry.name,
+                                    sourcePath: target.fromPath,
+                                    message: err.message
+                                )
+                            )
+                        }
+                        if !fallbackTargets.isEmpty {
+                            break
+                        }
+                    }
+
+                    if taskItem.isCancelled || Task.isCancelled {
+                        return .failure(
+                            FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
+                        )
+                    }
+
+                    if !fallbackTargets.isEmpty {
+                        let remainingSources = fallbackTargets.map(\.source)
+                        let remainingNames = fallbackTargets.map(\.resolvedName)
+                        let completedCount = completed
+                        await MainActor.run { [weak self] in
+                            guard let self, !taskItem.isCancelled else { return }
+                            if completedCount > 0 {
+                                self.reloadAllVisiblePanes()
+                            }
+                            self.state.setStatus(
+                                GotooL10n.text(
+                                    "paste.status.remoteCopyFallingBackToStaged",
+                                    defaultValue: "Server does not support direct copy; falling back to local staged copy…"
+                                ),
+                                severity: .info
+                            )
+                            self.stagedTransferRemoteToRemote(
+                                remainingSources,
+                                destinationConfig: cfg,
+                                destinationRemotePath: destinationRemotePath,
+                                paneID: paneID,
+                                deleteSourceOnSuccess: false,
+                                expectedCutPaths: [],
+                                preplannedResolvedNames: remainingNames
+                            )
+                        }
+                        if !failures.isEmpty {
+                            taskItem.stagedErrorEntries = errorEntries
+                            return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                        }
+                        return .success(())
+                    }
+
+                    if !failures.isEmpty {
+                        taskItem.stagedErrorEntries = errorEntries
+                        let completedCount = completed
+                        let firstFailure = failures.first
+                        await MainActor.run { [weak self] in
+                            if !taskItem.isCancelled {
+                                self?.state.setStatus(
+                                    firstFailure ?? GotooL10n.text("paste.error.remoteCopyFailed", defaultValue: "Remote copy failed"),
+                                    severity: .error
+                                )
+                                if completedCount > 0 {
+                                    self?.reloadAllVisiblePanes()
+                                }
+                            }
+                        }
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+
+                    let completedCount = completed
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        self.reloadAllVisiblePanes()
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("paste.status.remoteCopyCompleted", defaultValue: "Copied %lld items in %@"),
+                                Int64(completedCount),
+                                cfg.name
+                            ),
+                            severity: .success
+                        )
+                    }
+                    return .success(())
+                }
+            }.value
+        }
+    }
+
     private struct PlannedRemoteStagedTarget<Item: Sendable>: Sendable {
         let item: Item
         let remoteTarget: String
@@ -10537,7 +11421,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         destinationRemotePath: String,
         paneID: UUID,
         deleteSourceOnSuccess: Bool,
-        expectedCutPaths: Set<String>
+        expectedCutPaths: Set<String>,
+        preplannedResolvedNames: [String]? = nil
     ) {
         struct StagedRemoteItem: Sendable {
             let source: RemotePasteSource
@@ -10545,16 +11430,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let sourceConfig: ServerConnectionConfig
             let sourcePassword: String?
             let sourceRoute: TailscaleDialRoute?
+            let preplannedName: String?
         }
 
-        let resolved: [StagedRemoteItem] = sources.compactMap { source in
+        let resolved: [StagedRemoteItem] = sources.enumerated().compactMap { idx, source in
             guard let srcCfg = resolveServerConfig(id: source.serverID) else { return nil }
+            let preplannedName: String?
+            if let preplannedResolvedNames, idx < preplannedResolvedNames.count {
+                preplannedName = preplannedResolvedNames[idx]
+            } else {
+                preplannedName = nil
+            }
             return StagedRemoteItem(
                 source: source,
                 entry: resolveRemoteEntry(for: source),
                 sourceConfig: srcCfg,
                 sourcePassword: resolveServerPassword(for: srcCfg.id),
-                sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus)
+                sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus),
+                preplannedName: preplannedName
             )
         }
         guard !resolved.isEmpty else {
@@ -10571,14 +11464,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sourceConcurrency = resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.sourceConfig.kind) }.min() ?? destConcurrency
         let outerConcurrency = min(destConcurrency, sourceConcurrency)
 
-        planRemoteStagedTransfer(
-            items: resolved,
-            entryForItem: { $0.entry },
-            destinationConfig: destCfg,
-            destinationRemotePath: destinationRemotePath,
-            password: destPassword,
-            tailscaleRoute: destRoute
-        ) { [weak self] transferTargets in
+        let startTransfer: @MainActor ([PlannedRemoteStagedTarget<StagedRemoteItem>]) -> Void = { [weak self] transferTargets in
             guard let self else { return }
             self.enqueueStagedTransfer(
                 items: transferTargets,
@@ -10666,6 +11552,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             )
         }
+
+        if preplannedResolvedNames != nil, resolved.allSatisfy({ $0.preplannedName != nil }) {
+            let preplannedTargets = resolved.map { item -> PlannedRemoteStagedTarget<StagedRemoteItem> in
+                let targetName = item.preplannedName ?? item.entry.name
+                return PlannedRemoteStagedTarget(
+                    item: item,
+                    remoteTarget: joinedRemotePath(parent: destinationRemotePath, child: targetName),
+                    stagedName: sanitizedLocalDownloadFilename(targetName)
+                )
+            }
+            startTransfer(preplannedTargets)
+            return
+        }
+
+        planRemoteStagedTransfer(
+            items: resolved,
+            entryForItem: { $0.entry },
+            destinationConfig: destCfg,
+            destinationRemotePath: destinationRemotePath,
+            password: destPassword,
+            tailscaleRoute: destRoute,
+            onPlanned: startTransfer
+        )
     }
 
     private func stagedTransferRemoteToCloud(
@@ -11291,8 +12200,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             copyCloudEntries(sel, toAccount: account, folderID: targetFolderID, paneID: pane.id, appendCopySuffix: true)
             return nil
         }
-        if let pane = state.activePane, pane.activeServerID != nil {
-            state.setStatus("远程目录暂不支持制作副本", severity: .info)
+        if let pane = state.activePane, let serverID = pane.activeServerID {
+            let sel = activeSelection
+            guard !sel.isEmpty else { return nil }
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return nil
+            }
+            guard PasteRoutingService.isSupportedRemotePasteProtocol(cfg.kind) else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "paste.error.remoteCopyUnsupported",
+                        defaultValue: "Server-side remote copy is not supported for this protocol"
+                    ),
+                    severity: .info
+                )
+                return nil
+            }
+            let destRemotePath = pane.remotePath ?? "/"
+            let sources = sel.map { entry -> RemotePasteSource in
+                let parsedPath = RemoteLocationURL.parse(entry.url)?.remotePath
+                let remotePath = parsedPath ?? joinedRemotePath(parent: destRemotePath, child: entry.name)
+                return RemotePasteSource(url: entry.url, serverID: serverID, remotePath: remotePath)
+            }
+            copySameServerRemoteSources(
+                sources,
+                config: cfg,
+                destinationRemotePath: destRemotePath,
+                paneID: pane.id,
+                appendCopySuffix: true
+            )
             return nil
         }
         let sel = activeSelection
@@ -11421,44 +12361,273 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return performLocalMoveToTrash(sel, targetPaneID: targetPaneID)
     }
 
+    internal static func nextSelectionAfterRemoving(
+        _ removedURLs: Set<URL>,
+        from entries: [FileEntry]
+    ) -> URL? {
+        nextSelectionAfterRemoving(removedURLs, fromEntryURLs: entries.map(\.url))
+    }
+
+    internal static func nextSelectionAfterRemoving(
+        _ removedURLs: Set<URL>,
+        fromEntryURLs entryURLs: [URL]
+    ) -> URL? {
+        guard !removedURLs.isEmpty, !entryURLs.isEmpty else { return nil }
+        let normalize: (URL) -> String = { url in
+            url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+        }
+        let removedKeys = Set(removedURLs.map(normalize))
+        guard let firstRemovedIndex = entryURLs.firstIndex(where: { removedKeys.contains(normalize($0)) }) else {
+            return nil
+        }
+        for index in firstRemovedIndex..<entryURLs.count where !removedKeys.contains(normalize(entryURLs[index])) {
+            return entryURLs[index]
+        }
+        if firstRemovedIndex > 0 {
+            for index in stride(from: firstRemovedIndex - 1, through: 0, by: -1) {
+                if !removedKeys.contains(normalize(entryURLs[index])) {
+                    return entryURLs[index]
+                }
+            }
+        }
+        return nil
+    }
+
+    private func reloadAfterLocalTrash(
+        removedURLs: Set<URL>,
+        parentDirs: Set<URL>,
+        targetPaneID: UUID?,
+        paneEntryURLs: [URL]
+    ) {
+        let nextSelectionURL = Self.nextSelectionAfterRemoving(removedURLs, fromEntryURLs: paneEntryURLs)
+        let nextSelectionSet: Set<URL>? = nextSelectionURL.map { [$0] }
+        if let pid = targetPaneID, paneExists(id: pid), nextSelectionSet == nil {
+            state.updatePane(id: pid) {
+                $0.selection = []
+                $0.resolvedSelectedEntries = []
+            }
+        }
+        for dir in parentDirs {
+            reloadVisiblePanesMatching(url: dir)
+        }
+        if let pid = targetPaneID, paneExists(id: pid) {
+            reloadPane(pid, selecting: nextSelectionSet)
+        }
+        resyncVisibleLocalPanes()
+    }
+
     @discardableResult
     private func performLocalMoveToTrash(_ sel: [FileEntry], targetPaneID: UUID?) -> Task<Void, Never> {
         let urls = sel.map(\.url)
-        let count = sel.count
         let parentDirs = Set(urls.map { $0.deletingLastPathComponent() })
-        return Task.detached(priority: .userInitiated) { [weak self] in
-            let result = FileService.trashURLsReturningTrashed(urls)
-            await MainActor.run {
-                guard let self else { return }
-                switch result {
-                case .success(let trashedPairs):
-                    if !trashedPairs.isEmpty {
-                        self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+        let paneEntryURLs =
+            targetPaneID.flatMap { pid in
+                state.activeTab?.panes.first(where: { $0.id == pid })?.entries.map(\.url)
+            } ?? []
+        return Task { @MainActor [weak self] in
+            let partial = await Task.detached(priority: .userInitiated) {
+                FileService.trashURLsReturningPartialResult(urls)
+            }.value
+            guard let self else { return }
+            if !partial.trashed.isEmpty {
+                let trashedPairs = partial.trashed
+                self.state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                let trashedOriginals = Set(trashedPairs.map(\.original))
+                let trashedParents = Set(trashedPairs.map { $0.original.deletingLastPathComponent() })
+                self.reloadAfterLocalTrash(
+                    removedURLs: trashedOriginals,
+                    parentDirs: trashedParents.isEmpty ? parentDirs : trashedParents,
+                    targetPaneID: targetPaneID,
+                    paneEntryURLs: paneEntryURLs
+                )
+                if partial.failures.isEmpty {
+                    let undoAction = StatusAction(title: "撤销") { [weak self] in
+                        self?.undoLastFileOp()
                     }
-                    if let pid = targetPaneID, self.paneExists(id: pid) {
-                        self.state.updatePane(id: pid) {
-                            $0.selection = []
-                            $0.resolvedSelectedEntries = []
-                        }
+                    self.state.setStatus("已移到废纸篓：\(trashedPairs.count) 项", severity: .success, action: undoAction)
+                }
+            }
+            if !partial.failures.isEmpty {
+                let summary =
+                    partial.errorMessage
+                    ?? GotooL10n.text("trash.failure.sheet.title", defaultValue: "Could Not Move to Trash")
+                self.state.setStatus(summary, severity: .error)
+                await self.presentTrashFailureRecovery(
+                    failures: partial.failures,
+                    targetPaneID: targetPaneID,
+                    paneEntryURLs: paneEntryURLs
+                )
+            }
+        }
+    }
+
+    internal func presentTrashFailureRecovery(
+        failures: [FileService.PartialTrashFailure],
+        targetPaneID: UUID?,
+        paneEntryURLs: [URL],
+        finderTrashExecutor: (@Sendable ([URL]) -> FileService.FinderTrashStatus)? = nil
+    ) async {
+        guard !failures.isEmpty else { return }
+        let lockedURLs = failures.filter { $0.reason == .locked }.map(\.url)
+        let hasLocked = !lockedURLs.isEmpty
+        let hasReadOnlyFolder = failures.contains { $0.reason == .readOnlyFolder }
+        let hasSecurityBlocked = failures.contains { $0.reason == .securityBlocked }
+        let failedURLs = failures.map(\.url)
+
+        let explanation: String
+        if hasLocked {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.locked",
+                defaultValue: "One or more items are locked. You can unlock them and try moving them to Trash again, or let Finder move them."
+            )
+        } else if hasReadOnlyFolder {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.readOnlyFolder",
+                defaultValue: "The containing folder is read-only. You can try moving the items to Trash with Finder to authenticate."
+            )
+        } else if hasSecurityBlocked {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.securityBlocked",
+                defaultValue: "macOS privacy or security software blocked moving these items to Trash. You can try moving them with Finder."
+            )
+        } else {
+            explanation = GotooL10n.text(
+                "trash.failure.reason.other",
+                defaultValue: "Some items could not be moved to Trash directly. You can try moving them with Finder."
+            )
+        }
+
+        var detailLines = failures.prefix(5).map(\.message)
+        if failures.count > 5 {
+            detailLines.append(
+                String(
+                    format: GotooL10n.text("trash.failure.moreItems", defaultValue: "…and %lld more item(s)"),
+                    Int64(failures.count - 5)
+                )
+            )
+        }
+        let message = "\(explanation)\n\n\(detailLines.joined(separator: "\n"))"
+        let title = GotooL10n.text("trash.failure.sheet.title", defaultValue: "Could Not Move to Trash")
+        let unlockTitle = GotooL10n.text("trash.failure.action.unlockAndTrash", defaultValue: "Unlock and Move to Trash")
+        let finderTitle = GotooL10n.text("trash.failure.action.moveWithFinder", defaultValue: "Move with Finder")
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+
+        let buttons = hasLocked ? [unlockTitle, finderTitle, cancelTitle] : [finderTitle, cancelTitle]
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: title,
+            message: message,
+            buttons: buttons,
+            style: .warning
+        )
+
+        let shouldUnlockAndRetry = hasLocked && response == .alertFirstButtonReturn
+        let shouldMoveWithFinder =
+            (hasLocked && response == .alertSecondButtonReturn)
+            || (!hasLocked && response == .alertFirstButtonReturn)
+
+        if shouldUnlockAndRetry {
+            let unlockAndRetryResult: Result<FileService.PartialTrashResult, FileOpError> =
+                await Task.detached(priority: .userInitiated) {
+                    switch FileService.setLocked(false, for: lockedURLs) {
+                    case .failure(let err):
+                        return .failure(err)
+                    case .success:
+                        return .success(FileService.trashURLsReturningPartialResult(failedURLs))
                     }
-                    for dir in parentDirs {
-                        self.reloadVisiblePanesMatching(url: dir)
-                    }
-                    if let pid = targetPaneID, self.paneExists(id: pid) {
-                        self.reloadPane(pid)
-                    }
-                    self.resyncVisibleLocalPanes()
-                    let undoAction: StatusAction? =
-                        trashedPairs.isEmpty
-                        ? nil
-                        : StatusAction(title: "撤销") { [weak self] in
+                }.value
+            switch unlockAndRetryResult {
+            case .failure(let err):
+                state.setStatus(err.inlineSummary, severity: .error)
+            case .success(let retryPartial):
+                let currentEntries =
+                    targetPaneID.flatMap { pid in
+                        state.activeTab?.panes.first(where: { $0.id == pid })?.entries.map(\.url)
+                    } ?? paneEntryURLs
+                let entriesForNextSelection = currentEntries.isEmpty ? paneEntryURLs : currentEntries
+                if !retryPartial.trashed.isEmpty {
+                    let trashedPairs = retryPartial.trashed
+                    let undoLabel = String(
+                        format: GotooL10n.text("trash.undo.label", defaultValue: "Move %lld item(s) to Trash"),
+                        Int64(trashedPairs.count)
+                    )
+                    state.undoService.record(.trashed(trashedPairs, label: undoLabel))
+                    let trashedOriginals = Set(trashedPairs.map(\.original))
+                    let trashedParents = Set(trashedPairs.map { $0.original.deletingLastPathComponent() })
+                    reloadAfterLocalTrash(
+                        removedURLs: trashedOriginals,
+                        parentDirs: trashedParents,
+                        targetPaneID: targetPaneID,
+                        paneEntryURLs: entriesForNextSelection
+                    )
+                    if retryPartial.failures.isEmpty {
+                        let undoAction = StatusAction(
+                            title: GotooL10n.text("trash.undo.action", defaultValue: "Undo")
+                        ) { [weak self] in
                             self?.undoLastFileOp()
                         }
-                    self.state.setStatus("已移到废纸篓：\(count) 项", severity: .success, action: undoAction)
-                case .failure(let err):
-                    self.state.setStatus(err.inlineSummary, severity: .error)
-                    UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err, for: self.window)
+                        state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "trash.failure.unlockRetry.success",
+                                    defaultValue: "Unlocked and moved %lld item(s) to Trash"
+                                ),
+                                Int64(trashedPairs.count)
+                            ),
+                            severity: .success,
+                            action: undoAction
+                        )
+                    }
                 }
+                if !retryPartial.failures.isEmpty {
+                    let retryError =
+                        retryPartial.errorMessage
+                        ?? GotooL10n.text("trash.failure.sheet.title", defaultValue: "Could Not Move to Trash")
+                    state.setStatus(retryError, severity: .error)
+                }
+            }
+            return
+        }
+
+        if shouldMoveWithFinder {
+            let executor = finderTrashExecutor ?? { FileService.trashViaFinderAppleEvent($0) }
+            let finderStatus = await Task.detached(priority: .userInitiated) {
+                executor(failedURLs)
+            }.value
+            switch finderStatus {
+            case .trashed:
+                let currentEntries =
+                    targetPaneID.flatMap { pid in
+                        state.activeTab?.panes.first(where: { $0.id == pid })?.entries.map(\.url)
+                    } ?? paneEntryURLs
+                let entriesForNextSelection = currentEntries.isEmpty ? paneEntryURLs : currentEntries
+                let parentDirs = Set(failedURLs.map { $0.deletingLastPathComponent() })
+                reloadAfterLocalTrash(
+                    removedURLs: Set(failedURLs),
+                    parentDirs: parentDirs,
+                    targetPaneID: targetPaneID,
+                    paneEntryURLs: entriesForNextSelection
+                )
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "trash.failure.finder.success",
+                            defaultValue: "Moved %lld item(s) to Trash with Finder"
+                        ),
+                        Int64(failedURLs.count)
+                    ),
+                    severity: .success
+                )
+            case .automationDenied:
+                state.setStatus(
+                    GotooL10n.text(
+                        "trash.failure.finder.automationDenied",
+                        defaultValue: "Allow Gotoo to control Finder in System Settings → Privacy & Security → Automation to move items to Trash with Finder."
+                    ),
+                    severity: .error
+                )
+            case .failed(let errorMessage):
+                state.setStatus(errorMessage, severity: .error)
             }
         }
     }
@@ -12645,6 +13814,113 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         win.window?.makeKeyAndOrderFront(nil)
     }
 
+    private func defaultSplitCombineDestinationDirectory() -> URL? {
+        if let tab = state.activeTab, tab.isMultiPane, let activePane = state.activePane {
+            let panes = tab.visiblePanes
+            if let srcIdx = panes.firstIndex(where: { $0.id == activePane.id }), panes.count > 1 {
+                let opposite = panes[(srcIdx + 1) % panes.count]
+                if opposite.activeServerID == nil,
+                    opposite.activeCloudAccountID == nil,
+                    !opposite.isBrowsingArchive,
+                    opposite.currentURL.isFileURL
+                {
+                    return opposite.currentURL
+                }
+            }
+        }
+        if let activePane = state.activePane,
+            activePane.activeServerID == nil,
+            activePane.activeCloudAccountID == nil,
+            !activePane.isBrowsingArchive,
+            activePane.currentURL.isFileURL
+        {
+            return activePane.currentURL
+        }
+        return nil
+    }
+
+    public func showSplitFileSheet(entries: [FileEntry]? = nil) {
+        let sel = entries ?? activeSelection
+        guard sel.count == 1, let entry = sel.first else {
+            state.setStatus(
+                GotooL10n.text("fileTools.split.error.selectSingleFile", defaultValue: "Select a single local file to split."),
+                severity: .error
+            )
+            return
+        }
+        guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+            state.setStatus(
+                GotooL10n.text("fileTools.splitCombine.error.remoteUnsupported", defaultValue: "Split and combine currently support local files only."),
+                severity: .error
+            )
+            return
+        }
+        switch FileSplitCombineService.validateSourceFile(entry.url) {
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+            return
+        case .success(let size):
+            guard size > 0 else {
+                state.setStatus(
+                    GotooL10n.text("fileTools.split.error.emptyFile", defaultValue: "Empty files (0 bytes) cannot be split."),
+                    severity: .error
+                )
+                return
+            }
+            let destDir = defaultSplitCombineDestinationDirectory() ?? entry.url.deletingLastPathComponent()
+            let win = SplitFileWindowController(sourceURL: entry.url, sourceSize: size, defaultDestination: destDir)
+            win.onConfirm = { [weak self] options in
+                TaskQueue.shared.enqueueSplit(options: options)
+                self?.state.setStatus(
+                    GotooL10n.text("fileTools.split.enqueuedStatus", defaultValue: "Added file split job to Task Queue"),
+                    severity: .info
+                )
+            }
+            splitFileWindow = win
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    public func showCombineFilesSheet(entries: [FileEntry]? = nil) {
+        let sel = entries ?? activeSelection
+        guard !sel.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("fileTools.combine.error.noPartsSelected", defaultValue: "Select at least one part file to combine."),
+                severity: .error
+            )
+            return
+        }
+        for entry in sel {
+            if entry.isRemote || entry.isArchiveMember || !entry.url.isFileURL {
+                state.setStatus(
+                    GotooL10n.text("fileTools.splitCombine.error.remoteUnsupported", defaultValue: "Split and combine currently support local files only."),
+                    severity: .error
+                )
+                return
+            }
+        }
+        switch FileSplitCombineService.discoverCombineParts(from: sel.map(\.url)) {
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+            return
+        case .success(let discovery):
+            let fallbackDir = discovery.partURLs.first?.deletingLastPathComponent() ?? sel[0].url.deletingLastPathComponent()
+            let destDir = defaultSplitCombineDestinationDirectory() ?? fallbackDir
+            let win = CombineFilesWindowController(discovery: discovery, defaultDestination: destDir)
+            win.onConfirm = { [weak self] options in
+                TaskQueue.shared.enqueueCombine(options: options)
+                self?.state.setStatus(
+                    GotooL10n.text("fileTools.combine.enqueuedStatus", defaultValue: "Added file combine job to Task Queue"),
+                    severity: .info
+                )
+            }
+            combineFilesWindow = win
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
     public func extractSelected() {
         guard let first = activeSelection.first, first.isArchive, let dir = state.activePane?.currentURL else {
             state.setStatus("请选择压缩归档文件", severity: .error)
@@ -12890,6 +14166,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.entries = []
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
+                pane.resetFlatViewState()
                 if !preserveSearchUIState {
                     pane.resetSearchState()
                 }
@@ -12954,6 +14231,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.entries = sorted
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
+                pane.resetFlatViewState()
                 if !preserveSearchUIState {
                     pane.resetSearchState()
                 }
@@ -13008,6 +14286,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.selection = []
             pane.resolvedSelectedEntries = []
             pane.resetSearchState()
+            pane.resetFlatViewState()
             pane.activeServerID = nil
             pane.remotePath = nil
             pane.activeCloudAccountID = nil
@@ -14155,6 +15434,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 侧栏点击 & 远程服务器
 
     private func handleSidebarNode(_ node: SidebarNode) {
+        sidebarView.dismissHoverPreview()
         switch node.kind {
         case .workspace:
             if let wid = node.workspaceID {
@@ -14164,6 +15444,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let hubID = node.projectHubID {
                 navigate(to: ProjectHubLocationURL.make(hubID: hubID))
             }
+        case .bookmarkCollection:
+            if let colID = node.bookmarkCollectionID {
+                navigate(to: BookmarksLocationURL.collectionURL(id: colID))
+            }
         case .synclet:
             if let presetID = node.syncPresetID {
                 runSynclet(id: presetID, trigger: .manual)
@@ -14171,6 +15455,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .bookmark:
             if let bm = node.bookmark, bm.isWebLink, let webURL = bm.resolvedWebURL {
                 NSWorkspace.shared.open(webURL)
+            } else if node.isUnavailable, let bid = node.bookmarkID {
+                promptLocateBookmark(id: bid)
             } else if let path = node.path {
                 navigate(to: URL(fileURLWithPath: path))
             }
@@ -14227,13 +15513,103 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .smartClean:
             showSmartClean()
         default:
-            if let path = node.path {
+            if node.kind == .location,
+                node.isUnavailable,
+                node.id.hasPrefix("finder-fav-"),
+                let oldPath = node.path
+            {
+                promptLocateFinderFavorite(oldPath: oldPath, title: node.title)
+            } else if let path = node.path {
                 if path.hasPrefix("\(HomeLocationURL.scheme)://") {
                     navigate(to: HomeLocationURL.startURL)
+                } else if path.hasPrefix("\(BookmarksLocationURL.scheme)://"), let bookmarksURL = URL(string: path) {
+                    navigate(to: bookmarksURL)
                 } else {
                     navigate(to: URL(fileURLWithPath: path))
                 }
             }
+        }
+    }
+
+    private func nearestExistingDirectory(forPath path: String) -> URL {
+        var candidate = URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent()
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        while candidate.path != "/" {
+            if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+                return candidate
+            }
+            let parent = candidate.deletingLastPathComponent()
+            if parent.path == candidate.path { break }
+            candidate = parent
+        }
+        return fm.homeDirectoryForCurrentUser
+    }
+
+    private func promptLocateBookmark(id: UUID) {
+        sidebarView.dismissHoverPreview()
+        guard let bookmark = state.settings.bookmarks.first(where: { $0.id == id }),
+            !bookmark.isWebLink
+        else {
+            return
+        }
+        let isFileBookmark = (bookmark.kind == .localFile)
+        let startDir = nearestExistingDirectory(forPath: bookmark.path)
+        let title = bookmark.displayTitle
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let panel = NSOpenPanel()
+            panel.title = GotooL10n.text("sidebar.favorite.locatePanelTitle", defaultValue: "Locate Favorite")
+            panel.message = String(
+                format: GotooL10n.text(
+                    "sidebar.favorite.locatePanelMessage",
+                    defaultValue: "Choose the new location for \"%@\"."
+                ),
+                title
+            )
+            panel.prompt = GotooL10n.text("sidebar.favorite.locatePanelPrompt", defaultValue: "Locate")
+            panel.canChooseFiles = isFileBookmark
+            panel.canChooseDirectories = !isFileBookmark
+            panel.allowsMultipleSelection = false
+            panel.directoryURL = startDir
+            guard let chosenURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) else {
+                return
+            }
+            let stdURL = chosenURL.standardizedFileURL
+            self.state.relocateBookmark(id: id, to: stdURL)
+            if isFileBookmark {
+                self.revealFileInMiddlePane(at: stdURL)
+            } else {
+                self.navigate(to: stdURL)
+            }
+        }
+    }
+
+    private func promptLocateFinderFavorite(oldPath: String, title: String) {
+        sidebarView.dismissHoverPreview()
+        let startDir = nearestExistingDirectory(forPath: oldPath)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let panel = NSOpenPanel()
+            panel.title = GotooL10n.text("sidebar.favorite.locatePanelTitle", defaultValue: "Locate Favorite")
+            panel.message = String(
+                format: GotooL10n.text(
+                    "sidebar.favorite.locatePanelMessage",
+                    defaultValue: "Choose the new location for \"%@\"."
+                ),
+                title
+            )
+            panel.prompt = GotooL10n.text("sidebar.favorite.locatePanelPrompt", defaultValue: "Locate")
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.directoryURL = startDir
+            guard let chosenURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) else {
+                return
+            }
+            let stdURL = chosenURL.standardizedFileURL
+            self.state.relocateFinderFavorite(oldPath: oldPath, title: title, to: stdURL)
+            self.navigate(to: stdURL)
         }
     }
 
@@ -14362,6 +15738,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func connectSavedServer(id: UUID) {
+        if let hook = connectSavedServerOverrideForTesting {
+            hook(id)
+            return
+        }
         guard let cfg = resolveServerConfig(id: id),
             let pid = state.activePane?.id
         else { return }
@@ -14847,6 +16227,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             p.currentURL = targetURL
             p.resetSearchState()
+            p.resetFlatViewState()
             if descriptor.setsRemoteSearchScope {
                 p.searchScope = .remote
             }
@@ -14890,6 +16271,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.updatePane(id: paneID) { p in
             p.currentURL = resolvedURL
             p.resetSearchState()
+            p.resetFlatViewState()
             if descriptor.setsRemoteSearchScope {
                 p.searchScope = .remote
             }
@@ -16349,8 +17731,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let canCompareOtherPane =
             entries.count == 1
             && entries.first.flatMap { resolveOtherPaneCompareTarget(for: $0, fromPaneID: paneID) } != nil
-        let remoteServerKind = pane?.activeServerID.flatMap { resolveServerConfig(id: $0)?.kind }
+        let remoteServerConfig = pane?.activeServerID.flatMap { resolveServerConfig(id: $0) }
+        let remoteServerKind = remoteServerConfig?.kind
         let supportsRemoteSSH = remoteServerKind == .sftp || remoteServerKind == .ssh
+        let hasWebURLMapping = remoteServerConfig.map { !FileService.mappedWebURLs(for: entries, server: $0).isEmpty } ?? false
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
@@ -16362,7 +17746,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             isArchiveDirectory: pane?.isBrowsingArchive == true,
             supportsRemoteSSH: supportsRemoteSSH,
             pane: pane,
-            remoteServerKind: remoteServerKind
+            remoteServerKind: remoteServerKind,
+            hasWebURLMapping: hasWebURLMapping
         )
     }
 
@@ -16540,6 +17925,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             mergeSelectedFolders(sel)
         case .flattenFolders:
             flattenSelectedFolders(sel)
+        case .flatViewSelectedFolders:
+            let folderURLs =
+                sel
+                .filter { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }
+                .map { $0.url.standardizedFileURL }
+            if !folderURLs.isEmpty {
+                enterFlatView(inPane: pid, scope: .selectedFolders(folderURLs))
+            }
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
         case .chooseFolderSymbol: showFolderSymbolPicker(for: sel)
@@ -16550,6 +17943,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .convertImages: showConvertImages(entries: sel)
         case .compress: compressEntries(sel)
         case .compressWithOptions: compressWithOptions()
+        case .splitFile: showSplitFileSheet(entries: sel)
+        case .combineFiles: showCombineFilesSheet(entries: sel)
         case .browseArchive:
             if let f = sel.first, !f.isRemote, f.url.isFileURL {
                 browseArchive(for: f.url, inPane: pid)
@@ -16586,6 +17981,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             state.setStatus("已复制路径", severity: .success)
+        case .copyWebURL:
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+            guard let serverID = pane?.activeServerID, let server = resolveServerConfig(id: serverID) else { return }
+            guard let text = FileService.copyWebURLString(for: sel, server: server), !text.isEmpty else {
+                state.setStatus(
+                    GotooL10n.text("status.noMappedWebURL", defaultValue: "Selected items are outside the configured Web Root Path"),
+                    severity: .info
+                )
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            state.setStatus(
+                GotooL10n.text("status.copiedWebURL", defaultValue: "Copied Web URL"),
+                severity: .success
+            )
+        case .openWebURL:
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+            guard let serverID = pane?.activeServerID, let server = resolveServerConfig(id: serverID) else { return }
+            let urls = FileService.mappedWebURLs(for: sel, server: server).filter { url in
+                guard let scheme = url.scheme?.lowercased() else { return false }
+                return (scheme == "http" || scheme == "https") && !(url.host?.isEmpty ?? true)
+            }
+            guard !urls.isEmpty else {
+                state.setStatus(
+                    GotooL10n.text("status.noMappedWebURL", defaultValue: "Selected items are outside the configured Web Root Path"),
+                    severity: .info
+                )
+                return
+            }
+            let maxOpenCount = 10
+            let targetsToOpen = Array(urls.prefix(maxOpenCount))
+            for url in targetsToOpen {
+                NSWorkspace.shared.open(url)
+            }
+            if urls.count > maxOpenCount {
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "status.openedWebURLsCapped",
+                            defaultValue: "Opened the first %d Web URLs in browser"
+                        ),
+                        maxOpenCount
+                    ),
+                    severity: .info
+                )
+            }
         case .revealInFinder:
             DefaultFileManagerService.shared.revealInFinder(sel.map(\.url))
         case .openEnclosingFolder:
@@ -17280,7 +18722,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .success(let created):
             state.undoService.record(.createdCopies([created], label: "新建文件 \(created.lastPathComponent)"))
             state.setStatus("已由模板「\(template.name)」创建：\(created.lastPathComponent)", severity: .success)
-            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
+            reloadAndSelect(
+                urls: [created],
+                inPane: pane.id,
+                directory: dir,
+                beginInlineRename: supportsInlineCreationRename(in: pane),
+                showFormatPicker: false
+            )
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -18416,9 +19864,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "moveToOtherPane": moveSelectedToOtherPane()
             case "maximizePane": toggleMaximizeActivePane()
             case "toggleSync": state.toggleSyncBrowsing()
+            case "toggleFlatView": toggleFlatView()
+            case "toggleFlatViewSelected": toggleFlatViewForSelectedFolders()
             case "syncSelect": showSyncSelect()
             case "folderSync": showFolderSync()
             case "browseArchive": browseArchive()
+            case "splitFile": showSplitFileSheet()
+            case "combineFiles": showCombineFilesSheet()
             case "matchSelect": showMatchSelect()
             case "invertSelection": invertSelection()
             case "selectSameType": selectSameType()
@@ -18437,6 +19889,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "togglePreview": togglePreview()
             case "toggleHidden": state.toggleShowHiddenFiles()
             case "connectServer": showConnectServer()
+            case "importServerBookmarks": showBookmarkImport()
             case "connectCloudDrive": openConnectCloudDrive()
             case "ejectActiveVolume": ejectActiveVolume()
             case "ejectAllAppDiskImages": ejectAllAppDiskImages()
@@ -18508,6 +19961,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             target: .tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
                         )
                     }
+                } else if key.hasPrefix("connectSavedServer:"),
+                    let id = UUID(uuidString: String(key.dropFirst("connectSavedServer:".count)))
+                {
+                    connectSavedServer(id: id)
                 } else if key.hasPrefix("sshSavedServer:"),
                     let id = UUID(uuidString: String(key.dropFirst("sshSavedServer:".count))),
                     let srv = resolveServerConfig(id: id)
@@ -19109,6 +20566,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
+    public func showBookmarkImport(preloadingURL: URL? = nil) {
+        bookmarkImportWindow?.close()
+        let ctrl = BookmarkImportWindowController()
+        ctrl.onImportCompleted = { [weak self] plan in
+            guard let self else { return }
+            let importedCount = plan.addedCount + plan.overwrittenCount
+            if importedCount > 0 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "bookmarkImport.status.importedCount",
+                            defaultValue: "Imported %lld server bookmark(s)"
+                        ),
+                        Int64(importedCount)
+                    ),
+                    severity: .info
+                )
+            }
+        }
+        bookmarkImportWindow = ctrl
+        if let preloadingURL {
+            ctrl.loadFromURL(preloadingURL)
+        }
+        positionDockedWindow(ctrl.window)
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
     public func exportServerDroplet(id: UUID) {
         guard let cfg = resolveServerConfig(id: id) else { return }
         presentExportDropletPanel(for: cfg, in: window)
@@ -19306,11 +20791,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ghostDiffWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
+    private func reportEmptyGhostDiffPlanStatus(for validated: AIActionPlan) {
+        if let reason = validated.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            let openAISettingsAction = StatusAction(
+                title: GotooL10n.text("welcome.ai.openPrefsButton", defaultValue: "Open AI Settings…")
+            ) { [weak self] in
+                self?.showPreferences(page: .ai)
+            }
+            state.setStatus(reason, severity: .error, action: openAISettingsAction)
+            return
+        }
+        if validated.privacySkippedCount > 0 {
+            let count = validated.privacySkippedCount
+            let itemWord = count == 1 ? "item" : "items"
+            state.setStatus(
+                "No actionable file changes (\(count) sensitive \(itemWord) skipped by privacy rules).",
+                severity: .info
+            )
+            return
+        }
+        let trimmedSummary = validated.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSummary.isEmpty {
+            state.setStatus(trimmedSummary, severity: .info)
+            return
+        }
+        state.setStatus("No file changes needed.", severity: .info)
+    }
+
     public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)? = nil) {
         let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: state.settings.ai)
         let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai, allowedRoots: allowedRoots)
         guard !validated.operations.isEmpty else {
-            state.setStatus("当前规划没有可执行的安全文件变更（已屏蔽敏感路径）", severity: .info)
+            reportEmptyGhostDiffPlanStatus(for: validated)
             return
         }
         if ghostDiffWindow != nil {
@@ -19321,16 +20833,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         showGhostDiffWindow(for: validated, onAfterApprove: onAfterApprove)
     }
 
-    private func presentNextQueuedGhostDiff() {
+    internal func presentNextQueuedGhostDiff() {
+        var lastEmptyValidatedPlan: AIActionPlan?
         while !pendingGhostDiffQueue.isEmpty {
             let next = pendingGhostDiffQueue.removeFirst()
             let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: next.plan, settings: state.settings.ai)
             let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai, allowedRoots: allowedRoots)
             guard !validated.operations.isEmpty else {
+                lastEmptyValidatedPlan = validated
                 continue
             }
             showGhostDiffWindow(for: validated, onAfterApprove: next.onAfterApprove)
             return
+        }
+        if let lastEmptyValidatedPlan {
+            reportEmptyGhostDiffPlanStatus(for: lastEmptyValidatedPlan)
         }
     }
 
@@ -19792,13 +21309,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         presentBottomAIPanel(mode: .timeline)
     }
 
+    internal func aiOrganizeIneligibilityReason(for pane: PaneState) -> String? {
+        if pane.isSearching {
+            return "AI Organize is unavailable in search results. Switch to a local folder first."
+        }
+        if pane.activeServerID != nil {
+            return "AI Organize only supports local folders and is unavailable on remote servers."
+        }
+        if pane.activeCloudAccountID != nil {
+            return "AI Organize only supports local folders and is unavailable on cloud drives."
+        }
+        if !pane.currentURL.isFileURL {
+            return "AI Organize only supports local folders."
+        }
+        return nil
+    }
+
     public func promptAIOrganizeActiveFolder() {
-        guard let pane = state.activePane,
-            !pane.isSearching,
-            pane.activeServerID == nil,
-            pane.activeCloudAccountID == nil,
-            pane.currentURL.isFileURL
-        else { return }
+        guard let pane = state.activePane else { return }
+        if let reason = aiOrganizeIneligibilityReason(for: pane) {
+            state.setStatus(reason, severity: .info)
+            return
+        }
         palette.open(
             relativeTo: window,
             activeEntries: pane.entries,
@@ -19811,6 +21343,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         activeAIIntentTask?.cancel()
         activeAIIntentTask = nil
         aiIntentGeneration &+= 1
+        isToolbarAIActivityActiveForTesting = false
         toolbarView.setAIActivity(false)
         statusBar.clearInlineAction()
         state.setStatus("已取消 AI 规划", severity: .info)
@@ -19818,6 +21351,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func runAIIntent(_ intent: String, customCommand: CustomAICommand? = nil) {
         guard let pane = state.activePane else { return }
+        if let reason = aiOrganizeIneligibilityReason(for: pane) {
+            state.setStatus(reason, severity: .info)
+            return
+        }
         let rawIntent = intent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawIntent.isEmpty else { return }
 
@@ -19849,6 +21386,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let plannerOverride = aiIntentPlannerOverrideForTesting
         let statusTitle = customCommand?.title.isEmpty == false ? customCommand!.title : rawIntent
 
+        isToolbarAIActivityActiveForTesting = true
         toolbarView.setAIActivity(true)
         statusBar.setInlineAction(title: "取消", tooltip: "取消当前 AI 规划任务") { [weak self] in
             self?.cancelActiveAIIntent()
@@ -19871,6 +21409,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             await MainActor.run {
                 guard !Task.isCancelled, self.aiIntentGeneration == gen else { return }
                 self.activeAIIntentTask = nil
+                self.isToolbarAIActivityActiveForTesting = false
                 self.toolbarView.setAIActivity(false)
                 self.statusBar.clearInlineAction()
                 self.presentGhostDiff(for: plan)
@@ -20866,6 +22405,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.resetSearchState()
+                p.resetFlatViewState()
                 p.entries = []
                 p.selection = []
                 p.resolvedSelectedEntries = []
@@ -20908,6 +22448,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.resetSearchState()
+                p.resetFlatViewState()
                 p.entries = []
                 p.selection = []
                 p.resolvedSelectedEntries = []
@@ -20973,6 +22514,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.archiveInternalPath = ""
             p.archiveAllEntries = []
             p.resetSearchState()
+            p.resetFlatViewState()
             p.selection = []
             p.resolvedSelectedEntries = []
             if isChangingFolder {
@@ -23318,11 +24860,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             return
         }
+        if node.kind == .bookmarkCollection, let colID = node.bookmarkCollectionID {
+            state.addTab(url: BookmarksLocationURL.collectionURL(id: colID))
+            reloadAllVisiblePanes()
+            syncTabBar()
+            return
+        }
         if let path = node.path {
-            let url =
-                path.hasPrefix("\(HomeLocationURL.scheme)://")
-                ? HomeLocationURL.startURL
-                : URL(fileURLWithPath: path)
+            let url: URL
+            if path.hasPrefix("\(HomeLocationURL.scheme)://") {
+                url = HomeLocationURL.startURL
+            } else if path.hasPrefix("\(BookmarksLocationURL.scheme)://"), let bookmarksURL = URL(string: path) {
+                url = bookmarksURL
+            } else {
+                url = URL(fileURLWithPath: path)
+            }
             state.addTab(url: url)
             reloadAllVisiblePanes()
             syncTabBar()
@@ -23444,6 +24996,61 @@ extension MainWindowController {
         state.deleteProjectHub(id: id)
         if activePaneIsHub, let pid = state.activePane?.id {
             navigatePane(pid, to: FileManager.default.homeDirectoryForCurrentUser)
+        } else {
+            syncWorkspace()
+        }
+    }
+
+    public func openBookmarks(target: BookmarksLocationURL.Target = .all) {
+        navigate(to: BookmarksLocationURL.make(target))
+    }
+
+    public func promptCreateBookmarkCollection() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("bookmarks.collection.createTitle", defaultValue: "New Bookmark Collection")
+            let message = GotooL10n.text(
+                "bookmarks.collection.createMessage",
+                defaultValue: "Organize saved web links into a collection."
+            )
+            let initial = GotooL10n.text("bookmarks.collection.defaultName", defaultValue: "Collection")
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: initial) else { return }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let collection = self.state.createBookmarkCollection(name: trimmed)
+            self.navigate(to: BookmarksLocationURL.collectionURL(id: collection.id))
+        }
+    }
+
+    public func promptRenameBookmarkCollection(id: UUID) {
+        guard let existing = state.bookmarkCollection(id: id) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title = GotooL10n.text("bookmarks.collection.renameTitle", defaultValue: "Rename Collection")
+            let message = GotooL10n.text(
+                "bookmarks.collection.renameMessage",
+                defaultValue: "Enter a new name for this bookmark collection."
+            )
+            guard let name = await self.promptTextSheet(title: title, message: message, initial: existing.name) else { return }
+            self.state.renameBookmarkCollection(id: id, name: name)
+            self.syncTabBar()
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
+        }
+    }
+
+    public func deleteBookmarkCollectionAndHandleOpenPanes(id: UUID) {
+        let affectedPaneIDs = (state.activeTab?.panes ?? []).compactMap { pane -> UUID? in
+            if case .collection(let openID) = BookmarksLocationURL.parse(pane.currentURL), openID == id {
+                return pane.id
+            }
+            return nil
+        }
+        state.deleteBookmarkCollection(id: id)
+        if !affectedPaneIDs.isEmpty {
+            for pid in affectedPaneIDs {
+                navigatePane(pid, to: BookmarksLocationURL.allURL)
+            }
         } else {
             syncWorkspace()
         }

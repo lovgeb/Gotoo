@@ -23,6 +23,8 @@
   --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 12%, transparent);
   --pkg-danger: var(--gotoo-danger, #c93b3b);
   --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 12%, transparent);
+  --pkg-warning: var(--gotoo-warning, #b5651d);
+  --pkg-warning-soft: color-mix(in srgb, var(--pkg-warning) 13%, transparent);
   --pkg-success: var(--gotoo-success, #168455);
   --pkg-border-width: 0.5px;
 }
@@ -44,6 +46,8 @@
     --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 18%, transparent);
     --pkg-danger: var(--gotoo-danger, #ff7b7b);
     --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 18%, transparent);
+    --pkg-warning: var(--gotoo-warning, #f0b15a);
+    --pkg-warning-soft: color-mix(in srgb, var(--pkg-warning) 18%, transparent);
     --pkg-success: var(--gotoo-success, #3fd1a5);
   }
 }
@@ -64,6 +68,8 @@
   --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 18%, transparent);
   --pkg-danger: var(--gotoo-danger, #ff7b7b);
   --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 18%, transparent);
+  --pkg-warning: var(--gotoo-warning, #f0b15a);
+  --pkg-warning-soft: color-mix(in srgb, var(--pkg-warning) 18%, transparent);
   --pkg-success: var(--gotoo-success, #3fd1a5);
 }
 
@@ -189,7 +195,8 @@ body {
 .chip-btn:focus-visible,
 .row-action-btn:focus-visible,
 .retry-btn:focus-visible,
-.path-btn:focus-visible {
+.path-btn:focus-visible,
+.toast-reveal-btn:focus-visible {
   outline: 1.5px solid var(--pkg-accent);
   outline-offset: 1px;
 }
@@ -204,10 +211,26 @@ body {
   display: none;
 }
 
+.app-shell.tier-icon-only .pkg-toolbar {
+  gap: 4px;
+  padding: 6px 6px 5px;
+}
+
 .app-shell.tier-icon-only .tool-btn {
   width: auto;
-  min-width: var(--gotoo-control-min-height, max(24px, calc(26px * var(--pkg-text-scale))));
+  min-width: var(--gotoo-target-min, 24px);
   padding: 0;
+}
+
+@media (max-width: 439px) {
+  .tool-btn.tool-btn-secondary .btn-label {
+    display: none;
+  }
+
+  .tool-btn.tool-btn-secondary {
+    min-width: var(--gotoo-target-min, 24px);
+    padding: 0;
+  }
 }
 
 .summary-strip {
@@ -312,6 +335,22 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tidy-section {
+  padding: 4px 0 2px;
+  border-top: var(--pkg-border-width) solid var(--pkg-border);
+  background: var(--pkg-surface);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.tidy-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 6px;
+  min-width: 0;
 }
 
 .cache-section {
@@ -423,6 +462,14 @@ body {
   color: var(--pkg-ink-secondary);
   border: var(--pkg-border-width) solid var(--pkg-border);
   white-space: nowrap;
+}
+
+.meta-badge.is-tidy-orphan,
+.meta-badge.is-tidy-duplicate,
+.meta-badge.is-tidy-unused {
+  background: var(--pkg-warning-soft);
+  color: var(--pkg-warning);
+  border-color: color-mix(in srgb, var(--pkg-warning) 32%, transparent);
 }
 
 .row-action-btn {
@@ -584,6 +631,10 @@ body {
   left: 8px;
   right: 8px;
   bottom: calc(32px * var(--pkg-text-scale));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 9px;
   border-radius: 7px;
   background: var(--pkg-surface-raised);
@@ -591,10 +642,42 @@ body {
   border: var(--pkg-border-width) solid var(--pkg-border);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
   font-size: calc(10.5px * var(--pkg-text-scale));
+  z-index: 20;
+}
+
+.toast[hidden] {
+  display: none;
+}
+
+.toast-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  z-index: 20;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.toast-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: var(--pkg-border-width) solid var(--pkg-border);
+  background: var(--pkg-accent-soft);
+  color: var(--pkg-accent);
+  font-family: var(--pkg-font-ui);
+  font-size: calc(10px * var(--pkg-text-scale));
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.toast-reveal-btn:hover {
+  background: color-mix(in srgb, var(--pkg-accent) 20%, transparent);
 }
 
 .toast.is-error {

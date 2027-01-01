@@ -77,6 +77,9 @@ public enum PathBarCommandRouter {
         if raw.hasPrefix("\(AboutMacLocationURL.scheme)://"), let aboutURL = URL(string: raw) {
             return .navigate(aboutURL)
         }
+        if raw.hasPrefix("\(BookmarksLocationURL.scheme)://"), let bookmarksURL = URL(string: raw) {
+            return .navigate(bookmarksURL)
+        }
         if let remoteResult = RemoteURIParser.parseIfRemoteURI(raw) {
             switch remoteResult {
             case .success(let parsed):

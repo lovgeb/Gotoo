@@ -14,6 +14,9 @@ public final class FileIconsView: NSView {
     public var onRequestBatchRename: (() -> Void)?
     public var onCancelOrClearSelection: (() -> Void)?
     public var onInlineRename: ((FileEntry, String) -> Void)?
+    public var onInlineRenameFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)?
+    public var onInlineRenameTextChanged: ((String) -> Void)?
+    public var onInlineRenameEnded: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
@@ -516,10 +519,15 @@ public final class FileIconsView: NSView {
         return primary.item == 0
     }
 
+    internal var activeRenameFieldForTesting: InlineRenameOverlayField? { activeRenameField }
+
     @discardableResult
-    public func startInlineRename() -> Bool {
-        activeRenameField?.removeFromSuperview()
-        activeRenameField = nil
+    public func startInlineRename(showFormatPicker: Bool = false) -> Bool {
+        if activeRenameField != nil {
+            activeRenameField?.removeFromSuperview()
+            activeRenameField = nil
+            onInlineRenameEnded?()
+        }
 
         guard let ip = collection.selectionIndexPaths.first,
             let entry = entry(at: ip),
@@ -541,15 +549,24 @@ public final class FileIconsView: NSView {
         gridItem.setTitleHiddenForRename(true)
         collection.addSubview(field)
         activeRenameField = field
+        field.onTextChanged = { [weak self] text in
+            self?.onInlineRenameTextChanged?(text)
+        }
         field.begin(entry: entry, multiLineCentered: true, font: DesignTokens.fontSmall(11.5)) { [weak self, weak field, weak gridItem] newName in
             field?.removeFromSuperview()
             gridItem?.setTitleHiddenForRename(false)
             if self?.activeRenameField === field {
                 self?.activeRenameField = nil
             }
+            self?.onInlineRenameEnded?()
             self?.window?.makeFirstResponder(self?.collection)
             if let newName {
                 self?.onInlineRename?(entry, newName)
+            }
+        }
+        if showFormatPicker && !entry.isDirectory {
+            onInlineRenameFormatBarStart?(field, entry.name) { [weak field] preset in
+                field?.applyFormatPreset(preset)
             }
         }
         return true

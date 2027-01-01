@@ -400,7 +400,10 @@ public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
             return .hidden
         case .loading:
             return hasEntries ? .topLoadingBanner : .fullPaneLoading
-        case .failed:
+        case .failed(let source, _, _, _):
+            if case .localFlatView = source {
+                return .topErrorBanner
+            }
             return hasEntries ? .topErrorBanner : .fullPaneError
         }
     }
@@ -488,6 +491,8 @@ public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
         switch source {
         case .localDirectory(let error):
             return error.symbolName
+        case .localFlatView:
+            return "exclamationmark.triangle.fill"
         case .cloudDirectory, .cloudSearch:
             return "icloud.slash"
         case .webdav, .sftp, .ftp:
@@ -511,6 +516,8 @@ public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
             case .notFound, .notADirectory, .readFailed:
                 return theme.danger
             }
+        case .localFlatView:
+            return theme.warning
         case .cloudDirectory, .cloudSearch, .webdav, .sftp, .ftp, .archiveDirectory, .archiveSearch:
             return theme.danger
         }

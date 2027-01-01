@@ -168,6 +168,17 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
     private let tintValueLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
     private let tintSlider = NSSlider(value: 0.18, minValue: 0, maxValue: 0.65, target: nil, action: nil)
 
+    private let imageStyleLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let imageStyleSegmented = GotooSegmentedPill(frame: .zero)
+
+    private let matchSidebarRowIcon = GotooCenteredSymbolView(symbol: "sidebar.left", pointSize: 12.5, weight: .medium)
+    private let matchSidebarRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let matchSidebarSwitch = GotooToggleSwitch(isOn: false)
+
+    private let colorfulSidebarIconsRowIcon = GotooCenteredSymbolView(symbol: "paintpalette", pointSize: 12.5, weight: .medium)
+    private let colorfulSidebarIconsRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let colorfulSidebarIconsSwitch = GotooToggleSwitch(isOn: false)
+
     private let footerDividerView = BackgroundView(frame: .zero)
     private let resetButton = GotooPillButton(title: "", symbol: "arrow.counterclockwise", style: .ghost)
 
@@ -177,6 +188,9 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
     internal var noneBackgroundButtonForTesting: GotooPillButton { noneBackgroundButton }
     internal var customImageButtonForTesting: GotooPillButton { customImageButton }
     internal var presetSwatchButtonsForTesting: [HomeBackgroundPresetSwatchButton] { presetSwatchButtons }
+    internal var imageStyleSegmentedForTesting: GotooSegmentedPill { imageStyleSegmented }
+    internal var matchSidebarSwitchForTesting: GotooToggleSwitch { matchSidebarSwitch }
+    internal var colorfulSidebarIconsSwitchForTesting: GotooToggleSwitch { colorfulSidebarIconsSwitch }
     internal var blurSliderForTesting: NSSlider { blurSlider }
     internal var tintSliderForTesting: NSSlider { tintSlider }
     internal var resetButtonForTesting: GotooPillButton { resetButton }
@@ -184,7 +198,14 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
     internal var widgetsSectionLabelForTesting: NSTextField { widgetsSectionLabel }
     internal var backgroundSectionLabelForTesting: NSTextField { backgroundSectionLabel }
     internal var rowLabelsForTesting: [NSTextField] {
-        [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
+        [
+            recentsRowLabel,
+            downloadsRowLabel,
+            diskRowLabel,
+            pinnedRowLabel,
+            matchSidebarRowLabel,
+            colorfulSidebarIconsRowLabel,
+        ]
     }
     internal var blurTitleLabelForTesting: NSTextField { blurTitleLabel }
     internal var blurValueLabelForTesting: NSTextField { blurValueLabel }
@@ -309,6 +330,51 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
         tintSlider.action = #selector(tintSliderChanged(_:))
         tintSlider.setAccessibilityLabel(tintTitleLabel.stringValue)
 
+        imageStyleLabel.stringValue = GotooL10n.text("home.background.style", defaultValue: "Style")
+        imageStyleSegmented.configure(items: [
+            GotooSegmentedPill.Item(
+                title: GotooL10n.text("home.background.style.photo", defaultValue: "Photo"),
+                symbol: "photo",
+                tooltip: GotooL10n.text("home.background.style.photoTooltip", defaultValue: "Render custom wallpaper as a full-detail photo")
+            ),
+            GotooSegmentedPill.Item(
+                title: GotooL10n.text("home.background.style.mosaic", defaultValue: "Mosaic"),
+                symbol: "square.grid.3x3",
+                tooltip: GotooL10n.text("home.background.style.mosaicTooltip", defaultValue: "Render custom wallpaper as a geometric coloured-square mosaic")
+            ),
+        ])
+        imageStyleSegmented.setAccessibilityLabel(imageStyleLabel.stringValue)
+        imageStyleSegmented.onSelect = { [weak self] index in
+            let style: HomeBackgroundImageStyle = index == 1 ? .mosaic : .photo
+            self?.mutateCustomization { $0.background.imageStyle = style }
+        }
+
+        matchSidebarRowLabel.stringValue = GotooL10n.text(
+            "home.background.matchSidebar",
+            defaultValue: "Match the Sidebar"
+        )
+        matchSidebarSwitch.setAccessibilityLabel(matchSidebarRowLabel.stringValue)
+        matchSidebarSwitch.toolTip = GotooL10n.text(
+            "home.background.matchSidebarTooltip",
+            defaultValue: "Tint and frost the sidebar to harmonize with the active Home background"
+        )
+        matchSidebarSwitch.onToggle = { [weak self] isOn in
+            self?.mutateCustomization { $0.background.matchSidebar = isOn }
+        }
+
+        colorfulSidebarIconsRowLabel.stringValue = GotooL10n.text(
+            "home.customize.colorfulSidebarIcons",
+            defaultValue: "Colourful Sidebar Icons"
+        )
+        colorfulSidebarIconsSwitch.setAccessibilityLabel(colorfulSidebarIconsRowLabel.stringValue)
+        colorfulSidebarIconsSwitch.toolTip = GotooL10n.text(
+            "home.customize.colorfulSidebarIconsTooltip",
+            defaultValue: "Tint sidebar locations, volumes, and smart sections with semantic colours"
+        )
+        colorfulSidebarIconsSwitch.onToggle = { [weak self] isOn in
+            self?.mutateCustomization { $0.colorfulSidebarIcons = isOn }
+        }
+
         resetButton.title = GotooL10n.text("home.customize.reset", defaultValue: "Reset to Defaults")
         resetButton.toolTip = GotooL10n.text(
             "home.customize.resetTooltip",
@@ -334,6 +400,9 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
             noneBackgroundButton, customImageButton,
         ]
         let trailingViews: [NSView] = [
+            matchSidebarRowIcon, matchSidebarRowLabel, matchSidebarSwitch,
+            colorfulSidebarIconsRowIcon, colorfulSidebarIconsRowLabel, colorfulSidebarIconsSwitch,
+            imageStyleLabel, imageStyleSegmented,
             blurTitleLabel, blurValueLabel, blurSlider,
             tintTitleLabel, tintValueLabel, tintSlider,
             footerDividerView,
@@ -356,14 +425,16 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
         backgroundSectionLabel.font = DesignTokens.fontSection(10.5)
 
         let scaledIconPointSize = DesignTokens.scaledDimension(12.5)
-        for icon in [recentsRowIcon, downloadsRowIcon, diskRowIcon, pinnedRowIcon] {
+        for icon in [recentsRowIcon, downloadsRowIcon, diskRowIcon, pinnedRowIcon, matchSidebarRowIcon, colorfulSidebarIconsRowIcon] {
             icon.pointSize = scaledIconPointSize
         }
-        for label in [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel] {
+        for label in [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel, matchSidebarRowLabel, colorfulSidebarIconsRowLabel] {
             label.font = DesignTokens.fontBody(12)
         }
 
         pinnedFolderValueLabel.font = DesignTokens.fontSmall(11)
+        imageStyleLabel.font = DesignTokens.fontSmall(11)
+        imageStyleSegmented.applyTextScale()
         blurTitleLabel.font = DesignTokens.fontSmall(11)
         blurValueLabel.font = DesignTokens.fontMonoDigits(10.5)
         tintTitleLabel.font = DesignTokens.fontSmall(11)
@@ -389,13 +460,13 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
         widgetsSectionLabel.textColor = theme.inkTertiary
         backgroundSectionLabel.textColor = theme.inkTertiary
 
-        for icon in [recentsRowIcon, downloadsRowIcon, diskRowIcon, pinnedRowIcon] {
+        for icon in [recentsRowIcon, downloadsRowIcon, diskRowIcon, pinnedRowIcon, matchSidebarRowIcon, colorfulSidebarIconsRowIcon] {
             icon.tintColor = theme.accent
         }
-        for label in [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel] {
+        for label in [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel, matchSidebarRowLabel, colorfulSidebarIconsRowLabel] {
             label.textColor = theme.inkPrimary
         }
-        for toggle in [recentsSwitch, downloadsSwitch, diskSwitch, pinnedSwitch] {
+        for toggle in [recentsSwitch, downloadsSwitch, diskSwitch, pinnedSwitch, matchSidebarSwitch, colorfulSidebarIconsSwitch] {
             toggle.applyTheme()
         }
 
@@ -411,6 +482,8 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
             swatch.applyTheme(theme)
         }
 
+        imageStyleLabel.textColor = theme.inkSecondary
+        imageStyleSegmented.applyTheme()
         blurTitleLabel.textColor = theme.inkSecondary
         blurValueLabel.textColor = theme.inkTertiary
         tintTitleLabel.textColor = theme.inkSecondary
@@ -455,12 +528,18 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
 
         let previousSlidersHidden = blurSlider.isHidden
         let showImageControls = customization.background.mode == .customImage && !customization.background.customImagePath.isEmpty
+        imageStyleLabel.isHidden = !showImageControls
+        imageStyleSegmented.isHidden = !showImageControls
+        imageStyleSegmented.selectedIndex = customization.background.imageStyle == .mosaic ? 1 : 0
         blurTitleLabel.isHidden = !showImageControls
         blurValueLabel.isHidden = !showImageControls
         blurSlider.isHidden = !showImageControls
         tintTitleLabel.isHidden = !showImageControls
         tintValueLabel.isHidden = !showImageControls
         tintSlider.isHidden = !showImageControls
+
+        matchSidebarSwitch.isOn = customization.background.matchSidebar
+        colorfulSidebarIconsSwitch.isOn = customization.colorfulSidebarIcons
 
         let blurText = "\(Int(customization.background.blurRadius.rounded()))pt"
         blurSlider.doubleValue = customization.background.blurRadius
@@ -523,7 +602,7 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
             ceil(backgroundSectionLabel.intrinsicContentSize.width)
         )
         let maxRowLabelW =
-            [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
+            [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel, matchSidebarRowLabel, colorfulSidebarIconsRowLabel]
             .map { ceil($0.intrinsicContentSize.width) }
             .max() ?? 0
         let rowsRequiredInnerW = iconLeadingOffset + maxRowLabelW + labelGap + switchW
@@ -544,9 +623,12 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
 
         let sliderTitleW = max(
             DesignTokens.scaledDimension(44),
+            ceil(imageStyleLabel.intrinsicContentSize.width),
             ceil(blurTitleLabel.intrinsicContentSize.width),
             ceil(tintTitleLabel.intrinsicContentSize.width)
         )
+        let styleRowRequiredInnerW =
+            sliderTitleW + sliderGap + ceil(imageStyleSegmented.intrinsicContentSize.width)
         let valueW = max(
             DesignTokens.scaledDimension(36),
             ceil(blurValueLabel.intrinsicContentSize.width),
@@ -565,6 +647,7 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
             rowsRequiredInnerW,
             pinnedRowRequiredInnerW,
             bgButtonsRequiredInnerW,
+            styleRowRequiredInnerW,
             sliderRequiredInnerW,
             resetIntrinsicW
         )
@@ -585,7 +668,7 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
         y += sectionH + DesignTokens.scaledDimension(4)
 
         let maxRowLabelH =
-            [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
+            [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel, matchSidebarRowLabel, colorfulSidebarIconsRowLabel]
             .map { ceil($0.intrinsicContentSize.height) }
             .max() ?? 0
         let rowH = max(DesignTokens.scaledRowHeight(26), maxRowLabelH + 4, DesignTokens.minPointerTargetSize)
@@ -678,7 +761,49 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
         let swatchRows = (presetSwatchButtons.count + swatchCols - 1) / swatchCols
         y += CGFloat(swatchRows) * swatchH + CGFloat(max(0, swatchRows - 1)) * swatchGap + DesignTokens.scaledDimension(10)
 
+        let sidebarRows: [(GotooCenteredSymbolView, NSTextField, GotooToggleSwitch)] = [
+            (matchSidebarRowIcon, matchSidebarRowLabel, matchSidebarSwitch),
+            (colorfulSidebarIconsRowIcon, colorfulSidebarIconsRowLabel, colorfulSidebarIconsSwitch),
+        ]
+        for (icon, label, toggle) in sidebarRows {
+            icon.frame = NSRect(x: pad, y: y, width: iconW, height: rowH)
+            toggle.frame = NSRect(
+                x: pad + innerW - switchW,
+                y: y + floor((rowH - DesignTokens.minPointerTarget) / 2),
+                width: switchW,
+                height: DesignTokens.minPointerTarget
+            )
+            label.frame = NSRect(
+                x: pad + iconLeadingOffset,
+                y: y,
+                width: max(0, toggle.frame.minX - (pad + iconLeadingOffset) - labelGap),
+                height: rowH
+            )
+            y += rowH + rowGap
+        }
+        y += DesignTokens.scaledDimension(6)
+
         if !blurSlider.isHidden {
+            let styleRowH = max(
+                DesignTokens.minPointerTargetSize,
+                DesignTokens.scaledRowHeight(DesignTokens.minPointerTargetSize),
+                ceil(imageStyleSegmented.intrinsicContentSize.height),
+                ceil(imageStyleLabel.intrinsicContentSize.height) + 2
+            )
+            let clampedTitleW = min(sliderTitleW, floor(innerW * 0.35))
+            let segW = min(
+                max(DesignTokens.scaledDimension(120), innerW - clampedTitleW - sliderGap),
+                max(ceil(imageStyleSegmented.intrinsicContentSize.width), floor(innerW * 0.65))
+            )
+            imageStyleLabel.frame = NSRect(x: pad, y: y, width: clampedTitleW, height: styleRowH)
+            imageStyleSegmented.frame = NSRect(
+                x: pad + innerW - segW,
+                y: y,
+                width: segW,
+                height: styleRowH
+            )
+            y += styleRowH + DesignTokens.scaledDimension(8)
+
             let sliderRowH = max(
                 DesignTokens.scaledRowHeight(20),
                 ceil(blurTitleLabel.intrinsicContentSize.height) + 2,
@@ -686,7 +811,6 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
                 ceil(tintTitleLabel.intrinsicContentSize.height) + 2,
                 ceil(tintValueLabel.intrinsicContentSize.height) + 2
             )
-            let clampedTitleW = min(sliderTitleW, floor(innerW * 0.35))
             let clampedValueW = min(valueW, floor(innerW * 0.30))
 
             blurTitleLabel.frame = NSRect(x: pad, y: y, width: clampedTitleW, height: sliderRowH)
@@ -707,7 +831,7 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
                 width: max(40, tintValueLabel.frame.minX - tintTitleLabel.frame.maxX - sliderGap * 2),
                 height: sliderRowH
             )
-            y += sliderRowH + DesignTokens.scaledDimension(10)
+            y += sliderRowH + DesignTokens.scaledDimension(8)
         }
 
         footerDividerView.frame = NSRect(x: pad, y: y, width: innerW, height: DesignTokens.strokeHairline)

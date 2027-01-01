@@ -1063,6 +1063,282 @@ public enum FileService {
         }
     }
 
+    public struct FlatViewLoadPayload: Sendable {
+        public let entries: [FileEntry]
+        public let hiddenItemCount: Int
+        public let truncationReason: FlatViewTruncationReason?
+        public let scannedDirectoryCount: Int
+
+        public init(
+            entries: [FileEntry],
+            hiddenItemCount: Int = 0,
+            truncationReason: FlatViewTruncationReason? = nil,
+            scannedDirectoryCount: Int = 0
+        ) {
+            self.entries = entries
+            self.hiddenItemCount = max(0, hiddenItemCount)
+            self.truncationReason = truncationReason
+            self.scannedDirectoryCount = max(0, scannedDirectoryCount)
+        }
+    }
+
+    private struct DirectoryIdentity: Hashable {
+        let dev: Int64
+        let ino: UInt64
+    }
+
+    private static func directoryIdentity(atPath path: String) -> (identity: DirectoryIdentity, isDirectory: Bool)? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+        return (DirectoryIdentity(dev: Int64(st.st_dev), ino: UInt64(st.st_ino)), isDir)
+    }
+
+    public static func relativeLocationString(for entryURL: URL, relativeTo rootURL: URL?) -> String? {
+        guard entryURL.isFileURL, let rootURL, rootURL.isFileURL else { return nil }
+        let parentPath = entryURL.deletingLastPathComponent().standardizedFileURL.path
+        let rootPath = rootURL.standardizedFileURL.path
+        if parentPath == rootPath {
+            return "."
+        }
+        if rootPath == "/" {
+            let trimmed = parentPath.hasPrefix("/") ? String(parentPath.dropFirst()) : parentPath
+            return trimmed.isEmpty ? "." : trimmed
+        }
+        let prefix = rootPath + "/"
+        if parentPath.hasPrefix(prefix) {
+            let rel = String(parentPath.dropFirst(prefix.count))
+            return rel.isEmpty ? "." : rel
+        }
+        let resolvedParent = entryURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL.path
+        if resolvedParent == resolvedRoot {
+            return "."
+        }
+        let resolvedPrefix = resolvedRoot == "/" ? "/" : resolvedRoot + "/"
+        if resolvedParent.hasPrefix(resolvedPrefix) {
+            let rel = String(resolvedParent.dropFirst(resolvedPrefix.count))
+            return rel.isEmpty ? "." : rel
+        }
+        return nil
+    }
+
+    public static func loadFlatEntriesWithMetadataResult(
+        rootURL: URL,
+        scope: FlatViewScope = .currentFolder,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = [],
+        options: FlatViewOptions = FlatViewOptions(),
+        isCancelled: () -> Bool = { false }
+    ) -> Result<FlatViewLoadPayload, DirectoryLoadError> {
+        let emptyPayload = FlatViewLoadPayload(entries: [], hiddenItemCount: 0, truncationReason: nil, scannedDirectoryCount: 0)
+        if isCancelled() {
+            return .success(emptyPayload)
+        }
+
+        let fm = FileManager()
+        let rawRoots = scope.rootURLs(paneRoot: rootURL)
+        var queue: [(url: URL, depth: Int)] = []
+        var visitedDirectories: Set<DirectoryIdentity> = []
+        var firstRootError: DirectoryLoadError?
+
+        for rawRoot in rawRoots {
+            if isCancelled() { return .success(emptyPayload) }
+            let stdRoot = rawRoot.standardizedFileURL
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: stdRoot.path, isDirectory: &isDir)
+            if exists && !isDir.boolValue {
+                if !scope.isSelectedFolders {
+                    return .failure(.notADirectory(path: stdRoot.path))
+                }
+                if firstRootError == nil {
+                    firstRootError = .notADirectory(path: stdRoot.path)
+                }
+                continue
+            }
+            if !exists {
+                if !scope.isSelectedFolders {
+                    let err: DirectoryLoadError =
+                        isPathPermissionDenied(stdRoot.path)
+                        ? .permissionDenied(path: stdRoot.path)
+                        : .notFound(path: stdRoot.path)
+                    return .failure(err)
+                }
+                if firstRootError == nil {
+                    firstRootError =
+                        isPathPermissionDenied(stdRoot.path)
+                        ? .permissionDenied(path: stdRoot.path)
+                        : .notFound(path: stdRoot.path)
+                }
+                continue
+            }
+            if let info = directoryIdentity(atPath: stdRoot.path) {
+                guard info.isDirectory else { continue }
+                guard visitedDirectories.insert(info.identity).inserted else { continue }
+            }
+            queue.append((stdRoot, 0))
+        }
+
+        if queue.isEmpty {
+            if let firstRootError {
+                return .failure(firstRootError)
+            }
+            return .success(emptyPayload)
+        }
+
+        var flatResourceKeys = standardResourceKeys
+        for extraKey: URLResourceKey in [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey]
+        where !flatResourceKeys.contains(extraKey) {
+            flatResourceKeys.append(extraKey)
+        }
+        let keySet = Set(standardResourceKeys)
+        let flatKeySet = Set(flatResourceKeys)
+        let activePatterns =
+            customHiddenPatterns
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let maxDepth = options.maxDepth
+        let maxItemCount = options.maxItemCount
+
+        var entries: [FileEntry] = []
+        var hiddenCount = 0
+        var scannedDirectoryCount = 0
+        var hitDepthCap = false
+        var hitItemCap = false
+        var head = 0
+
+        outerLoop: while head < queue.count {
+            if isCancelled() { return .success(emptyPayload) }
+            let (dirURL, depth) = queue[head]
+            head += 1
+
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: flatResourceKeys,
+                    options: []
+                )
+            } catch {
+                if isCancelled() { return .success(emptyPayload) }
+                if depth == 0 && !scope.isSelectedFolders {
+                    return .failure(classifyDirectoryError(error, path: dirURL.path))
+                }
+                continue
+            }
+            scannedDirectoryCount += 1
+
+            for itemURL in items {
+                if isCancelled() { return .success(emptyPayload) }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                    hiddenCount += 1
+                    continue
+                }
+
+                let vals = try? itemURL.resourceValues(forKeys: flatKeySet)
+                let isPackage = vals?.isPackage ?? false
+                let isSymlink = vals?.isSymbolicLink ?? false
+                let isDirectory = vals?.isDirectory ?? false
+
+                if !isPackage && (isDirectory || isSymlink) {
+                    if let info = directoryIdentity(atPath: itemURL.path), info.isDirectory {
+                        let symlinkTargetIsPackage: Bool
+                        if isSymlink {
+                            let resolved = itemURL.resolvingSymlinksInPath()
+                            symlinkTargetIsPackage = (try? resolved.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
+                        } else {
+                            symlinkTargetIsPackage = false
+                        }
+                        if !symlinkTargetIsPackage {
+                            if visitedDirectories.contains(info.identity) {
+                                continue
+                            }
+                            if depth >= maxDepth {
+                                hitDepthCap = true
+                                continue
+                            }
+                            visitedDirectories.insert(info.identity)
+                            queue.append((itemURL, depth + 1))
+                            continue
+                        }
+                    }
+                }
+
+                if entries.count >= maxItemCount {
+                    hitItemCap = true
+                    break outerLoop
+                }
+                entries.append(makeEntry(for: itemURL, keys: keySet))
+            }
+        }
+
+        if isCancelled() { return .success(emptyPayload) }
+
+        let truncationReason: FlatViewTruncationReason?
+        if hitItemCap && hitDepthCap {
+            truncationReason = .both(maxItems: maxItemCount, maxDepth: maxDepth)
+        } else if hitItemCap {
+            truncationReason = .maxItems(limit: maxItemCount)
+        } else if hitDepthCap {
+            truncationReason = .maxDepth(limit: maxDepth)
+        } else {
+            truncationReason = nil
+        }
+
+        let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        return .success(
+            FlatViewLoadPayload(
+                entries: sorted,
+                hiddenItemCount: hiddenCount,
+                truncationReason: truncationReason,
+                scannedDirectoryCount: scannedDirectoryCount
+            )
+        )
+    }
+
+    public static func loadFlatEntriesWithMetadataResultAsync(
+        rootURL: URL,
+        scope: FlatViewScope = .currentFolder,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = [],
+        options: FlatViewOptions = FlatViewOptions()
+    ) async -> Result<FlatViewLoadPayload, DirectoryLoadError> {
+        let emptyPayload = FlatViewLoadPayload(entries: [], hiddenItemCount: 0, truncationReason: nil, scannedDirectoryCount: 0)
+        if Task.isCancelled {
+            return .success(emptyPayload)
+        }
+
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
+                return .success(emptyPayload)
+            }
+            return await BlockingIOExecutor.run(qos: .userInitiated) { () -> Result<FlatViewLoadPayload, DirectoryLoadError> in
+                loadFlatEntriesWithMetadataResult(
+                    rootURL: rootURL,
+                    scope: scope,
+                    showHidden: showHidden,
+                    sortKey: sortKey,
+                    ascending: ascending,
+                    folderPlacement: folderPlacement,
+                    customHiddenPatterns: customHiddenPatterns,
+                    options: options,
+                    isCancelled: { cancelledFlag.withLock { $0 } }
+                )
+            }
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
+        }
+    }
+
     /// 异步、可协作取消的目录条目加载（返回类型化 Result）：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
     /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryLoadError`。
     public static func loadEntriesResultAsync(
@@ -2036,13 +2312,22 @@ public enum FileService {
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
+    public enum TrashFailureReason: Sendable, Equatable {
+        case locked
+        case readOnlyFolder
+        case securityBlocked
+        case other
+    }
+
     public struct PartialTrashFailure: Sendable, Equatable {
         public let url: URL
         public let message: String
+        public let reason: TrashFailureReason
 
-        public init(url: URL, message: String) {
+        public init(url: URL, message: String, reason: TrashFailureReason = .other) {
             self.url = url
             self.message = message
+            self.reason = reason
         }
     }
 
@@ -2063,6 +2348,51 @@ public enum FileService {
         }
     }
 
+    public static func classifyTrashFailure(
+        for url: URL,
+        error: Error,
+        fileManager: FileManager = .default
+    ) -> TrashFailureReason {
+        if isLocked(at: url) {
+            return .locked
+        }
+
+        let nsError = error as NSError
+        let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+
+        let isReadOnlyVolume =
+            (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteVolumeReadOnly.rawValue)
+            || isPOSIXError(nsError, code: .EROFS)
+            || (underlying.map { isPOSIXError($0, code: .EROFS) } ?? false)
+        if isReadOnlyVolume {
+            return .readOnlyFolder
+        }
+
+        if url.isFileURL {
+            let parentURL = url.deletingLastPathComponent()
+            if fileManager.fileExists(atPath: parentURL.path),
+                !fileManager.isWritableFile(atPath: parentURL.path)
+            {
+                return .readOnlyFolder
+            }
+        }
+
+        let isPermissionBlocked =
+            isPOSIXError(nsError, code: .EPERM)
+            || isPOSIXError(nsError, code: .EACCES)
+            || (underlying.map { isPOSIXError($0, code: .EPERM) || isPOSIXError($0, code: .EACCES) } ?? false)
+            || (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteNoPermission.rawValue)
+        if isPermissionBlocked {
+            return .securityBlocked
+        }
+
+        return .other
+    }
+
+    private static func isPOSIXError(_ error: NSError, code: POSIXErrorCode) -> Bool {
+        error.domain == NSPOSIXErrorDomain && error.code == Int(code.rawValue)
+    }
+
     public static func trashURLsReturningPartialResult(_ urls: [URL]) -> PartialTrashResult {
         let fm = FileManager.default
         var trashed: [(original: URL, trashed: URL)] = []
@@ -2076,7 +2406,8 @@ public enum FileService {
                 }
             } catch {
                 let message = "\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)"
-                failures.append(PartialTrashFailure(url: url, message: message))
+                let reason = classifyTrashFailure(for: url, error: error, fileManager: fm)
+                failures.append(PartialTrashFailure(url: url, message: message, reason: reason))
             }
         }
         return PartialTrashResult(trashed: trashed, failures: failures)
@@ -4034,7 +4365,7 @@ public enum FileService {
         return NSURL.fileURL(withPathComponents: common) ?? URL(fileURLWithPath: "/")
     }
 
-    private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
+    public static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
         var c = UInt32(i)
         for _ in 0..<8 {
             c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
@@ -4042,9 +4373,15 @@ public enum FileService {
         return c
     }
 
-    private static func updateCRC32(_ initial: UInt32, data: Data) -> UInt32 {
+    public static func updateCRC32(_ initial: UInt32, data: Data) -> UInt32 {
+        data.withUnsafeBytes { rawBuffer in
+            updateCRC32(initial, bytes: rawBuffer)
+        }
+    }
+
+    public static func updateCRC32(_ initial: UInt32, bytes: UnsafeRawBufferPointer) -> UInt32 {
         var crc = initial
-        for byte in data {
+        for byte in bytes {
             let idx = Int((crc ^ UInt32(byte)) & 0xFF)
             crc = crc32Table[idx] ^ (crc >> 8)
         }
@@ -4673,6 +5010,30 @@ public enum FileService {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    public static func mappedWebURLs(
+        for entries: [FileEntry],
+        server: ServerConnectionConfig
+    ) -> [URL] {
+        entries.compactMap { entry in
+            let remotePath: String
+            if let parsed = RemoteLocationURL.parse(entry.url) {
+                remotePath = parsed.remotePath
+            } else {
+                remotePath = entry.url.path
+            }
+            return server.mappedWebURL(forRemotePath: remotePath, isDirectory: entry.isDirectory)
+        }
+    }
+
+    public static func copyWebURLString(
+        for entries: [FileEntry],
+        server: ServerConnectionConfig
+    ) -> String? {
+        let urls = mappedWebURLs(for: entries, server: server)
+        guard !urls.isEmpty else { return nil }
+        return urls.map(\.absoluteString).joined(separator: "\n")
     }
 
     // MARK: - 压缩 / 解压
@@ -5781,6 +6142,88 @@ public enum FileService {
             return .failed(message)
         }
         return .restored
+    }
+
+    public enum FinderTrashStatus: Sendable, Equatable {
+        case trashed
+        case automationDenied
+        case failed(String)
+    }
+
+    /// 构建通过访达 AppleEvent 将项目移到废纸篓的脚本；拒绝包含控制字符或 Unicode 行分隔符的路径。
+    public static func buildFinderTrashAppleScript(for urls: [URL]) -> String? {
+        guard !urls.isEmpty else { return nil }
+        var itemExpressions: [String] = []
+        itemExpressions.reserveCapacity(urls.count)
+        for url in urls {
+            guard url.isFileURL else { return nil }
+            let path = url.path
+            let hasControlChars = path.unicodeScalars.contains { scalar in
+                scalar.value < 0x20 || scalar.value == 0x7F || scalar.value == 0x2028 || scalar.value == 0x2029
+            }
+            guard !hasControlChars, !url.absoluteString.localizedCaseInsensitiveContains("%00") else {
+                return nil
+            }
+            let escapedPath =
+                path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            itemExpressions.append("POSIX file \"\(escapedPath)\" as alias")
+        }
+        let listBody = itemExpressions.joined(separator: ", ")
+        return """
+            set targetItems to {\(listBody)}
+            tell application "Finder"
+                delete targetItems
+            end tell
+            """
+    }
+
+    public static func trashViaFinderAppleEvent(
+        _ urls: [URL],
+        scriptExecutor: ((String) -> [AnyHashable: Any]?)? = nil
+    ) -> FinderTrashStatus {
+        guard let source = buildFinderTrashAppleScript(for: urls) else {
+            return .failed(
+                GotooL10n.text(
+                    "fileOp.error.finderTrashControlChars",
+                    defaultValue: "Path contains unsupported control characters and cannot be moved to Trash via Finder"
+                )
+            )
+        }
+        let errorDict: [AnyHashable: Any]?
+        if let scriptExecutor {
+            errorDict = scriptExecutor(source)
+        } else {
+            guard let script = NSAppleScript(source: source) else {
+                return .failed(
+                    GotooL10n.text(
+                        "fileOp.error.finderTrashScriptFailed",
+                        defaultValue: "Unable to build Finder Move to Trash script"
+                    )
+                )
+            }
+            var rawError: NSDictionary?
+            script.executeAndReturnError(&rawError)
+            errorDict = rawError as? [AnyHashable: Any]
+        }
+        if let errorDict {
+            let errorNumber = (errorDict[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
+            if errorNumber == -1743 || errorNumber == -1744 {
+                return .automationDenied
+            }
+            let message =
+                (errorDict[NSAppleScript.errorMessage] as? String)
+                ?? String(
+                    format: GotooL10n.text(
+                        "fileOp.error.finderTrashFailedCode",
+                        defaultValue: "Move to Trash via Finder failed (error code %lld)"
+                    ),
+                    Int64(errorNumber)
+                )
+            return .failed(message)
+        }
+        return .trashed
     }
 
     public static func emptyTrash(in trashURL: URL? = nil) -> Result<Int, FileOpError> {
