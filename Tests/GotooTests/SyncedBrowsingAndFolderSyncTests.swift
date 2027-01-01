@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 @testable import GotooCore
 
@@ -1628,5 +1629,155 @@ struct SyncedBrowsingAndFolderSyncTests {
         #expect(controller.operationBarForTesting.frame.height > opBarH100)
         #expect(controller.errorDrawerHeightForTesting == DesignTokens.scaledDimension(124))
         #expect(controller.errorDrawerHeightForTesting > drawerH100)
+    }
+
+    @Test("SFTPSyncEndpoint batches candidate checksums into ceil(M / checksumBatchSize) SSH calls and falls back to readToLocalTempFile when absent")
+    func sftpSyncEndpointBatchesCandidateChecksumsAndFallsBackWhenAbsent() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sftp-sync-checksum-batch-\(UUID().uuidString)", isDirectory: true)
+        let localRoot = tempDir.appendingPathComponent("local", isDirectory: true)
+        let remoteRoot = tempDir.appendingPathComponent("remote", isDirectory: true)
+        try FileManager.default.createDirectory(at: localRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: remoteRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        // Create 10 same-size, same-mtime files:
+        // - 00..04 identical content
+        // - 05..08 different content (resolved via batched remote SHA-256)
+        // - 09 different content (mock SSH omits digest so FolderSyncService must fall back to readToLocalTempFile)
+        for i in 0..<10 {
+            let name = String(format: "file-%02d.txt", i)
+            let localPayload = String(format: "SAME-LEN-LOCAL-%02d", i)
+            let remotePayload = i < 5 ? localPayload : String(format: "SAME-LEN-REMOT-%02d", i)
+            let localURL = localRoot.appendingPathComponent(name)
+            let remoteURL = remoteRoot.appendingPathComponent(name)
+            try Data(localPayload.utf8).write(to: localURL)
+            try Data(remotePayload.utf8).write(to: remoteURL)
+            try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: localURL.path)
+            try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: remoteURL.path)
+        }
+
+        let sshLog = tempDir.appendingPathComponent("ssh-calls.log")
+        let fakeSFTP = tempDir.appendingPathComponent("fake-sftp.sh")
+        let fakeSSH = tempDir.appendingPathComponent("fake-ssh.sh")
+        let fakeBinDir = tempDir.appendingPathComponent("fakebin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeBinDir, withIntermediateDirectories: true)
+
+        func writeExecutable(_ content: String, at url: URL) throws {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+
+        // Mock SFTP supporting ls -la / -ls -la on remoteRoot
+        let sftpScript = """
+            #!/bin/sh
+            REMOTE_ROOT="\(remoteRoot.path)"
+            while IFS= read -r line; do
+                [ -z "$line" ] && continue
+                printf 'sftp> %s\\n' "$line"
+                case "$line" in
+                    ls\\ -la\\ *|-ls\\ -la\\ *)
+                        ls -la "$REMOTE_ROOT" | tail -n +2
+                        ;;
+                    bye)
+                        break
+                        ;;
+                esac
+            done
+            """
+        try writeExecutable(sftpScript, at: fakeSFTP)
+
+        // Wrapper for sha256sum that suppresses digest for file-09.txt to force readToLocalTempFile fallback
+        let shaWrapper = """
+            #!/bin/sh
+            target="$2"
+            case "$target" in
+                *file-09.txt)
+                    exit 1
+                    ;;
+            esac
+            if [ -x /usr/bin/shasum ]; then
+                /usr/bin/shasum -a 256 -- "$target"
+            else
+                /usr/bin/sha256sum -- "$target"
+            fi
+            """
+        try writeExecutable(shaWrapper, at: fakeBinDir.appendingPathComponent("sha256sum"))
+
+        let sshScript = """
+            #!/bin/sh
+            echo "SSH_CALL" >> "\(sshLog.path)"
+            cmd=""
+            for arg in "$@"; do
+                cmd="$arg"
+            done
+            PATH="\(fakeBinDir.path):$PATH" /bin/sh -c "$cmd"
+            """
+        try writeExecutable(sshScript, at: fakeSSH)
+
+        let fallbackDownloads = OSAllocatedUnfairLock(initialState: [String]())
+        let config = ServerConnectionConfig(
+            name: "Sync SFTP",
+            kind: .sftp,
+            host: "127.0.0.1",
+            port: 22,
+            username: "tester",
+            basePath: remoteRoot.path
+        )
+        let batchOptions = SFTPSyncBatchOptions(
+            executableURL: fakeSFTP,
+            sshExecutableURL: fakeSSH,
+            checksumBatchSize: 4,
+            singleDownloadHandler: { _, remotePath, localDest, _, _, _ in
+                let name = URL(fileURLWithPath: remotePath).lastPathComponent
+                fallbackDownloads.withLock { $0.append(name) }
+                do {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: remotePath))
+                    try data.write(to: localDest)
+                    return .success(())
+                } catch {
+                    return .failure(FileOpError.from(error))
+                }
+            }
+        )
+
+        let leftEndpoint = LocalSyncEndpoint(rootURL: localRoot)
+        let rightEndpoint = SFTPSyncEndpoint(
+            config: config,
+            basePath: remoteRoot.path,
+            password: nil,
+            batchOptions: batchOptions
+        )
+        let options = FolderSyncOptions(
+            mode: .updateRight,
+            compareContentByHash: true,
+            useGlobalSkipRules: false
+        )
+
+        // Align local modification dates to the exact timestamps parsed from SFTP ls -la output
+        // so all 10 same-size files enter the compareContentByHash candidate list regardless of runner timezone.
+        let initialRemoteSnapshots = try await rightEndpoint.listSnapshots(options: options, isCancelled: { false })
+        #expect(initialRemoteSnapshots.count == 10)
+        for (name, snap) in initialRemoteSnapshots {
+            let localURL = localRoot.appendingPathComponent(name)
+            try FileManager.default.setAttributes([.modificationDate: snap.modified], ofItemAtPath: localURL.path)
+        }
+
+        let plan = try await FolderSyncService.scanPlan(left: leftEndpoint, right: rightEndpoint, options: options)
+
+        // 10 candidates with checksumBatchSize = 4 => ceil(10 / 4) = 3 SSH calls
+        let sshCallText = try String(contentsOf: sshLog, encoding: .utf8)
+        let sshCallCount = sshCallText.split(separator: "\n", omittingEmptySubsequences: true).count
+        #expect(sshCallCount == 3)
+
+        // Only file-09.txt (missing remote digest) should fall back to readToLocalTempFile
+        let downloadedNames = fallbackDownloads.withLock { $0 }
+        #expect(downloadedNames == ["file-09.txt"])
+
+        // Exactly files 05..09 have differing content and should appear in the sync plan
+        let diffPaths = plan.items.map(\.relativePath).sorted()
+        #expect(diffPaths == ["file-05.txt", "file-06.txt", "file-07.txt", "file-08.txt", "file-09.txt"])
+        #expect(plan.items.allSatisfy { $0.status == .contentDiff && $0.action == .copyToRight })
     }
 }

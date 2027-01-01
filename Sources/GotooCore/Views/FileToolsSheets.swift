@@ -169,6 +169,9 @@ public final class FileHashWindowController:
     public private(set) var showMismatchesOnly: Bool = false
     public private(set) var batchRows: [BatchHashRow] = []
     public private(set) var displayedBatchRows: [BatchHashRow] = []
+    private var batchRemoteTargetByRowID: [String: HashTarget] = [:]
+    private var batchRemoteDigestsByRowID: [String: [ChecksumAlgorithm: String]] = [:]
+    private var attemptedRemoteAlgorithmsByRowID: [String: Set<ChecksumAlgorithm>] = [:]
 
     private let resultCard = GotooCardView(frame: .zero)
     private let fileIconView = NSImageView(frame: .zero)
@@ -1081,6 +1084,7 @@ public final class FileHashWindowController:
                 channel: .fileTools,
                 element: window
             )
+            fetchMissingRemoteDigestsIfNeeded(for: algorithm)
         }
     }
 
@@ -1128,7 +1132,12 @@ public final class FileHashWindowController:
     internal var remoteResultForTesting: RemoteChecksumService.RemoteChecksumResult? { remoteResult }
     internal private(set) var batchTableReloadCountForTesting: Int = 0
     internal var remoteChecksumResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
+    internal var sftpBatchChecksumResolverForTesting: (@Sendable ([HashTarget], [ChecksumAlgorithm]) async -> [RemoteChecksumService.RemoteChecksumResolution])?
     internal var streamingFallbackResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
+
+    internal func startBatchHashingForTesting() {
+        startBatchHashingAsync()
+    }
 
     internal func applyRemoteResolutionForTesting(_ resolution: RemoteChecksumService.RemoteChecksumResolution) {
         stopActiveHashTask()
@@ -1452,11 +1461,14 @@ public final class FileHashWindowController:
         stopActiveHashTask()
         let inputs = sourceURLs
         let remoteTargets = sourceTargets.filter(\.isRemote)
+        let activeAlgorithm = selectedAlgorithm
         let generation = hashGeneration
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
-        let customRemoteResolver = remoteChecksumResolverForTesting
         hashCancelToken = token
+        batchRemoteTargetByRowID = [:]
+        batchRemoteDigestsByRowID = [:]
+        attemptedRemoteAlgorithmsByRowID = [:]
 
         statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
         statusLabel.stringValue = GotooL10n.text("fileTools.hash.batch.status.scanning", defaultValue: "Scanning files…")
@@ -1493,10 +1505,14 @@ public final class FileHashWindowController:
                 )
             }
             let remoteRowStartIndex = initialRows.count
+            var remoteTargetMap: [String: HashTarget] = [:]
+            remoteTargetMap.reserveCapacity(remoteTargets.count)
             for (remoteIdx, remoteTarget) in remoteTargets.enumerated() {
+                let rowID = "remote-\(remoteIdx)-\(remoteTarget.id)"
+                remoteTargetMap[rowID] = remoteTarget
                 initialRows.append(
                     BatchHashRow(
-                        id: "remote-\(remoteIdx)-\(remoteTarget.id)",
+                        id: rowID,
                         url: remoteTarget.url,
                         relativePath: remoteTarget.displayName,
                         byteCount: remoteTarget.byteCount,
@@ -1504,6 +1520,7 @@ public final class FileHashWindowController:
                     )
                 )
             }
+            self.batchRemoteTargetByRowID = remoteTargetMap
             for (errIdx, enumErr) in enumeration.errors.enumerated() {
                 initialRows.append(
                     BatchHashRow(
@@ -1587,73 +1604,107 @@ public final class FileHashWindowController:
 
             if !remoteTargets.isEmpty {
                 let totalRemote = remoteTargets.count
+                let customRemoteResolver = self.remoteChecksumResolverForTesting
                 self.operationBar.startDeterminate(
                     status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
                     fraction: 0.0
                 )
-                let maxConcurrent = min(4, totalRemote)
-                var completedRemote = 0
-                await withTaskGroup(of: (Int, RemoteChecksumService.RemoteChecksumResolution).self) { group in
-                    var nextIndex = 0
-                    while nextIndex < maxConcurrent {
-                        let idx = nextIndex
-                        let target = remoteTargets[idx]
-                        nextIndex += 1
-                        group.addTask {
-                            let res: RemoteChecksumService.RemoteChecksumResolution
-                            if let customRemoteResolver {
-                                res = await customRemoteResolver(target)
-                            } else {
-                                res = await RemoteChecksumService.resolveChecksums(
-                                    for: target,
-                                    isCancelled: token.isCancelledClosure
-                                )
-                            }
-                            return (idx, res)
-                        }
+
+                var sftpEntries: [(rowIndex: Int, target: HashTarget)] = []
+                var otherRemoteEntries: [(rowIndex: Int, target: HashTarget)] = []
+                for (remoteIdx, target) in remoteTargets.enumerated() {
+                    let rowIndex = remoteRowStartIndex + remoteIdx
+                    if case .sftp = target.location {
+                        sftpEntries.append((rowIndex: rowIndex, target: target))
+                    } else {
+                        otherRemoteEntries.append((rowIndex: rowIndex, target: target))
                     }
+                }
 
-                    for await (idx, resolution) in group {
-                        if token.isCancelled || Task.isCancelled || self.hashGeneration != generation {
-                            group.cancelAll()
-                            break
-                        }
-                        completedRemote += 1
-                        let rowIndex = remoteRowStartIndex + idx
-                        self.applyRemoteBatchResolution(resolution, atRowIndex: rowIndex)
-                        let message = String(
-                            format: GotooL10n.text(
-                                "fileTools.hash.batch.progressFormat",
-                                defaultValue: "%lld / %lld · %@"
-                            ),
-                            Int64(completedRemote),
-                            Int64(totalRemote),
-                            remoteTargets[idx].displayName
-                        )
-                        self.operationBar.update(
-                            progress: ToolOperationProgress.determinate(
-                                completed: Int64(completedRemote),
-                                total: Int64(totalRemote),
-                                message: message
-                            )
-                        )
-                        self.rebuildDisplayedBatchRowsAndReload()
+                var completedRemote = 0
+                if !sftpEntries.isEmpty {
+                    for entry in sftpEntries where self.batchRows.indices.contains(entry.rowIndex) {
+                        let rowID = self.batchRows[entry.rowIndex].id
+                        self.attemptedRemoteAlgorithmsByRowID[rowID, default: []].insert(activeAlgorithm)
+                    }
+                    completedRemote = await self.resolveSFTPBatchEntries(
+                        sftpEntries,
+                        algorithms: [activeAlgorithm],
+                        completedBefore: completedRemote,
+                        totalRemote: totalRemote,
+                        preserveExistingOnFailure: false,
+                        generation: generation,
+                        token: token
+                    )
+                    guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+                }
 
-                        if nextIndex < totalRemote {
-                            let nextIdx = nextIndex
-                            let target = remoteTargets[nextIdx]
+                if !otherRemoteEntries.isEmpty {
+                    let maxConcurrent = min(4, otherRemoteEntries.count)
+                    await withTaskGroup(of: (Int, RemoteChecksumService.RemoteChecksumResolution).self) { group in
+                        var nextIndex = 0
+                        while nextIndex < maxConcurrent {
+                            let idx = nextIndex
+                            let entry = otherRemoteEntries[idx]
                             nextIndex += 1
                             group.addTask {
                                 let res: RemoteChecksumService.RemoteChecksumResolution
                                 if let customRemoteResolver {
-                                    res = await customRemoteResolver(target)
+                                    res = await customRemoteResolver(entry.target)
                                 } else {
                                     res = await RemoteChecksumService.resolveChecksums(
-                                        for: target,
+                                        for: entry.target,
+                                        algorithms: [activeAlgorithm],
                                         isCancelled: token.isCancelledClosure
                                     )
                                 }
-                                return (nextIdx, res)
+                                return (idx, res)
+                            }
+                        }
+
+                        for await (idx, resolution) in group {
+                            if token.isCancelled || Task.isCancelled || self.hashGeneration != generation {
+                                group.cancelAll()
+                                break
+                            }
+                            completedRemote += 1
+                            let entry = otherRemoteEntries[idx]
+                            self.applyRemoteBatchResolution(resolution, atRowIndex: entry.rowIndex)
+                            let message = String(
+                                format: GotooL10n.text(
+                                    "fileTools.hash.batch.progressFormat",
+                                    defaultValue: "%lld / %lld · %@"
+                                ),
+                                Int64(completedRemote),
+                                Int64(totalRemote),
+                                entry.target.displayName
+                            )
+                            self.operationBar.update(
+                                progress: ToolOperationProgress.determinate(
+                                    completed: Int64(completedRemote),
+                                    total: Int64(totalRemote),
+                                    message: message
+                                )
+                            )
+                            self.rebuildDisplayedBatchRowsAndReload()
+
+                            if nextIndex < otherRemoteEntries.count {
+                                let nextIdx = nextIndex
+                                let nextEntry = otherRemoteEntries[nextIdx]
+                                nextIndex += 1
+                                group.addTask {
+                                    let res: RemoteChecksumService.RemoteChecksumResolution
+                                    if let customRemoteResolver {
+                                        res = await customRemoteResolver(nextEntry.target)
+                                    } else {
+                                        res = await RemoteChecksumService.resolveChecksums(
+                                            for: nextEntry.target,
+                                            algorithms: [activeAlgorithm],
+                                            isCancelled: token.isCancelledClosure
+                                        )
+                                    }
+                                    return (nextIdx, res)
+                                }
                             }
                         }
                     }
@@ -1670,16 +1721,198 @@ public final class FileHashWindowController:
         }
     }
 
-    private func applyRemoteBatchResolution(_ resolution: RemoteChecksumService.RemoteChecksumResolution, atRowIndex rowIndex: Int) {
+    private func fetchMissingRemoteDigestsIfNeeded(for algorithm: ChecksumAlgorithm) {
+        var missingSFTPEntries: [(rowIndex: Int, target: HashTarget)] = []
+        for (rowIndex, row) in batchRows.enumerated() {
+            guard let target = batchRemoteTargetByRowID[row.id],
+                case .sftp = target.location,
+                row.hashResult != nil,
+                batchRemoteDigestsByRowID[row.id]?[algorithm] == nil,
+                !(attemptedRemoteAlgorithmsByRowID[row.id]?.contains(algorithm) ?? false)
+            else {
+                continue
+            }
+            missingSFTPEntries.append((rowIndex: rowIndex, target: target))
+        }
+        guard !missingSFTPEntries.isEmpty else { return }
+
+        stopActiveHashTask()
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        hashCancelToken = token
+
+        for entry in missingSFTPEntries where batchRows.indices.contains(entry.rowIndex) {
+            let rowID = batchRows[entry.rowIndex].id
+            attemptedRemoteAlgorithmsByRowID[rowID, default: []].insert(algorithm)
+        }
+
+        operationBar.startDeterminate(
+            status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
+            fraction: 0.0
+        )
+
+        hashTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.resolveSFTPBatchEntries(
+                missingSFTPEntries,
+                algorithms: [algorithm],
+                completedBefore: 0,
+                totalRemote: missingSFTPEntries.count,
+                preserveExistingOnFailure: true,
+                generation: generation,
+                token: token
+            )
+            guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.rebuildDisplayedBatchRowsAndReload()
+            self.updateSelectedRowDetail(relayout: true)
+            self.updateBatchSummaryStatus(announce: true)
+        }
+    }
+
+    private func resolveSFTPBatchEntries(
+        _ entries: [(rowIndex: Int, target: HashTarget)],
+        algorithms: [ChecksumAlgorithm],
+        completedBefore: Int,
+        totalRemote: Int,
+        preserveExistingOnFailure: Bool,
+        generation: UInt64,
+        token: ToolOperationCancelToken
+    ) async -> Int {
+        var completedRemote = completedBefore
+        let customBatchResolver = sftpBatchChecksumResolverForTesting
+
+        if let customBatchResolver {
+            let chunkSize = RemoteChecksumService.defaultSFTPBatchMaxPaths
+            var start = 0
+            while start < entries.count {
+                if token.isCancelled || Task.isCancelled || hashGeneration != generation {
+                    break
+                }
+                let end = min(start + chunkSize, entries.count)
+                let chunk = Array(entries[start..<end])
+                start = end
+
+                let chunkResolutions = await customBatchResolver(chunk.map(\.target), algorithms)
+                if token.isCancelled || Task.isCancelled || hashGeneration != generation {
+                    break
+                }
+                var lastName = chunk.last?.target.displayName ?? ""
+                for (offset, entry) in chunk.enumerated() {
+                    let resolution = chunkResolutions[safe: offset] ?? .cancelled
+                    applyRemoteBatchResolution(
+                        resolution,
+                        atRowIndex: entry.rowIndex,
+                        preserveExistingOnFailure: preserveExistingOnFailure
+                    )
+                    completedRemote += 1
+                    lastName = entry.target.displayName
+                }
+                let message = String(
+                    format: GotooL10n.text(
+                        "fileTools.hash.batch.progressFormat",
+                        defaultValue: "%lld / %lld · %@"
+                    ),
+                    Int64(completedRemote),
+                    Int64(totalRemote),
+                    lastName
+                )
+                operationBar.update(
+                    progress: ToolOperationProgress.determinate(
+                        completed: Int64(completedRemote),
+                        total: Int64(totalRemote),
+                        message: message
+                    )
+                )
+                rebuildDisplayedBatchRowsAndReload()
+            }
+            return completedRemote
+        }
+
+        let completedCounter = OSAllocatedUnfairLock(initialState: completedRemote)
+        let rowIndices = entries.map(\.rowIndex)
+        let displayNames = entries.map(\.target.displayName)
+        _ = await RemoteChecksumService.resolveSFTPChecksumsBatch(
+            targets: entries.map(\.target),
+            algorithms: algorithms,
+            isCancelled: token.isCancelledClosure,
+            onChunkCompleted: { [weak self] chunkPairs in
+                await MainActor.run {
+                    guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+                    var lastName = ""
+                    for pair in chunkPairs {
+                        guard let rowIndex = rowIndices[safe: pair.index] else { continue }
+                        self.applyRemoteBatchResolution(
+                            pair.resolution,
+                            atRowIndex: rowIndex,
+                            preserveExistingOnFailure: preserveExistingOnFailure
+                        )
+                        if let name = displayNames[safe: pair.index] {
+                            lastName = name
+                        }
+                    }
+                    let updatedCompleted = completedCounter.withLock { value -> Int in
+                        value += chunkPairs.count
+                        return value
+                    }
+                    let message = String(
+                        format: GotooL10n.text(
+                            "fileTools.hash.batch.progressFormat",
+                            defaultValue: "%lld / %lld · %@"
+                        ),
+                        Int64(updatedCompleted),
+                        Int64(totalRemote),
+                        lastName
+                    )
+                    self.operationBar.update(
+                        progress: ToolOperationProgress.determinate(
+                            completed: Int64(updatedCompleted),
+                            total: Int64(totalRemote),
+                            message: message
+                        )
+                    )
+                    self.rebuildDisplayedBatchRowsAndReload()
+                }
+            }
+        )
+        return completedCounter.withLock { $0 }
+    }
+
+    private func applyRemoteBatchResolution(
+        _ resolution: RemoteChecksumService.RemoteChecksumResolution,
+        atRowIndex rowIndex: Int,
+        preserveExistingOnFailure: Bool = false
+    ) {
         guard batchRows.indices.contains(rowIndex) else { return }
+        let rowID = batchRows[rowIndex].id
         switch resolution {
         case .resolved(let remoteRes):
-            batchRows[rowIndex].hashResult = remoteRes.asFileHashResult
-            batchRows[rowIndex].byteCount = remoteRes.byteCount ?? batchRows[rowIndex].byteCount
+            var mergedDigests = batchRemoteDigestsByRowID[rowID] ?? [:]
+            for (algo, digest) in remoteRes.digests {
+                mergedDigests[algo] = digest
+            }
+            batchRemoteDigestsByRowID[rowID] = mergedDigests
+            let mergedResult = RemoteChecksumService.RemoteChecksumResult(
+                fileName: remoteRes.fileName,
+                byteCount: remoteRes.byteCount ?? batchRows[rowIndex].byteCount,
+                digests: mergedDigests,
+                source: remoteRes.source,
+                unavailableReason: remoteRes.unavailableReason
+            )
+            batchRows[rowIndex].hashResult = mergedResult.asFileHashResult
+            batchRows[rowIndex].byteCount = mergedResult.byteCount ?? batchRows[rowIndex].byteCount
             batchRows[rowIndex].state = .computed
         case .serverUnsupported(let reason):
+            if preserveExistingOnFailure, batchRows[rowIndex].hashResult != nil {
+                return
+            }
             batchRows[rowIndex].state = .error(reason)
         case .failed(let err):
+            if preserveExistingOnFailure, batchRows[rowIndex].hashResult != nil {
+                return
+            }
             batchRows[rowIndex].state = .error(err.message)
         case .cancelled:
             break
