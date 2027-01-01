@@ -170,8 +170,12 @@ public final class DropboxClient: Sendable {
                 )
             )
         }
-        let endpoint = account.customBaseURL.map { "\($0.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/oauth2/token" }
-            ?? Self.defaultTokenEndpoint
+        let endpoint: String
+        if let customBase = account.customBaseURL?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !customBase.isEmpty {
+            endpoint = "\(customBase)/oauth2/token"
+        } else {
+            endpoint = Self.defaultTokenEndpoint
+        }
         let url = try validatedURL(endpoint, purpose: "Dropbox OAuth Token Endpoint")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
