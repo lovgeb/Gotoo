@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import GotooAI
 import os
+import zlib
 
 public enum ArchivePasswordErrorKind: String, Equatable, Sendable {
     case passwordRequired
@@ -533,6 +534,19 @@ public struct FileHashResult: Sendable, Equatable {
             return name
         }
         return nil
+    }
+
+    public func merging(_ other: FileHashResult) -> FileHashResult {
+        FileHashResult(
+            fileName: fileName.isEmpty ? other.fileName : fileName,
+            byteCount: other.byteCount > 0 ? other.byteCount : byteCount,
+            md5: other.md5.isEmpty ? md5 : other.md5,
+            sha1: other.sha1.isEmpty ? sha1 : other.sha1,
+            sha256: other.sha256.isEmpty ? sha256 : other.sha256,
+            sha384: other.sha384.isEmpty ? sha384 : other.sha384,
+            sha512: other.sha512.isEmpty ? sha512 : other.sha512,
+            crc32: other.crc32.isEmpty ? crc32 : other.crc32
+        )
     }
 }
 
@@ -3957,6 +3971,7 @@ public enum FileService {
 
     public static func computeHashes(
         for url: URL,
+        algorithms: Set<ChecksumAlgorithm> = Set(ChecksumAlgorithm.allCases),
         isCancelled: @Sendable () -> Bool = { false },
         onProgress: (@Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void)? = nil
     ) -> Result<FileHashResult, FileOpError> {
@@ -3971,12 +3986,13 @@ public enum FileService {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
 
-            var md5 = Insecure.MD5()
-            var sha1 = Insecure.SHA1()
-            var sha256 = SHA256()
-            var sha384 = SHA384()
-            var sha512 = SHA512()
-            var crc: UInt32 = 0xFFFFFFFF
+            var md5: Insecure.MD5? = algorithms.contains(.md5) ? Insecure.MD5() : nil
+            var sha1: Insecure.SHA1? = algorithms.contains(.sha1) ? Insecure.SHA1() : nil
+            var sha256: SHA256? = algorithms.contains(.sha256) ? SHA256() : nil
+            var sha384: SHA384? = algorithms.contains(.sha384) ? SHA384() : nil
+            var sha512: SHA512? = algorithms.contains(.sha512) ? SHA512() : nil
+            let computeCRC32 = algorithms.contains(.crc32)
+            var crc: UInt32 = 0xFFFF_FFFF
             var totalBytes: Int64 = 0
 
             while let chunk = try handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
@@ -3987,12 +4003,14 @@ public enum FileService {
                         ))
                 }
                 totalBytes += Int64(chunk.count)
-                md5.update(data: chunk)
-                sha1.update(data: chunk)
-                sha256.update(data: chunk)
-                sha384.update(data: chunk)
-                sha512.update(data: chunk)
-                crc = updateCRC32(crc, data: chunk)
+                md5?.update(data: chunk)
+                sha1?.update(data: chunk)
+                sha256?.update(data: chunk)
+                sha384?.update(data: chunk)
+                sha512?.update(data: chunk)
+                if computeCRC32 {
+                    crc = updateCRC32(crc, data: chunk)
+                }
                 onProgress?(totalBytes, max(expectedTotalBytes, totalBytes))
             }
             if isCancelled() || Task.isCancelled {
@@ -4001,18 +4019,18 @@ public enum FileService {
                         message: GotooL10n.text("fileOp.error.cancelled", defaultValue: "Operation cancelled")
                     ))
             }
-            let finalCRC = crc ^ 0xFFFFFFFF
+            let crc32String = computeCRC32 ? String(format: "%08x", crc ^ 0xFFFF_FFFF) : ""
 
             return .success(
                 FileHashResult(
                     fileName: url.lastPathComponent,
                     byteCount: totalBytes,
-                    md5: md5.finalize().hexString,
-                    sha1: sha1.finalize().hexString,
-                    sha256: sha256.finalize().hexString,
-                    sha384: sha384.finalize().hexString,
-                    sha512: sha512.finalize().hexString,
-                    crc32: String(format: "%08x", finalCRC)
+                    md5: md5?.finalize().hexString ?? "",
+                    sha1: sha1?.finalize().hexString ?? "",
+                    sha256: sha256?.finalize().hexString ?? "",
+                    sha384: sha384?.finalize().hexString ?? "",
+                    sha512: sha512?.finalize().hexString ?? "",
+                    crc32: crc32String
                 ))
         } catch {
             return .failure(FileOpError.from(error))
@@ -4244,11 +4262,24 @@ public enum FileService {
         )
     }
 
+    /// Default bounded worker count for parallel local batch hashing.
+    public static var defaultBatchHashConcurrency: Int {
+        min(max(2, ProcessInfo.processInfo.activeProcessorCount), 4)
+    }
+
+    private struct BatchHashProgressState: Sendable {
+        var completedFiles: Int = 0
+        var finalizedBytes: Int64 = 0
+        var inFlightBytesByIndex: [Int: Int64] = [:]
+        var highWaterBytes: Int64 = 0
+    }
+
     /// Streams hashes in 256 KB chunks across a batch of regular files, reporting per-file and
     /// byte-level progress, preserving per-file errors without aborting the batch, and stopping
     /// promptly when cancelled.
     public static func computeBatchHashes(
         for targets: [BatchHashTarget],
+        algorithms: Set<ChecksumAlgorithm> = Set(ChecksumAlgorithm.allCases),
         isCancelled: @Sendable () -> Bool = { false },
         onProgress: (@Sendable (BatchHashProgress) -> Void)? = nil,
         onItemCompleted: (@Sendable (_ index: Int, _ item: BatchHashItemResult) -> Void)? = nil
@@ -4279,6 +4310,7 @@ public enum FileService {
 
             let fileResult = computeHashes(
                 for: target.url,
+                algorithms: algorithms,
                 isCancelled: isCancelled,
                 onProgress: { fileBytesRead, _ in
                     let currentTotal = baseBytes + fileBytesRead
@@ -4321,6 +4353,153 @@ public enum FileService {
         }
 
         return results
+    }
+
+    /// Streams hashes in 256 KB chunks across a batch of regular files using bounded concurrent
+    /// workers on `BlockingIOExecutor`, preserving deterministic input order, per-file error
+    /// resilience, monotonic progress aggregation, and prompt cancellation across all workers.
+    public static func computeBatchHashesAsync(
+        for targets: [BatchHashTarget],
+        algorithms: Set<ChecksumAlgorithm> = Set(ChecksumAlgorithm.allCases),
+        maxConcurrency: Int? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (BatchHashProgress) -> Void)? = nil,
+        onItemCompleted: (@Sendable (_ index: Int, _ item: BatchHashItemResult) -> Void)? = nil
+    ) async -> [BatchHashItemResult] {
+        guard !targets.isEmpty else { return [] }
+        if isCancelled() || Task.isCancelled {
+            return []
+        }
+
+        let totalFiles = targets.count
+        let expectedTotalBytes = targets.reduce(Int64(0)) { $0 + max(0, $1.byteCount) }
+        let workerLimit = max(1, min(maxConcurrency ?? defaultBatchHashConcurrency, totalFiles))
+        let progressLock = OSAllocatedUnfairLock(initialState: BatchHashProgressState())
+        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+        let combinedIsCancelled: @Sendable () -> Bool = {
+            isCancelled() || taskCancelled.withLock { $0 }
+        }
+
+        return await withTaskCancellationHandler {
+            var orderedResults = [BatchHashItemResult?](repeating: nil, count: totalFiles)
+
+            await withTaskGroup(of: (Int, BatchHashItemResult)?.self) { group in
+                func enqueue(index: Int, target: BatchHashTarget) {
+                    group.addTask {
+                        if combinedIsCancelled() || Task.isCancelled {
+                            return nil
+                        }
+                        return await BlockingIOExecutor.run(qos: .userInitiated) {
+                            if combinedIsCancelled() {
+                                return nil
+                            }
+                            let relPath = target.relativePath
+                            if let onProgress {
+                                progressLock.withLock { state in
+                                    let rawBytes = state.finalizedBytes + state.inFlightBytesByIndex.values.reduce(0, +)
+                                    let completedBytes = max(state.highWaterBytes, rawBytes)
+                                    state.highWaterBytes = completedBytes
+                                    onProgress(
+                                        BatchHashProgress(
+                                            completedFiles: state.completedFiles,
+                                            totalFiles: totalFiles,
+                                            completedBytes: completedBytes,
+                                            totalBytes: max(expectedTotalBytes, completedBytes),
+                                            currentRelativePath: relPath
+                                        )
+                                    )
+                                }
+                            }
+
+                            let fileResult = computeHashes(
+                                for: target.url,
+                                algorithms: algorithms,
+                                isCancelled: combinedIsCancelled,
+                                onProgress: { fileBytesRead, _ in
+                                    guard let onProgress else { return }
+                                    progressLock.withLock { state in
+                                        let previous = state.inFlightBytesByIndex[index] ?? 0
+                                        state.inFlightBytesByIndex[index] = max(previous, fileBytesRead)
+                                        let rawBytes = state.finalizedBytes + state.inFlightBytesByIndex.values.reduce(0, +)
+                                        let completedBytes = max(state.highWaterBytes, rawBytes)
+                                        state.highWaterBytes = completedBytes
+                                        onProgress(
+                                            BatchHashProgress(
+                                                completedFiles: state.completedFiles,
+                                                totalFiles: totalFiles,
+                                                completedBytes: completedBytes,
+                                                totalBytes: max(expectedTotalBytes, completedBytes),
+                                                currentRelativePath: relPath
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+
+                            if combinedIsCancelled() {
+                                progressLock.withLock { state in
+                                    state.inFlightBytesByIndex.removeValue(forKey: index)
+                                }
+                                return nil
+                            }
+
+                            let completedFileBytes: Int64
+                            switch fileResult {
+                            case .success(let hash):
+                                completedFileBytes = max(target.byteCount, hash.byteCount)
+                            case .failure:
+                                completedFileBytes = max(0, target.byteCount)
+                            }
+
+                            let item = BatchHashItemResult(target: target, result: fileResult)
+                            onItemCompleted?(index, item)
+                            progressLock.withLock { state in
+                                state.inFlightBytesByIndex.removeValue(forKey: index)
+                                state.finalizedBytes += completedFileBytes
+                                state.completedFiles += 1
+                                let rawBytes = state.finalizedBytes + state.inFlightBytesByIndex.values.reduce(0, +)
+                                let completedBytes = max(state.highWaterBytes, rawBytes)
+                                state.highWaterBytes = completedBytes
+                                onProgress?(
+                                    BatchHashProgress(
+                                        completedFiles: state.completedFiles,
+                                        totalFiles: totalFiles,
+                                        completedBytes: completedBytes,
+                                        totalBytes: max(expectedTotalBytes, completedBytes),
+                                        currentRelativePath: relPath
+                                    )
+                                )
+                            }
+                            return (index, item)
+                        }
+                    }
+                }
+
+                var nextIndex = 0
+                while nextIndex < workerLimit {
+                    enqueue(index: nextIndex, target: targets[nextIndex])
+                    nextIndex += 1
+                }
+
+                for await completed in group {
+                    if let (index, item) = completed {
+                        orderedResults[index] = item
+                    }
+                    if combinedIsCancelled() || Task.isCancelled {
+                        group.cancelAll()
+                        continue
+                    }
+                    if nextIndex < totalFiles {
+                        enqueue(index: nextIndex, target: targets[nextIndex])
+                        nextIndex += 1
+                    }
+                }
+            }
+
+            return orderedResults.compactMap { $0 }
+        } onCancel: {
+            taskCancelled.withLock { $0 = true }
+        }
     }
 
     private static func commonHashRootDirectory(for urls: [URL]) -> URL {
@@ -4367,12 +4546,20 @@ public enum FileService {
     }
 
     public static func updateCRC32(_ initial: UInt32, bytes: UnsafeRawBufferPointer) -> UInt32 {
-        var crc = initial
-        for byte in bytes {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = crc32Table[idx] ^ (crc >> 8)
+        guard !bytes.isEmpty, let baseAddress = bytes.baseAddress else {
+            return initial
         }
-        return crc
+        var running = uLong(initial ^ 0xFFFF_FFFF)
+        let maxChunk = Int(uInt.max)
+        var offset = 0
+        let totalCount = bytes.count
+        let bytePointer = baseAddress.assumingMemoryBound(to: Bytef.self)
+        while offset < totalCount {
+            let chunkLength = min(totalCount - offset, maxChunk)
+            running = zlib.crc32(running, bytePointer.advanced(by: offset), uInt(chunkLength))
+            offset += chunkLength
+        }
+        return UInt32(truncatingIfNeeded: running) ^ 0xFFFF_FFFF
     }
 
     public enum FinderTagSelectionState: Equatable, Sendable {
