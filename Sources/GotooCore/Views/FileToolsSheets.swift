@@ -1623,10 +1623,6 @@ public final class FileHashWindowController:
 
                 var completedRemote = 0
                 if !sftpEntries.isEmpty {
-                    for entry in sftpEntries where self.batchRows.indices.contains(entry.rowIndex) {
-                        let rowID = self.batchRows[entry.rowIndex].id
-                        self.attemptedRemoteAlgorithmsByRowID[rowID, default: []].insert(activeAlgorithm)
-                    }
                     completedRemote = await self.resolveSFTPBatchEntries(
                         sftpEntries,
                         algorithms: [activeAlgorithm],
@@ -1718,10 +1714,14 @@ public final class FileHashWindowController:
             self.rebuildDisplayedBatchRowsAndReload()
             self.updateSelectedRowDetail(relayout: true)
             self.updateBatchSummaryStatus(announce: true)
+            if self.selectedAlgorithm != activeAlgorithm {
+                self.fetchMissingRemoteDigestsIfNeeded(for: self.selectedAlgorithm)
+            }
         }
     }
 
     private func fetchMissingRemoteDigestsIfNeeded(for algorithm: ChecksumAlgorithm) {
+        guard hashTask == nil else { return }
         var missingSFTPEntries: [(rowIndex: Int, target: HashTarget)] = []
         for (rowIndex, row) in batchRows.enumerated() {
             guard let target = batchRemoteTargetByRowID[row.id],
@@ -1740,11 +1740,6 @@ public final class FileHashWindowController:
         let generation = hashGeneration
         let token = ToolOperationCancelToken()
         hashCancelToken = token
-
-        for entry in missingSFTPEntries where batchRows.indices.contains(entry.rowIndex) {
-            let rowID = batchRows[entry.rowIndex].id
-            attemptedRemoteAlgorithmsByRowID[rowID, default: []].insert(algorithm)
-        }
 
         operationBar.startDeterminate(
             status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
@@ -1769,6 +1764,9 @@ public final class FileHashWindowController:
             self.rebuildDisplayedBatchRowsAndReload()
             self.updateSelectedRowDetail(relayout: true)
             self.updateBatchSummaryStatus(announce: true)
+            if self.selectedAlgorithm != algorithm {
+                self.fetchMissingRemoteDigestsIfNeeded(for: self.selectedAlgorithm)
+            }
         }
     }
 
@@ -1805,6 +1803,7 @@ public final class FileHashWindowController:
                     applyRemoteBatchResolution(
                         resolution,
                         atRowIndex: entry.rowIndex,
+                        attemptedAlgorithms: algorithms,
                         preserveExistingOnFailure: preserveExistingOnFailure
                     )
                     completedRemote += 1
@@ -1847,6 +1846,7 @@ public final class FileHashWindowController:
                         self.applyRemoteBatchResolution(
                             pair.resolution,
                             atRowIndex: rowIndex,
+                            attemptedAlgorithms: algorithms,
                             preserveExistingOnFailure: preserveExistingOnFailure
                         )
                         if let name = displayNames[safe: pair.index] {
@@ -1883,10 +1883,17 @@ public final class FileHashWindowController:
     private func applyRemoteBatchResolution(
         _ resolution: RemoteChecksumService.RemoteChecksumResolution,
         atRowIndex rowIndex: Int,
+        attemptedAlgorithms: [ChecksumAlgorithm] = [],
         preserveExistingOnFailure: Bool = false
     ) {
         guard batchRows.indices.contains(rowIndex) else { return }
         let rowID = batchRows[rowIndex].id
+        if case .cancelled = resolution {
+            return
+        }
+        if !attemptedAlgorithms.isEmpty {
+            attemptedRemoteAlgorithmsByRowID[rowID, default: []].formUnion(attemptedAlgorithms)
+        }
         switch resolution {
         case .resolved(let remoteRes):
             var mergedDigests = batchRemoteDigestsByRowID[rowID] ?? [:]
