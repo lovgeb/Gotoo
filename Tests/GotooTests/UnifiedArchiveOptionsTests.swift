@@ -589,7 +589,7 @@ struct UnifiedArchiveOptionsTests {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
             switch task.state {
-            case .done, .failed, .cancelled:
+            case .finished, .failed, .cancelled:
                 return true
             case .waiting, .running, .paused:
                 try? await Task.sleep(for: .milliseconds(25))
@@ -635,7 +635,7 @@ struct UnifiedArchiveOptionsTests {
         #expect(separateTask.persistedSpec?.extractToSeparateSubfolders == true)
         let separateFinished = await waitForTaskCompletion(separateTask)
         #expect(separateFinished)
-        if case .done = separateTask.state {
+        if case .finished = separateTask.state {
             // Expected
         } else {
             Issue.record("Expected separate-subfolder batch extract to succeed, got \(separateTask.state)")
@@ -656,7 +656,7 @@ struct UnifiedArchiveOptionsTests {
         #expect(directTask.persistedSpec?.extractToSeparateSubfolders == false)
         let directFinished = await waitForTaskCompletion(directTask)
         #expect(directFinished)
-        if case .done = directTask.state {
+        if case .finished = directTask.state {
             // Expected
         } else {
             Issue.record("Expected direct batch extract to succeed, got \(directTask.state)")
@@ -700,7 +700,7 @@ struct UnifiedArchiveOptionsTests {
         )
         let mixedFinished = await waitForTaskCompletion(mixedTask)
         #expect(mixedFinished)
-        if case .done = mixedTask.state {
+        if case .finished = mixedTask.state {
             // Expected
         } else {
             Issue.record("Expected mixed-selection batch extract to succeed, got \(mixedTask.state)")
