@@ -1542,12 +1542,16 @@ public final class TaskQueue {
             if isMove && isSameParent {
                 continue
             }
+            let candidate = destination.appendingPathComponent(fileName)
+            let effectivePolicy: ConflictPolicy =
+                FileService.itemExistsAtPath(candidate.path, fm: fm)
+                ? ConditionalConflictEvaluator.resolve(policy: conflictPolicy, sourceURL: src, existingURL: candidate)
+                : conflictPolicy
             let target: URL
             var shouldMergeDirectories = false
             if !isMove && isSameParent {
                 target = FileService.uniqueCopyName(destination, fileName, fm)
-            } else if conflictPolicy == .merge {
-                let candidate = destination.appendingPathComponent(fileName)
+            } else if effectivePolicy == .merge {
                 if FileService.itemExistsAtPath(candidate.path, fm: fm) {
                     if FileService.isRealDirectory(src) && FileService.isRealDirectory(candidate) {
                         target = candidate
@@ -1558,7 +1562,13 @@ public final class TaskQueue {
                 } else {
                     target = candidate
                 }
-            } else if let resolved = FileService.resolveTarget(destination: destination, name: fileName, policy: conflictPolicy, fm: fm) {
+            } else if let resolved = FileService.resolveTarget(
+                destination: destination,
+                name: fileName,
+                policy: effectivePolicy,
+                source: src,
+                fm: fm
+            ) {
                 target = resolved
             } else {
                 continue
@@ -1574,7 +1584,7 @@ public final class TaskQueue {
                             try fm.moveItem(at: src, to: tmp)
                             try fm.moveItem(at: tmp, to: target)
                         }
-                    } else if conflictPolicy == .overwrite && FileService.itemExistsAtPath(target.path, fm: fm) {
+                    } else if (effectivePolicy == .overwrite || effectivePolicy == .resume) && FileService.itemExistsAtPath(target.path, fm: fm) {
                         let backup = target.deletingLastPathComponent().appendingPathComponent(".gotoo-tmp-\(UUID().uuidString)")
                         try fm.moveItem(at: target, to: backup)
                         do {
