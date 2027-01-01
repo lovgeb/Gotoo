@@ -118,6 +118,59 @@ struct POSIXRegularFileIOTests {
         #expect(entries == ["config.json"])
     }
 
+    @Test("readRangeNoFollow reads exact slices, clamps at EOF, and rejects invalid ranges, symlinks, and directories")
+    func readRangeNoFollowBehaviorAndSafety() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("binary.dat", isDirectory: false)
+        let bytes = Data((0..<256).map { UInt8($0) })
+        try bytes.write(to: fileURL)
+
+        let middle = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: 16, length: 32)
+        #expect(middle.fileSize == 256)
+        #expect(middle.data == Data(bytes[16..<48]))
+
+        let clampedEOF = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: 240, length: 64)
+        #expect(clampedEOF.fileSize == 256)
+        #expect(clampedEOF.data == Data(bytes[240..<256]))
+
+        let atEOF = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: 256, length: 16)
+        #expect(atEOF.fileSize == 256)
+        #expect(atEOF.data.isEmpty)
+
+        let zeroLen = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: 10, length: 0)
+        #expect(zeroLen.fileSize == 256)
+        #expect(zeroLen.data.isEmpty)
+
+        #expect(throws: POSIXRegularFileIO.ReadError.invalidRange) {
+            _ = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: -1, length: 16)
+        }
+        #expect(throws: POSIXRegularFileIO.ReadError.invalidRange) {
+            _ = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: 0, length: -4)
+        }
+        #expect(throws: POSIXRegularFileIO.ReadError.invalidRange) {
+            _ = try POSIXRegularFileIO.readRangeNoFollow(at: fileURL, offset: 257, length: 1)
+        }
+
+        let symlinkURL = dir.appendingPathComponent("binary-link.dat", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: fileURL)
+        #expect(throws: POSIXRegularFileIO.ReadError.symlinkLoop) {
+            _ = try POSIXRegularFileIO.readRangeNoFollow(at: symlinkURL, offset: 0, length: 16)
+        }
+
+        let subdirURL = dir.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirURL, withIntermediateDirectories: true)
+        #expect(throws: POSIXRegularFileIO.ReadError.notRegularFile) {
+            _ = try POSIXRegularFileIO.readRangeNoFollow(at: subdirURL, offset: 0, length: 16)
+        }
+
+        let missingURL = dir.appendingPathComponent("missing.dat", isDirectory: false)
+        #expect(throws: POSIXRegularFileIO.ReadError.notFound) {
+            _ = try POSIXRegularFileIO.readRangeNoFollow(at: missingURL, offset: 0, length: 16)
+        }
+    }
+
     @Test("atomicWriteRegularFile unlinks temp file and preserves target when beforeRename throws")
     func atomicWriteCleansUpTempFileWhenBeforeRenameThrows() throws {
         let dir = try makeTempDir()

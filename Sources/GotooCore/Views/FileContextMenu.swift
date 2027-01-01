@@ -26,6 +26,7 @@ public final class FileContextMenu: NSObject {
         case compareWithOtherPane
         case runQuickLaunch(UUID)
         case quickLook
+        case viewAsHex
         case rename
         case batchRename
         case copy
@@ -740,6 +741,23 @@ public final class FileContextMenu: NSObject {
 
             blocks[.quickLook] = buildBlock { target in
                 add(target, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
+                if single,
+                    let entry = entries.first,
+                    !entry.isRemote,
+                    !entry.isArchiveMember,
+                    !entry.isEffectiveFolder,
+                    !entry.isDirectory,
+                    !entry.isSymlink,
+                    entry.cloudSyncState != .cloudOnly,
+                    entry.url.isFileURL
+                {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.viewAsHex", defaultValue: "View as Hex"),
+                        #selector(actViewAsHex),
+                        enabled: true
+                    )
+                }
             }
 
             let cloudSyncItems = buildBlock { target in
@@ -2133,6 +2151,7 @@ public final class FileContextMenu: NSObject {
         }
     }
     @objc private func actQuickLook() { onAction?(.quickLook) }
+    @objc private func actViewAsHex() { onAction?(.viewAsHex) }
     @objc private func actOpenWithApp(_ sender: NSMenuItem) {
         if let appURL = sender.representedObject as? URL {
             onAction?(.openWithApp(appURL))

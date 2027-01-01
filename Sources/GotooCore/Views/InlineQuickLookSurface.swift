@@ -12,6 +12,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         case thumbnail
         case textSnippet
         case liveQuickLook
+        case hex
     }
 
     /// Headless snapshot/unit-test gate to avoid instantiating live `QLPreviewView` instances.
@@ -97,6 +98,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
     internal var codeHeaderLabelForTesting: NSTextField { codeHeaderLabel }
     internal var codeLabelForTesting: NSTextField { codeLabel }
     internal var codeBottomFadeForTesting: BottomFadeScrimView { codeBottomFade }
+    internal var hexViewerForTesting: HexViewerView { hexViewer }
     internal var quickLookAccessibilityLabelForTesting: String? {
         quickLook?.accessibilityLabel() ?? lastQuickLookAccessibilityLabel
     }
@@ -114,6 +116,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
     private let codeBottomFade = BottomFadeScrimView(frame: .zero)
     private let codeDocView = FlippedView(frame: .zero)
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
+    private let hexViewer = HexViewerView(frame: .zero)
 
     private var currentEntry: FileEntry?
     private var currentEntryID: String?
@@ -187,6 +190,12 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         codeCard.addSubview(codeBottomFade)
         addSubview(codeCard)
 
+        hexViewer.showsToolbar = false
+        hexViewer.layoutMode = .adaptive
+        hexViewer.isHidden = true
+        hexViewer.onNavigationKeyDown = onNavigationKeyDown
+        addSubview(hexViewer)
+
         applyTheme()
         updateAccessibilityMetadata()
     }
@@ -196,6 +205,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         defer { isApplyingTextScale = false }
         codeFont = DesignTokens.fontMonospace(baseCodeFontSize)
         codeHeaderFont = DesignTokens.fontMicro(baseCodeHeaderFontSize)
+        hexViewer.applyTextScale()
         needsLayout = true
         if bounds.width > 0 && bounds.height > 0 {
             layoutSubtreeIfNeeded()
@@ -217,6 +227,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
 
         let pad: CGFloat = min(12, max(0, min(b.width, b.height) * 0.06))
         fallbackImageView.frame = b.insetBy(dx: pad, dy: pad)
+        hexViewer.frame = b
 
         codeCard.frame = b
         let cardBounds = codeCard.bounds
@@ -290,6 +301,11 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         codeBottomFade.baseColor = bg
         codeHeaderLabel.textColor = theme.inkTertiary
         codeLabel.textColor = theme.inkPrimary
+        hexViewer.applyTheme()
+    }
+
+    public func setHexCompactRows(_ compact: Bool) {
+        hexViewer.compactRowsOverride = compact
     }
 
     public func clear() {
@@ -300,6 +316,8 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         quickLook?.previewItem = nil
         codeCard.isHidden = true
         codeBottomFade.isHidden = true
+        hexViewer.clear()
+        hexViewer.isHidden = true
         fallbackImageView.image = nil
         fallbackImageView.isHidden = true
         displayMode = .empty
@@ -314,6 +332,8 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         quickLook?.previewItem = nil
         codeCard.isHidden = true
         codeBottomFade.isHidden = true
+        hexViewer.clear()
+        hexViewer.isHidden = true
         fallbackImageView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)
         fallbackImageView.isHidden = false
         displayMode = .empty
@@ -328,10 +348,47 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         quickLook?.previewItem = nil
         codeCard.isHidden = true
         codeBottomFade.isHidden = true
+        hexViewer.clear()
+        hexViewer.isHidden = true
         fallbackImageView.image = image
         fallbackImageView.isHidden = (image == nil)
         displayMode = (image == nil) ? .empty : .thumbnail
         updateAccessibilityMetadata(placeholderDescription: image?.accessibilityDescription)
+    }
+
+    /// Displays paged hex inspection for a materialized local regular file without triggering downloads.
+    @discardableResult
+    public func displayHex(for entry: FileEntry) -> Bool {
+        cancelPendingWork()
+        currentEntry = entry
+        currentEntryID = entry.id
+
+        guard !entry.isDirectory,
+            !entry.isEffectiveFolder,
+            !entry.isSymlink,
+            let previewURL = resolvedMaterializedURL(for: entry),
+            previewURL.isFileURL
+        else {
+            display(entry: entry)
+            return false
+        }
+
+        quickLook?.isHidden = true
+        quickLook?.previewItem = nil
+        codeCard.isHidden = true
+        codeBottomFade.isHidden = true
+        fallbackImageView.isHidden = true
+        hexViewer.isHidden = false
+        let loaded = hexViewer.load(url: previewURL)
+        guard loaded else {
+            hexViewer.isHidden = true
+            display(entry: entry)
+            return false
+        }
+        displayMode = .hex
+        updateAccessibilityMetadata()
+        needsLayout = true
+        return true
     }
 
     public func display(entry: FileEntry?) {
@@ -348,6 +405,8 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
 
         codeCard.isHidden = true
         codeBottomFade.isHidden = true
+        hexViewer.clear()
+        hexViewer.isHidden = true
 
         let materializedURL = resolvedMaterializedURL(for: entry)
         guard let previewURL = materializedURL else {
@@ -542,7 +601,12 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
             )
             lastQuickLookAccessibilityLabel = liveLabel
             quickLook?.setAccessibilityLabel(liveLabel)
-            setAccessibilityLabel(imageLabel)
+            let hexLabel = String(
+                format: GotooL10n.text("hex.a11y.previewNamed", defaultValue: "Hex preview of %@"),
+                entry.name
+            )
+            hexViewer.setAccessibilityLabel(hexLabel)
+            setAccessibilityLabel(displayMode == .hex ? hexLabel : imageLabel)
         } else {
             let fallbackLabel: String?
             if let trimmedPlaceholder, !trimmedPlaceholder.isEmpty {

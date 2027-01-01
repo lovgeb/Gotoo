@@ -85,6 +85,7 @@ public final class FileDiffWindowController:
     public let rightDisplayName: String
     public var onWindowWillClose: (() -> Void)?
     public var onExternalToolLaunched: ((String) -> Void)?
+    public var onOpenInHexViewer: ((URL) -> Void)?
     public var announcementService: AccessibilityAnnouncementService
 
     public private(set) var viewMode: ViewMode = .sideBySide
@@ -214,6 +215,37 @@ public final class FileDiffWindowController:
     private let binaryLeftDetail = NSTextField(wrappingLabelWithString: "")
     private let binaryRightDetail = NSTextField(wrappingLabelWithString: "")
     private let binaryCardDivider = HairlineView(frame: .zero)
+    private let binaryHexExcerptCard = BackgroundView(frame: .zero)
+    private let binaryHexExcerptTitle = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileDiff.binary.hexExcerptTitle", defaultValue: "Hex Excerpt Around First Difference"),
+        font: DesignTokens.fontSection(11.5),
+        lineBreakMode: .byTruncatingTail
+    )
+    private let binaryHexLeftHeading = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMicro(10.5),
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let binaryHexRightHeading = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMicro(10.5),
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let binaryHexLeftField = NSTextField(wrappingLabelWithString: "")
+    private let binaryHexRightField = NSTextField(wrappingLabelWithString: "")
+    private let binaryOpenLeftHexBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.binary.openLeftHex", defaultValue: "Open Left in Hex"),
+        symbol: "number.square",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.binary.openLeftHexTooltip", defaultValue: "Inspect left file in Peek Hex mode")
+    )
+    private let binaryOpenRightHexBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.binary.openRightHex", defaultValue: "Open Right in Hex"),
+        symbol: "number.square",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.binary.openRightHexTooltip", defaultValue: "Inspect right file in Peek Hex mode")
+    )
+    private var currentBinaryHexExcerpt: HexInspectionService.BinaryDiffExcerpt?
 
     private let errorContainer = BackgroundView(frame: .zero)
     private let errorScroll = GotooScrollView(frame: .zero)
@@ -253,6 +285,10 @@ public final class FileDiffWindowController:
     public var isExternalToolButtonVisibleForTesting: Bool { !externalToolBtn.isHidden }
     public var isExternalToolErrorBannerVisibleForTesting: Bool { !externalToolErrorBanner.isHidden }
     public var externalToolErrorTextForTesting: String { externalToolErrorLabel.stringValue }
+    public var binaryHexExcerptForTesting: HexInspectionService.BinaryDiffExcerpt? { currentBinaryHexExcerpt }
+    public var isBinaryHexExcerptVisibleForTesting: Bool { !binaryHexExcerptCard.isHidden }
+    public var binaryHexLeftAttributedStringForTesting: NSAttributedString { binaryHexLeftField.attributedStringValue }
+    public var binaryHexRightAttributedStringForTesting: NSAttributedString { binaryHexRightField.attributedStringValue }
     public var tableRowCountForTesting: Int { diffTableView.numberOfRows }
     public var statsTextForTesting: String { statsLabel.stringValue }
     public var hunkIndexTextForTesting: String { hunkIndexLabel.stringValue }
@@ -644,6 +680,53 @@ public final class FileDiffWindowController:
         columnsStack.distribution = .fillEqually
         columnsStack.spacing = 20
 
+        binaryHexExcerptCard.cornerRadius = DesignTokens.radiusPanel
+        binaryHexExcerptCard.borderWidth = DesignTokens.strokeHairline
+        binaryHexExcerptCard.isHidden = true
+        binaryHexExcerptCard.translatesAutoresizingMaskIntoConstraints = false
+
+        binaryHexLeftField.font = DesignTokens.fontMonospace(10.5)
+        binaryHexLeftField.isSelectable = true
+        binaryHexLeftField.maximumNumberOfLines = 0
+        binaryHexRightField.font = DesignTokens.fontMonospace(10.5)
+        binaryHexRightField.isSelectable = true
+        binaryHexRightField.maximumNumberOfLines = 0
+
+        let hexLeftStack = NSStackView(views: [binaryHexLeftHeading, binaryHexLeftField])
+        hexLeftStack.orientation = .vertical
+        hexLeftStack.alignment = .leading
+        hexLeftStack.spacing = 4
+
+        let hexRightStack = NSStackView(views: [binaryHexRightHeading, binaryHexRightField])
+        hexRightStack.orientation = .vertical
+        hexRightStack.alignment = .leading
+        hexRightStack.spacing = 4
+
+        let hexExcerptStack = NSStackView(views: [binaryHexExcerptTitle, hexLeftStack, hexRightStack])
+        hexExcerptStack.orientation = .vertical
+        hexExcerptStack.alignment = .leading
+        hexExcerptStack.spacing = 8
+        hexExcerptStack.translatesAutoresizingMaskIntoConstraints = false
+        binaryHexExcerptCard.addSubview(hexExcerptStack)
+
+        for (btn, sel) in [
+            (binaryOpenLeftHexBtn, #selector(actOpenLeftInHex)),
+            (binaryOpenRightHexBtn, #selector(actOpenRightInHex)),
+        ] {
+            btn.font = DesignTokens.fontSmall(11.5)
+            btn.horizontalPadding = 10
+            btn.verticalPadding = 4
+            btn.symbolPointSize = 11.5
+            btn.target = self
+            btn.action = sel
+            btn.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        let hexActionsStack = NSStackView(views: [binaryOpenLeftHexBtn, binaryOpenRightHexBtn])
+        hexActionsStack.orientation = .horizontal
+        hexActionsStack.alignment = .centerY
+        hexActionsStack.spacing = 10
+
         let binaryStack = NSStackView(views: [
             binaryIconView,
             binaryTitleLabel,
@@ -651,12 +734,16 @@ public final class FileDiffWindowController:
             binaryOffsetLabel,
             binaryCardDivider,
             columnsStack,
+            binaryHexExcerptCard,
+            hexActionsStack,
         ])
         binaryStack.orientation = .vertical
         binaryStack.alignment = .centerX
         binaryStack.spacing = 8
         binaryStack.setCustomSpacing(14, after: binaryOffsetLabel)
         binaryStack.setCustomSpacing(14, after: binaryCardDivider)
+        binaryStack.setCustomSpacing(12, after: columnsStack)
+        binaryStack.setCustomSpacing(12, after: binaryHexExcerptCard)
         binaryStack.translatesAutoresizingMaskIntoConstraints = false
         binarySummaryCard.addSubview(binaryStack)
 
@@ -889,6 +976,13 @@ public final class FileDiffWindowController:
             binaryCardDivider.widthAnchor.constraint(equalTo: binaryStack.widthAnchor),
             binaryCardDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
             columnsStack.widthAnchor.constraint(equalTo: binaryStack.widthAnchor),
+            binaryHexExcerptCard.widthAnchor.constraint(equalTo: binaryStack.widthAnchor),
+            hexExcerptStack.topAnchor.constraint(equalTo: binaryHexExcerptCard.topAnchor, constant: 12),
+            hexExcerptStack.leadingAnchor.constraint(equalTo: binaryHexExcerptCard.leadingAnchor, constant: 12),
+            hexExcerptStack.trailingAnchor.constraint(equalTo: binaryHexExcerptCard.trailingAnchor, constant: -12),
+            hexExcerptStack.bottomAnchor.constraint(equalTo: binaryHexExcerptCard.bottomAnchor, constant: -12),
+            binaryOpenLeftHexBtn.heightAnchor.constraint(equalToConstant: 26),
+            binaryOpenRightHexBtn.heightAnchor.constraint(equalToConstant: 26),
 
             binaryStack.topAnchor.constraint(equalTo: binarySummaryCard.topAnchor, constant: 22),
             binaryStack.leadingAnchor.constraint(equalTo: binarySummaryCard.leadingAnchor, constant: 22),
@@ -1361,6 +1455,109 @@ public final class FileDiffWindowController:
             rightDateStr,
             summary.right.sha256
         )
+
+        binaryHexLeftHeading.stringValue = leftDisplayName
+        binaryHexRightHeading.stringValue = rightDisplayName
+        if !summary.areIdentical,
+            let diffOffset = summary.firstDifferingByteOffset,
+            let excerpt = HexInspectionService.loadBinaryDiffExcerpt(
+                leftURL: leftURL,
+                rightURL: rightURL,
+                around: diffOffset,
+                contextRowsBefore: 2,
+                totalRows: 6,
+                bytesPerRow: 16
+            )
+        {
+            currentBinaryHexExcerpt = excerpt
+            binaryHexExcerptCard.isHidden = false
+            renderBinaryHexExcerptIfNeeded()
+        } else {
+            currentBinaryHexExcerpt = nil
+            binaryHexExcerptCard.isHidden = true
+            binaryHexLeftField.stringValue = ""
+            binaryHexRightField.stringValue = ""
+        }
+    }
+
+    private func renderBinaryHexExcerptIfNeeded() {
+        guard let excerpt = currentBinaryHexExcerpt else { return }
+        let theme = AppState.shared.resolvedTheme
+        binaryHexLeftField.attributedStringValue = buildBinaryExcerptAttributedString(
+            excerpt: excerpt,
+            isLeft: true,
+            theme: theme
+        )
+        binaryHexRightField.attributedStringValue = buildBinaryExcerptAttributedString(
+            excerpt: excerpt,
+            isLeft: false,
+            theme: theme
+        )
+    }
+
+    private func buildBinaryExcerptAttributedString(
+        excerpt: HexInspectionService.BinaryDiffExcerpt,
+        isLeft: Bool,
+        theme: ResolvedTheme
+    ) -> NSAttributedString {
+        let font = DesignTokens.fontMonospace(10.5)
+        let offsetAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.inkTertiary,
+        ]
+        let normalAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.inkPrimary,
+        ]
+        let diffBg = isLeft ? theme.diffColors.removedHighlight : theme.diffColors.addedHighlight
+        let diffAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.inkPrimary,
+            .backgroundColor: diffBg,
+        ]
+
+        let result = NSMutableAttributedString()
+        for (rowIdx, row) in excerpt.rows.enumerated() {
+            if rowIdx > 0 {
+                result.append(NSAttributedString(string: "\n", attributes: normalAttrs))
+            }
+            let bytes = isLeft ? row.leftBytes : row.rightBytes
+            let offsetStr = String(format: "%08llX  ", row.offset)
+            result.append(NSAttributedString(string: offsetStr, attributes: offsetAttrs))
+
+            for idx in 0..<excerpt.bytesPerRow {
+                if idx > 0 {
+                    let sep = (excerpt.bytesPerRow == 16 && idx == 8) ? "  " : " "
+                    result.append(NSAttributedString(string: sep, attributes: normalAttrs))
+                }
+                let isDiff = row.differingByteIndices.contains(idx)
+                let token: String
+                if idx < bytes.count {
+                    token = String(format: "%02X", bytes[idx])
+                } else {
+                    token = "--"
+                }
+                result.append(NSAttributedString(string: token, attributes: isDiff ? diffAttrs : normalAttrs))
+            }
+
+            result.append(NSAttributedString(string: "  |", attributes: offsetAttrs))
+            for idx in 0..<bytes.count {
+                let b = bytes[idx]
+                let ch = (b >= 0x20 && b <= 0x7E) ? String(UnicodeScalar(b)) : "."
+                let isDiff = row.differingByteIndices.contains(idx)
+                result.append(NSAttributedString(string: ch, attributes: isDiff ? diffAttrs : normalAttrs))
+            }
+            result.append(NSAttributedString(string: "|", attributes: offsetAttrs))
+        }
+        return result
+    }
+
+    @objc private func actOpenLeftInHex() {
+        onOpenInHexViewer?(leftURL)
+    }
+
+    @objc private func actOpenRightInHex() {
+        onOpenInHexViewer?(rightURL)
     }
 
     private func announceTextDiffSummary(_ document: FileDiffService.TextDiffDocument) {
@@ -1457,6 +1654,15 @@ public final class FileDiffWindowController:
         binaryRightHeading.textColor = theme.inkPrimary
         binaryLeftDetail.textColor = theme.inkSecondary
         binaryRightDetail.textColor = theme.inkSecondary
+        binaryHexExcerptCard.backgroundColor = theme.surfaceBackground
+        binaryHexExcerptCard.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        binaryHexExcerptCard.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        binaryHexExcerptTitle.textColor = theme.inkPrimary
+        binaryHexLeftHeading.textColor = theme.inkSecondary
+        binaryHexRightHeading.textColor = theme.inkSecondary
+        binaryOpenLeftHexBtn.applyTheme()
+        binaryOpenRightHexBtn.applyTheme()
+        renderBinaryHexExcerptIfNeeded()
 
         errorContainer.backgroundColor = theme.surfaceBackground
         errorScroll.backgroundColor = theme.surfaceBackground
@@ -1493,6 +1699,12 @@ public final class FileDiffWindowController:
         binaryRightHeading.font = DesignTokens.fontSection(11.5)
         binaryLeftDetail.font = DesignTokens.fontMonospace(11.0)
         binaryRightDetail.font = DesignTokens.fontMonospace(11.0)
+        binaryHexExcerptTitle.font = DesignTokens.fontSection(11.5)
+        binaryHexLeftHeading.font = DesignTokens.fontMicro(10.5)
+        binaryHexRightHeading.font = DesignTokens.fontMicro(10.5)
+        binaryOpenLeftHexBtn.font = DesignTokens.fontSmall(11.5)
+        binaryOpenRightHexBtn.font = DesignTokens.fontSmall(11.5)
+        renderBinaryHexExcerptIfNeeded()
         errorTitleLabel.font = DesignTokens.fontTitle(13.5)
         errorDetailLabel.font = DesignTokens.fontSmall(12.0)
 

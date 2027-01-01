@@ -655,42 +655,13 @@ public enum ExtendedAttributesService: Sendable {
     }
 
     private static func formatHexDump(_ bytes: Data, totalByteCount: Int) -> String {
-        let byteArray = Array(bytes)
-        var lines: [String] = []
-        let rowWidth = 16
-        var offset = 0
-
-        while offset < byteArray.count {
-            let end = min(offset + rowWidth, byteArray.count)
-            let chunk = byteArray[offset..<end]
-
-            var hexParts: [String] = []
-            hexParts.reserveCapacity(rowWidth)
-            var asciiChars = ""
-            asciiChars.reserveCapacity(rowWidth)
-
-            for idx in 0..<rowWidth {
-                if offset + idx < end {
-                    let b = chunk[offset + idx]
-                    hexParts.append(String(format: "%02x", b))
-                    if b >= 0x20 && b <= 0x7E {
-                        asciiChars.append(Character(UnicodeScalar(b)))
-                    } else {
-                        asciiChars.append(".")
-                    }
-                } else {
-                    hexParts.append("  ")
-                }
-            }
-
-            let offsetStr = String(format: "%04x", offset)
-            lines.append("\(offsetStr)  \(hexParts.joined(separator: " "))  |\(asciiChars)|")
-            offset += rowWidth
-        }
-
-        if totalByteCount > byteArray.count {
-            lines.append("… (showing first \(byteArray.count) of \(totalByteCount) bytes)")
-        }
-        return lines.joined(separator: "\n")
+        HexInspectionService.formatHexDump(
+            bytes,
+            totalByteCount: totalByteCount,
+            bytesPerRow: 16,
+            uppercaseHex: false,
+            offsetHexDigits: 4,
+            insertEightByteGroupGap: false
+        )
     }
 }
