@@ -1709,11 +1709,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     internal var addRuleBtnForTesting: GotooPillButton { addRuleBtn }
     internal var astPreviewStripForTesting: BackgroundView { astPreviewStrip }
     internal var astPreviewLabelForTesting: NSTextField { astPreviewLbl }
-    internal var rulesInputStripForTesting: BackgroundView { rulesInputStrip }
-    internal var emptyPendingBoxForTesting: PanelEmptyOverlayView { emptyPendingBox }
     internal var emptyRulesPresetStackForTesting: NSStackView { emptyRulesPresetStack }
-    internal var presetInvoiceBtnForTesting: GotooPillButton { presetInvoiceBtn }
-    internal var presetInstallerBtnForTesting: GotooPillButton { presetInstallerBtn }
 }
 
 extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDelegate {

@@ -249,7 +249,6 @@ public final class FileDiffWindowController:
 
     public var isTextDiffVisibleForTesting: Bool { !diffScroll.isHidden }
     public var isBinarySummaryVisibleForTesting: Bool { !binarySummaryContainer.isHidden }
-    public var isErrorVisibleForTesting: Bool { !errorContainer.isHidden }
     public var isExternalToolButtonVisibleForTesting: Bool { !externalToolBtn.isHidden }
     public var isExternalToolErrorBannerVisibleForTesting: Bool { !externalToolErrorBanner.isHidden }
     public var externalToolErrorTextForTesting: String { externalToolErrorLabel.stringValue }
@@ -268,7 +267,6 @@ public final class FileDiffWindowController:
     internal var modeSegmentedForTesting: GotooSegmentedPill { modeSegmented }
     internal var binarySummaryContainerForTesting: NSView { binarySummaryContainer }
     internal var errorContainerForTesting: NSView { errorContainer }
-    internal var externalToolErrorDismissButtonForTesting: GotooPillButton { externalToolErrorDismissBtn }
 
     public init(
         leftURL: URL,

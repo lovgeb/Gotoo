@@ -407,10 +407,6 @@ public enum ArchiveBrowseService {
         sevenZZToolCache.reset()
     }
 
-    internal static func resetSevenZZToolCacheForTesting() {
-        sevenZZToolCache.reset()
-    }
-
     /// 查找本机可用的 `7zz` 可执行文件路径（独立于 `availableRarTool()`，即使同时安装了 `unar` 也能直接定位 `7zz`）。
     public static func availableSevenZZTool(
         searchPaths: [String]? = nil,

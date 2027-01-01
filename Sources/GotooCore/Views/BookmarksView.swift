@@ -29,11 +29,8 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     public var displayedBookmarksForTesting: [SavedBookmark] { displayedBookmarks }
     internal var cardViewsForTesting: [BookmarkItemCardView] { cardViews }
-    internal var filterButtonsForTesting: [GotooPillButton] { filterButtons.map(\.button) }
-    internal var layoutButtonsForTesting: [GotooPillButton] { layoutButtons.map(\.button) }
     internal var headerContainerForTesting: NSView { headerContainer }
     internal var filterContainerForTesting: NSView { filterContainer }
-    internal var pasteButtonForTesting: GotooPillButton { pasteBtn }
     internal var sortButtonForTesting: GotooPillButton { sortBtn }
     internal var cardBorderWidthForTesting: CGFloat {
         AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
@@ -259,12 +256,6 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     public func setInlineQueryForTesting(_ query: String) {
         inlineQuery = query
         filterField.stringValue = query
-        reloadDisplayedBookmarks()
-    }
-
-    public func selectTagFilterForTesting(_ tag: String?) {
-        activeTagFilter = tag
-        syncTagButtonStyles()
         reloadDisplayedBookmarks()
     }
 

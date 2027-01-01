@@ -9139,8 +9139,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         popover.show(relativeTo: anchorRect, of: anchorView, preferredEdge: preferredEdge)
     }
 
-    internal var folderNotePopoverForTesting: NSPopover? { folderNotePopover }
-
     internal func restoreFocusAfterFolderNotePopoverClose(anchorView: NSView?) {
         if let anchorView,
             anchorView !== workspaceContainer,

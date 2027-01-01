@@ -41,7 +41,6 @@ public final class PathRecoveryPopoverController: NSViewController {
     public var subtitleTextForTesting: String { subtitleLabel.stringValue }
     public var hasSuggestionButtonForTesting: Bool { suggestionButton != nil }
     public var hasCreateFolderButtonForTesting: Bool { createFolderButton != nil }
-    public var suggestionButtonTitleForTesting: String? { suggestionButton?.title }
 
     public static func suggestedDisplayLabel(for diagnosis: PathCompletionEngine.MissingSegmentDiagnosis) -> String? {
         guard let suggestedURL = diagnosis.suggestedMatchURL else { return nil }

@@ -153,7 +153,6 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
 
     internal var headerCardForTesting: NSView { headerCard }
     internal var macPassContainerCardForTesting: NSView { macPassContainerCard }
-    internal var macPassCanvasViewForTesting: NSView { macPassCanvasView }
     internal var checkupCardForTesting: NSView { checkupCard }
     internal var checkupBadgeViewForTesting: NSView { checkupBadgeView }
     internal var checkupFreeUpSpaceButtonForTesting: GotooPillButton? {

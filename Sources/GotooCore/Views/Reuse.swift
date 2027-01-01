@@ -640,7 +640,6 @@ public final class InlineNewFileFormatBar: NSView {
 
     internal var chipCountForTesting: Int { chips.count }
     internal var chipFramesForTesting: [NSRect] { chips.map(\.frame) }
-    internal var chipToolTipsForTesting: [String] { chips.compactMap(\.toolTip) }
 
     internal func chipViewForTesting(_ preset: NewFileFormatPreset) -> NSControl? {
         chips.first { $0.preset == preset }

@@ -62,7 +62,6 @@ public final class MarkdownEditorWindowController:
     public private(set) var lastSaveErrorMessage: String?
 
     public var unsavedChangesDecisionForTesting: (() -> UnsavedChangesDecision)?
-    public var externalConflictDecisionForTesting: (() -> ExternalConflictDecision)?
     public var saveErrorHandlerForTesting: ((String) -> Void)?
 
     private var savedText: String = ""
@@ -760,25 +759,14 @@ public final class MarkdownEditorWindowController:
             completeSuccessfulSave(textToSave: textToSave, updatedDate: updatedDate)
             return true
         } catch MarkdownDocumentError.externalModificationDetected {
-            guard let hook = externalConflictDecisionForTesting else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let saved = await self.saveChanges()
-                    if saved {
-                        self.performConfirmedClose()
-                    }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let saved = await self.saveChanges()
+                if saved {
+                    self.performConfirmedClose()
                 }
-                return false
             }
-            switch hook() {
-            case .overwrite:
-                return saveChangesSynchronouslyForTesting(forceOverwrite: true)
-            case .reloadFromDisk:
-                loadDocumentFromDisk()
-                return false
-            case .cancel:
-                return false
-            }
+            return false
         } catch {
             let message = error.localizedDescription
             lastSaveErrorMessage = message
@@ -1080,9 +1068,6 @@ public final class MarkdownEditorWindowController:
     }
 
     private func resolveExternalConflictDecision() async -> ExternalConflictDecision {
-        if let hook = externalConflictDecisionForTesting {
-            return hook()
-        }
         let title = String(
             format: GotooL10n.text(
                 "markdown.editor.alert.conflictTitle",
