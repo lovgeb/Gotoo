@@ -121,7 +121,11 @@ public final class WindowSheetCoordinator {
                 }
             }
             if let accessoryView = accessoryViewProvider?(alert) {
+                if let responsiveAccessory = accessoryView as? any TextScaleResponsive {
+                    responsiveAccessory.applyTextScale()
+                }
                 alert.accessoryView = accessoryView
+                alert.layout()
             }
             alert.window.appearance = AppState.shared.resolvedTheme.appearance
 
@@ -143,6 +147,12 @@ public final class WindowSheetCoordinator {
         in window: NSWindow?
     ) async -> NSApplication.ModalResponse {
         alert.window.appearance = AppState.shared.resolvedTheme.appearance
+        if let responsiveAccessory = alert.accessoryView as? any TextScaleResponsive {
+            responsiveAccessory.applyTextScale()
+        }
+        if alert.accessoryView != nil {
+            alert.layout()
+        }
         if let hook = alertHandlerForTesting {
             let titles = alert.buttons.map(\.title)
             if let response = hook(alert.messageText, alert.informativeText, titles, alert.alertStyle) {

@@ -3809,6 +3809,33 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         rebuildKeyViewLoop()
     }
 
+    internal func makeExportLogsAccessoryView() -> (form: GotooAccessoryFormView, popup: NSPopUpButton) {
+        let accessory = GotooAccessoryFormView(
+            baseWidth: 280,
+            maxWidth: 440,
+            baseLabelWidth: 64,
+            baseMinControlWidth: 180,
+            baseControlHeight: 26,
+            baseRowSpacing: 8,
+            baseColumnGap: 6,
+            baseHorizontalPadding: 8,
+            baseVerticalPadding: 6,
+            baseFontSize: 11,
+            labelAlignment: .right
+        )
+        let popup = accessory.addLabeledPopUp(
+            labelText: GotooL10n.text("taskQueue.exportLogs.formatLabel", defaultValue: "Format:"),
+            titles: [
+                GotooL10n.text("taskQueue.exportLogs.formatLog", defaultValue: "Plain Text (.log)"),
+                GotooL10n.text("taskQueue.exportLogs.formatJSON", defaultValue: "Structured JSON (.json)"),
+            ],
+            selectedIndex: 0,
+            target: self,
+            action: #selector(exportFormatChanged(_:))
+        )
+        return (accessory, popup)
+    }
+
     @objc private func exportLogsClicked() {
         guard !queue.tasks.isEmpty else { return }
         selectedExportFormat = .log
@@ -3822,21 +3849,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             panel.allowedContentTypes = [.plainText]
         }
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 34))
-        let formatLabel = NSTextField(labelWithString: GotooL10n.text("taskQueue.exportLogs.formatLabel", defaultValue: "Format:"))
-        formatLabel.font = DesignTokens.fontSmall()
-        formatLabel.frame = NSRect(x: 8, y: 8, width: 64, height: 18)
-        accessory.addSubview(formatLabel)
-
-        let popup = NSPopUpButton(frame: NSRect(x: 74, y: 4, width: 196, height: 26), pullsDown: false)
-        popup.addItems(withTitles: [
-            GotooL10n.text("taskQueue.exportLogs.formatLog", defaultValue: "Plain Text (.log)"),
-            GotooL10n.text("taskQueue.exportLogs.formatJSON", defaultValue: "Structured JSON (.json)"),
-        ])
-        popup.selectItem(at: 0)
-        popup.target = self
-        popup.action = #selector(exportFormatChanged(_:))
-        accessory.addSubview(popup)
+        let (accessory, _) = makeExportLogsAccessoryView()
         panel.accessoryView = accessory
         activeExportPanel = panel
 

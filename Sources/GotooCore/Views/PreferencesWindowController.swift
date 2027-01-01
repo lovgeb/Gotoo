@@ -9043,6 +9043,71 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(.general, preserveScroll: true)
     }
 
+    internal static func makeSkipRuleAccessoryForm(
+        for existing: TransferSkipRule
+    ) -> (
+        form: GotooAccessoryFormView,
+        nameField: NSTextField,
+        patternsField: NSTextField,
+        targetPop: NSPopUpButton,
+        fieldPop: NSPopUpButton,
+        modePop: NSPopUpButton,
+        minSizeField: NSTextField,
+        maxSizeField: NSTextField
+    ) {
+        let form = GotooAccessoryFormView(
+            baseWidth: 380,
+            maxWidth: 500,
+            baseLabelWidth: 112,
+            baseControlHeight: 26,
+            baseRowSpacing: 8,
+            baseVerticalPadding: 6,
+            baseFontSize: 11.5,
+            labelAlignment: .right
+        )
+
+        let nameField = form.addLabeledTextField(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldName", defaultValue: "Rule Name"),
+            value: existing.name,
+            placeholder: GotooL10n.text("prefs.general.skipRules.fieldNamePlaceholder", defaultValue: "e.g. Build Artifacts")
+        )
+        let patternsField = form.addLabeledTextField(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldPatterns", defaultValue: "Patterns"),
+            value: existing.patterns.joined(separator: ", "),
+            placeholder: "*.tmp, node_modules"
+        )
+        let targetPop = form.addLabeledPopUp(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldTarget", defaultValue: "Target"),
+            titles: TransferSkipRuleTarget.allCases.map(\.localizedTitle),
+            selectedIndex: TransferSkipRuleTarget.allCases.firstIndex(of: existing.target) ?? 0
+        )
+        let fieldPop = form.addLabeledPopUp(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldMatchField", defaultValue: "Match On"),
+            titles: TransferSkipMatchField.allCases.map(\.localizedTitle),
+            selectedIndex: TransferSkipMatchField.allCases.firstIndex(of: existing.matchField) ?? 0
+        )
+        let modePop = form.addLabeledPopUp(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldMatchMode", defaultValue: "Match Mode"),
+            titles: TransferSkipMatchMode.allCases.map(\.localizedTitle),
+            selectedIndex: TransferSkipMatchMode.allCases.firstIndex(of: existing.matchMode) ?? 0
+        )
+
+        let minMBStr = existing.minSizeBytes.map { String(format: "%.2f", Double($0) / 1_048_576.0) } ?? ""
+        let maxMBStr = existing.maxSizeBytes.map { String(format: "%.2f", Double($0) / 1_048_576.0) } ?? ""
+        let minSizeField = form.addLabeledTextField(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldMinSize", defaultValue: "Min Size (MB)"),
+            value: minMBStr,
+            placeholder: ""
+        )
+        let maxSizeField = form.addLabeledTextField(
+            labelText: GotooL10n.text("prefs.general.skipRules.fieldMaxSize", defaultValue: "Max Size (MB)"),
+            value: maxMBStr,
+            placeholder: ""
+        )
+
+        return (form, nameField, patternsField, targetPop, fieldPop, modePop, minSizeField, maxSizeField)
+    }
+
     @objc private func editSkipRuleClicked(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue,
             raw.hasPrefix("skipruleedit:"),
@@ -9059,84 +9124,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         alert.addButton(withTitle: GotooL10n.text("prefs.common.save", defaultValue: "Save"))
         alert.addButton(withTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"))
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 224))
-
-        func addLabeledField(_ labelText: String, y: CGFloat, value: String, placeholder: String) -> NSTextField {
-            let lbl = NSTextField(labelWithString: labelText)
-            lbl.font = DesignTokens.fontSmall(11.5)
-            lbl.alignment = .right
-            lbl.frame = NSRect(x: 0, y: y + 2, width: 112, height: 18)
-            container.addSubview(lbl)
-
-            let field = NSTextField(string: value)
-            field.font = DesignTokens.fontSmall(11.5)
-            field.placeholderString = placeholder
-            field.frame = NSRect(x: 120, y: y, width: 256, height: 22)
-            container.addSubview(field)
-            return field
-        }
-
-        func addLabeledPopUp(_ labelText: String, y: CGFloat, titles: [String], selectedIndex: Int) -> NSPopUpButton {
-            let lbl = NSTextField(labelWithString: labelText)
-            lbl.font = DesignTokens.fontSmall(11.5)
-            lbl.alignment = .right
-            lbl.frame = NSRect(x: 0, y: y + 2, width: 112, height: 18)
-            container.addSubview(lbl)
-
-            let pop = NSPopUpButton(frame: NSRect(x: 120, y: y - 1, width: 256, height: 24), pullsDown: false)
-            pop.addItems(withTitles: titles)
-            pop.selectItem(at: max(0, min(selectedIndex, titles.count - 1)))
-            container.addSubview(pop)
-            return pop
-        }
-
-        let nameField = addLabeledField(
-            GotooL10n.text("prefs.general.skipRules.fieldName", defaultValue: "Rule Name"),
-            y: 196,
-            value: existing.name,
-            placeholder: GotooL10n.text("prefs.general.skipRules.fieldNamePlaceholder", defaultValue: "e.g. Build Artifacts")
-        )
-        let patternsField = addLabeledField(
-            GotooL10n.text("prefs.general.skipRules.fieldPatterns", defaultValue: "Patterns"),
-            y: 166,
-            value: existing.patterns.joined(separator: ", "),
-            placeholder: "*.tmp, node_modules"
-        )
-        let targetPop = addLabeledPopUp(
-            GotooL10n.text("prefs.general.skipRules.fieldTarget", defaultValue: "Target"),
-            y: 136,
-            titles: TransferSkipRuleTarget.allCases.map(\.localizedTitle),
-            selectedIndex: TransferSkipRuleTarget.allCases.firstIndex(of: existing.target) ?? 0
-        )
-        let fieldPop = addLabeledPopUp(
-            GotooL10n.text("prefs.general.skipRules.fieldMatchField", defaultValue: "Match On"),
-            y: 106,
-            titles: TransferSkipMatchField.allCases.map(\.localizedTitle),
-            selectedIndex: TransferSkipMatchField.allCases.firstIndex(of: existing.matchField) ?? 0
-        )
-        let modePop = addLabeledPopUp(
-            GotooL10n.text("prefs.general.skipRules.fieldMatchMode", defaultValue: "Match Mode"),
-            y: 76,
-            titles: TransferSkipMatchMode.allCases.map(\.localizedTitle),
-            selectedIndex: TransferSkipMatchMode.allCases.firstIndex(of: existing.matchMode) ?? 0
-        )
-
-        let minMBStr = existing.minSizeBytes.map { String(format: "%.2f", Double($0) / 1_048_576.0) } ?? ""
-        let maxMBStr = existing.maxSizeBytes.map { String(format: "%.2f", Double($0) / 1_048_576.0) } ?? ""
-        let minSizeField = addLabeledField(
-            GotooL10n.text("prefs.general.skipRules.fieldMinSize", defaultValue: "Min Size (MB)"),
-            y: 44,
-            value: minMBStr,
-            placeholder: ""
-        )
-        let maxSizeField = addLabeledField(
-            GotooL10n.text("prefs.general.skipRules.fieldMaxSize", defaultValue: "Max Size (MB)"),
-            y: 14,
-            value: maxMBStr,
-            placeholder: ""
-        )
-        _ = maxSizeField
-
+        let (container, nameField, patternsField, targetPop, fieldPop, modePop, minSizeField, maxSizeField) =
+            Self.makeSkipRuleAccessoryForm(for: existing)
         alert.accessoryView = container
 
         let applyEdit: () -> Void = { [weak self] in
@@ -9221,6 +9210,45 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         presentEditorRuleModal(existingRule: existing, initialExtensions: existing.extensions.joined(separator: ", "))
     }
 
+    internal static func makeEditorRuleAccessoryForm(
+        existingRule: FileTypeEditorRule?,
+        initialExtensions: String,
+        choices: [(name: String, path: String)]
+    ) -> (form: GotooAccessoryFormView, extField: NSTextField, appPop: NSPopUpButton) {
+        let form = GotooAccessoryFormView(
+            baseWidth: 380,
+            maxWidth: 500,
+            baseLabelWidth: 100,
+            baseControlHeight: 26,
+            baseRowSpacing: 8,
+            baseVerticalPadding: 6,
+            baseFontSize: 11.5,
+            labelAlignment: .right
+        )
+
+        let extField = form.addLabeledTextField(
+            labelText: GotooL10n.text("prefs.general.editorRules.fieldExtensions", defaultValue: "Extensions"),
+            value: initialExtensions,
+            placeholder: "md, markdown, txt"
+        )
+
+        let titles = choices.map(\.name) + [GotooL10n.text("prefs.general.editor.chooseOther", defaultValue: "Choose Another App…")]
+        var selectedIndex = 0
+        if let existingPath = existingRule?.applicationPath, !existingPath.isEmpty {
+            let stdExisting = URL(fileURLWithPath: (existingPath as NSString).expandingTildeInPath).standardizedFileURL.path
+            if let idx = choices.firstIndex(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdExisting }) {
+                selectedIndex = idx
+            }
+        }
+        let appPop = form.addLabeledPopUp(
+            labelText: GotooL10n.text("prefs.general.editorRules.fieldApp", defaultValue: "Application"),
+            titles: titles,
+            selectedIndex: selectedIndex
+        )
+
+        return (form, extField, appPop)
+    }
+
     private func presentEditorRuleModal(existingRule: FileTypeEditorRule?, initialExtensions: String) {
         let alert = NSAlert()
         alert.messageText =
@@ -9234,42 +9262,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         alert.addButton(withTitle: GotooL10n.text("prefs.common.save", defaultValue: "Save"))
         alert.addButton(withTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"))
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 68))
-
-        let extLabel = NSTextField(
-            labelWithString: GotooL10n.text("prefs.general.editorRules.fieldExtensions", defaultValue: "Extensions")
-        )
-        extLabel.font = DesignTokens.fontSmall(11.5)
-        extLabel.alignment = .right
-        extLabel.frame = NSRect(x: 0, y: 42, width: 100, height: 18)
-        container.addSubview(extLabel)
-
-        let extField = NSTextField(string: initialExtensions)
-        extField.font = DesignTokens.fontSmall(11.5)
-        extField.placeholderString = "md, markdown, txt"
-        extField.frame = NSRect(x: 108, y: 40, width: 268, height: 22)
-        container.addSubview(extField)
-
-        let appLabel = NSTextField(
-            labelWithString: GotooL10n.text("prefs.general.editorRules.fieldApp", defaultValue: "Application")
-        )
-        appLabel.font = DesignTokens.fontSmall(11.5)
-        appLabel.alignment = .right
-        appLabel.frame = NSRect(x: 0, y: 12, width: 100, height: 18)
-        container.addSubview(appLabel)
-
         let choices = QuickLaunchService.detectInstalledEditors(including: existingRule?.applicationPath ?? AppState.shared.settings.customEditorApp)
-        let appPop = NSPopUpButton(frame: NSRect(x: 108, y: 9, width: 268, height: 24), pullsDown: false)
-        appPop.addItems(
-            withTitles: choices.map(\.name) + [GotooL10n.text("prefs.general.editor.chooseOther", defaultValue: "Choose Another App…")]
+        let (container, extField, appPop) = Self.makeEditorRuleAccessoryForm(
+            existingRule: existingRule,
+            initialExtensions: initialExtensions,
+            choices: choices
         )
-        if let existingPath = existingRule?.applicationPath, !existingPath.isEmpty {
-            let stdExisting = URL(fileURLWithPath: (existingPath as NSString).expandingTildeInPath).standardizedFileURL.path
-            if let idx = choices.firstIndex(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdExisting }) {
-                appPop.selectItem(at: idx)
-            }
-        }
-        container.addSubview(appPop)
         alert.accessoryView = container
 
         let hostWindow = window

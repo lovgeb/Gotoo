@@ -3534,6 +3534,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     responsiveWC.applyTextScale()
                 }
             }
+            var excludedWindowIDs: Set<ObjectIdentifier> = [
+                ObjectIdentifier(palette),
+                ObjectIdentifier(goToFolderPanel),
+            ]
+            if let mainWin = window {
+                excludedWindowIDs.insert(ObjectIdentifier(mainWin))
+            }
+            Self.refreshTextScaleResponsiveAccessoryViews(in: appWindows, excluding: excludedWindowIDs)
         }
         if let wsView = workspacePopover?.view {
             DesignTokens.refreshFonts(in: wsView)
@@ -3547,6 +3555,56 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         GotooTooltipController.shared.refreshThemeIfVisible()
         layoutWindowSubtree()
         syncWorkspace()
+    }
+
+    /// Notifies any `TextScaleResponsive` accessory views hosted inside open alert or save-panel windows.
+    internal static func refreshTextScaleResponsiveAccessoryViews(
+        in windows: [NSWindow],
+        excluding excludedWindows: Set<ObjectIdentifier> = []
+    ) {
+        var visitedWindows = Set<ObjectIdentifier>()
+        var refreshedResponsiveViews = Set<ObjectIdentifier>()
+        var queue = windows
+
+        func notifyResponsiveSubtree(in root: NSView) {
+            let rootID = ObjectIdentifier(root)
+            if let responsiveView = root as? any TextScaleResponsive {
+                if refreshedResponsiveViews.insert(rootID).inserted {
+                    responsiveView.applyTextScale()
+                }
+                if root is GotooAccessoryFormView || root is DropletSaveAccessoryView {
+                    return
+                }
+            }
+            for subview in root.subviews {
+                notifyResponsiveSubtree(in: subview)
+            }
+        }
+
+        while !queue.isEmpty {
+            let win = queue.removeFirst()
+            let winID = ObjectIdentifier(win)
+            guard visitedWindows.insert(winID).inserted else { continue }
+
+            if let sheet = win.attachedSheet {
+                queue.append(sheet)
+            }
+
+            if let savePanel = win as? NSSavePanel, let accessory = savePanel.accessoryView {
+                DesignTokens.refreshFonts(in: accessory)
+                notifyResponsiveSubtree(in: accessory)
+            }
+
+            guard !excludedWindows.contains(winID) else { continue }
+            let isModalOrPanelHost =
+                (win is NSPanel)
+                || (win.sheetParent != nil)
+                || (win.windowController == nil && win.contentViewController == nil)
+            if isModalOrPanelHost, let contentView = win.contentView {
+                notifyResponsiveSubtree(in: contentView)
+                contentView.needsLayout = true
+            }
+        }
     }
 
     private func syncTabBar() {
