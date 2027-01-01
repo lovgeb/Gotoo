@@ -1132,8 +1132,7 @@ public final class FileHashWindowController:
     internal var remoteResultForTesting: RemoteChecksumService.RemoteChecksumResult? { remoteResult }
     internal private(set) var batchTableReloadCountForTesting: Int = 0
     internal var remoteChecksumResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
-    internal var sftpBatchChecksumResolverForTesting:
-        (@Sendable ([HashTarget], [ChecksumAlgorithm]) async -> [RemoteChecksumService.RemoteChecksumResolution])?
+    internal var sftpBatchChecksumResolverForTesting: (@Sendable ([HashTarget], [ChecksumAlgorithm]) async -> [RemoteChecksumService.RemoteChecksumResolution])?
     internal var streamingFallbackResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
 
     internal func startBatchHashingForTesting() {
