@@ -754,7 +754,7 @@ public final class DropletUploadDispatcher {
                 }
             }
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         return alert.runModal() == .alertFirstButtonReturn
     }
 
