@@ -11,6 +11,11 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     public var onEditTags: ((UUID, [String]) -> Void)?
     public var onAssignCollection: ((UUID, UUID?) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
+    public var onUndoRemoveRequested: (() -> Bool)?
+    public var onEnableGlobalCaptureRequested: (() -> Void)?
+    public var isGlobalCaptureActiveProvider: () -> Bool = {
+        AppState.shared.settings.enableGlobalBookmarkCapture && GlobalBookmarkCaptureService.shared.isRegistered
+    }
     public var onPasteURLRequested: ((UUID?) -> Void)?
     public var onDropWebURLs: (([URL], UUID?) -> Void)?
     public var onLayoutModeChanged: ((BookmarkLayoutMode) -> Void)?
@@ -31,7 +36,15 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     internal var cardViewsForTesting: [BookmarkItemCardView] { cardViews }
     internal var headerContainerForTesting: NSView { headerContainer }
     internal var filterContainerForTesting: NSView { filterContainer }
+    internal var filterFieldForTesting: GotooFocusAwareTextField { filterField }
     internal var sortButtonForTesting: GotooPillButton { sortBtn }
+    internal var tagButtonsForTesting: [(tag: String, button: GotooPillButton)] { tagButtons }
+    internal var tagOverflowButtonForTesting: GotooPillButton? { tagOverflowButton }
+    internal var overflowTagsForTesting: [String] { overflowTags }
+    internal var clearFiltersButtonForTesting: GotooPillButton { clearFiltersBtn }
+    internal var enableGlobalCaptureButtonForTesting: GotooPillButton { enableGlobalCaptureBtn }
+    internal var emptyHintTextForTesting: String { emptyHintLabel.stringValue }
+    internal private(set) var lastScrolledRectForTesting: NSRect?
     internal var cardBorderWidthForTesting: CGFloat {
         AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
     }
@@ -40,6 +53,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     private var collections: [BookmarkCollection] = []
     private var displayedBookmarks: [SavedBookmark] = []
     private var availableTags: [String] = []
+    private var overflowTags: [String] = []
     private var isFilterFocused = false
     private var isDropTargeted = false
 
@@ -75,6 +89,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     private var filterButtons: [(filter: BookmarkFilterKind, button: GotooPillButton)] = []
     private let tagStrip = NSView(frame: .zero)
     private var tagButtons: [(tag: String, button: GotooPillButton)] = []
+    private var tagOverflowButton: GotooPillButton?
     private let headerDivider = HairlineView(frame: .zero)
 
     private let scrollView = GotooScrollView(frame: .zero)
@@ -85,6 +100,18 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     private let emptyIconView = GotooCenteredSymbolView(symbol: "bookmark", pointSize: 28, weight: .regular)
     private let emptyTitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontTitle(14), alignment: .center)
     private let emptyHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(12), alignment: .center)
+    private let clearFiltersBtn = GotooPillButton(
+        title: GotooL10n.text("bookmarks.action.clearFilters", defaultValue: "Clear Filters"),
+        symbol: "line.3.horizontal.decrease.circle",
+        style: .neutral,
+        tooltip: GotooL10n.text("bookmarks.action.clearFilters.tooltip", defaultValue: "Reset search query and active filters (Esc)")
+    )
+    private let enableGlobalCaptureBtn = GotooPillButton(
+        title: GotooL10n.text("bookmarks.action.enableGlobalCapture", defaultValue: "Enable Global Capture"),
+        symbol: "keyboard",
+        style: .neutral,
+        tooltip: GotooL10n.text("bookmarks.action.enableGlobalCapture.tooltip", defaultValue: "Enable global bookmark shortcut ⌃⌥⌘B")
+    )
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
@@ -191,9 +218,21 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         emptyTitleLabel.lineBreakMode = .byWordWrapping
         emptyHintLabel.maximumNumberOfLines = 0
         emptyHintLabel.lineBreakMode = .byWordWrapping
+        clearFiltersBtn.target = self
+        clearFiltersBtn.action = #selector(handleClearFiltersClicked)
+        clearFiltersBtn.setAccessibilityLabel(GotooL10n.text("bookmarks.action.clearFilters", defaultValue: "Clear Filters"))
+        clearFiltersBtn.isHidden = true
+        enableGlobalCaptureBtn.target = self
+        enableGlobalCaptureBtn.action = #selector(handleEnableGlobalCaptureClicked)
+        enableGlobalCaptureBtn.setAccessibilityLabel(
+            GotooL10n.text("bookmarks.action.enableGlobalCapture", defaultValue: "Enable Global Capture")
+        )
+        enableGlobalCaptureBtn.isHidden = true
         emptyStateBox.addSubview(emptyIconView)
         emptyStateBox.addSubview(emptyTitleLabel)
         emptyStateBox.addSubview(emptyHintLabel)
+        emptyStateBox.addSubview(clearFiltersBtn)
+        emptyStateBox.addSubview(enableGlobalCaptureBtn)
         addSubview(emptyStateBox)
 
         applyTheme()
@@ -257,6 +296,16 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         inlineQuery = query
         filterField.stringValue = query
         reloadDisplayedBookmarks()
+    }
+
+    public func selectTagForTesting(_ tag: String?) {
+        activeTagFilter = tag
+        rebuildTagButtons()
+        reloadDisplayedBookmarks()
+    }
+
+    internal func buildOverflowTagsMenuForTesting() -> NSMenu {
+        buildOverflowTagsMenu()
     }
 
     public var activeCollectionID: UUID? {
@@ -331,8 +380,87 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         } else {
             activeTagFilter = tapped
         }
-        syncTagButtonStyles()
+        rebuildTagButtons()
         reloadDisplayedBookmarks()
+    }
+
+    @objc private func handleTagOverflowClicked(_ sender: GotooPillButton) {
+        onFocused?()
+        let menu = buildOverflowTagsMenu()
+        let pt = NSPoint(x: 0, y: sender.bounds.height + 4)
+        menu.popUp(positioning: nil, at: pt, in: sender)
+    }
+
+    private func buildOverflowTagsMenu() -> NSMenu {
+        let menu = NSMenu(title: GotooL10n.text("bookmarks.tags.moreTooltip", defaultValue: "Show more tags"))
+        for tag in overflowTags {
+            let item = NSMenuItem(
+                title: "#\(tag)",
+                action: #selector(handleOverflowTagSelected(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = tag
+            item.state = activeTagFilter?.caseInsensitiveCompare(tag) == .orderedSame ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func handleOverflowTagSelected(_ sender: NSMenuItem) {
+        onFocused?()
+        guard let selected = sender.representedObject as? String else { return }
+        if activeTagFilter?.caseInsensitiveCompare(selected) == .orderedSame {
+            activeTagFilter = nil
+        } else {
+            activeTagFilter = selected
+        }
+        rebuildTagButtons()
+        reloadDisplayedBookmarks()
+    }
+
+    @objc private func handleClearFiltersClicked() {
+        onFocused?()
+        clearAllFilters()
+    }
+
+    @objc private func handleEnableGlobalCaptureClicked() {
+        onFocused?()
+        onEnableGlobalCaptureRequested?()
+        updateEmptyState()
+        needsLayout = true
+    }
+
+    public func clearAllFilters() {
+        inlineQuery = ""
+        filterField.stringValue = ""
+        activeTagFilter = nil
+        activeFilter = defaultFilterForCurrentTarget
+        syncFilterButtons()
+        rebuildTagButtons()
+        reloadDisplayedBookmarks()
+    }
+
+    private var defaultFilterForCurrentTarget: BookmarkFilterKind {
+        currentTarget == .favourites ? .favourites : .all
+    }
+
+    private var hasActiveFilters: Bool {
+        !inlineQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || activeFilter != defaultFilterForCurrentTarget
+            || activeTagFilter != nil
+    }
+
+    private var isFilterFieldFocused: Bool {
+        if window?.firstResponder === filterField {
+            return true
+        }
+        if let fieldEditor = window?.firstResponder as? NSTextView,
+            fieldEditor.delegate as? NSTextField === filterField
+        {
+            return true
+        }
+        return false
     }
 
     public func controlTextDidChange(_ obj: Notification) {
@@ -341,21 +469,238 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         reloadDisplayedBookmarks()
     }
 
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === filterField else { return false }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            if hasActiveFilters {
+                clearAllFilters()
+            }
+            window?.makeFirstResponder(self)
+            return true
+        }
+        return false
+    }
+
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if mods == .command && chars == "f" {
+            onFocused?()
+            focusSearchField()
+            return true
+        }
         if mods == .command && chars == "v" {
             // Do not intercept Cmd+V if the user is typing inside the inline filter text field.
-            if let fieldEditor = window?.firstResponder as? NSTextView,
-                fieldEditor.delegate as? NSTextField === filterField
-            {
+            if isFilterFieldFocused {
                 return super.performKeyEquivalent(with: event)
             }
             onFocused?()
             onPasteURLRequested?(activeCollectionID)
             return true
         }
+        if mods == .command && chars == "z" {
+            if isFilterFieldFocused {
+                return super.performKeyEquivalent(with: event)
+            }
+            if onUndoRemoveRequested?() == true {
+                onFocused?()
+                return true
+            }
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        guard mods.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 123:  // Left arrow
+            onFocused?()
+            moveSelection(.left)
+        case 124:  // Right arrow
+            onFocused?()
+            moveSelection(.right)
+        case 125:  // Down arrow
+            onFocused?()
+            moveSelection(.down)
+        case 126:  // Up arrow
+            onFocused?()
+            moveSelection(.up)
+        case 36, 76:  // Return / Enter
+            openSelectedBookmark()
+        case 51, 117:  // Backspace / Forward Delete
+            removeSelectedBookmark()
+        case 53:  // Escape
+            cancelOperation(nil)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        if isFilterFieldFocused {
+            if hasActiveFilters {
+                clearAllFilters()
+            }
+            window?.makeFirstResponder(self)
+            return
+        }
+        if hasActiveFilters {
+            clearAllFilters()
+            return
+        }
+        super.cancelOperation(sender)
+    }
+
+    private enum NavigationDirection {
+        case left
+        case right
+        case up
+        case down
+    }
+
+    private func moveSelection(_ direction: NavigationDirection) {
+        let count = displayedBookmarks.count
+        guard count > 0 else { return }
+
+        guard let currentID = selectedBookmarkID,
+            let currentIndex = displayedBookmarks.firstIndex(where: { $0.id == currentID })
+        else {
+            selectBookmark(at: 0)
+            return
+        }
+
+        let nextIndex: Int
+        switch layoutMode {
+        case .list, .headlines:
+            switch direction {
+            case .up, .left:
+                nextIndex = max(0, currentIndex - 1)
+            case .down, .right:
+                nextIndex = min(count - 1, currentIndex + 1)
+            }
+        case .grid:
+            let cols = gridColumnCount(minCardWidth: 220)
+            switch direction {
+            case .left:
+                nextIndex = max(0, currentIndex - 1)
+            case .right:
+                nextIndex = min(count - 1, currentIndex + 1)
+            case .up:
+                nextIndex = currentIndex >= cols ? currentIndex - cols : currentIndex
+            case .down:
+                nextIndex = currentIndex + cols < count ? currentIndex + cols : currentIndex
+            }
+        case .masonry:
+            nextIndex = nextMasonryIndex(from: currentIndex, direction: direction)
+        }
+        selectBookmark(at: nextIndex)
+    }
+
+    private func gridColumnCount(minCardWidth: CGFloat) -> Int {
+        let pad: CGFloat = 16
+        let viewportW = scrollView.frame.width > 0 ? scrollView.frame.width : bounds.width
+        let usableW = max(180, viewportW - pad * 2)
+        let gap: CGFloat = 12
+        return max(1, min(4, Int(floor((usableW + gap) / (minCardWidth + gap)))))
+    }
+
+    private func nextMasonryIndex(from currentIndex: Int, direction: NavigationDirection) -> Int {
+        let count = displayedBookmarks.count
+        guard cardViews.count == count,
+            cardViews.allSatisfy({ $0.frame.width > 0 && $0.frame.height > 0 })
+        else {
+            let cols = gridColumnCount(minCardWidth: 210)
+            switch direction {
+            case .left: return max(0, currentIndex - 1)
+            case .right: return min(count - 1, currentIndex + 1)
+            case .up: return currentIndex >= cols ? currentIndex - cols : currentIndex
+            case .down: return currentIndex + cols < count ? currentIndex + cols : currentIndex
+            }
+        }
+
+        let currentFrame = cardViews[currentIndex].frame
+        switch direction {
+        case .up:
+            let above = cardViews.enumerated().filter { idx, card in
+                idx != currentIndex
+                    && abs(card.frame.midX - currentFrame.midX) < 4
+                    && card.frame.minY < currentFrame.minY
+            }
+            return above.max(by: { $0.element.frame.minY < $1.element.frame.minY })?.offset ?? currentIndex
+        case .down:
+            let below = cardViews.enumerated().filter { idx, card in
+                idx != currentIndex
+                    && abs(card.frame.midX - currentFrame.midX) < 4
+                    && card.frame.minY > currentFrame.minY
+            }
+            return below.min(by: { $0.element.frame.minY < $1.element.frame.minY })?.offset ?? currentIndex
+        case .left:
+            let leftCards = cardViews.enumerated().filter { idx, card in
+                idx != currentIndex && card.frame.midX < currentFrame.midX - 4
+            }
+            guard let nearestColX = leftCards.map(\.element.frame.midX).max() else {
+                return max(0, currentIndex - 1)
+            }
+            let columnCandidates = leftCards.filter { abs($0.element.frame.midX - nearestColX) < 4 }
+            return columnCandidates.min {
+                abs($0.element.frame.midY - currentFrame.midY) < abs($1.element.frame.midY - currentFrame.midY)
+            }?.offset ?? currentIndex
+        case .right:
+            let rightCards = cardViews.enumerated().filter { idx, card in
+                idx != currentIndex && card.frame.midX > currentFrame.midX + 4
+            }
+            guard let nearestColX = rightCards.map(\.element.frame.midX).min() else {
+                return min(count - 1, currentIndex + 1)
+            }
+            let columnCandidates = rightCards.filter { abs($0.element.frame.midX - nearestColX) < 4 }
+            return columnCandidates.min {
+                abs($0.element.frame.midY - currentFrame.midY) < abs($1.element.frame.midY - currentFrame.midY)
+            }?.offset ?? currentIndex
+        }
+    }
+
+    private func selectBookmark(at index: Int) {
+        guard index >= 0, index < displayedBookmarks.count else { return }
+        selectedBookmarkID = displayedBookmarks[index].id
+        syncCardSelection()
+        scrollCardIntoView(at: index)
+    }
+
+    private func syncCardSelection() {
+        for existing in cardViews {
+            existing.setSelected(existing.bookmark.id == selectedBookmarkID)
+        }
+    }
+
+    private func scrollCardIntoView(at index: Int) {
+        guard index >= 0, index < cardViews.count else { return }
+        let cardFrame = cardViews[index].frame
+        let padded = cardFrame.insetBy(dx: 0, dy: -12)
+        let targetRect = documentView.bounds.isEmpty ? cardFrame : padded.intersection(documentView.bounds)
+        let scrollRect = targetRect.isEmpty ? cardFrame : targetRect
+        lastScrolledRectForTesting = scrollRect
+        documentView.scrollToVisible(scrollRect)
+    }
+
+    private func openSelectedBookmark() {
+        guard let selectedID = selectedBookmarkID,
+            let bookmark = displayedBookmarks.first(where: { $0.id == selectedID }),
+            let url = bookmark.resolvedWebURL
+        else { return }
+        onFocused?()
+        onOpenURL?(url)
+    }
+
+    private func removeSelectedBookmark() {
+        guard let selectedID = selectedBookmarkID,
+            displayedBookmarks.contains(where: { $0.id == selectedID })
+        else { return }
+        onFocused?()
+        onRemoveBookmark?(selectedID)
     }
 
     // MARK: - Drag & Drop Reception
@@ -486,6 +831,11 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             query: inlineQuery,
             sortOrder: sortOrder
         )
+        if let selectedID = selectedBookmarkID,
+            !displayedBookmarks.contains(where: { $0.id == selectedID })
+        {
+            selectedBookmarkID = nil
+        }
         countBadgeLabel.stringValue = "\(displayedBookmarks.count)"
         rebuildCards()
         updateEmptyState()
@@ -511,12 +861,30 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             }
         }
         tags.sort { $0.localizedStandardCompare($1) == .orderedAscending }
-        availableTags = Array(tags.prefix(12))
+
+        let maxVisibleTags = 12
+        if tags.count <= maxVisibleTags {
+            availableTags = tags
+            overflowTags = []
+        } else {
+            var visible = Array(tags.prefix(maxVisibleTags))
+            if let active = activeTagFilter,
+                let activeIdx = tags.firstIndex(where: { $0.caseInsensitiveCompare(active) == .orderedSame }),
+                activeIdx >= maxVisibleTags
+            {
+                visible[maxVisibleTags - 1] = tags[activeIdx]
+            }
+            availableTags = visible
+            let visibleLower = Set(visible.map { $0.lowercased() })
+            overflowTags = tags.filter { !visibleLower.contains($0.lowercased()) }
+        }
 
         for entry in tagButtons {
             entry.button.removeFromSuperview()
         }
         tagButtons.removeAll()
+        tagOverflowButton?.removeFromSuperview()
+        tagOverflowButton = nil
 
         for (index, tag) in availableTags.enumerated() {
             let isActive = activeTagFilter?.caseInsensitiveCompare(tag) == .orderedSame
@@ -537,7 +905,27 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             tagStrip.addSubview(btn)
             tagButtons.append((tag, btn))
         }
-        tagStrip.isHidden = tagButtons.isEmpty
+
+        if !overflowTags.isEmpty {
+            let moreTitle = String(
+                format: GotooL10n.text("bookmarks.tags.moreFormat", defaultValue: "+%d more"),
+                overflowTags.count
+            )
+            let moreBtn = GotooPillButton(
+                title: moreTitle,
+                symbol: "chevron.down",
+                style: .neutral,
+                tooltip: GotooL10n.text("bookmarks.tags.moreTooltip", defaultValue: "Show more tags")
+            )
+            moreBtn.symbolPosition = .trailing
+            moreBtn.target = self
+            moreBtn.action = #selector(handleTagOverflowClicked(_:))
+            moreBtn.setAccessibilityLabel(moreTitle)
+            tagStrip.addSubview(moreBtn)
+            tagOverflowButton = moreBtn
+        }
+
+        tagStrip.isHidden = tagButtons.isEmpty && tagOverflowButton == nil
     }
 
     private func rebuildCards() {
@@ -557,10 +945,9 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             card.onSelect = { [weak self] id in
                 guard let self else { return }
                 self.onFocused?()
+                self.window?.makeFirstResponder(self)
                 self.selectedBookmarkID = id
-                for existing in self.cardViews {
-                    existing.setSelected(existing.bookmark.id == id)
-                }
+                self.syncCardSelection()
             }
             card.onOpen = { [weak self] bm in
                 self?.onFocused?()
@@ -650,33 +1037,41 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         }
     }
 
-    private func syncTagButtonStyles() {
-        for entry in tagButtons {
-            let active = activeTagFilter?.caseInsensitiveCompare(entry.tag) == .orderedSame
-            entry.button.isToggledOn = active
-            entry.button.style = active ? .accent : .neutral
-        }
-    }
-
     private func updateEmptyState() {
         let isEmpty = displayedBookmarks.isEmpty
         emptyStateBox.isHidden = !isEmpty
         scrollView.isHidden = isEmpty
-        guard isEmpty else { return }
-        if !inlineQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || activeFilter != .all || activeTagFilter != nil {
+        guard isEmpty else {
+            clearFiltersBtn.isHidden = true
+            enableGlobalCaptureBtn.isHidden = true
+            return
+        }
+        if hasActiveFilters {
             emptyIconView.symbolName = "magnifyingglass"
             emptyTitleLabel.stringValue = GotooL10n.text("bookmarks.empty.filteredTitle", defaultValue: "No Matching Bookmarks")
             emptyHintLabel.stringValue = GotooL10n.text(
                 "bookmarks.empty.filteredHint",
                 defaultValue: "Try clearing the filter or switching content types."
             )
+            clearFiltersBtn.isHidden = false
+            enableGlobalCaptureBtn.isHidden = true
         } else {
             emptyIconView.symbolName = "bookmark"
             emptyTitleLabel.stringValue = GotooL10n.text("bookmarks.empty.title", defaultValue: "No Saved Bookmarks Yet")
-            emptyHintLabel.stringValue = GotooL10n.text(
-                "bookmarks.empty.hint",
-                defaultValue: "Press ⌘V to paste a web URL here, drag links onto this view, or use ⌃⌥⌘B from any app."
-            )
+            clearFiltersBtn.isHidden = true
+            if isGlobalCaptureActiveProvider() {
+                emptyHintLabel.stringValue = GotooL10n.text(
+                    "bookmarks.empty.hint",
+                    defaultValue: "Press ⌘V to paste a web URL here, drag links onto this view, or use ⌃⌥⌘B from any app."
+                )
+                enableGlobalCaptureBtn.isHidden = true
+            } else {
+                emptyHintLabel.stringValue = GotooL10n.text(
+                    "bookmarks.empty.hintCaptureDisabled",
+                    defaultValue: "Press ⌘V to paste a web URL here, drag links onto this view, or enable Global Bookmark Capture below."
+                )
+                enableGlobalCaptureBtn.isHidden = false
+            }
         }
     }
 
@@ -783,6 +1178,14 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
                 entry.button.frame = NSRect(x: tx, y: ty, width: bw, height: pillH)
                 tx += bw + pillGapX
             }
+            if let moreBtn = tagOverflowButton {
+                let bw = max(60, ceil(moreBtn.fittingSize.width))
+                if tx > padX && tx + bw > w - padX {
+                    tx = padX
+                    ty += pillH + pillGapY
+                }
+                moreBtn.frame = NSRect(x: tx, y: ty, width: bw, height: pillH)
+            }
             let tagStripH = ty + pillH + 6
             tagStrip.frame = NSRect(x: 0, y: y, width: w, height: tagStripH)
             y += tagStripH
@@ -798,7 +1201,9 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         layoutCards(viewportWidth: contentRect.width, minHeight: contentRect.height)
 
         let emptyW = min(380, max(200, contentRect.width - 40))
-        let emptyH: CGFloat = 132
+        let visibleActionBtn: GotooPillButton? =
+            !clearFiltersBtn.isHidden ? clearFiltersBtn : (!enableGlobalCaptureBtn.isHidden ? enableGlobalCaptureBtn : nil)
+        let emptyH: CGFloat = visibleActionBtn != nil ? 168 : 132
         emptyStateBox.frame = NSRect(
             x: floor((contentRect.width - emptyW) / 2),
             y: y + floor(max(24, (contentRect.height - emptyH) / 2)),
@@ -808,6 +1213,11 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         emptyIconView.frame = NSRect(x: floor((emptyW - 36) / 2), y: 0, width: 36, height: 36)
         emptyTitleLabel.frame = NSRect(x: 0, y: 44, width: emptyW, height: 24)
         emptyHintLabel.frame = NSRect(x: 0, y: 74, width: emptyW, height: 48)
+        if let actionBtn = visibleActionBtn {
+            let btnW = min(emptyW, max(120, ceil(actionBtn.fittingSize.width)))
+            let btnH: CGFloat = 26
+            actionBtn.frame = NSRect(x: floor((emptyW - btnW) / 2), y: 130, width: btnW, height: btnH)
+        }
     }
 
     private func layoutFilterContainer() {
@@ -895,11 +1305,14 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         for entry in layoutButtons { entry.button.needsDisplay = true }
         for entry in filterButtons { entry.button.needsDisplay = true }
         for entry in tagButtons { entry.button.needsDisplay = true }
+        tagOverflowButton?.needsDisplay = true
         for card in cardViews { card.applyTheme() }
 
         emptyIconView.tintColor = theme.inkTertiary
         emptyTitleLabel.textColor = theme.inkPrimary
         emptyHintLabel.textColor = theme.inkSecondary
+        clearFiltersBtn.needsDisplay = true
+        enableGlobalCaptureBtn.needsDisplay = true
 
         if isDropTargeted {
             layer?.borderColor = theme.accent.cgColor

@@ -44,6 +44,11 @@ public final class GlobalBookmarkCaptureService {
     public var safariTabProvider: () -> (url: URL, title: String?)? = {
         GlobalBookmarkCaptureService.queryFrontSafariTab()
     }
+    public var isAppActiveProvider: () -> Bool = {
+        NSApp?.isActive ?? false
+    }
+    internal var registerHotKeyOverrideForTesting: (() -> Bool)?
+    internal private(set) var lastHUDMessageForTesting: String?
 
     public init() {}
 
@@ -57,17 +62,24 @@ public final class GlobalBookmarkCaptureService {
     }
 
     /// Synchronizes Carbon hotkey registration with the opt-in user setting.
-    public func syncRegistration(enabled: Bool) {
+    @discardableResult
+    public func syncRegistration(enabled: Bool) -> Bool {
         if enabled {
-            register()
+            return register()
         } else {
             unregister()
+            return true
         }
     }
 
     @discardableResult
     public func register() -> Bool {
         guard !isRegistered else { return true }
+        if let override = registerHotKeyOverrideForTesting {
+            let ok = override()
+            isRegistered = ok
+            return ok
+        }
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
@@ -207,38 +219,49 @@ public final class GlobalBookmarkCaptureService {
                 enrichMetadata: enrichMetadata
             )
         else {
+            let noURLMessage = GotooL10n.text(
+                "bookmarks.capture.noURL",
+                defaultValue: "No http/https URL found to save"
+            )
             if showHUD {
                 showNonActivatingConfirmation(
-                    message: GotooL10n.text(
-                        "bookmarks.capture.noURL",
-                        defaultValue: "No http/https URL found to save"
-                    ),
-                    symbol: "exclamationmark.circle"
+                    message: noURLMessage,
+                    symbol: "exclamationmark.circle",
+                    appState: appState,
+                    severity: .info
                 )
+            } else if isAppActiveProvider() {
+                appState.setStatus(noURLMessage, severity: .info)
             }
             return .noValidURL
         }
 
         if result.isDuplicate {
+            let duplicateMessage = String(
+                format: GotooL10n.text("bookmarks.capture.alreadySaved", defaultValue: "Already bookmarked: %@"),
+                result.bookmark.displayTitle
+            )
             if showHUD {
                 showNonActivatingConfirmation(
-                    message: String(
-                        format: GotooL10n.text("bookmarks.capture.alreadySaved", defaultValue: "Already bookmarked: %@"),
-                        result.bookmark.displayTitle
-                    ),
-                    symbol: "bookmark.fill"
+                    message: duplicateMessage,
+                    symbol: "bookmark.fill",
+                    appState: appState,
+                    severity: .info
                 )
             }
             return .duplicate(result.bookmark, source: candidate.source)
         }
 
+        let savedMessage = String(
+            format: GotooL10n.text("bookmarks.capture.saved", defaultValue: "Saved to Bookmarks: %@"),
+            result.bookmark.displayTitle
+        )
         if showHUD {
             showNonActivatingConfirmation(
-                message: String(
-                    format: GotooL10n.text("bookmarks.capture.saved", defaultValue: "Saved to Bookmarks: %@"),
-                    result.bookmark.displayTitle
-                ),
-                symbol: "bookmark.fill"
+                message: savedMessage,
+                symbol: "bookmark.fill",
+                appState: appState,
+                severity: .success
             )
         }
         return .saved(result.bookmark, source: candidate.source)
@@ -274,8 +297,17 @@ public final class GlobalBookmarkCaptureService {
         return (url, title.isEmpty ? nil : title)
     }
 
-    private func showNonActivatingConfirmation(message: String, symbol: String) {
-        guard !NSApp.isActive else { return }
+    private func showNonActivatingConfirmation(
+        message: String,
+        symbol: String,
+        appState: AppState,
+        severity: StatusSeverity
+    ) {
+        lastHUDMessageForTesting = message
+        if isAppActiveProvider() {
+            appState.setStatus(message, severity: severity)
+            return
+        }
         hudDismissTask?.cancel()
         hudPanel?.orderOut(nil)
 

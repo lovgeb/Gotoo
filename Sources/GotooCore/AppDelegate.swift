@@ -252,7 +252,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         service.startScheduler()
         ProfileSyncCoordinator.shared.configureFromSettings()
-        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: state.settings.enableGlobalBookmarkCapture)
+        if state.settings.enableGlobalBookmarkCapture {
+            _ = state.setGlobalBookmarkCaptureEnabled(true)
+        } else {
+            _ = GlobalBookmarkCaptureService.shared.syncRegistration(enabled: false)
+        }
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1714,7 +1718,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return true
         }
         if action == #selector(toggleGlobalBookmarkCapture) {
-            menuItem.state = state.settings.enableGlobalBookmarkCapture ? .on : .off
+            menuItem.state =
+                (state.settings.enableGlobalBookmarkCapture && GlobalBookmarkCaptureService.shared.isRegistered)
+                ? .on
+                : .off
             return true
         }
 
@@ -1746,15 +1753,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 }
                 return false
             }
+            if currentState.activePane?.isShowingBookmarks == true,
+                let bookmarkUndoTitle = currentState.nextUndoBookmarkRemovalTitle
+            {
+                menuItem.title = String(
+                    format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: "Undo named action menu item"),
+                    bookmarkUndoTitle
+                )
+                return true
+            }
             if let title = currentState.undoService.nextUndoTitle {
                 menuItem.title = String(
                     format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: "Undo named action menu item"),
                     title
                 )
-            } else {
-                menuItem.title = baseUndo
+                return currentState.undoService.canUndo
             }
-            return currentState.undoService.canUndo
+            if let bookmarkUndoTitle = currentState.nextUndoBookmarkRemovalTitle {
+                menuItem.title = String(
+                    format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: "Undo named action menu item"),
+                    bookmarkUndoTitle
+                )
+                return true
+            }
+            menuItem.title = baseUndo
+            return false
         }
         if action == #selector(smartRedo) {
             let baseRedo = GotooL10n.text("menu.edit.redo", defaultValue: "Redo", comment: "Redo menu item")
@@ -2041,6 +2064,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func smartUndo() {
         if isEditingText { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil); return }
+        let currentState = activeState
+        if (currentState.activePane?.isShowingBookmarks == true && currentState.canUndoBookmarkRemoval)
+            || (!currentState.undoService.canUndo && currentState.canUndoBookmarkRemoval)
+        {
+            _ = currentState.undoLastBookmarkRemoval()
+            return
+        }
         activeController?.undoLastFileOp()
     }
     @objc private func smartRedo() {
@@ -2274,9 +2304,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func goHome() { activeController?.goHome() }
     @objc private func openBookmarks() { activeController?.openBookmarks() }
     @objc private func toggleGlobalBookmarkCapture() {
-        let next = !activeState.settings.enableGlobalBookmarkCapture
-        activeState.setGlobalBookmarkCaptureEnabled(next)
-        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: next)
+        let isCurrentlyActive =
+            activeState.settings.enableGlobalBookmarkCapture && GlobalBookmarkCaptureService.shared.isRegistered
+        activeState.setGlobalBookmarkCaptureEnabled(!isCurrentlyActive)
     }
     @objc private func goDesktop() { activeController?.goDesktop() }
     @objc private func goDocuments() { activeController?.goDocuments() }

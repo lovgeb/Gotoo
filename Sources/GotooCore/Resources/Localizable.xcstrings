@@ -7150,6 +7150,74 @@
         }
       }
     },
+    "bookmarks.action.clearFilters": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Filters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除筛选"
+          }
+        }
+      }
+    },
+    "bookmarks.action.clearFilters.tooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset search query and active filters (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置搜索词和当前筛选条件 (Esc)"
+          }
+        }
+      }
+    },
+    "bookmarks.action.enableGlobalCapture": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Global Capture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用全局收藏快捷键"
+          }
+        }
+      }
+    },
+    "bookmarks.action.enableGlobalCapture.tooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable global bookmark shortcut ⌃⌥⌘B"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用全局书签快捷键 ⌃⌥⌘B"
+          }
+        }
+      }
+    },
     "bookmarks.action.pasteURL": {
       "extractionState": "manual",
       "localizations": {
@@ -7218,6 +7286,23 @@
         }
       }
     },
+    "bookmarks.capture.enabledStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global Bookmark Capture enabled (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用全局书签捕获（%@）"
+          }
+        }
+      }
+    },
     "bookmarks.capture.noURL": {
       "extractionState": "manual",
       "localizations": {
@@ -7231,6 +7316,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到网页链接"
+          }
+        }
+      }
+    },
+    "bookmarks.capture.registrationFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not register global shortcut %@ — it may be in use by another app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法注册全局快捷键 %@，可能已被其他应用占用。"
           }
         }
       }
@@ -7411,13 +7513,30 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste a web URL with ⌘V, click Paste URL, or drag links into a collection."
+            "value": "Press ⌘V to paste a web URL here, drag links onto this view, or use ⌃⌥⌘B from any app."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "按 ⌘V 粘贴网页链接、点击“粘贴网址”或将链接拖入集合。"
+            "value": "按 ⌘V 粘贴网页链接、将链接拖入此处，或在任意应用中使用 ⌃⌥⌘B。"
+          }
+        }
+      }
+    },
+    "bookmarks.empty.hintCaptureDisabled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press ⌘V to paste a web URL here, drag links onto this view, or enable Global Bookmark Capture below."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 ⌘V 粘贴网页链接、将链接拖入此处，或在下方启用全局书签捕获。"
           }
         }
       }
@@ -7915,6 +8034,40 @@
         }
       }
     },
+    "bookmarks.status.removed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed bookmark: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除书签：%@"
+          }
+        }
+      }
+    },
+    "bookmarks.status.restored": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored bookmark: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复书签：%@"
+          }
+        }
+      }
+    },
     "bookmarks.tag.filterTooltip": {
       "extractionState": "manual",
       "localizations": {
@@ -7966,6 +8119,40 @@
         }
       }
     },
+    "bookmarks.tags.moreFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%d more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多 +%d"
+          }
+        }
+      }
+    },
+    "bookmarks.tags.moreTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show more tags"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示更多标签"
+          }
+        }
+      }
+    },
     "bookmarks.title": {
       "extractionState": "manual",
       "localizations": {
@@ -7979,6 +8166,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "书签"
+          }
+        }
+      }
+    },
+    "bookmarks.undo.removeBookmark": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除“%@”"
           }
         }
       }
