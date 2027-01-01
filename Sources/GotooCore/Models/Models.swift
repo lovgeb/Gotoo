@@ -3626,11 +3626,6 @@ public enum FlatViewScope: Equatable, Hashable, Sendable {
         return false
     }
 
-    public var selectedFolderCount: Int {
-        if case .selectedFolders(let urls) = self { return urls.count }
-        return 0
-    }
-
     public func rootURLs(paneRoot: URL) -> [URL] {
         switch self {
         case .currentFolder:

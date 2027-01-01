@@ -9,8 +9,6 @@ public enum FileSplitCombineService {
 
     /// Default streaming chunk buffer size (2 MiB).
     public static let defaultBufferSize: Int = 2 * 1024 * 1024
-    /// Minimum streaming chunk buffer size (1 MiB) for production runs.
-    public static let minBufferSize: Int = 1 * 1024 * 1024
     /// Maximum streaming chunk buffer size (4 MiB).
     public static let maxBufferSize: Int = 4 * 1024 * 1024
     /// Upper cap on generated part count to prevent accidental filesystem exhaustion.
@@ -123,13 +121,6 @@ public enum FileSplitCombineService {
         public let crcFileURL: URL?
         public let conflictingURLs: [URL]
         public let availableDestinationBytes: Int64?
-
-        public var allOutputURLs: [URL] {
-            if let crcFileURL {
-                return partURLs + [crcFileURL]
-            }
-            return partURLs
-        }
     }
 
     public struct SplitResult: Equatable, Sendable {
