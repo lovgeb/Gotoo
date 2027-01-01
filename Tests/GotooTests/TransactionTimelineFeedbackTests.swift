@@ -367,6 +367,10 @@ struct TransactionTimelineFeedbackTests {
 
         #expect(ctrl.inlineStatusLabelForTesting.isHidden == false)
         #expect(!ctrl.inlineStatusTextForTesting.isEmpty)
+        #expect(ctrl.txTableForTesting.selectedRow == 0)
+        #expect(ctrl.opsTableForTesting.numberOfRows == 1)
+        ctrl.opsTableForTesting.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        #expect(ctrl.opsTableForTesting.selectedRow == 0)
 
         let baseOpsHeaderTitlePt = ctrl.opsHeaderTitleForTesting.font?.pointSize ?? 0
         let baseSummaryPt = ctrl.summaryCountLabelForTesting.font?.pointSize ?? 0
@@ -382,6 +386,11 @@ struct TransactionTimelineFeedbackTests {
         ctrl.rootView.layoutSubtreeIfNeeded()
         ctrl.embeddedHeaderAccessoryView.updateConstraintsForSubtreeIfNeeded()
         ctrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+
+        // Preserves table selections and populated operations across text scale reload
+        #expect(ctrl.txTableForTesting.selectedRow == 0)
+        #expect(ctrl.opsTableForTesting.numberOfRows == 1)
+        #expect(ctrl.opsTableForTesting.selectedRow == 0)
 
         // Fonts refresh in both timelineRoot and embeddedHeaderAccessoryView (including cells)
         #expect((ctrl.opsHeaderTitleForTesting.font?.pointSize ?? 0) > baseOpsHeaderTitlePt)
@@ -452,6 +461,8 @@ struct TransactionTimelineFeedbackTests {
                 ctrl.rootView.layoutSubtreeIfNeeded()
 
                 let theme = state.resolvedTheme
+                #expect(ctrl.txTableForTesting.selectedRow == 0)
+                #expect(ctrl.opsTableForTesting.numberOfRows == 1)
                 let rowState = try #require(ctrl.opRowStateForTesting(at: 0))
                 #expect(rowState.badgeHidden == false)
                 #expect(rowState.badgeText == expectedBadge)

@@ -416,17 +416,43 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         }
         txTable.rowHeight = DesignTokens.scaledRowHeight(38)
         opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        reloadTablesPreservingSelection()
         if txTable.numberOfRows > 0 {
             txTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<txTable.numberOfRows))
         }
         if opsTable.numberOfRows > 0 {
             opsTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<opsTable.numberOfRows))
         }
-        txTable.reloadData()
-        opsTable.reloadData()
         timelineRoot.needsLayout = true
         embeddedHeaderAccessoryView.needsUpdateConstraints = true
         embeddedHeaderAccessoryView.needsLayout = true
+    }
+
+    private func reloadTablesPreservingSelection() {
+        let selectedTxID = selectedRecord?.id
+        let selectedTxRow = txTable.selectedRow
+        let selectedOpsRow = opsTable.selectedRow
+
+        txTable.reloadData()
+
+        let restoredTxRow: Int?
+        if let selectedTxID, let idx = records.firstIndex(where: { $0.id == selectedTxID }) {
+            restoredTxRow = idx
+        } else if selectedTxRow >= 0 && selectedTxRow < records.count {
+            restoredTxRow = selectedTxRow
+        } else {
+            restoredTxRow = nil
+        }
+
+        if let restoredTxRow {
+            txTable.selectRowIndexes(IndexSet(integer: restoredTxRow), byExtendingSelection: false)
+        }
+
+        updateDetail()
+
+        if selectedOpsRow >= 0 && selectedOpsRow < opsTable.numberOfRows {
+            opsTable.selectRowIndexes(IndexSet(integer: selectedOpsRow), byExtendingSelection: false)
+        }
     }
 
     public func applyTheme() {
