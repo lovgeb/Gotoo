@@ -10917,10 +10917,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     var fallbackTargets: [PlannedRemoteCopyTarget] = []
 
                     for (idx, target) in copyTargets.enumerated() {
-                        let canContinue =
-                            taskItem.isPaused
-                            ? await BlockingIOExecutor.run { taskItem.pauseGate.waitIfPaused() }
-                            : taskItem.pauseGate.waitIfPaused()
+                        let canContinue = await taskItem.pauseGate.waitIfPausedAsync()
                         if !canContinue || taskItem.isCancelled || Task.isCancelled {
                             return .failure(
                                 FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
@@ -12009,7 +12006,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 var succeeded: [(source: CloudPasteSource, account: CloudDriveAccount)] = []
                 var failures: [String] = []
                 for plan in planned {
-                    if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                    if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
                         return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
                     }
                     let localTarget = destination.appendingPathComponent(plan.resolvedName)
@@ -17320,7 +17317,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
 
                         if !allDirectories.isEmpty {
-                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
                                 return .failure(FileOpError(message: "任务已取消"))
                             }
                             let directoriesToCreate = allDirectories
@@ -17378,7 +17375,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                     } else {
                         for entry in uploadPlans {
-                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
                                 return .failure(FileOpError(message: "任务已取消"))
                             }
 
@@ -17395,7 +17392,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                     let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
                                     onProgress(ratio, overallDone, effectiveTotalBytes)
                                 }
-                                let res = await Task.detached(priority: .userInitiated) {
+                                let res = await BlockingIOExecutor.run(qos: .userInitiated) {
                                     NetworkService.uploadSFTPBatch(
                                         items: sftpItems,
                                         config: cfg,
@@ -17408,7 +17405,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                             taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                                         }
                                     )
-                                }.value
+                                }
                                 if case .failure(let err) = res {
                                     failures.append("\(localURL.lastPathComponent)：\(err.message)")
                                     errorEntries.append(
@@ -17430,7 +17427,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
                                 onProgress(ratio, overallDone, effectiveTotalBytes)
                             }
-                            let res = await Task.detached(priority: .userInitiated) {
+                            let res = await BlockingIOExecutor.run(qos: .userInitiated) {
                                 NetworkService.uploadSFTP(
                                     localURL: localURL,
                                     config: cfg,
@@ -17447,7 +17444,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                         taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                                     }
                                 )
-                            }.value
+                            }
                             if case .failure(let err) = res {
                                 failures.append("\(localURL.lastPathComponent)：\(err.message)")
                                 errorEntries.append(

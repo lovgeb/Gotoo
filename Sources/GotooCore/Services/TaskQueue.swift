@@ -6,9 +6,16 @@ import os
 
 /// 协作式暂停门控：供本地流式拷贝与批量远程子任务在块/文件边界安全暂停，取消时立即唤醒避免死锁。
 public final class TransferPauseGate: @unchecked Sendable {
+    private enum AsyncWaitProbe {
+        case immediate(Bool)
+        case suspend(UInt64)
+    }
+
     private let condition = NSCondition()
     private var paused = false
     private var cancelled = false
+    private var nextWaiterID: UInt64 = 0
+    private var asyncWaiters: [UInt64: CheckedContinuation<Bool, Never>] = [:]
 
     public init() {}
 
@@ -23,24 +30,106 @@ public final class TransferPauseGate: @unchecked Sendable {
     public func resume() {
         condition.lock()
         paused = false
+        let shouldContinue = !cancelled
+        let waiters = Array(asyncWaiters.values)
+        asyncWaiters.removeAll(keepingCapacity: false)
         condition.broadcast()
         condition.unlock()
+        for continuation in waiters {
+            continuation.resume(returning: shouldContinue)
+        }
     }
 
     public func cancel() {
         condition.lock()
         cancelled = true
         paused = false
+        let waiters = Array(asyncWaiters.values)
+        asyncWaiters.removeAll(keepingCapacity: false)
         condition.broadcast()
         condition.unlock()
+        for continuation in waiters {
+            continuation.resume(returning: false)
+        }
     }
 
     public func reset() {
         condition.lock()
         paused = false
         cancelled = false
+        let waiters = Array(asyncWaiters.values)
+        asyncWaiters.removeAll(keepingCapacity: false)
         condition.broadcast()
         condition.unlock()
+        for continuation in waiters {
+            continuation.resume(returning: true)
+        }
+    }
+
+    private func beginAsyncWait(taskCancelled: Bool) -> AsyncWaitProbe {
+        condition.lock()
+        defer { condition.unlock() }
+        if !paused || cancelled {
+            return .immediate(!cancelled)
+        }
+        if taskCancelled {
+            return .immediate(false)
+        }
+        let waiterID = nextWaiterID
+        nextWaiterID &+= 1
+        return .suspend(waiterID)
+    }
+
+    private func registerAsyncWaiter(
+        id: UInt64,
+        taskCancelled: Bool,
+        continuation: CheckedContinuation<Bool, Never>
+    ) -> Bool? {
+        condition.lock()
+        defer { condition.unlock() }
+        if cancelled {
+            return false
+        }
+        if !paused {
+            return true
+        }
+        if taskCancelled {
+            return false
+        }
+        asyncWaiters[id] = continuation
+        return nil
+    }
+
+    private func cancelAsyncWaiter(id: UInt64) -> CheckedContinuation<Bool, Never>? {
+        condition.lock()
+        defer { condition.unlock() }
+        return asyncWaiters.removeValue(forKey: id)
+    }
+
+    /// 异步挂起直至恢复、取消或当前任务被取消，避免在暂停期间阻塞 Swift 并发协作线程池；若已取消返回 `false`。
+    @discardableResult
+    public func waitIfPausedAsync() async -> Bool {
+        let waiterID: UInt64
+        switch beginAsyncWait(taskCancelled: Task.isCancelled) {
+        case .immediate(let shouldContinue):
+            return shouldContinue
+        case .suspend(let id):
+            waiterID = id
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let immediateResult = registerAsyncWaiter(
+                    id: waiterID,
+                    taskCancelled: Task.isCancelled,
+                    continuation: continuation
+                ) {
+                    continuation.resume(returning: immediateResult)
+                }
+            }
+        } onCancel: {
+            cancelAsyncWaiter(id: waiterID)?.resume(returning: false)
+        }
     }
 
     /// 阻塞后台工作线程直至恢复或取消；若已取消返回 `false`。
@@ -2134,22 +2223,24 @@ public final class TaskQueue {
                     }
                 )
             case .sftp:
-                return NetworkService.downloadSFTP(
-                    config: config,
-                    remotePath: remotePath,
-                    to: localDest,
-                    isDirectory: spec.isRemoteDirectory,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    resumeExisting: spec.resumeExisting && !spec.isRemoteDirectory,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: report,
-                    onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
+                return await BlockingIOExecutor.run(qos: .userInitiated) {
+                    NetworkService.downloadSFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        to: localDest,
+                        isDirectory: spec.isRemoteDirectory,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        resumeExisting: spec.resumeExisting && !spec.isRemoteDirectory,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: report,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
             case .ftp:
                 if spec.isRemoteDirectory {
                     return await NetworkService.downloadFTPDirectory(
@@ -2167,21 +2258,23 @@ public final class TaskQueue {
                         }
                     )
                 }
-                return NetworkService.downloadFTP(
-                    config: config,
-                    remotePath: remotePath,
-                    to: localDest,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    resumeExisting: spec.resumeExisting,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: report,
-                    onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
+                return await BlockingIOExecutor.run(qos: .userInitiated) {
+                    NetworkService.downloadFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        to: localDest,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        resumeExisting: spec.resumeExisting,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: report,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
             case .smb:
                 return .failure(
                     FileOpError(
@@ -2208,7 +2301,7 @@ public final class TaskQueue {
         var failures: [String] = []
         var entries: [TaskErrorEntry] = []
         for (idx, localURL) in localURLs.enumerated() {
-            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled {
                 return .failure(FileOpError(message: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")))
             }
             guard FileManager.default.fileExists(atPath: localURL.path) else {
@@ -2230,21 +2323,23 @@ public final class TaskQueue {
             let res: OpResult
             switch config.kind {
             case .sftp:
-                res = NetworkService.uploadSFTP(
-                    localURL: localURL,
-                    config: config,
-                    remotePath: targetRemotePath,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    resumeExisting: spec.resumeExisting,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: report,
-                    onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
+                res = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    NetworkService.uploadSFTP(
+                        localURL: localURL,
+                        config: config,
+                        remotePath: targetRemotePath,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        resumeExisting: spec.resumeExisting,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: report,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
             case .webdav:
                 res = await NetworkService.uploadWebDAVStreamingAsync(
                     localURL: localURL,
@@ -2258,21 +2353,23 @@ public final class TaskQueue {
                     }
                 )
             case .ftp:
-                res = NetworkService.uploadFTP(
-                    localURL: localURL,
-                    config: config,
-                    remotePath: targetRemotePath,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    resumeExisting: spec.resumeExisting,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: report,
-                    onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
+                res = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    NetworkService.uploadFTP(
+                        localURL: localURL,
+                        config: config,
+                        remotePath: targetRemotePath,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        resumeExisting: spec.resumeExisting,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: report,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
             case .smb:
                 res = .failure(
                     FileOpError(
