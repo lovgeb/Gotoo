@@ -648,11 +648,14 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, N
         titleLabel.textColor = theme.inkPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.stringValue = plan.title
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         summaryLabel.font = DesignTokens.fontSmall(12)
         summaryLabel.textColor = theme.inkSecondary
         summaryLabel.lineBreakMode = .byTruncatingTail
+        summaryLabel.stringValue = plan.summary
+        summaryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let enginePrefix =
@@ -674,6 +677,8 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, N
         provenanceLabel.translatesAutoresizingMaskIntoConstraints = false
         provenancePill.addSubview(provenanceIcon)
         provenancePill.addSubview(provenanceLabel)
+        provenancePill.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        provenanceLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         provenancePill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         provenanceLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         NSLayoutConstraint.activate([
@@ -896,14 +901,14 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, N
         headerInlineConstraints = [
             provenancePill.centerYAnchor.constraint(equalTo: originIconBg.centerYAnchor),
             provenancePill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
+            titleLabel.trailingAnchor.constraint(equalTo: provenancePill.leadingAnchor, constant: -12),
+            summaryLabel.trailingAnchor.constraint(equalTo: provenancePill.leadingAnchor, constant: -12),
         ]
         let provenancePreferredTop = provenancePill.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 6)
         provenancePreferredTop.priority = .defaultLow
         headerStackedConstraints = [
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            summaryLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             provenancePill.topAnchor.constraint(greaterThanOrEqualTo: summaryLabel.bottomAnchor, constant: 6),
             provenancePill.topAnchor.constraint(greaterThanOrEqualTo: originIconBg.bottomAnchor, constant: 6),
             provenancePreferredTop,
