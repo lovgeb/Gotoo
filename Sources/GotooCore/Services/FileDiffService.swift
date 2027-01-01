@@ -10,19 +10,25 @@ public enum FileDiffService {
         public var maxLineCount: Int
         public var binaryProbeBytes: Int
         public var maxIntraLineLength: Int
+        public var includeIntraLineHighlights: Bool
+        public var computeTextSHA256: Bool
 
         public init(
             ignoreWhitespace: Bool = false,
             maxTextFileBytes: Int = 2 * 1024 * 1024,
             maxLineCount: Int = 20_000,
             binaryProbeBytes: Int = 8 * 1024,
-            maxIntraLineLength: Int = 1_000
+            maxIntraLineLength: Int = 1_000,
+            includeIntraLineHighlights: Bool = true,
+            computeTextSHA256: Bool = false
         ) {
             self.ignoreWhitespace = ignoreWhitespace
             self.maxTextFileBytes = maxTextFileBytes
             self.maxLineCount = maxLineCount
             self.binaryProbeBytes = binaryProbeBytes
             self.maxIntraLineLength = maxIntraLineLength
+            self.includeIntraLineHighlights = includeIntraLineHighlights
+            self.computeTextSHA256 = computeTextSHA256
         }
     }
 
@@ -362,27 +368,40 @@ public enum FileDiffService {
 
         try checkCancelled(isCancelled)
 
+        let leftSHA: String
+        let rightSHA: String
+        if options.computeTextSHA256 {
+            leftSHA = sha256Hex(of: leftData)
+            try checkCancelled(isCancelled)
+            rightSHA = sha256Hex(of: rightData)
+            try checkCancelled(isCancelled)
+        } else {
+            leftSHA = ""
+            rightSHA = ""
+        }
+
         let leftMetadata = FileMetadata(
             url: leftURL,
             fileName: leftURL.lastPathComponent,
             fileSizeBytes: Int64(leftData.count),
             modificationDate: leftInfo.modificationDate,
-            sha256: sha256Hex(of: leftData)
+            sha256: leftSHA
         )
         let rightMetadata = FileMetadata(
             url: rightURL,
             fileName: rightURL.lastPathComponent,
             fileSizeBytes: Int64(rightData.count),
             modificationDate: rightInfo.modificationDate,
-            sha256: sha256Hex(of: rightData)
+            sha256: rightSHA
         )
 
-        let document = computeTextDiff(
+        let document = try computeTextDiff(
             leftLines: leftLines,
             rightLines: rightLines,
             leftMetadata: leftMetadata,
             rightMetadata: rightMetadata,
-            options: options
+            options: options,
+            isCancelled: isCancelled
         )
         return .text(document)
     }
@@ -396,12 +415,35 @@ public enum FileDiffService {
     ) -> TextDiffDocument {
         let leftLines = splitLines(leftText)
         let rightLines = splitLines(rightText)
-        return computeTextDiff(
+        do {
+            return try computeTextDiffImpl(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                leftMetadata: leftMetadata,
+                rightMetadata: rightMetadata,
+                options: options,
+                checkCancellation: nil
+            )
+        } catch {
+            preconditionFailure("Unexpected error in non-throwing computeTextDiff: \(error)")
+        }
+    }
+
+    internal static func computeTextDiff(
+        leftLines: [String],
+        rightLines: [String],
+        leftMetadata: FileMetadata,
+        rightMetadata: FileMetadata,
+        options: Options = Options(),
+        isCancelled: () -> Bool = { false }
+    ) throws -> TextDiffDocument {
+        try computeTextDiffImpl(
             leftLines: leftLines,
             rightLines: rightLines,
             leftMetadata: leftMetadata,
             rightMetadata: rightMetadata,
-            options: options
+            options: options,
+            checkCancellation: { try checkCancelled(isCancelled) }
         )
     }
 
@@ -510,27 +552,114 @@ public enum FileDiffService {
         return spans
     }
 
-    private static func computeTextDiff(
+    private static func computeTextDiffImpl(
         leftLines: [String],
         rightLines: [String],
         leftMetadata: FileMetadata,
         rightMetadata: FileMetadata,
-        options: Options
-    ) -> TextDiffDocument {
-        let leftKeys = options.ignoreWhitespace ? leftLines.map(normalizeWhitespaceKey) : leftLines
-        let rightKeys = options.ignoreWhitespace ? rightLines.map(normalizeWhitespaceKey) : rightLines
+        options: Options,
+        checkCancellation: (() throws -> Void)?
+    ) throws -> TextDiffDocument {
+        try checkCancellation?()
 
-        let difference = rightKeys.difference(from: leftKeys)
-        var removedLeftIndices = Set<Int>()
-        for change in difference.removals {
-            if case .remove(let offset, _, _) = change {
-                removedLeftIndices.insert(offset)
+        let leftKeys: [String]
+        let rightKeys: [String]
+        if options.ignoreWhitespace {
+            var normalizedLeft: [String] = []
+            normalizedLeft.reserveCapacity(leftLines.count)
+            for (index, line) in leftLines.enumerated() {
+                if index & 0xFF == 0 {
+                    try checkCancellation?()
+                }
+                normalizedLeft.append(normalizeWhitespaceKey(line))
             }
+            leftKeys = normalizedLeft
+
+            var normalizedRight: [String] = []
+            normalizedRight.reserveCapacity(rightLines.count)
+            for (index, line) in rightLines.enumerated() {
+                if index & 0xFF == 0 {
+                    try checkCancellation?()
+                }
+                normalizedRight.append(normalizeWhitespaceKey(line))
+            }
+            rightKeys = normalizedRight
+        } else {
+            leftKeys = leftLines
+            rightKeys = rightLines
         }
+
+        try checkCancellation?()
+
+        var prefixCount = 0
+        let minLineCount = min(leftKeys.count, rightKeys.count)
+        while prefixCount < minLineCount && leftKeys[prefixCount] == rightKeys[prefixCount] {
+            if prefixCount & 0xFF == 0 {
+                try checkCancellation?()
+            }
+            prefixCount += 1
+        }
+
+        var suffixCount = 0
+        let remainingMin = min(leftKeys.count - prefixCount, rightKeys.count - prefixCount)
+        while suffixCount < remainingMin
+            && leftKeys[leftKeys.count - 1 - suffixCount] == rightKeys[rightKeys.count - 1 - suffixCount]
+        {
+            if suffixCount & 0xFF == 0 {
+                try checkCancellation?()
+            }
+            suffixCount += 1
+        }
+
+        try checkCancellation?()
+
+        let leftMidEnd = leftKeys.count - suffixCount
+        let rightMidEnd = rightKeys.count - suffixCount
+
+        var removedLeftIndices = Set<Int>()
         var insertedRightIndices = Set<Int>()
-        for change in difference.insertions {
-            if case .insert(let offset, _, _) = change {
-                insertedRightIndices.insert(offset)
+        if prefixCount < leftMidEnd || prefixCount < rightMidEnd {
+            if prefixCount == leftMidEnd {
+                insertedRightIndices.reserveCapacity(rightMidEnd - prefixCount)
+                for idx in prefixCount..<rightMidEnd {
+                    if (idx - prefixCount) & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
+                    insertedRightIndices.insert(idx)
+                }
+            } else if prefixCount == rightMidEnd {
+                removedLeftIndices.reserveCapacity(leftMidEnd - prefixCount)
+                for idx in prefixCount..<leftMidEnd {
+                    if (idx - prefixCount) & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
+                    removedLeftIndices.insert(idx)
+                }
+            } else {
+                let leftMiddle = leftKeys[prefixCount..<leftMidEnd]
+                let rightMiddle = rightKeys[prefixCount..<rightMidEnd]
+                let difference = rightMiddle.difference(from: leftMiddle)
+                try checkCancellation?()
+
+                var changeStep = 0
+                for change in difference.removals {
+                    if changeStep & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
+                    changeStep += 1
+                    if case .remove(let offset, _, _) = change {
+                        removedLeftIndices.insert(prefixCount + offset)
+                    }
+                }
+                for change in difference.insertions {
+                    if changeStep & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
+                    changeStep += 1
+                    if case .insert(let offset, _, _) = change {
+                        insertedRightIndices.insert(prefixCount + offset)
+                    }
+                }
             }
         }
 
@@ -538,7 +667,13 @@ public enum FileDiffService {
         ops.reserveCapacity(max(leftLines.count, rightLines.count))
         var li = 0
         var ri = 0
+        var opStep = 0
         while li < leftLines.count || ri < rightLines.count {
+            if opStep & 0xFF == 0 {
+                try checkCancellation?()
+            }
+            opStep += 1
+
             if li < leftLines.count, removedLeftIndices.contains(li) {
                 ops.append(.removed(leftIndex: li))
                 li += 1
@@ -568,6 +703,9 @@ public enum FileDiffService {
 
         var idx = 0
         while idx < ops.count {
+            if idx & 0xFF == 0 {
+                try checkCancellation?()
+            }
             switch ops[idx] {
             case .unchanged(let leftIndex, let rightIndex):
                 let text = leftLines[leftIndex]
@@ -598,6 +736,9 @@ public enum FileDiffService {
                 var blockRemoved: [Int] = []
                 var blockInserted: [Int] = []
                 while idx < ops.count {
+                    if idx & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
                     switch ops[idx] {
                     case .removed(let leftIndex):
                         blockRemoved.append(leftIndex)
@@ -619,21 +760,31 @@ public enum FileDiffService {
 
                 let pairedCount = min(blockRemoved.count, blockInserted.count)
                 var pairedHighlights: [(left: [IntraLineSpan], right: [IntraLineSpan])] = []
-                pairedHighlights.reserveCapacity(pairedCount)
-                for pairIdx in 0..<pairedCount {
-                    let spans = computeIntraLineSpans(
-                        left: leftLines[blockRemoved[pairIdx]],
-                        right: rightLines[blockInserted[pairIdx]],
-                        maxLength: options.maxIntraLineLength
-                    )
-                    pairedHighlights.append(spans)
+                if options.includeIntraLineHighlights {
+                    pairedHighlights.reserveCapacity(pairedCount)
+                    for pairIdx in 0..<pairedCount {
+                        if pairIdx & 0x3F == 0 {
+                            try checkCancellation?()
+                        }
+                        let spans = computeIntraLineSpans(
+                            left: leftLines[blockRemoved[pairIdx]],
+                            right: rightLines[blockInserted[pairIdx]],
+                            maxLength: options.maxIntraLineLength
+                        )
+                        pairedHighlights.append(spans)
+                    }
                 }
 
                 let maxBlockRows = max(blockRemoved.count, blockInserted.count)
                 for offset in 0..<maxBlockRows {
+                    if offset & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
                     if offset < pairedCount {
                         let lIdx = blockRemoved[offset]
                         let rIdx = blockInserted[offset]
+                        let leftSpans = options.includeIntraLineHighlights ? pairedHighlights[offset].left : []
+                        let rightSpans = options.includeIntraLineHighlights ? pairedHighlights[offset].right : []
                         sideBySideRows.append(
                             SideBySideRow(
                                 id: sideBySideRows.count,
@@ -642,8 +793,8 @@ public enum FileDiffService {
                                 rightLineNumber: rIdx + 1,
                                 leftText: leftLines[lIdx],
                                 rightText: rightLines[rIdx],
-                                leftHighlights: pairedHighlights[offset].left,
-                                rightHighlights: pairedHighlights[offset].right,
+                                leftHighlights: leftSpans,
+                                rightHighlights: rightSpans,
                                 hunkIndex: hunkIndex
                             )
                         )
@@ -678,7 +829,13 @@ public enum FileDiffService {
                 }
 
                 for (offset, lIdx) in blockRemoved.enumerated() {
-                    let spans = offset < pairedCount ? pairedHighlights[offset].left : []
+                    if offset & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
+                    let spans =
+                        (options.includeIntraLineHighlights && offset < pairedCount)
+                        ? pairedHighlights[offset].left
+                        : []
                     unifiedRows.append(
                         UnifiedDiffRow(
                             id: unifiedRows.count,
@@ -693,7 +850,13 @@ public enum FileDiffService {
                 }
 
                 for (offset, rIdx) in blockInserted.enumerated() {
-                    let spans = offset < pairedCount ? pairedHighlights[offset].right : []
+                    if offset & 0xFF == 0 {
+                        try checkCancellation?()
+                    }
+                    let spans =
+                        (options.includeIntraLineHighlights && offset < pairedCount)
+                        ? pairedHighlights[offset].right
+                        : []
                     unifiedRows.append(
                         UnifiedDiffRow(
                             id: unifiedRows.count,

@@ -98,6 +98,7 @@ public final class FileDiffWindowController:
     private let externalToolLauncher: ExternalToolLauncher
     private var diffTask: Task<Void, Never>?
     private var didFireCloseCallback = false
+    private var intraLineSpanCache: [Int: (left: [FileDiffService.IntraLineSpan], right: [FileDiffService.IntraLineSpan])] = [:]
 
     private let mainCard = GotooCardView(frame: .zero)
     private let headerBar = NSView(frame: .zero)
@@ -269,6 +270,11 @@ public final class FileDiffWindowController:
     internal var binarySummaryContainerForTesting: NSView { binarySummaryContainer }
     internal var errorContainerForTesting: NSView { errorContainer }
     internal var externalToolErrorDismissButtonForTesting: GotooPillButton { externalToolErrorDismissBtn }
+    internal var intraLineSpanCacheCountForTesting: Int { intraLineSpanCache.count }
+
+    internal func waitForDiffLoadForTesting() async {
+        await diffTask?.value
+    }
 
     public init(
         leftURL: URL,
@@ -928,11 +934,13 @@ public final class FileDiffWindowController:
 
     public func reloadDiff() {
         diffTask?.cancel()
+        intraLineSpanCache.removeAll()
         loadErrorMessage = nil
         showLoadingState()
 
         var opts = diffOptions
         opts.ignoreWhitespace = ignoreWhitespace
+        opts.includeIntraLineHighlights = false
         let left = leftURL
         let right = rightURL
 
@@ -951,6 +959,7 @@ public final class FileDiffWindowController:
     }
 
     public func applyDiffResult(_ result: FileDiffService.DiffResult, announce: Bool = false) {
+        intraLineSpanCache.removeAll()
         diffResult = result
         loadErrorMessage = nil
         currentHunkIndex = 0
@@ -1007,6 +1016,7 @@ public final class FileDiffWindowController:
     }
 
     internal func showErrorState(_ message: String) {
+        intraLineSpanCache.removeAll()
         diffResult = nil
         loadErrorMessage = message
         loadingIndicator.stopAnimation(nil)
@@ -1504,6 +1514,67 @@ public final class FileDiffWindowController:
         diffTableView.reloadData()
     }
 
+    private func resolvedSideBySideHighlights(
+        for item: FileDiffService.SideBySideRow
+    ) -> (left: [FileDiffService.IntraLineSpan], right: [FileDiffService.IntraLineSpan]) {
+        if !item.leftHighlights.isEmpty || !item.rightHighlights.isEmpty {
+            return (item.leftHighlights, item.rightHighlights)
+        }
+        guard item.kind == .modified, let leftText = item.leftText, let rightText = item.rightText else {
+            return ([], [])
+        }
+        if let cached = intraLineSpanCache[item.id] {
+            return cached
+        }
+        let computed = FileDiffService.computeIntraLineSpans(
+            left: leftText,
+            right: rightText,
+            maxLength: diffOptions.maxIntraLineLength
+        )
+        intraLineSpanCache[item.id] = computed
+        return computed
+    }
+
+    private func resolvedUnifiedHighlights(
+        for item: FileDiffService.UnifiedDiffRow,
+        at rowIndex: Int,
+        in document: FileDiffService.TextDiffDocument
+    ) -> [FileDiffService.IntraLineSpan] {
+        if !item.highlights.isEmpty {
+            return item.highlights
+        }
+        guard item.kind != .context,
+            let hunkIndex = item.hunkIndex,
+            let hunk = document.hunks[safe: hunkIndex],
+            hunk.unifiedRowRange.contains(rowIndex)
+        else {
+            return []
+        }
+        let pairedCount = min(hunk.removedCount, hunk.addedCount)
+        guard pairedCount > 0 else { return [] }
+
+        let pairOffset: Int
+        let isLeftSide: Bool
+        switch item.kind {
+        case .removed:
+            pairOffset = rowIndex - hunk.unifiedRowRange.lowerBound
+            isLeftSide = true
+        case .added:
+            pairOffset = rowIndex - hunk.unifiedRowRange.lowerBound - hunk.removedCount
+            isLeftSide = false
+        case .context:
+            return []
+        }
+
+        guard pairOffset >= 0 && pairOffset < pairedCount else { return [] }
+        let sideBySideIndex = hunk.sideBySideRowRange.lowerBound + pairOffset
+        guard let pairedRow = document.sideBySideRows[safe: sideBySideIndex], pairedRow.kind == .modified else {
+            return []
+        }
+        let spans = resolvedSideBySideHighlights(for: pairedRow)
+        return isLeftSide ? spans.left : spans.right
+    }
+
     // MARK: - NSTableViewDataSource & NSTableViewDelegate
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
@@ -1523,13 +1594,26 @@ public final class FileDiffWindowController:
             guard let item = document.sideBySideRows[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, SideBySideDiffRowCell.self)
             let isActiveHunk = (item.hunkIndex == currentHunkIndex && !document.hunks.isEmpty)
-            cell.configure(row: item, isActiveHunk: isActiveHunk, theme: theme)
+            let spans = resolvedSideBySideHighlights(for: item)
+            cell.configure(
+                row: item,
+                leftHighlights: spans.left,
+                rightHighlights: spans.right,
+                isActiveHunk: isActiveHunk,
+                theme: theme
+            )
             return cell
         } else {
             guard let item = document.unifiedRows[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, UnifiedDiffRowCell.self)
             let isActiveHunk = (item.hunkIndex == currentHunkIndex && !document.hunks.isEmpty)
-            cell.configure(row: item, isActiveHunk: isActiveHunk, theme: theme)
+            let highlights = resolvedUnifiedHighlights(for: item, at: row, in: document)
+            cell.configure(
+                row: item,
+                highlights: highlights,
+                isActiveHunk: isActiveHunk,
+                theme: theme
+            )
             return cell
         }
     }
@@ -1656,7 +1740,16 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
         rightCodeLabel.frame = NSRect(x: rightCodeX, y: 0, width: max(10, bounds.width - rightCodeX - 8), height: h)
     }
 
-    func configure(row: FileDiffService.SideBySideRow, isActiveHunk: Bool, theme: ResolvedTheme) {
+    internal var leftCodeAttributedStringForTesting: NSAttributedString { leftCodeLabel.attributedStringValue }
+    internal var rightCodeAttributedStringForTesting: NSAttributedString { rightCodeLabel.attributedStringValue }
+
+    func configure(
+        row: FileDiffService.SideBySideRow,
+        leftHighlights: [FileDiffService.IntraLineSpan]? = nil,
+        rightHighlights: [FileDiffService.IntraLineSpan]? = nil,
+        isActiveHunk: Bool,
+        theme: ResolvedTheme
+    ) {
         let diffPalette = theme.diffColors
         centerDivider.lineColor = theme.hairline
         activeHunkBar.backgroundColor = isActiveHunk ? theme.accent : .clear
@@ -1722,7 +1815,7 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
         if let leftText = row.leftText {
             leftCodeLabel.attributedStringValue = DiffAttributedTextBuilder.build(
                 text: leftText,
-                highlights: row.leftHighlights,
+                highlights: leftHighlights ?? row.leftHighlights,
                 baseColor: theme.inkPrimary,
                 highlightColor: diffPalette.removedHighlight,
                 differentiateWithoutColor: theme.differentiateWithoutColor
@@ -1734,7 +1827,7 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
         if let rightText = row.rightText {
             rightCodeLabel.attributedStringValue = DiffAttributedTextBuilder.build(
                 text: rightText,
-                highlights: row.rightHighlights,
+                highlights: rightHighlights ?? row.rightHighlights,
                 baseColor: theme.inkPrimary,
                 highlightColor: diffPalette.addedHighlight,
                 differentiateWithoutColor: theme.differentiateWithoutColor
@@ -1818,7 +1911,14 @@ internal final class UnifiedDiffRowCell: NSTableCellView {
         codeLabel.frame = NSRect(x: codeX, y: 0, width: max(10, bounds.width - codeX - 10), height: h)
     }
 
-    func configure(row: FileDiffService.UnifiedDiffRow, isActiveHunk: Bool, theme: ResolvedTheme) {
+    internal var codeAttributedStringForTesting: NSAttributedString { codeLabel.attributedStringValue }
+
+    func configure(
+        row: FileDiffService.UnifiedDiffRow,
+        highlights: [FileDiffService.IntraLineSpan]? = nil,
+        isActiveHunk: Bool,
+        theme: ResolvedTheme
+    ) {
         let diffPalette = theme.diffColors
         activeHunkBar.backgroundColor = isActiveHunk ? theme.accent : .clear
         activeHunkBar.isHidden = !isActiveHunk
@@ -1856,7 +1956,7 @@ internal final class UnifiedDiffRowCell: NSTableCellView {
 
         codeLabel.attributedStringValue = DiffAttributedTextBuilder.build(
             text: row.text,
-            highlights: row.highlights,
+            highlights: highlights ?? row.highlights,
             baseColor: theme.inkPrimary,
             highlightColor: highlightColor,
             differentiateWithoutColor: theme.differentiateWithoutColor
