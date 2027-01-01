@@ -471,7 +471,7 @@ public enum AIPlanExecutor {
 /// Ghost-Diff Staging Canvas（Human-in-the-Loop 幽灵差异审阅画布）。
 /// 任何 AI 规划、视觉去重或外部 MCP Agent 提案，一律经由此界面逐条确认后再落盘。
 @MainActor
-public final class GhostDiffWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+public final class GhostDiffWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
@@ -557,6 +557,20 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
     internal var provenanceLabelForTesting: NSTextField { provenanceLabel }
     internal var fallbackBannerForTesting: NSView { fallbackBanner }
     internal var fallbackLabelForTesting: NSTextField { fallbackLabel }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var summaryLabelForTesting: NSTextField { summaryLabel }
+    internal var statsLabelForTesting: NSTextField { statsLabel }
+    internal var conflictBadgeForTesting: GotooStatusBadge { conflictBadge }
+    internal var batchStackForTesting: NSStackView { batchStack }
+    internal var tableForTesting: GhostDiffTableView { table }
+
+    private var headerInlineConstraints: [NSLayoutConstraint] = []
+    private var headerStackedConstraints: [NSLayoutConstraint] = []
+    private var actionBarInlineConstraints: [NSLayoutConstraint] = []
+    private var actionBarStackedConstraints: [NSLayoutConstraint] = []
+    private var isHeaderStacked = false
+    private var isActionBarStacked = false
+    private var hasAppliedResponsiveLayout = false
 
     private var hasFallbackBanner: Bool {
         !(plan.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -583,6 +597,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 620, height: 380)
         super.init(window: window)
+        window.delegate = self
         buildUI()
         registerForThemeUpdates()
         refreshUI()
@@ -653,13 +668,14 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         provenanceIcon.accessibilityLabel = enginePrefix
         provenanceLabel.stringValue = "\(enginePrefix) · \(plan.providerName)"
         provenanceLabel.textColor = theme.inkSecondary
+        provenanceLabel.lineBreakMode = .byTruncatingTail
         provenanceLabel.toolTip = provenanceLabel.stringValue
         provenanceIcon.translatesAutoresizingMaskIntoConstraints = false
         provenanceLabel.translatesAutoresizingMaskIntoConstraints = false
         provenancePill.addSubview(provenanceIcon)
         provenancePill.addSubview(provenanceLabel)
-        provenancePill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        provenanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        provenancePill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        provenanceLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         NSLayoutConstraint.activate([
             provenancePill.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
             provenanceIcon.leadingAnchor.constraint(equalTo: provenancePill.leadingAnchor, constant: 8),
@@ -751,6 +767,17 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         table.onSpacePressed = { [weak self] row in
             self?.toggleOperation(at: row)
         }
+        GotooAccessibilityHelpers.labelTable(
+            table,
+            label: String(
+                format: GotooL10n.text("ghostDiff.windowTitle", defaultValue: "Review & Approve Changes — %@"),
+                plan.origin.displayTitle
+            ),
+            help: GotooL10n.text(
+                "ghostDiff.footerHint",
+                defaultValue: "Space to toggle · ⌘⏎ to apply · Undo anytime in Activity Timeline"
+            )
+        )
 
         tableContainer.cornerRadius = DesignTokens.paneCornerRadius
         tableContainer.borderWidth = 0.5
@@ -805,16 +832,11 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             originIconBg.widthAnchor.constraint(equalToConstant: 36),
             originIconBg.heightAnchor.constraint(equalToConstant: 36),
 
-            provenancePill.centerYAnchor.constraint(equalTo: originIconBg.centerYAnchor),
-            provenancePill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-
             titleLabel.topAnchor.constraint(equalTo: originIconBg.topAnchor, constant: -1),
             titleLabel.leadingAnchor.constraint(equalTo: originIconBg.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
 
             summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
 
             fallbackBanner.topAnchor.constraint(greaterThanOrEqualTo: originIconBg.bottomAnchor, constant: 12),
             fallbackBanner.topAnchor.constraint(greaterThanOrEqualTo: summaryLabel.bottomAnchor, constant: 8),
@@ -827,10 +849,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
 
             conflictBadge.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
             conflictBadge.leadingAnchor.constraint(equalTo: statsLabel.trailingAnchor, constant: 8),
-
-            batchStack.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
-            batchStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            batchStack.leadingAnchor.constraint(greaterThanOrEqualTo: conflictBadge.trailingAnchor, constant: 12),
+            conflictBadge.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
 
             tableContainer.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 10),
             tableContainer.topAnchor.constraint(greaterThanOrEqualTo: conflictBadge.bottomAnchor, constant: 10),
@@ -873,6 +892,78 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             ])
         }
         NSLayoutConstraint.activate(constraints)
+
+        headerInlineConstraints = [
+            provenancePill.centerYAnchor.constraint(equalTo: originIconBg.centerYAnchor),
+            provenancePill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
+        ]
+        let provenancePreferredTop = provenancePill.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 6)
+        provenancePreferredTop.priority = .defaultLow
+        headerStackedConstraints = [
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            provenancePill.topAnchor.constraint(greaterThanOrEqualTo: summaryLabel.bottomAnchor, constant: 6),
+            provenancePill.topAnchor.constraint(greaterThanOrEqualTo: originIconBg.bottomAnchor, constant: 6),
+            provenancePreferredTop,
+            provenancePill.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            provenancePill.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+        ]
+
+        actionBarInlineConstraints = [
+            batchStack.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
+            batchStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            batchStack.leadingAnchor.constraint(greaterThanOrEqualTo: conflictBadge.trailingAnchor, constant: 12),
+        ]
+        let batchPreferredTop = batchStack.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 8)
+        batchPreferredTop.priority = .defaultLow
+        actionBarStackedConstraints = [
+            batchStack.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 8),
+            batchStack.topAnchor.constraint(greaterThanOrEqualTo: conflictBadge.bottomAnchor, constant: 8),
+            batchPreferredTop,
+            batchStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            batchStack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+        ]
+
+        updateResponsiveLayout(force: true)
+    }
+
+    private func updateResponsiveLayout(force: Bool = false) {
+        let rawWidth = window?.contentView?.bounds.width ?? 0
+        let contentWidth = rawWidth > 0 ? rawWidth : (window?.contentRect(forFrameRect: window?.frame ?? .zero).width ?? 740)
+        let usableWidth = max(200, contentWidth - 40)
+        let scale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
+
+        let pillNeededWidth = ceil(provenanceLabel.intrinsicContentSize.width) + 34
+        let titleNeededWidth = max(ceil(titleLabel.intrinsicContentSize.width), ceil(summaryLabel.intrinsicContentSize.width))
+        let minHeaderTextSpace = min(max(180 * scale, titleNeededWidth), 320)
+        let shouldStackHeader = (48 + minHeaderTextSpace + 12 + pillNeededWidth) > usableWidth
+
+        let statsWidth = ceil(statsLabel.intrinsicContentSize.width)
+        let badgeWidth = ceil(conflictBadge.intrinsicContentSize.width)
+        let visibleBatchButtons = [selectAllBtn, safeOnlyBtn, clearAllBtn].filter { !$0.isHidden }
+        let batchWidth =
+            visibleBatchButtons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) }
+            + CGFloat(max(0, visibleBatchButtons.count - 1)) * batchStack.spacing
+        let shouldStackActionBar = (statsWidth + 8 + badgeWidth + 12 + batchWidth) > usableWidth
+
+        if force || !hasAppliedResponsiveLayout || shouldStackHeader != isHeaderStacked {
+            NSLayoutConstraint.deactivate(shouldStackHeader ? headerInlineConstraints : headerStackedConstraints)
+            NSLayoutConstraint.activate(shouldStackHeader ? headerStackedConstraints : headerInlineConstraints)
+            isHeaderStacked = shouldStackHeader
+        }
+        if force || !hasAppliedResponsiveLayout || shouldStackActionBar != isActionBarStacked {
+            NSLayoutConstraint.deactivate(shouldStackActionBar ? actionBarInlineConstraints : actionBarStackedConstraints)
+            NSLayoutConstraint.activate(shouldStackActionBar ? actionBarStackedConstraints : actionBarInlineConstraints)
+            isActionBarStacked = shouldStackActionBar
+        }
+        hasAppliedResponsiveLayout = true
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        updateResponsiveLayout()
+        window?.contentView?.needsLayout = true
     }
 
     private func refreshUI(reloadRows: Bool = true, announce: Bool = false) {
@@ -902,6 +993,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             approved
         )
         applyBtn.isEnabled = approved > 0
+        updateResponsiveLayout()
         rebuildKeyViewLoop()
         if reloadRows {
             table.reloadData()
@@ -943,6 +1035,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
         }
         conflictBadge.applyTextScale()
+        updateResponsiveLayout()
         table.reloadData()
         window?.contentView?.needsLayout = true
     }
@@ -1129,9 +1222,13 @@ internal final class GhostDiffRowCell: NSTableCellView {
     private let confLabel = NSTextField(labelWithString: "")
     private let divider = HairlineView(frame: .zero)
 
+    internal var iconViewForTesting: NSImageView { iconView }
+    internal var confidenceLabelForTesting: NSTextField { confLabel }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
         pathLabel.font = DesignTokens.fontMedium(13)
         pathLabel.lineBreakMode = .byTruncatingMiddle
         rationaleLabel.font = DesignTokens.fontSmall(11.5)
@@ -1354,7 +1451,18 @@ internal final class GhostDiffRowCell: NSTableCellView {
         pathLabel.textColor = op.hasConflict ? conflictTone : normalPrimary
         rationaleLabel.textColor = op.hasConflict ? conflictTone : theme.inkTertiary
 
-        confLabel.stringValue = "\(Int((op.confidence * 100).rounded()))%"
+        let confidencePercent = Int((op.confidence * 100).rounded())
+        confLabel.stringValue = "\(confidencePercent)%"
+        confLabel.setAccessibilityLabel(
+            String(
+                format: String(
+                    localized: "ghostDiff.row.confidenceAccessibility",
+                    defaultValue: "Confidence: %d%%",
+                    bundle: .module
+                ),
+                confidencePercent
+            )
+        )
         confLabel.textColor = theme.inkTertiary
 
         iconView.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 0.85 : 0.65)
@@ -1386,7 +1494,10 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             defaultValue: "Partially failed"
         )
     )
-    private let headerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12.5))
+    private static let baseSheetWidth: CGFloat = 420
+    private static let minSheetSize = NSSize(width: 380, height: 128)
+
+    private let headerLabel = NSTextField(wrappingLabelWithString: "")
     private let closeBtn = IconToolButton(
         symbol: "xmark",
         tooltip: GotooL10n.text("ghostDiff.errorSheet.closeTooltip", defaultValue: "Close")
@@ -1418,28 +1529,12 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
     internal var rowLabelsForTesting: [NSTextField] { rowLabels }
     internal var scrollViewForTesting: NSScrollView { scrollView }
 
-    private func preferredContentHeight() -> CGFloat {
-        let rowCount = max(1, min(report.failedOperations.count, 6))
-        let scale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
-        if scale <= 1.0 {
-            return min(360, CGFloat(92 + rowCount * 36))
-        }
-        let scaledRowH = DesignTokens.scaledRowHeight(36)
-        return min(560, DesignTokens.scaledDimension(92) + CGFloat(rowCount) * scaledRowH)
-    }
-
     public init(report: AIPlanExecutor.ExecutionReport, originalPlan: AIActionPlan) {
         self.report = report
         self.originalPlan = originalPlan
-        let rowCount = max(1, min(report.failedOperations.count, 6))
-        let scale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
-        let initialH: CGFloat =
-            scale <= 1.0
-            ? min(360, CGFloat(92 + rowCount * 36))
-            : min(560, DesignTokens.scaledDimension(92) + CGFloat(rowCount) * DesignTokens.scaledRowHeight(36))
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: initialH),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: Self.baseSheetWidth, height: Self.minSheetSize.height),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -1448,6 +1543,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
+        window.minSize = Self.minSheetSize
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.standardWindowButton(.closeButton)?.isHidden = true
@@ -1474,7 +1570,12 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             report.succeededCount,
             failedCount
         )
-        headerLabel.lineBreakMode = .byTruncatingTail
+        headerLabel.font = DesignTokens.fontMedium(12.5)
+        headerLabel.maximumNumberOfLines = 0
+        headerLabel.lineBreakMode = .byWordWrapping
+        headerLabel.cell?.wraps = true
+        headerLabel.cell?.isScrollable = false
+        headerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         closeBtn.symbolPointSize = 11
         closeBtn.onClick = { [weak self] in
             self?.dismissSheet()
@@ -1512,7 +1613,13 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             let row = NSView(frame: .zero)
             row.translatesAutoresizingMaskIntoConstraints = false
             let text = "\(item.fileName) — \(item.reason)"
-            let label = NSTextField.gotooOpticallyCenteredLabel(text, font: DesignTokens.fontSmall(12))
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = DesignTokens.fontSmall(12)
+            label.maximumNumberOfLines = 0
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.wraps = true
+            label.cell?.isScrollable = false
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.toolTip = text
             let isPerm = item.reason.contains("权限") || item.reason.lowercased().contains("permission")  // l10n-ignore: bilingual permission error keyword match
             let icon = GotooCenteredSymbolView(
@@ -1609,6 +1716,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             retryBtn.centerYAnchor.constraint(equalTo: footerBg.centerYAnchor),
             retryBtn.topAnchor.constraint(greaterThanOrEqualTo: footerBg.topAnchor, constant: 6),
             retryBtn.bottomAnchor.constraint(lessThanOrEqualTo: footerBg.bottomAnchor, constant: -6),
+            copyBtn.leadingAnchor.constraint(greaterThanOrEqualTo: footerBg.leadingAnchor, constant: 12),
             copyBtn.trailingAnchor.constraint(equalTo: retryBtn.leadingAnchor, constant: -8),
             copyBtn.centerYAnchor.constraint(equalTo: footerBg.centerYAnchor),
             copyBtn.topAnchor.constraint(greaterThanOrEqualTo: footerBg.topAnchor, constant: 6),
@@ -1656,11 +1764,36 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         )
     }
 
+    private func updateWrappingWidths(forContentWidth width: CGFloat) {
+        let effectiveWidth = max(Self.minSheetSize.width, width)
+        let headerMaxW = max(120, effectiveWidth - 76)
+        let rowMaxW = max(120, effectiveWidth - 54)
+        if abs(headerLabel.preferredMaxLayoutWidth - headerMaxW) > 0.5 {
+            headerLabel.preferredMaxLayoutWidth = headerMaxW
+            headerLabel.invalidateIntrinsicContentSize()
+        }
+        for label in rowLabels {
+            if abs(label.preferredMaxLayoutWidth - rowMaxW) > 0.5 {
+                label.preferredMaxLayoutWidth = rowMaxW
+                label.invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        guard let window else { return }
+        let width = window.contentView?.bounds.width ?? window.contentRect(forFrameRect: window.frame).width
+        updateWrappingWidths(forContentWidth: width)
+        window.contentView?.needsLayout = true
+    }
+
     public func applyTextScale() {
-        headerLabel.font = DesignTokens.fontMedium(12.5)
+        let headerFont = DesignTokens.fontMedium(12.5)
+        let rowFont = DesignTokens.fontSmall(12)
+        headerLabel.font = headerFont
         let scaledRowH = DesignTokens.scaledRowHeight(36)
         for label in rowLabels {
-            label.font = DesignTokens.fontSmall(12)
+            label.font = rowFont
         }
         for constraint in rowMinHeightConstraints {
             constraint.constant = scaledRowH
@@ -1669,11 +1802,65 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             btn.font = DesignTokens.fontSmall(11.5)
             btn.invalidateIntrinsicContentSize()
         }
-        if let window {
-            let currentWidth = window.contentRect(forFrameRect: window.frame).width
-            window.setContentSize(NSSize(width: max(420, currentWidth), height: preferredContentHeight()))
-            window.contentView?.needsLayout = true
-        }
+        guard let window else { return }
+
+        let scale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
+        let scaledBaseWidth =
+            scale <= 1.0
+            ? Self.baseSheetWidth
+            : min(680, GotooScaledSheetLayout.textHeight(Self.baseSheetWidth, textScale: scale))
+        let footerButtonsWidth =
+            24
+            + ceil(copyBtn.intrinsicContentSize.width)
+            + 8
+            + ceil(retryBtn.intrinsicContentSize.width)
+        let desiredWidth = max(scaledBaseWidth, footerButtonsWidth)
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredWidth, height: Self.minSheetSize.height),
+            minSize: Self.minSheetSize,
+            for: window
+        )
+
+        let headerTextW = max(120, widthBounded.width - 76)
+        let rowTextW = max(120, widthBounded.width - 54)
+        let headerH = max(
+            38,
+            GotooScaledSheetLayout.wrappingTextHeight(
+                for: headerLabel.stringValue,
+                font: headerFont,
+                width: headerTextW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: headerFont, minimum: 18)
+            ) + 12
+        )
+        let visibleRowCount = max(1, min(rowLabels.count, 6))
+        let visibleRowsHeight: CGFloat =
+            if rowLabels.isEmpty {
+                scaledRowH
+            } else {
+                rowLabels.prefix(visibleRowCount).reduce(CGFloat(0)) { total, label in
+                    let textH = GotooScaledSheetLayout.wrappingTextHeight(
+                        for: label.stringValue,
+                        font: rowFont,
+                        width: rowTextW,
+                        minimum: GotooScaledSheetLayout.singleLineHeight(for: rowFont, minimum: 16)
+                    )
+                    return total + max(scaledRowH, textH + 12)
+                }
+            }
+        let footerH = max(
+            44,
+            ceil(max(copyBtn.intrinsicContentSize.height, retryBtn.intrinsicContentSize.height)) + 12
+        )
+        let desiredHeight = headerH + 1 + visibleRowsHeight + footerH
+        let maxPreferredHeight: CGFloat = scale <= 1.0 ? 360 : 560
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredWidth, height: min(maxPreferredHeight, desiredHeight)),
+            minSize: Self.minSheetSize,
+            for: window
+        )
+        GotooScaledSheetLayout.applyContentSize(bounded, to: window)
+        updateWrappingWidths(forContentWidth: bounded.width)
+        window.contentView?.needsLayout = true
     }
 
     public func applyTheme() {

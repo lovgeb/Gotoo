@@ -434,7 +434,113 @@ struct TextScaleResponsiveTests {
         diffContent.layoutSubtreeIfNeeded()
         sheetContent.layoutSubtreeIfNeeded()
         #expect(diffTable.rowHeight == 54)
-        #expect(firstRow100.frame.height == 36)
+        #expect(firstRow100.frame.height >= 36)
+        #expect(abs(firstRow100.frame.height - rowHeight100) <= 1)
+        if let secondRow = errorSheet.rowLabelsForTesting.dropFirst().first?.superview {
+            #expect(secondRow.frame.height == 36)
+        }
+    }
+
+    @MainActor
+    @Test("GhostDiffWindowController reflows at 200% scale and 620pt width while AIExecutionErrorSheetController wraps and resizes cleanly")
+    func ghostDiff200PercentReflowAndResizableErrorSheetWrapping() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(2.0)
+
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/very-long-quarterly-financial-summary-report-2026.pdf"),
+            destinationURL: URL(fileURLWithPath: "/tmp/Archive/very-long-quarterly-financial-summary-report-2026.pdf"),
+            rationale: "归档季度财务报告并避免同名冲突",
+            confidence: 0.94,
+            hasConflict: true,
+            isApproved: true
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理季度财务与项目文档",
+            summary: "移动 1 个文件并检查冲突",
+            providerName: "Gotoo Local Engine",
+            isCloudSuggestion: false,
+            operations: [op]
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        defer { diffWC.close() }
+
+        let diffWin = try #require(diffWC.window)
+        let diffContent = try #require(diffWin.contentView)
+        diffWin.setContentSize(NSSize(width: 620, height: 520))
+        diffWC.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: diffWin))
+        diffContent.layoutSubtreeIfNeeded()
+
+        let bounds = diffContent.bounds
+        let titleFrame = diffWC.titleLabelForTesting.frame
+        let summaryFrame = diffWC.summaryLabelForTesting.frame
+        let pillFrame = diffWC.provenancePillForTesting.frame
+        let statsFrame = diffWC.statsLabelForTesting.frame
+        let badgeFrame = diffWC.conflictBadgeForTesting.frame
+        let batchFrame = diffWC.batchStackForTesting.frame
+
+        #expect(titleFrame.width >= 180)
+        #expect(summaryFrame.width >= 180)
+        #expect(pillFrame.maxX <= bounds.maxX + 1)
+        #expect(!titleFrame.intersects(pillFrame))
+        #expect(!summaryFrame.intersects(pillFrame))
+
+        #expect(statsFrame.maxX <= bounds.maxX + 1)
+        #expect(badgeFrame.maxX <= bounds.maxX + 1)
+        #expect(batchFrame.minX >= 0)
+        #expect(batchFrame.maxX <= bounds.maxX + 1)
+        #expect(!statsFrame.intersects(batchFrame))
+        #expect(!badgeFrame.intersects(batchFrame))
+        for button in diffWC.batchStackForTesting.arrangedSubviews where !button.isHidden {
+            let buttonInRoot = diffContent.convert(button.bounds, from: button)
+            #expect(buttonInRoot.minX >= 0)
+            #expect(buttonInRoot.maxX <= bounds.maxX + 1)
+        }
+
+        let report = AIPlanExecutor.ExecutionReport(
+            transactionID: UUID(),
+            succeededCount: 3,
+            skippedCount: 0,
+            errors: ["Permission denied"],
+            failedOperations: [
+                AIPlanExecutor.FailedOperation(
+                    operation: op,
+                    fileName: "very-long-quarterly-financial-summary-report-2026.pdf",
+                    reason: "Permission denied while moving into protected destination directory"
+                ),
+            ]
+        )
+        let errorSheet = AIExecutionErrorSheetController(report: report, originalPlan: plan)
+        defer { errorSheet.close() }
+
+        let sheetWin = try #require(errorSheet.window)
+        let sheetContent = try #require(sheetWin.contentView)
+        sheetContent.layoutSubtreeIfNeeded()
+
+        #expect(sheetWin.styleMask.contains(.resizable))
+        #expect(errorSheet.headerLabelForTesting.maximumNumberOfLines == 0)
+        #expect(errorSheet.headerLabelForTesting.lineBreakMode == .byWordWrapping)
+        #expect(errorSheet.headerLabelForTesting.preferredMaxLayoutWidth > 0)
+
+        let rowLabel = try #require(errorSheet.rowLabelsForTesting.first)
+        #expect(rowLabel.maximumNumberOfLines == 0)
+        #expect(rowLabel.lineBreakMode == .byWordWrapping)
+        #expect(rowLabel.preferredMaxLayoutWidth > 0)
+        if let row = rowLabel.superview {
+            #expect(row.frame.height >= ceil(rowLabel.intrinsicContentSize.height))
+        }
+
+        let widthBeforeResize = rowLabel.preferredMaxLayoutWidth
+        sheetWin.setContentSize(NSSize(width: 460, height: 340))
+        errorSheet.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: sheetWin))
+        sheetContent.layoutSubtreeIfNeeded()
+        #expect(abs(rowLabel.preferredMaxLayoutWidth - (460 - 54)) <= 1)
+        #expect(rowLabel.preferredMaxLayoutWidth != widthBeforeResize || abs(sheetContent.bounds.width - 460) <= 1)
     }
 
     @MainActor

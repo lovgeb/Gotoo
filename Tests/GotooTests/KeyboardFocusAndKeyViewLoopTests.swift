@@ -1631,6 +1631,69 @@ struct KeyboardFocusAndKeyViewLoopTests {
     }
 
     @MainActor
+    @Test("GhostDiffTableView auto-selects row 0 on Tab focus when unselected and Space immediately toggles approval")
+    func ghostDiffTableAutoSelectsRowZeroOnTabAndTogglesWithSpace() throws {
+        _ = NSApplication.shared
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
+
+        let op0 = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/alpha.pdf"),
+            destinationURL: URL(fileURLWithPath: "/tmp/Archive/alpha.pdf"),
+            rationale: "归档文档",
+            confidence: 0.92,
+            hasConflict: false,
+            isApproved: true
+        )
+        let op1 = AIFileOperation(
+            kind: .rename,
+            sourceURL: URL(fileURLWithPath: "/tmp/beta.txt"),
+            destinationURL: URL(fileURLWithPath: "/tmp/beta-clean.txt"),
+            rationale: "规范命名",
+            confidence: 0.85,
+            hasConflict: false,
+            isApproved: true
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "键盘操作测试",
+            summary: "2 项变更",
+            providerName: "Test",
+            operations: [op0, op1]
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        defer { diffWC.close() }
+
+        let contentView = try #require(diffWC.window?.contentView)
+        let keyWin = makeTestWindow(contentView: contentView)
+        defer { keyWin.orderOut(nil) }
+        contentView.layoutSubtreeIfNeeded()
+
+        let table = diffWC.tableForTesting
+        #expect(table.selectedRow == -1)
+
+        // Tabbing into an unselected table auto-selects row 0 and shows the 1.5pt focus ring
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(keyWin.makeFirstResponder(table))
+        #expect(table.selectedRow == 0)
+        #expect(table.showsKeyboardFocusRing)
+        #expect(table.isKeyboardFocused)
+        let rowView = try #require(table.rowView(atRow: 0, makeIfNecessary: true) as? GhostDiffRowView)
+        #expect(rowView.shouldDrawKeyboardFocusRing)
+
+        // Pressing Space immediately toggles row 0 approval without requiring Down Arrow first
+        let statsBefore = diffWC.statsLabelForTesting.stringValue
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        let statsAfterFirstSpace = diffWC.statsLabelForTesting.stringValue
+        #expect(statsAfterFirstSpace != statsBefore)
+        #expect(statsAfterFirstSpace.contains("1 / 2"))
+
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(diffWC.statsLabelForTesting.stringValue == statsBefore)
+    }
+
+    @MainActor
     @Test("PaneTopDragHandleView joins PaneView key-view loop, reveals pill on focus, and opens layout menu via keyboard and VoiceOver")
     func paneTopDragHandleKeyboardFocusAndMenuActivation() throws {
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
