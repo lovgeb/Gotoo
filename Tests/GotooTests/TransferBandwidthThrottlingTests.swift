@@ -864,15 +864,15 @@ struct TransferBandwidthThrottlingTests {
             uploadKBps: 1024,
             downloadKBps: 1024,
             hasActiveSubprocessTransfers: false,
-            relativeTo: anchorButton,
-            onLimitsChanged: { _, _ in }
-        )
+            relativeTo: anchorButton
+        ) { _, _ in }
 
         let controller = try #require(presenter.activeController)
         let presets = controller.presetButtonsForTesting
-        let orderedExpected: [NSView] = try TransferSpeedLimitPreset.allCases.map { preset in
+        var orderedExpected: [NSView] = try TransferSpeedLimitPreset.allCases.map { preset in
             try #require(presets[preset])
-        } + [controller.uploadTextFieldForTesting, controller.downloadTextFieldForTesting]
+        }
+        orderedExpected.append(contentsOf: [controller.uploadTextFieldForTesting, controller.downloadTextFieldForTesting])
 
         for idx in orderedExpected.indices {
             let nextIdx = (idx + 1) % orderedExpected.count

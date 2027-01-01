@@ -40,8 +40,7 @@ public enum TransferSpeedLimitFormatter: Sendable {
         return max(0, parsed)
     }
 
-    /// Strictly validates user-entered custom speed limit text without coercing invalid input to 0.
-    /// Empty or whitespace-only text represents 0 (Unlimited).
+    /// Strictly validates user-entered custom speed limit text without coercing invalid input to 0 (empty maps to 0).
     public static func validateLimitKBps(from rawText: String) -> TransferSpeedLimitValidationResult {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -460,7 +459,7 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
             (uploadKBps == downloadKBps) ? TransferSpeedLimitPreset(rawValue: uploadKBps) : nil
         for preset in TransferSpeedLimitPreset.allCases {
             guard let btn = presetButtons[preset] else { continue }
-            let isSelected = (preset == matchingPreset)
+            let isSelected = preset == matchingPreset
             btn.style = isSelected ? .accent : .neutral
             btn.isToggledOn = isSelected
         }
@@ -644,7 +643,7 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         switch (uploadValidation, downloadValidation) {
         case (.valid(let newUpload), .valid(let newDownload)):
             let hadValidationError = !validationErrorLabel.isHidden
-            let didChange = (newUpload != uploadKBps) || (newDownload != downloadKBps)
+            let didChange = newUpload != uploadKBps || newDownload != downloadKBps
             clearValidationError()
             uploadKBps = newUpload
             downloadKBps = newDownload

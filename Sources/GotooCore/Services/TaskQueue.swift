@@ -4139,7 +4139,7 @@ private final class FooterButtonWrapContainerView: NSView {
     override func layout() {
         super.layout()
         if bounds.width > 0 {
-            _ = layoutButtons(forWidth: bounds.width)
+            layoutButtons(forWidth: bounds.width)
         }
     }
 
