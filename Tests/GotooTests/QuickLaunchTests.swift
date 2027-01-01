@@ -232,7 +232,7 @@ struct QuickLaunchTests {
 
     @Test("QuickLaunchService.findShortcutConflict detects conflicts against ShortcutRegistry and other QuickLaunchItems")
     func shortcutConflictDetection() {
-        let existingBinding = KeyBinding(key: "r", modifiers: [.command, .option])
+        let existingBinding = KeyBinding(key: "9", modifiers: [.control, .option, .shift])
         let itemA = QuickLaunchItem(
             name: "Tool A",
             kind: .shellCommand,
@@ -246,7 +246,7 @@ struct QuickLaunchTests {
             shortcut: nil
         )
 
-        // Conflict against built-in ShortcutRegistry action (e.g., commandPalette default binding)
+        // Conflict against built-in ShortcutRegistry actions (e.g., commandPalette and batchRename defaults)
         let paletteBinding = ShortcutRegistry.defaultBinding(for: .commandPalette)
         let builtinConflict = QuickLaunchService.findShortcutConflict(
             for: paletteBinding,
@@ -254,6 +254,14 @@ struct QuickLaunchTests {
             quickLaunchItems: [itemA, itemB]
         )
         #expect(builtinConflict == .shortcutAction(.commandPalette))
+
+        let batchRenameBinding = KeyBinding(key: "r", modifiers: [.command, .option])
+        let batchRenameConflict = QuickLaunchService.findShortcutConflict(
+            for: batchRenameBinding,
+            excludingItemID: itemB.id,
+            quickLaunchItems: [itemA, itemB]
+        )
+        #expect(batchRenameConflict == .shortcutAction(.batchRename))
 
         // Conflict against another QuickLaunchItem
         let qlConflict = QuickLaunchService.findShortcutConflict(
@@ -272,7 +280,7 @@ struct QuickLaunchTests {
         #expect(selfCheck == nil)
 
         // Unbound shortcut has no conflict
-        let uniqueBinding = KeyBinding(key: "9", modifiers: [.control, .option, .shift])
+        let uniqueBinding = KeyBinding(key: "8", modifiers: [.control, .option, .shift])
         let uniqueCheck = QuickLaunchService.findShortcutConflict(
             for: uniqueBinding,
             excludingItemID: itemB.id,
