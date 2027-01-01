@@ -45,6 +45,7 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
     public var onNavigationKeyDown: ((NSEvent) -> Bool)? {
         didSet {
             quickLook?.onNavigationKeyDown = onNavigationKeyDown
+            hexViewer.onNavigationKeyDown = onNavigationKeyDown
         }
     }
     public var onDisplayModeChanged: ((DisplayMode) -> Void)?
