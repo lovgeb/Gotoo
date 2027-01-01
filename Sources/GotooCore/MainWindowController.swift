@@ -171,6 +171,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var syncSelectWindow: SyncSelectWindowController?
     private var folderSyncWindow: FolderSyncWindowController?
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
+    private var archiveIntegrityTestTask: Task<Void, Never>?
     private var markdownEditorWindow: MarkdownEditorWindowController?
     private var fileDiffWindows: [FileDiffWindowController] = []
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
@@ -841,6 +842,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         archiveQuickLookTask?.cancel()
         archiveQuickLookTask = nil
+        archiveIntegrityTestTask?.cancel()
+        archiveIntegrityTestTask = nil
         for pane in state.tabs.flatMap(\.panes) {
             ArchiveSessionPasswordStore.shared.clearSession(pane.id)
         }
@@ -14105,72 +14108,363 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func localArchiveSelection() -> [FileEntry] {
+        activeSelection.filter { $0.isArchive && !$0.isRemote && $0.url.isFileURL }
+    }
+
     public func extractSelected() {
-        guard let first = activeSelection.first, first.isArchive, let dir = state.activePane?.currentURL else {
-            state.setStatus("请选择压缩归档文件", severity: .error)
+        let archives = localArchiveSelection()
+        guard !archives.isEmpty, let dir = state.activePane?.currentURL else {
+            state.setStatus(
+                GotooL10n.text("archive.extract.selectLocalArchive", defaultValue: "Please select local archive files"),
+                severity: .error
+            )
             return
         }
-        enqueueArchiveExtraction(first, to: dir)
+        enqueueArchiveExtraction(archives, to: dir, extractToSeparateSubfolders: true)
     }
 
     public func extractToFolder() {
-        guard let first = activeSelection.first, first.isArchive else {
-            state.setStatus("请选择压缩归档文件", severity: .error)
+        let archives = localArchiveSelection()
+        guard !archives.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("archive.extract.selectLocalArchive", defaultValue: "Please select local archive files"),
+                severity: .error
+            )
             return
         }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.message = "选择解压目标文件夹"
-        panel.prompt = "解压到此处"
+        panel.message = GotooL10n.text("archive.extract.chooseDestinationMessage", defaultValue: "Choose destination folder for extraction")
+        panel.prompt = GotooL10n.text("archive.extract.chooseDestinationPrompt", defaultValue: "Extract Here")
+        let separateSubfoldersCheck = GotooCheckBox(
+            title: GotooL10n.text(
+                "archive.extract.separateSubfolders",
+                defaultValue: "Extract each archive into a separate subfolder"
+            ),
+            isChecked: true
+        )
+        separateSubfoldersCheck.translatesAutoresizingMaskIntoConstraints = false
+        let intrinsic = separateSubfoldersCheck.intrinsicContentSize
+        let accessory = NSView(
+            frame: NSRect(
+                x: 0,
+                y: 0,
+                width: max(320, intrinsic.width + 24),
+                height: max(34, intrinsic.height + 12)
+            )
+        )
+        accessory.addSubview(separateSubfoldersCheck)
+        NSLayoutConstraint.activate([
+            separateSubfoldersCheck.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 12),
+            separateSubfoldersCheck.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -12),
+            separateSubfoldersCheck.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
+        ])
+        panel.accessoryView = accessory
         let hostWindow = window
         Task { @MainActor [weak self] in
             guard let dest = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
             guard let self else { return }
-            self.enqueueArchiveExtraction(first, to: dest)
+            let separateSubfolders = separateSubfoldersCheck.isChecked
+            self.enqueueArchiveExtraction(archives, to: dest, extractToSeparateSubfolders: separateSubfolders)
         }
     }
 
     @discardableResult
     internal func enqueueArchiveExtraction(_ entry: FileEntry, to destination: URL) -> Task<Void, Never>? {
-        let archiveURL = entry.url.standardizedFileURL
+        enqueueArchiveExtraction([entry], to: destination, extractToSeparateSubfolders: true)
+    }
+
+    @discardableResult
+    internal func enqueueArchiveExtraction(
+        _ entries: [FileEntry],
+        to destination: URL,
+        extractToSeparateSubfolders: Bool = true
+    ) -> Task<Void, Never>? {
+        let archives = entries.filter { $0.isArchive && !$0.isRemote && $0.url.isFileURL }
+        guard !archives.isEmpty else { return nil }
         let sessionID = state.activePane?.id
-        let cachedPassword = sessionID.flatMap {
-            ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
-        }
-        if cachedPassword == nil && ArchiveBrowseService.archiveKind(for: archiveURL) == .zip {
-            return Task { @MainActor [weak self] in
-                let isEncrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
-                    ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL)
-                }
-                guard let self, !Task.isCancelled else { return }
-                let password: String?
-                if isEncrypted {
-                    guard
-                        let entered = await ArchivePasswordPromptSheetController.presentSheet(
-                            in: self.window,
-                            archiveName: archiveURL.lastPathComponent,
-                            isRetry: false
-                        )
-                    else {
-                        return
-                    }
-                    guard !Task.isCancelled else { return }
-                    if let sessionID {
-                        ArchiveSessionPasswordStore.shared.setPassword(entered, for: archiveURL, sessionID: sessionID)
-                    }
-                    password = entered
-                } else {
-                    password = nil
-                }
-                TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: password)
-                self.state.setStatus("已加入解压任务队列 → \(destination.lastPathComponent)", severity: .info)
+
+        if archives.count == 1, let only = archives.first {
+            let archiveURL = only.url.standardizedFileURL
+            let cachedPassword = sessionID.flatMap {
+                ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
+            }
+            if cachedPassword != nil || ArchiveBrowseService.archiveKind(for: archiveURL) != .zip {
+                TaskQueue.shared.enqueue(
+                    [only],
+                    kind: .extract,
+                    destination: destination,
+                    password: cachedPassword,
+                    extractToSeparateSubfolders: extractToSeparateSubfolders
+                )
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "archive.extract.queuedSingle",
+                            defaultValue: "Added extraction task to queue → %@"
+                        ),
+                        destination.lastPathComponent
+                    ),
+                    severity: .info
+                )
+                return nil
             }
         }
-        TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: cachedPassword)
-        state.setStatus("已加入解压任务队列 → \(destination.lastPathComponent)", severity: .info)
-        return nil
+
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            var unencryptedBatch: [FileEntry] = []
+            var queuedCount = 0
+            var skippedCount = 0
+
+            for entry in archives {
+                guard !Task.isCancelled else { return }
+                let archiveURL = entry.url.standardizedFileURL
+                let cachedPassword = sessionID.flatMap {
+                    ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
+                }
+                if let cachedPassword {
+                    TaskQueue.shared.enqueue(
+                        [entry],
+                        kind: .extract,
+                        destination: destination,
+                        password: cachedPassword,
+                        extractToSeparateSubfolders: extractToSeparateSubfolders
+                    )
+                    queuedCount += 1
+                    continue
+                }
+                if ArchiveBrowseService.archiveKind(for: archiveURL) == .zip {
+                    let isEncrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
+                        ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL)
+                    }
+                    guard !Task.isCancelled else { return }
+                    if isEncrypted {
+                        guard
+                            let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                                in: self.window,
+                                archiveName: archiveURL.lastPathComponent,
+                                isRetry: false
+                            )
+                        else {
+                            skippedCount += 1
+                            continue
+                        }
+                        guard !Task.isCancelled else { return }
+                        if let sessionID {
+                            ArchiveSessionPasswordStore.shared.setPassword(entered, for: archiveURL, sessionID: sessionID)
+                        }
+                        TaskQueue.shared.enqueue(
+                            [entry],
+                            kind: .extract,
+                            destination: destination,
+                            password: entered,
+                            extractToSeparateSubfolders: extractToSeparateSubfolders
+                        )
+                        queuedCount += 1
+                        continue
+                    }
+                }
+                unencryptedBatch.append(entry)
+            }
+
+            if !unencryptedBatch.isEmpty {
+                TaskQueue.shared.enqueue(
+                    unencryptedBatch,
+                    kind: .extract,
+                    destination: destination,
+                    extractToSeparateSubfolders: extractToSeparateSubfolders
+                )
+                queuedCount += unencryptedBatch.count
+            }
+
+            if queuedCount == 0 && skippedCount > 0 {
+                self.state.setStatus(
+                    GotooL10n.text("archive.extract.cancelledAll", defaultValue: "Extraction cancelled"),
+                    severity: .info
+                )
+            } else if skippedCount > 0 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "archive.extract.queuedBatchWithSkipped",
+                            defaultValue: "Queued %lld archive(s) for extraction → %@ (%lld skipped)"
+                        ),
+                        Int64(queuedCount),
+                        destination.lastPathComponent,
+                        Int64(skippedCount)
+                    ),
+                    severity: .info
+                )
+            } else if queuedCount == 1 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "archive.extract.queuedSingle",
+                            defaultValue: "Added extraction task to queue → %@"
+                        ),
+                        destination.lastPathComponent
+                    ),
+                    severity: .info
+                )
+            } else if queuedCount > 1 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "archive.extract.queuedBatch",
+                            defaultValue: "Queued %lld archives for extraction → %@"
+                        ),
+                        Int64(queuedCount),
+                        destination.lastPathComponent
+                    ),
+                    severity: .info
+                )
+            }
+        }
+    }
+
+    public func testSelectedArchives() {
+        let archives = localArchiveSelection()
+        guard !archives.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("archive.test.selectLocalArchive", defaultValue: "Please select local archive files to test"),
+                severity: .error
+            )
+            return
+        }
+        testArchives(archives)
+    }
+
+    @discardableResult
+    internal func testArchives(_ entries: [FileEntry]) -> Task<Void, Never>? {
+        let archives = entries.filter { $0.isArchive && !$0.isRemote && $0.url.isFileURL }
+        guard !archives.isEmpty else { return nil }
+        archiveIntegrityTestTask?.cancel()
+        let sessionID = state.activePane?.id
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "archive.test.inProgress",
+                    defaultValue: "Testing integrity of %lld archive(s)…"
+                ),
+                Int64(archives.count)
+            ),
+            severity: .info
+        )
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.archiveIntegrityTestTask = nil }
+            var passedCount = 0
+            var skippedCount = 0
+            var failedItems: [(name: String, reason: String)] = []
+
+            for archive in archives {
+                guard !Task.isCancelled else { return }
+                let archiveURL = archive.url.standardizedFileURL
+                var currentPassword = sessionID.flatMap {
+                    ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
+                }
+
+                while !Task.isCancelled {
+                    let result = await ArchiveBrowseService.testArchiveAsync(at: archiveURL, password: currentPassword)
+                    guard !Task.isCancelled else { return }
+                    switch result {
+                    case .success:
+                        passedCount += 1
+                    case .failure(let err):
+                        if err.isArchivePasswordError {
+                            let isRetry = err.isArchiveWrongPassword || currentPassword != nil
+                            if isRetry, let sessionID {
+                                ArchiveSessionPasswordStore.shared.removePassword(for: archiveURL, sessionID: sessionID)
+                            }
+                            guard
+                                let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                                    in: self.window,
+                                    archiveName: archiveURL.lastPathComponent,
+                                    isRetry: isRetry,
+                                    errorMessage: isRetry ? err.message : nil
+                                )
+                            else {
+                                skippedCount += 1
+                                break
+                            }
+                            guard !Task.isCancelled else { return }
+                            currentPassword = entered
+                            if let sessionID {
+                                ArchiveSessionPasswordStore.shared.setPassword(entered, for: archiveURL, sessionID: sessionID)
+                            }
+                            continue
+                        }
+                        failedItems.append((name: archive.name, reason: err.message))
+                    }
+                    break
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            if failedItems.isEmpty && skippedCount == 0 {
+                if archives.count == 1, let only = archives.first {
+                    self.state.setStatus(
+                        String(
+                            format: GotooL10n.text(
+                                "archive.test.passedSingle",
+                                defaultValue: "Archive integrity OK: %@"
+                            ),
+                            only.name
+                        ),
+                        severity: .success
+                    )
+                } else {
+                    self.state.setStatus(
+                        String(
+                            format: GotooL10n.text(
+                                "archive.test.passedBatch",
+                                defaultValue: "Archive integrity OK: %lld/%lld passed"
+                            ),
+                            Int64(passedCount),
+                            Int64(archives.count)
+                        ),
+                        severity: .success
+                    )
+                }
+            } else if !failedItems.isEmpty {
+                let firstFailure = failedItems[0]
+                let summaryDetail =
+                    failedItems.count == 1
+                    ? "\(firstFailure.name): \(firstFailure.reason)"
+                    : failedItems.map(\.name).joined(separator: ", ")
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "archive.test.summaryFailed",
+                            defaultValue: "Archive integrity test: %lld passed, %lld failed (%@)"
+                        ),
+                        Int64(passedCount),
+                        Int64(failedItems.count),
+                        summaryDetail
+                    ),
+                    severity: .error
+                )
+            } else {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "archive.test.summarySkipped",
+                            defaultValue: "Archive integrity test: %lld passed, %lld skipped"
+                        ),
+                        Int64(passedCount),
+                        Int64(skippedCount)
+                    ),
+                    severity: .info
+                )
+            }
+        }
+        archiveIntegrityTestTask = task
+        return task
     }
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
@@ -17762,6 +18056,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         case .extract: extractSelected()
         case .extractToFolder: extractToFolder()
+        case .testArchiveIntegrity: testSelectedArchives()
         case .archiveExtractSelectedHere:
             extractActiveArchiveSelection(entries: sel, destinationMode: .alongsideArchive, paneID: pid)
         case .archiveExtractToOtherPane:

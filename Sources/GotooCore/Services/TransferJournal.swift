@@ -128,6 +128,7 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
     public var archiveEncryptionMethod: ArchiveEncryptionMethod?
     public var archiveEncryptFileNames: Bool?
     public var archiveSplitVolumeSizeMB: Int?
+    public var extractToSeparateSubfolders: Bool?
     public var excludePatterns: [String]
     public var remoteServerID: UUID?
     public var cloudAccountID: UUID?
@@ -175,6 +176,7 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         archiveEncryptionMethod: ArchiveEncryptionMethod? = nil,
         archiveEncryptFileNames: Bool? = nil,
         archiveSplitVolumeSizeMB: Int? = nil,
+        extractToSeparateSubfolders: Bool? = nil,
         excludePatterns: [String] = [],
         remoteServerID: UUID? = nil,
         cloudAccountID: UUID? = nil,
@@ -211,6 +213,7 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         } else {
             self.archiveSplitVolumeSizeMB = nil
         }
+        self.extractToSeparateSubfolders = extractToSeparateSubfolders
         self.excludePatterns = excludePatterns
         self.remoteServerID = remoteServerID
         self.cloudAccountID = cloudAccountID
@@ -250,6 +253,7 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         } else {
             archiveSplitVolumeSizeMB = nil
         }
+        extractToSeparateSubfolders = try c.decodeIfPresent(Bool.self, forKey: .extractToSeparateSubfolders)
         excludePatterns = try c.decodeIfPresent([String].self, forKey: .excludePatterns) ?? []
         remoteServerID = try c.decodeIfPresent(UUID.self, forKey: .remoteServerID)
         cloudAccountID = try c.decodeIfPresent(UUID.self, forKey: .cloudAccountID)

@@ -5860,6 +5860,18 @@ public enum FileService {
         )
     }
 
+    public static func testArchive(
+        _ archive: FileEntry,
+        password: String? = nil,
+        processHandler: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        ArchiveBrowseService.testArchive(
+            at: archive.url,
+            password: password,
+            processHandler: processHandler
+        )
+    }
+
     // MARK: - 卷 / 云盘 / 空间信息
 
     public static func volumeCapacityInfo(for url: URL) -> (available: Int64, total: Int64)? {

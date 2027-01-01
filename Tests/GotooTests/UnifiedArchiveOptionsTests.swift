@@ -581,4 +581,201 @@ struct UnifiedArchiveOptionsTests {
         )
         #expect(confirmedPassword == "my-secret")
     }
+
+    // MARK: - 9. Batch Archive Extraction & Multi-Archive Context Menu
+
+    @MainActor
+    private func waitForTaskCompletion(_ task: TaskQueue.TaskItem, timeoutSeconds: Double = 10.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            switch task.state {
+            case .finished, .failed, .cancelled:
+                return true
+            case .waiting, .running, .paused:
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        return false
+    }
+
+    @MainActor
+    @Test("TaskQueue batch .extract unpacks multiple archives in both separate-subfolder and direct modes")
+    func taskQueueBatchExtractBothSubfolderModes() async throws {
+        let root = try makeTempDir(prefix: "batch-extract-modes")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = root.appendingPathComponent("alpha.txt")
+        let fileB = root.appendingPathComponent("beta.txt")
+        try "alpha-payload".write(to: fileA, atomically: true, encoding: .utf8)
+        try "beta-payload".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let zipA = root.appendingPathComponent("first.zip")
+        let zipB = root.appendingPathComponent("second.tar.gz")
+        guard case .success = FileService.compress([FileService.makeEntry(for: fileA)], to: zipA, format: .zip),
+            case .success = FileService.compress([FileService.makeEntry(for: fileB)], to: zipB, format: .tarGz)
+        else {
+            Issue.record("Failed to create test archives for batch extraction")
+            return
+        }
+
+        let entryA = FileService.makeEntry(for: zipA)
+        let entryB = FileService.makeEntry(for: zipB)
+
+        let queue = TaskQueue(journalURL: root.appendingPathComponent("journal.json"))
+
+        // 1. Separate subfolders enabled (default)
+        let separateDest = root.appendingPathComponent("separate-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: separateDest, withIntermediateDirectories: true)
+        let separateTask = queue.enqueue(
+            [entryA, entryB],
+            kind: .extract,
+            destination: separateDest,
+            extractToSeparateSubfolders: true
+        )
+        #expect(separateTask.persistedSpec?.extractToSeparateSubfolders == true)
+        let separateFinished = await waitForTaskCompletion(separateTask)
+        #expect(separateFinished)
+        if case .finished = separateTask.state {
+            // Expected
+        } else {
+            Issue.record("Expected separate-subfolder batch extract to succeed, got \(separateTask.state)")
+        }
+        #expect(separateTask.completedPairs.count == 2)
+        #expect(try String(contentsOf: separateDest.appendingPathComponent("first/alpha.txt"), encoding: .utf8) == "alpha-payload")
+        #expect(try String(contentsOf: separateDest.appendingPathComponent("second/beta.txt"), encoding: .utf8) == "beta-payload")
+
+        // 2. Direct extraction into destination (separate subfolders disabled)
+        let directDest = root.appendingPathComponent("direct-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: directDest, withIntermediateDirectories: true)
+        let directTask = queue.enqueue(
+            [entryA, entryB],
+            kind: .extract,
+            destination: directDest,
+            extractToSeparateSubfolders: false
+        )
+        #expect(directTask.persistedSpec?.extractToSeparateSubfolders == false)
+        let directFinished = await waitForTaskCompletion(directTask)
+        #expect(directFinished)
+        if case .finished = directTask.state {
+            // Expected
+        } else {
+            Issue.record("Expected direct batch extract to succeed, got \(directTask.state)")
+        }
+        #expect(directTask.completedPairs.count == 2)
+        #expect(try String(contentsOf: directDest.appendingPathComponent("alpha.txt"), encoding: .utf8) == "alpha-payload")
+        #expect(try String(contentsOf: directDest.appendingPathComponent("beta.txt"), encoding: .utf8) == "beta-payload")
+    }
+
+    @MainActor
+    @Test("TaskQueue batch .extract filters mixed selections to local archives and continues past corrupt archives")
+    func taskQueueBatchExtractMixedSelectionAndPartialFailure() async throws {
+        let root = try makeTempDir(prefix: "batch-extract-mixed")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let plainFile = root.appendingPathComponent("notes.txt")
+        try "plain-note".write(to: plainFile, atomically: true, encoding: .utf8)
+        let validZip = root.appendingPathComponent("good.zip")
+        guard case .success = FileService.compress([FileService.makeEntry(for: plainFile)], to: validZip, format: .zip) else {
+            Issue.record("Failed to create valid ZIP")
+            return
+        }
+
+        let remoteArchive = FileEntry(
+            url: URL(string: "sftp://example.com/remote.zip")!,
+            name: "remote.zip",
+            isDirectory: false,
+            isRemote: true
+        )
+
+        let queue = TaskQueue(journalURL: root.appendingPathComponent("journal.json"))
+
+        // 1. Mixed selection (plain file + remote archive + valid local archive) extracts valid archive cleanly
+        let mixedDest = root.appendingPathComponent("mixed-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: mixedDest, withIntermediateDirectories: true)
+        let mixedTask = queue.enqueue(
+            [FileService.makeEntry(for: plainFile), remoteArchive, FileService.makeEntry(for: validZip)],
+            kind: .extract,
+            destination: mixedDest,
+            extractToSeparateSubfolders: true
+        )
+        let mixedFinished = await waitForTaskCompletion(mixedTask)
+        #expect(mixedFinished)
+        if case .finished = mixedTask.state {
+            // Expected
+        } else {
+            Issue.record("Expected mixed-selection batch extract to succeed, got \(mixedTask.state)")
+        }
+        #expect(mixedTask.completedPairs.count == 1)
+        #expect(try String(contentsOf: mixedDest.appendingPathComponent("good/notes.txt"), encoding: .utf8) == "plain-note")
+
+        // 2. Corrupt archive + valid archive: valid archive still extracts while failure is recorded for corrupt archive
+        let corruptZip = root.appendingPathComponent("broken.zip")
+        try Data("corrupt-data".utf8).write(to: corruptZip)
+        let partialDest = root.appendingPathComponent("partial-out", isDirectory: true)
+        try FileManager.default.createDirectory(at: partialDest, withIntermediateDirectories: true)
+        let partialTask = queue.enqueue(
+            [FileService.makeEntry(for: corruptZip), FileService.makeEntry(for: validZip)],
+            kind: .extract,
+            destination: partialDest,
+            extractToSeparateSubfolders: true
+        )
+        let partialFinished = await waitForTaskCompletion(partialTask)
+        #expect(partialFinished)
+        if case .failed = partialTask.state {
+            // Expected partial failure
+        } else {
+            Issue.record("Expected batch with corrupt archive to end in .failed, got \(partialTask.state)")
+        }
+        #expect(partialTask.completedPairs.count == 1)
+        #expect(partialTask.stagedErrorEntries.count == 1)
+        #expect(partialTask.stagedErrorEntries.first?.itemName == "broken.zip")
+        #expect(try String(contentsOf: partialDest.appendingPathComponent("good/notes.txt"), encoding: .utf8) == "plain-note")
+    }
+
+    @MainActor
+    @Test("FileContextMenu exposes Extract Here, Extract to Folder, and Test Archive Integrity for multi-archive and mixed selections")
+    func fileContextMenuMultiArchiveAndMixedSelections() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "menu-multi-archive")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipA = dir.appendingPathComponent("a.zip")
+        let zipB = dir.appendingPathComponent("b.tar.gz")
+        let note = dir.appendingPathComponent("note.txt")
+        try Data().write(to: zipA)
+        try Data().write(to: zipB)
+        try Data().write(to: note)
+
+        let entryA = FileService.makeEntry(for: zipA)
+        let entryB = FileService.makeEntry(for: zipB)
+        let entryNote = FileService.makeEntry(for: note)
+
+        let builder = FileContextMenu()
+        let archiveTitle = GotooL10n.text("contextMenu.archive", defaultValue: "Archive & Compress")
+        let browseTitle = GotooL10n.text("contextMenu.browseArchive", defaultValue: "Browse Archive Contents…")
+        let systemTitle = GotooL10n.text("contextMenu.openArchiveWithSystem", defaultValue: "Open with System Archive Utility")
+        let extractHereTitle = GotooL10n.text("contextMenu.extractHere", defaultValue: "Extract Here")
+        let extractToFolderTitle = GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…")
+        let testTitle = GotooL10n.text("contextMenu.testArchiveIntegrity", defaultValue: "Test Archive Integrity")
+
+        // Multi-archive selection shows batch extract & test, hides single-only actions
+        let multiMenu = builder.buildMenu(for: [entryA, entryB], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let multiSub = try #require(multiMenu.items.first { $0.title == archiveTitle }?.submenu)
+        let multiTitles = multiSub.items.map(\.title)
+        #expect(multiTitles.contains(extractHereTitle))
+        #expect(multiTitles.contains(extractToFolderTitle))
+        #expect(multiTitles.contains(testTitle))
+        #expect(!multiTitles.contains(browseTitle))
+        #expect(!multiTitles.contains(systemTitle))
+
+        // Mixed selection (archive + regular file) also shows batch extract & test
+        let mixedMenu = builder.buildMenu(for: [entryNote, entryA], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let mixedSub = try #require(mixedMenu.items.first { $0.title == archiveTitle }?.submenu)
+        let mixedTitles = mixedSub.items.map(\.title)
+        #expect(mixedTitles.contains(extractHereTitle))
+        #expect(mixedTitles.contains(extractToFolderTitle))
+        #expect(mixedTitles.contains(testTitle))
+        #expect(!mixedTitles.contains(browseTitle))
+        #expect(!mixedTitles.contains(systemTitle))
+    }
 }
