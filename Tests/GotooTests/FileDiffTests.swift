@@ -316,6 +316,349 @@ struct FileDiffTests {
         controller.close()
         #expect(closeCount == 1)
     }
+
+    private func highlightSpans(in attributedString: NSAttributedString) -> [FileDiffService.IntraLineSpan] {
+        let fullRange = NSRange(location: 0, length: attributedString.length)
+        guard fullRange.length > 0 else { return [] }
+        var spans: [FileDiffService.IntraLineSpan] = []
+        attributedString.enumerateAttribute(.backgroundColor, in: fullRange, options: []) { value, range, _ in
+            if value != nil {
+                spans.append(FileDiffService.IntraLineSpan(location: range.location, length: range.length))
+            }
+        }
+        return spans
+    }
+
+    @Test("Lazy intraline spans match eager computeTextDiff UTF-16 spans for Side-by-Side and Unified views")
+    @MainActor
+    func lazyVsEagerIntraLineSpanParity() throws {
+        let leftURL = URL(fileURLWithPath: "/tmp/lazy-left.swift")
+        let rightURL = URL(fileURLWithPath: "/tmp/lazy-right.swift")
+        let leftMeta = FileDiffService.FileMetadata(url: leftURL, fileSizeBytes: 200)
+        let rightMeta = FileDiffService.FileMetadata(url: rightURL, fileSizeBytes: 210)
+
+        let leftText =
+            [
+                "header1",
+                "header2",
+                "let greeting = \"Hello 👋 world\"",
+                "oldLine",
+                "middle",
+                "removeFirst = 1",
+                "removeSecond = 2",
+                "removeThird = 3",
+                "footer1",
+                "footer2",
+            ].joined(separator: "\n") + "\n"
+
+        let rightText =
+            [
+                "header1",
+                "header2",
+                "let greeting = \"Hello 🌍 world\"",
+                "newLineA",
+                "newLineB",
+                "middle",
+                "removeFirst = 9",
+                "footer1",
+                "footer2",
+            ].joined(separator: "\n") + "\n"
+
+        let eagerDoc = FileDiffService.computeTextDiff(
+            leftText: leftText,
+            rightText: rightText,
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta,
+            options: FileDiffService.Options(includeIntraLineHighlights: true)
+        )
+        let lazyDoc = FileDiffService.computeTextDiff(
+            leftText: leftText,
+            rightText: rightText,
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta,
+            options: FileDiffService.Options(includeIntraLineHighlights: false)
+        )
+
+        #expect(lazyDoc.hunks == eagerDoc.hunks)
+        #expect(lazyDoc.stats == eagerDoc.stats)
+        #expect(lazyDoc.sideBySideRows.count == eagerDoc.sideBySideRows.count)
+        #expect(lazyDoc.unifiedRows.count == eagerDoc.unifiedRows.count)
+        #expect(lazyDoc.sideBySideRows.allSatisfy { $0.leftHighlights.isEmpty && $0.rightHighlights.isEmpty })
+        #expect(lazyDoc.unifiedRows.allSatisfy { $0.highlights.isEmpty })
+
+        let controller = FileDiffWindowController(
+            leftURL: leftURL,
+            rightURL: rightURL,
+            autoLoad: false
+        )
+        defer { controller.close() }
+
+        controller.applyDiffResult(.text(lazyDoc))
+        let table = controller.diffTableViewForTesting
+
+        for rowIndex in 0..<lazyDoc.sideBySideRows.count {
+            let cell = try #require(
+                controller.tableView(table, viewFor: nil, row: rowIndex) as? SideBySideDiffRowCell
+            )
+            #expect(highlightSpans(in: cell.leftCodeAttributedStringForTesting) == eagerDoc.sideBySideRows[rowIndex].leftHighlights)
+            #expect(highlightSpans(in: cell.rightCodeAttributedStringForTesting) == eagerDoc.sideBySideRows[rowIndex].rightHighlights)
+        }
+        #expect(controller.intraLineSpanCacheCountForTesting == eagerDoc.stats.modifiedRows)
+
+        controller.setViewMode(.unified)
+        let cachedBeforeUnified = controller.intraLineSpanCacheCountForTesting
+        for rowIndex in 0..<lazyDoc.unifiedRows.count {
+            let cell = try #require(
+                controller.tableView(table, viewFor: nil, row: rowIndex) as? UnifiedDiffRowCell
+            )
+            #expect(highlightSpans(in: cell.codeAttributedStringForTesting) == eagerDoc.unifiedRows[rowIndex].highlights)
+        }
+        #expect(controller.intraLineSpanCacheCountForTesting == cachedBeforeUnified)
+
+        // Direct applyDiffResult with precomputed highlights clears cache and preserves precomputed spans
+        controller.setViewMode(.sideBySide)
+        controller.applyDiffResult(.text(eagerDoc))
+        #expect(controller.intraLineSpanCacheCountForTesting == 0)
+
+        let emojiRowIndex = 2
+        let precomputedCell = try #require(
+            controller.tableView(table, viewFor: nil, row: emojiRowIndex) as? SideBySideDiffRowCell
+        )
+        #expect(highlightSpans(in: precomputedCell.leftCodeAttributedStringForTesting) == eagerDoc.sideBySideRows[emojiRowIndex].leftHighlights)
+        #expect(highlightSpans(in: precomputedCell.rightCodeAttributedStringForTesting) == eagerDoc.sideBySideRows[emojiRowIndex].rightHighlights)
+        #expect(controller.intraLineSpanCacheCountForTesting == 0)
+    }
+
+    @Test("FileDiffService throws CancellationError mid-diff on cooperative cancellation")
+    func cooperativeCancellationThrowsMidDiff() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let lineCount = 1_500
+        let leftLines = (0..<lineCount).map { "  let leftValue_\($0) = \"alpha_\($0)\"  " }
+        let rightLines = (0..<lineCount).map { "let rightValue_\($0) = \"beta_\($0)\"" }
+
+        let leftURL = dir.appendingPathComponent("cancel-left.txt")
+        let rightURL = dir.appendingPathComponent("cancel-right.txt")
+        try Data((leftLines.joined(separator: "\n") + "\n").utf8).write(to: leftURL)
+        try Data((rightLines.joined(separator: "\n") + "\n").utf8).write(to: rightURL)
+
+        var syncChecks = 0
+        #expect(throws: CancellationError.self) {
+            _ = try FileDiffService.computeDiffSync(
+                leftURL: leftURL,
+                rightURL: rightURL,
+                options: FileDiffService.Options(ignoreWhitespace: true, includeIntraLineHighlights: true),
+                isCancelled: {
+                    syncChecks += 1
+                    return syncChecks > 7
+                }
+            )
+        }
+        #expect(syncChecks >= 8)
+
+        let leftMeta = FileDiffService.FileMetadata(url: leftURL, fileSizeBytes: 1)
+        let rightMeta = FileDiffService.FileMetadata(url: rightURL, fileSizeBytes: 1)
+
+        var wsChecks = 0
+        #expect(throws: CancellationError.self) {
+            _ = try FileDiffService.computeTextDiff(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                leftMetadata: leftMeta,
+                rightMetadata: rightMeta,
+                options: FileDiffService.Options(ignoreWhitespace: true, includeIntraLineHighlights: false),
+                isCancelled: {
+                    wsChecks += 1
+                    return wsChecks > 2
+                }
+            )
+        }
+
+        var hunkChecks = 0
+        #expect(throws: CancellationError.self) {
+            _ = try FileDiffService.computeTextDiff(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                leftMetadata: leftMeta,
+                rightMetadata: rightMeta,
+                options: FileDiffService.Options(ignoreWhitespace: false, includeIntraLineHighlights: false),
+                isCancelled: {
+                    hunkChecks += 1
+                    return hunkChecks > 30
+                }
+            )
+        }
+
+        var eagerChecks = 0
+        #expect(throws: CancellationError.self) {
+            _ = try FileDiffService.computeTextDiff(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                leftMetadata: leftMeta,
+                rightMetadata: rightMeta,
+                options: FileDiffService.Options(ignoreWhitespace: false, includeIntraLineHighlights: true),
+                isCancelled: {
+                    eagerChecks += 1
+                    return eagerChecks > 45
+                }
+            )
+        }
+    }
+
+    @Test("FileDiffService skips text SHA-256 by default while preserving opt-in text and binary SHA-256 digests")
+    func textSHA256SkipAndBinaryPreservation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let leftTextURL = dir.appendingPathComponent("sha-left.txt")
+        let rightTextURL = dir.appendingPathComponent("sha-right.txt")
+        try Data("alpha\nbeta\n".utf8).write(to: leftTextURL)
+        try Data("alpha\ngamma\n".utf8).write(to: rightTextURL)
+
+        let defaultResult = try await FileDiffService.computeDiff(leftURL: leftTextURL, rightURL: rightTextURL)
+        guard case .text(let defaultDoc) = defaultResult else {
+            Issue.record("Expected text diff result")
+            return
+        }
+        #expect(defaultDoc.left.sha256.isEmpty)
+        #expect(defaultDoc.right.sha256.isEmpty)
+
+        let hashedResult = try await FileDiffService.computeDiff(
+            leftURL: leftTextURL,
+            rightURL: rightTextURL,
+            options: FileDiffService.Options(computeTextSHA256: true)
+        )
+        guard case .text(let hashedDoc) = hashedResult else {
+            Issue.record("Expected text diff result with SHA-256")
+            return
+        }
+        #expect(hashedDoc.left.sha256.count == 64)
+        #expect(hashedDoc.right.sha256.count == 64)
+        #expect(hashedDoc.left.sha256 != hashedDoc.right.sha256)
+
+        let leftBinURL = dir.appendingPathComponent("sha-left.bin")
+        let rightBinURL = dir.appendingPathComponent("sha-right.bin")
+        try Data([0x00, 0x01, 0x02]).write(to: leftBinURL)
+        try Data([0x00, 0x01, 0x03]).write(to: rightBinURL)
+
+        let binaryResult = try await FileDiffService.computeDiff(leftURL: leftBinURL, rightURL: rightBinURL)
+        guard case .binary(let binarySummary) = binaryResult else {
+            Issue.record("Expected binary summary result")
+            return
+        }
+        #expect(binarySummary.left.sha256.count == 64)
+        #expect(binarySummary.right.sha256.count == 64)
+        #expect(binarySummary.left.sha256 != binarySummary.right.sha256)
+    }
+
+    @Test("FileDiffService prefix and suffix trimming handles identical, insertion, deletion, and repeated lines")
+    func prefixAndSuffixTrimmingEdgeCases() {
+        let leftMeta = FileDiffService.FileMetadata(url: URL(fileURLWithPath: "/tmp/trim-left.txt"), fileSizeBytes: 10)
+        let rightMeta = FileDiffService.FileMetadata(url: URL(fileURLWithPath: "/tmp/trim-right.txt"), fileSizeBytes: 10)
+
+        let identicalDoc = FileDiffService.computeTextDiff(
+            leftText: "a\nb\nc\nd\n",
+            rightText: "a\nb\nc\nd\n",
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta
+        )
+        #expect(identicalDoc.isIdentical)
+        #expect(identicalDoc.hunks.isEmpty)
+        #expect(identicalDoc.stats.unchangedLines == 4)
+
+        let insertionDoc = FileDiffService.computeTextDiff(
+            leftText: "a\nd\n",
+            rightText: "a\nb\nc\nd\n",
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta
+        )
+        #expect(insertionDoc.stats.unchangedLines == 2)
+        #expect(insertionDoc.stats.addedLines == 2)
+        #expect(insertionDoc.stats.removedLines == 0)
+        #expect(insertionDoc.hunks.count == 1)
+
+        let deletionDoc = FileDiffService.computeTextDiff(
+            leftText: "a\nb\nc\nd\n",
+            rightText: "a\nd\n",
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta
+        )
+        #expect(deletionDoc.stats.unchangedLines == 2)
+        #expect(deletionDoc.stats.addedLines == 0)
+        #expect(deletionDoc.stats.removedLines == 2)
+        #expect(deletionDoc.hunks.count == 1)
+
+        let repeatedDoc = FileDiffService.computeTextDiff(
+            leftText: "a\na\n",
+            rightText: "a\na\na\n",
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta
+        )
+        #expect(repeatedDoc.stats.unchangedLines == 2)
+        #expect(repeatedDoc.stats.addedLines == 1)
+        #expect(repeatedDoc.stats.removedLines == 0)
+    }
+
+    @Test("FileDiffWindowController loads text diffs lazily and computes highlights only for visible rows")
+    @MainActor
+    func windowControllerLazyVisibleRowComputation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var leftLines = ["prefix0", "prefix1"]
+        var rightLines = ["prefix0", "prefix1"]
+        for idx in 0..<200 {
+            leftLines.append("let item_\(idx) = \"old_\(idx)\"")
+            rightLines.append("let item_\(idx) = \"new_\(idx)\"")
+        }
+        leftLines.append(contentsOf: ["suffix0", "suffix1"])
+        rightLines.append(contentsOf: ["suffix0", "suffix1"])
+
+        let leftURL = dir.appendingPathComponent("visible-left.swift")
+        let rightURL = dir.appendingPathComponent("visible-right.swift")
+        try Data((leftLines.joined(separator: "\n") + "\n").utf8).write(to: leftURL)
+        try Data((rightLines.joined(separator: "\n") + "\n").utf8).write(to: rightURL)
+
+        let controller = FileDiffWindowController(
+            leftURL: leftURL,
+            rightURL: rightURL,
+            autoLoad: false
+        )
+        defer { controller.close() }
+
+        controller.reloadDiff()
+        await controller.waitForDiffLoadForTesting()
+
+        guard case .text(let doc) = controller.diffResult else {
+            Issue.record("Expected loaded text diff document")
+            return
+        }
+        #expect(doc.stats.modifiedRows == 200)
+        #expect(doc.left.sha256.isEmpty)
+        #expect(doc.right.sha256.isEmpty)
+        #expect(doc.sideBySideRows.allSatisfy { $0.leftHighlights.isEmpty && $0.rightHighlights.isEmpty })
+        #expect(doc.unifiedRows.allSatisfy { $0.highlights.isEmpty })
+
+        let table = controller.diffTableViewForTesting
+        for rowIndex in 0..<6 {
+            _ = controller.tableView(table, viewFor: nil, row: rowIndex)
+        }
+
+        let firstModifiedCell = try #require(
+            controller.tableView(table, viewFor: nil, row: 2) as? SideBySideDiffRowCell
+        )
+        #expect(!highlightSpans(in: firstModifiedCell.leftCodeAttributedStringForTesting).isEmpty)
+        #expect(!highlightSpans(in: firstModifiedCell.rightCodeAttributedStringForTesting).isEmpty)
+
+        let cachedAfterVisible = controller.intraLineSpanCacheCountForTesting
+        #expect(cachedAfterVisible >= 4)
+        #expect(cachedAfterVisible < doc.stats.modifiedRows)
+
+        // Repeated redraw of already-rendered visible rows hits cache without computing new entries
+        _ = controller.tableView(table, viewFor: nil, row: 2)
+        #expect(controller.intraLineSpanCacheCountForTesting == cachedAfterVisible)
+    }
 }
 
 @MainActor
