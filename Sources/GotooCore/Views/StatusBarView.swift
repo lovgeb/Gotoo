@@ -101,7 +101,11 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public var onSelectGitFile: ((URL) -> Void)?
     public var onPathEditingEnded: (() -> Void)?
     public var onEditingStateChanged: ((Bool) -> Void)?
-    public var gitStatusService: GitRepositoryStatusService = .shared
+    public var gitStatusService: GitRepositoryStatusService = .shared {
+        didSet {
+            lastGitRefreshKey = nil
+        }
+    }
 
     private let locationIconView = GotooCenteredSymbolView(
         symbol: "folder",
@@ -121,8 +125,14 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     private var pathValidationTask: Task<Void, Never>?
     private var pathValidationToken: UInt64 = 0
     private var isPresentingRecoveryPopover = false
+    private struct GitRefreshKey: Equatable {
+        let url: URL
+        let isEligible: Bool
+    }
+
     private var gitStatusTask: Task<Void, Never>?
     private var gitStatusToken: UInt64 = 0
+    private var lastGitRefreshKey: GitRefreshKey?
     public private(set) var gitStatus: GitRepositoryStatus?
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
@@ -270,10 +280,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private func refreshGitStatus(for info: PanePathDisplayInfo) {
-        gitStatusToken &+= 1
-        gitStatusTask?.cancel()
-        gitStatusTask = nil
-
         let isLocalEligible =
             info.url.isFileURL
             && !info.isExternalOrRemote
@@ -283,9 +289,23 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             && RemoteLocationURL.parse(info.url) == nil
             && !ArchiveLocationURL.isArchiveURL(info.url)
 
-        guard isLocalEligible, GitRepositoryStatusService.discoverRepository(for: info.url) != nil else {
+        let refreshKey = GitRefreshKey(url: info.url, isEligible: isLocalEligible)
+        guard lastGitRefreshKey != refreshKey else { return }
+        lastGitRefreshKey = refreshKey
+
+        gitStatusToken &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+
+        guard isLocalEligible else {
             setGitStatus(nil)
             return
+        }
+
+        if let activeStatus = gitStatus,
+            !GitRepositoryStatusService.isURL(info.url, insideRepositoryRoot: activeStatus.repositoryRoot)
+        {
+            setGitStatus(nil)
         }
 
         let token = gitStatusToken
@@ -298,6 +318,10 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             }
             self.setGitStatus(resolved)
         }
+    }
+
+    internal func waitForPendingGitStatusForTesting() async {
+        await gitStatusTask?.value
     }
 
     public func toggleGitStatusPopover(anchor: NSView? = nil) {
@@ -321,6 +345,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public func clearPath() {
         guard !isEditingPath else { return }
+        lastGitRefreshKey = nil
         gitStatusToken &+= 1
         gitStatusTask?.cancel()
         gitStatusTask = nil
@@ -736,6 +761,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             isPathHovered = false
+            lastGitRefreshKey = nil
             gitStatusTask?.cancel()
             gitStatusTask = nil
             gitPopoverPresenter.close()

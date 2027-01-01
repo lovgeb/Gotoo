@@ -28,7 +28,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public var onSelectGitFile: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
-    public var gitStatusService: GitRepositoryStatusService = .shared
+    public var gitStatusService: GitRepositoryStatusService = .shared {
+        didSet {
+            lastGitRefreshKey = nil
+        }
+    }
     public var onOpenFolderNote: ((URL, NSView) -> Void)?
 
     private var currentURL: URL?
@@ -53,8 +57,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private var pathValidationTask: Task<Void, Never>?
     private var pathValidationToken: UInt64 = 0
     private var isPresentingRecoveryPopover = false
+    private struct GitRefreshKey: Equatable {
+        let url: URL?
+        let isEligible: Bool
+    }
+
     private var gitStatusTask: Task<Void, Never>?
     private var gitStatusToken: UInt64 = 0
+    private var lastGitRefreshKey: GitRefreshKey?
     public private(set) var gitStatus: GitRepositoryStatus?
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
@@ -212,6 +222,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            lastGitRefreshKey = nil
             gitStatusTask?.cancel()
             gitStatusTask = nil
             gitPopoverPresenter.close()
@@ -320,21 +331,35 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private func refreshGitStatus(url: URL?, cloudAccountID: UUID?) {
+        let isLocalEligible: Bool
+        if let url {
+            isLocalEligible =
+                cloudAccountID == nil
+                && url.isFileURL
+                && CloudLocationURL.parse(url) == nil
+                && RemoteLocationURL.parse(url) == nil
+                && !ArchiveLocationURL.isArchiveURL(url)
+        } else {
+            isLocalEligible = false
+        }
+
+        let refreshKey = GitRefreshKey(url: url, isEligible: isLocalEligible)
+        guard lastGitRefreshKey != refreshKey else { return }
+        lastGitRefreshKey = refreshKey
+
         gitStatusToken &+= 1
         gitStatusTask?.cancel()
         gitStatusTask = nil
 
-        guard
-            let url,
-            cloudAccountID == nil,
-            url.isFileURL,
-            CloudLocationURL.parse(url) == nil,
-            RemoteLocationURL.parse(url) == nil,
-            !ArchiveLocationURL.isArchiveURL(url),
-            GitRepositoryStatusService.discoverRepository(for: url) != nil
-        else {
+        guard isLocalEligible, let url else {
             setGitStatus(nil)
             return
+        }
+
+        if let activeStatus = gitStatus,
+            !GitRepositoryStatusService.isURL(url, insideRepositoryRoot: activeStatus.repositoryRoot)
+        {
+            setGitStatus(nil)
         }
 
         let token = gitStatusToken
@@ -347,6 +372,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             }
             self.setGitStatus(resolved)
         }
+    }
+
+    internal func waitForPendingGitStatusForTesting() async {
+        await gitStatusTask?.value
     }
 
     public func toggleGitStatusPopover(anchor: NSView? = nil) {
