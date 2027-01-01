@@ -2859,6 +2859,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onSelectGitFile = { [weak self] fileURL in
             self?.revealGitChangedFile(at: fileURL)
         }
+        statusBar.onSelectCloudFolder = { [weak self] accountID, folderID in
+            guard let self, let paneID = self.state.activePane?.id else { return }
+            self.loadCloudDirectory(
+                paneID: paneID,
+                accountID: accountID,
+                folderID: folderID,
+                folderName: nil,
+                recordHistory: true
+            )
+        }
+        statusBar.onDropURLsToDirectory = { [weak self] urls, destination, forceCopy in
+            guard let self, let paneID = self.state.activePane?.id else { return }
+            self.handleDrop(urls: urls, to: destination, forceCopy: forceCopy, paneID: paneID)
+        }
         statusBar.onPathEditingEnded = { [weak self] in
             guard let self else { return }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.focusContentView()

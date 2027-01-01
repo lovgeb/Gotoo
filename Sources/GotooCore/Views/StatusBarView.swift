@@ -17,6 +17,9 @@ public struct PanePathDisplayInfo: Equatable {
     public let isReadOnlyArchive: Bool
     public let isWritableArchive: Bool
     public let activeServerID: UUID?
+    public let cloudAccountID: UUID?
+    public let cloudProvider: CloudProviderKind?
+    public let cloudBreadcrumbs: [CloudBreadcrumb]
 
     public init(
         url: URL,
@@ -27,7 +30,10 @@ public struct PanePathDisplayInfo: Equatable {
         isExternalOrRemote: Bool = false,
         isReadOnlyArchive: Bool = false,
         isWritableArchive: Bool = false,
-        activeServerID: UUID? = nil
+        activeServerID: UUID? = nil,
+        cloudAccountID: UUID? = nil,
+        cloudProvider: CloudProviderKind? = nil,
+        cloudBreadcrumbs: [CloudBreadcrumb] = []
     ) {
         self.url = url
         self.displayPath = displayPath
@@ -38,6 +44,9 @@ public struct PanePathDisplayInfo: Equatable {
         self.isReadOnlyArchive = isReadOnlyArchive
         self.isWritableArchive = isWritableArchive
         self.activeServerID = activeServerID
+        self.cloudAccountID = cloudAccountID
+        self.cloudProvider = cloudProvider
+        self.cloudBreadcrumbs = cloudBreadcrumbs
     }
 
     public static func resolve(for pane: PaneState, state: AppState = .shared) -> PanePathDisplayInfo {
@@ -85,7 +94,10 @@ public struct PanePathDisplayInfo: Equatable {
             isExternalOrRemote: locKey != nil,
             isReadOnlyArchive: isReadOnlyArchive,
             isWritableArchive: isWritableArchive,
-            activeServerID: pane.activeServerID
+            activeServerID: pane.activeServerID,
+            cloudAccountID: pane.activeCloudAccountID,
+            cloudProvider: cloudProvider,
+            cloudBreadcrumbs: pane.cloudBreadcrumbs
         )
     }
 }
@@ -99,8 +111,12 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public var onOpenGitTerminal: ((URL) -> Void)?
     public var onCopyGitBranch: ((String) -> Void)?
     public var onSelectGitFile: ((URL) -> Void)?
+    public var onSelectCloudFolder: ((UUID, String) -> Void)?
+    public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
     public var onPathEditingEnded: (() -> Void)?
     public var onEditingStateChanged: ((Bool) -> Void)?
+    public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
+    public var onPresentAncestorMenuForTesting: ((NSMenu, NSView) -> Void)?
     public var gitStatusService: GitRepositoryStatusService {
         get { gitStatusController.service }
         set { gitStatusController.service = newValue }
@@ -112,11 +128,15 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         weight: .medium,
         accessibilityLabel: GotooL10n.text("statusBar.path.iconA11y", defaultValue: "Current Path")
     )
-    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "",
-        font: DesignTokens.fontSmall(11.5),
-        lineBreakMode: .byTruncatingMiddle
-    )
+    private let breadcrumbContainer = NSView(frame: .zero)
+    private let ellipsisButton = StatusBarBreadcrumbEllipsisButton(frame: .zero)
+    private var segmentViews: [StatusBarBreadcrumbSegmentView] = []
+    private var truncatedAncestors: [PathBarView.AncestorItem] = []
+    private var overflowAncestors: [PathBarView.AncestorItem] = []
+    private var lastResolvedChain: PathBarBreadcrumbChain?
+    private var lastPlacedContentMaxX: CGFloat = 0
+    private var siblingMenuToken: UInt64 = 0
+    private var siblingMenuTask: Task<Void, Never>?
     private let pathEditor = NSTextField(frame: .zero)
     private let gitStatusChip = GitStatusChipButton(frame: .zero)
     private let gitStatusController = PathBarGitStatusController()
@@ -131,6 +151,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    private var configuredDisplayPath: String = ""
     private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
     private var activeServerID: UUID?
     private var typographyTier: TypographyTier = .standard
@@ -147,11 +168,33 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public private(set) var locationColorHex: String?
     public private(set) var isExternalOrRemoteLocation: Bool = false
 
-    public var currentDisplayPath: String { pathLabel.stringValue }
+    public var currentDisplayPath: String { configuredDisplayPath }
     public var pathEditorText: String { pathEditor.stringValue }
     public var pathTooltipTextForTesting: String { pathTooltipText }
     public var pathTextFieldForTesting: NSTextField { pathEditor }
-    public var hasConfiguredPath: Bool { !pathLabel.stringValue.isEmpty || isEditingPath }
+    public var hasConfiguredPath: Bool { !configuredDisplayPath.isEmpty || isEditingPath }
+    public var hiddenAncestors: [PathBarView.AncestorItem] { truncatedAncestors + overflowAncestors }
+    public var visibleSegmentTitles: [String] {
+        segmentViews.compactMap { $0.isHidden ? nil : $0.segmentTitle }
+    }
+    internal var visibleSegmentButtonsForTesting: [StatusBarBreadcrumbSegmentView] {
+        segmentViews.filter { !$0.isHidden }
+    }
+    internal var ellipsisButtonForTesting: StatusBarBreadcrumbEllipsisButton? {
+        (!ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer) ? ellipsisButton : nil
+    }
+    public var trailingEditRectForTesting: NSRect { trailingEditRect }
+
+    private var trailingEditRect: NSRect {
+        let contentStartX = max(25, breadcrumbContainer.frame.minX + lastPlacedContentMaxX)
+        let maxX: CGFloat
+        if !gitStatusChip.isHidden && gitStatusChip.frame.width > 0 {
+            maxX = max(contentStartX, gitStatusChip.frame.minX - 4)
+        } else {
+            maxX = max(contentStartX, bounds.width)
+        }
+        return NSRect(x: contentStartX, y: 0, width: max(0, maxX - contentStartX), height: bounds.height)
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -165,8 +208,25 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         clipsToBounds = true
         registerForDraggedTypes([.fileURL])
 
-        pathLabel.lineBreakMode = .byTruncatingMiddle
-        pathLabel.setAccessibilityLabel(GotooL10n.text("statusBar.path.labelA11y", defaultValue: "Current Working Path"))
+        breadcrumbContainer.wantsLayer = true
+        breadcrumbContainer.clipsToBounds = true
+
+        ellipsisButton.onClick = { [weak self] anchor in
+            self?.showAncestorMenu(anchor: anchor)
+        }
+        ellipsisButton.onValidateDrag = { [weak self] sender in
+            self?.validateAncestorDrop(sender) ?? []
+        }
+        ellipsisButton.onDragHoverTriggered = { [weak self] urls, isCopy, anchor in
+            self?.showAncestorDropMenu(urls: urls, isCopy: isCopy, anchor: anchor)
+        }
+        ellipsisButton.onPerformDrop = { [weak self] urls, isCopy, anchor in
+            guard let self else { return false }
+            let targets = PathBarBreadcrumbHelper.droppableAncestors(from: self.hiddenAncestors, urls: urls, isCopy: isCopy)
+            guard !targets.isEmpty else { return false }
+            self.showAncestorDropMenu(urls: urls, isCopy: isCopy, anchor: anchor)
+            return true
+        }
 
         pathEditor.cell = VerticallyCenteredTextFieldCell(textCell: "")
         pathEditor.isEditable = true
@@ -193,7 +253,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
             self?.toggleGitStatusPopover(anchor: anchor)
         }
 
-        for v: NSView in [locationIconView, pathLabel, pathEditor, gitStatusChip] {
+        for v: NSView in [locationIconView, breadcrumbContainer, pathEditor, gitStatusChip] {
             addSubview(v)
         }
         refreshShortcutTooltips()
@@ -208,6 +268,17 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         return true
     }
 
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if !isEditingPath && mods.isEmpty && (event.keyCode == 124 || event.keyCode == 125) {
+            if let first = focusableBreadcrumbViews().first {
+                window?.makeFirstResponder(first)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
     public func refreshShortcutTooltips() {
         pathTooltipText = GotooTooltipController.tooltipText(
             GotooL10n.text("statusBar.path.clickToEdit", defaultValue: "Click to edit path"),
@@ -219,9 +290,16 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public func applyTheme() {
         let textFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
-        pathLabel.font = textFont
         pathEditor.font = textFont
         locationIconView.pointSize = (typographyTier == .standard) ? 11.0 : 10.0
+        ellipsisButton.typographyTier = typographyTier
+        ellipsisButton.invalidateIntrinsicContentSize()
+        ellipsisButton.needsDisplay = true
+        for seg in segmentViews {
+            seg.typographyTier = typographyTier
+            seg.invalidateIntrinsicContentSize()
+            seg.needsDisplay = true
+        }
         gitStatusChip.typographyTier = typographyTier
         gitStatusChip.applyTheme()
         if isEditingPath {
@@ -241,6 +319,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public func configure(with info: PanePathDisplayInfo) {
         let urlChanged = currentURL != info.url
         currentURL = info.url
+        configuredDisplayPath = info.displayPath
         editablePathString = info.editablePath
         activeServerID = info.activeServerID
         locationColorHex = info.locationColorHex
@@ -248,7 +327,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         isReadOnlyArchive = info.isReadOnlyArchive
         isWritableArchive = info.isWritableArchive
 
-        pathLabel.stringValue = info.displayPath
         locationIconView.symbolName = info.locationSymbol
         pathTooltipText = GotooTooltipController.tooltipText(
             GotooL10n.text("statusBar.path.clickToEdit", defaultValue: "Click to edit path"),
@@ -256,9 +334,19 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         )
 
         if urlChanged {
+            siblingMenuToken &+= 1
+            siblingMenuTask?.cancel()
+            siblingMenuTask = nil
             gitStatusController.closePopover()
             submissionCoordinator.cancelPendingValidation()
         }
+
+        let resolvedChain = resolveBreadcrumbChain(for: info)
+        if resolvedChain != lastResolvedChain {
+            lastResolvedChain = resolvedChain
+            rebuildBreadcrumbSegments(from: resolvedChain)
+        }
+
         gitStatusController.refresh(
             url: info.url,
             activeServerID: info.activeServerID,
@@ -269,6 +357,155 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         needsLayout = true
         needsDisplay = true
+    }
+
+    private func resolveBreadcrumbChain(for info: PanePathDisplayInfo) -> PathBarBreadcrumbChain {
+        let url = info.url
+        let parsedCloud = CloudLocationURL.parse(url)
+        let activeCloudID = info.cloudAccountID ?? parsedCloud?.accountID
+        if let activeCloudID {
+            let provider = info.cloudProvider ?? parsedCloud?.provider
+            let fallbackTitle =
+                provider?.localizedTitle
+                ?? GotooL10n.text("statusBar.path.cloudStorage", defaultValue: "Cloud Storage")
+            return PathBarBreadcrumbHelper.resolveCloudChain(
+                url: url,
+                accountID: activeCloudID,
+                provider: provider,
+                breadcrumbs: info.cloudBreadcrumbs,
+                fallbackTitle: fallbackTitle
+            )
+        }
+
+        if let parsedRemote = RemoteLocationURL.parse(url) {
+            let server = AppState.shared.settings.savedServers.first(where: { $0.id == parsedRemote.serverID })
+            let serverTitle =
+                (server?.name.isEmpty == false ? server!.name : nil)
+                ?? GotooL10n.text("statusBar.path.remoteServer", defaultValue: "Remote Server")
+            return PathBarBreadcrumbHelper.resolveRemoteChain(
+                serverID: parsedRemote.serverID,
+                serverTitle: serverTitle,
+                remotePath: parsedRemote.remotePath
+            )
+        }
+
+        if let serverID = info.activeServerID {
+            let server = AppState.shared.settings.savedServers.first(where: { $0.id == serverID })
+            let serverTitle =
+                (server?.name.isEmpty == false ? server!.name : nil)
+                ?? GotooL10n.text("statusBar.path.remoteServer", defaultValue: "Remote Server")
+            return PathBarBreadcrumbHelper.resolveRemoteChain(
+                serverID: serverID,
+                serverTitle: serverTitle,
+                remotePath: info.editablePath
+            )
+        }
+
+        if let hubID = ProjectHubLocationURL.parse(url) {
+            let title = AppState.shared.projectHub(id: hubID)?.name ?? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
+            return PathBarBreadcrumbChain(visibleSegments: [PathBarBreadcrumbSegment(title: title, url: url)])
+        }
+
+        if HomeLocationURL.isHomeURL(url) {
+            return PathBarBreadcrumbChain(
+                visibleSegments: [PathBarBreadcrumbSegment(title: HomeLocationURL.localizedTitle, url: HomeLocationURL.startURL)]
+            )
+        }
+
+        if AboutMacLocationURL.isAboutMacURL(url) {
+            return PathBarBreadcrumbChain(
+                visibleSegments: [PathBarBreadcrumbSegment(title: AboutMacLocationURL.localizedTitle, url: AboutMacLocationURL.overviewURL)]
+            )
+        }
+
+        if let target = BookmarksLocationURL.parse(url) {
+            var segments: [PathBarBreadcrumbSegment] = [
+                PathBarBreadcrumbSegment(title: BookmarksLocationURL.localizedTitle, url: BookmarksLocationURL.allURL)
+            ]
+            switch target {
+            case .all:
+                break
+            case .favourites:
+                segments.append(
+                    PathBarBreadcrumbSegment(title: BookmarksLocationURL.localizedFavouritesTitle, url: BookmarksLocationURL.favouritesURL)
+                )
+            case .collection(let colID):
+                let name =
+                    AppState.shared.bookmarkCollection(id: colID)?.name
+                    ?? GotooL10n.text("bookmark.collection.untitled", defaultValue: "Untitled Collection")
+                segments.append(PathBarBreadcrumbSegment(title: name, url: BookmarksLocationURL.make(collectionID: colID)))
+            }
+            return PathBarBreadcrumbChain(visibleSegments: segments)
+        }
+
+        if let parsedArchive = ArchiveLocationURL.parse(url) {
+            return PathBarBreadcrumbHelper.resolveArchiveChain(
+                archiveURL: parsedArchive.archiveURL,
+                internalPath: parsedArchive.internalPath,
+                homeTitle: GotooL10n.text("statusBar.path.home", defaultValue: "Home"),
+                includeDroppedHostInTruncated: true
+            )
+        }
+
+        if url.isFileURL {
+            return PathBarBreadcrumbHelper.resolveLocalChain(
+                for: url,
+                homeTitle: GotooL10n.text("statusBar.path.home", defaultValue: "Home")
+            )
+        }
+
+        let fallbackLabel = info.displayPath.isEmpty ? url.absoluteString : info.displayPath
+        return PathBarBreadcrumbChain(visibleSegments: [PathBarBreadcrumbSegment(title: fallbackLabel, url: url)])
+    }
+
+    private func rebuildBreadcrumbSegments(from chain: PathBarBreadcrumbChain) {
+        segmentViews.forEach { $0.removeFromSuperview() }
+        segmentViews.removeAll()
+        overflowAncestors.removeAll()
+        ellipsisButton.cancelPendingDragHover()
+        ellipsisButton.removeFromSuperview()
+
+        truncatedAncestors = chain.truncatedAncestors.map(\.ancestorItem)
+        let initialOpticalRef = PathBarBreadcrumbHelper.opticalReferenceText(for: chain.visibleSegments.map(\.title))
+        ellipsisButton.opticalReferenceText = initialOpticalRef
+        let theme = AppState.shared.resolvedTheme
+        let archiveTint = isWritableArchive ? theme.accent : theme.warning
+
+        for (index, item) in chain.visibleSegments.enumerated() {
+            let isLast = (index == chain.visibleSegments.count - 1)
+            let segmentView = StatusBarBreadcrumbSegmentView(
+                title: item.title,
+                url: item.url,
+                isLast: isLast,
+                hasSiblingMenu: item.hasSiblingMenu,
+                cloudAccountID: item.cloudAccountID,
+                cloudFolderID: item.cloudFolderID,
+                leadingSymbol: item.leadingSymbol,
+                leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil
+            )
+            segmentView.typographyTier = typographyTier
+            segmentView.opticalReferenceText = initialOpticalRef
+            let cloudID = item.cloudAccountID
+            let folderID = item.cloudFolderID
+            segmentView.onClick = { [weak self] targetURL in
+                guard let self else { return }
+                if let cloudID, let folderID, let onSelectCloudFolder = self.onSelectCloudFolder {
+                    onSelectCloudFolder(cloudID, folderID)
+                } else {
+                    self.onNavigate?(targetURL)
+                }
+            }
+            if item.hasSiblingMenu {
+                segmentView.onShowSiblings = { [weak self] targetURL, anchor in
+                    self?.showSiblingMenu(for: targetURL, anchor: anchor)
+                }
+            }
+            segmentView.onDropFiles = { [weak self] urls, destination, isCopy in
+                self?.onDropURLsToDirectory?(urls, destination, isCopy)
+            }
+            breadcrumbContainer.addSubview(segmentView)
+            segmentViews.append(segmentView)
+        }
     }
 
     public func setGitStatus(_ status: GitRepositoryStatus?) {
@@ -297,9 +534,20 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
     public func clearPath() {
         guard !isEditingPath else { return }
+        siblingMenuToken &+= 1
+        siblingMenuTask?.cancel()
+        siblingMenuTask = nil
         gitStatusController.clear()
-        if !pathLabel.stringValue.isEmpty {
-            pathLabel.stringValue = ""
+        if !configuredDisplayPath.isEmpty || !segmentViews.isEmpty {
+            configuredDisplayPath = ""
+            lastResolvedChain = nil
+            truncatedAncestors.removeAll()
+            overflowAncestors.removeAll()
+            segmentViews.forEach { $0.removeFromSuperview() }
+            segmentViews.removeAll()
+            ellipsisButton.cancelPendingDragHover()
+            ellipsisButton.removeFromSuperview()
+            lastPlacedContentMaxX = 0
             needsLayout = true
             needsDisplay = true
         }
@@ -311,12 +559,24 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         let leftPad: CGFloat = 6
         let iconW: CGFloat = 14
         let iconGap: CGFloat = 5
-        let rightPad: CGFloat = 6
-        let pathFont = pathLabel.font ?? DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
-        let measuredTextW = ceil((pathLabel.stringValue as NSString).size(withAttributes: [.font: pathFont]).width) + 4
-        let textW = max(24, max(measuredTextW, ceil(pathLabel.intrinsicContentSize.width)))
+        let trailingEditPad: CGFloat = segmentViews.isEmpty ? 6 : 24
 
-        var desired = leftPad + iconW + iconGap + textW + rightPad
+        var contentW: CGFloat = 0
+        if !truncatedAncestors.isEmpty {
+            contentW += max(DesignTokens.minPointerTarget, ceil(ellipsisButton.intrinsicContentSize.width)) + 2
+        }
+        if segmentViews.isEmpty {
+            let pathFont = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
+            let measuredTextW = ceil((configuredDisplayPath as NSString).size(withAttributes: [.font: pathFont]).width) + 4
+            contentW += max(24, measuredTextW)
+        } else {
+            for (idx, seg) in segmentViews.enumerated() {
+                let segW = max(24, ceil(seg.intrinsicContentSize.width))
+                contentW += segW + (idx < segmentViews.count - 1 ? 2 : 0)
+            }
+        }
+
+        var desired = leftPad + iconW + iconGap + contentW + trailingEditPad
         if !isEditingPath, gitStatus != nil, clampedMax >= 180 {
             let chipW = gitStatusChip.idealWidth(maxWidth: 148)
             if chipW > 0 {
@@ -334,7 +594,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         isEditingPath = true
         submissionCoordinator.cancelPendingValidation()
         isPathHovered = false
-        pathLabel.isHidden = true
+        breadcrumbContainer.isHidden = true
         gitStatusChip.isHidden = true
         pathEditor.isHidden = false
         pathEditor.stringValue = editablePathString
@@ -361,7 +621,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         submissionCoordinator.cancelPendingValidation()
         isEditingPath = false
         pathEditor.isHidden = true
-        pathLabel.isHidden = false
+        breadcrumbContainer.isHidden = false
         onEditingStateChanged?(false)
         needsLayout = true
         needsDisplay = true
@@ -387,37 +647,240 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public override func accessibilityChildren() -> [Any]? {
-        var children = super.accessibilityChildren() ?? []
-        if !isEditingPath {
-            let editTrigger = GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .button,
-                localFrame: { [weak self] in
-                    guard let self else { return .zero }
-                    return self.bounds
-                },
-                label: { [weak self] in
-                    guard let self else {
-                        return GotooL10n.text("statusBar.path.editA11y", defaultValue: "Edit Path")
-                    }
-                    let path = self.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return path.isEmpty
-                        ? GotooL10n.text("statusBar.path.editA11y", defaultValue: "Edit Path")
-                        : String(
-                            format: GotooL10n.text("statusBar.path.editWithPathA11y", defaultValue: "Edit Path: %@"),
-                            path
-                        )
-                },
-                help: { [weak self] in self?.pathTooltipText },
-                onPress: { [weak self] in
-                    guard let self, !self.isEditingPath else { return false }
-                    self.beginPathEditing()
-                    return true
-                }
-            )
-            children.append(editTrigger)
+        var children: [Any] = []
+        if isEditingPath {
+            children.append(pathEditor)
+            return children
         }
+        if !ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer {
+            children.append(ellipsisButton)
+        }
+        children.append(contentsOf: visibleSegmentButtonsForTesting)
+        if !gitStatusChip.isHidden {
+            children.append(gitStatusChip)
+        }
+        let editTrigger = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .button,
+            localFrame: { [weak self] in
+                guard let self else { return .zero }
+                let rect = self.trailingEditRect
+                return rect.width > 0 ? rect : self.bounds
+            },
+            label: { [weak self] in
+                guard let self else {
+                    return GotooL10n.text("statusBar.path.editA11y", defaultValue: "Edit Path")
+                }
+                let path = self.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                return path.isEmpty
+                    ? GotooL10n.text("statusBar.path.editA11y", defaultValue: "Edit Path")
+                    : String(
+                        format: GotooL10n.text("statusBar.path.editWithPathA11y", defaultValue: "Edit Path: %@"),
+                        path
+                    )
+            },
+            help: { [weak self] in self?.pathTooltipText },
+            onPress: { [weak self] in
+                guard let self, !self.isEditingPath else { return false }
+                self.beginPathEditing()
+                return true
+            }
+        )
+        children.append(editTrigger)
         return children
+    }
+
+    // MARK: - Breadcrumb Menus & Testing Triggers
+
+    public func triggerEllipsisMenuForTesting() {
+        showAncestorMenu(anchor: ellipsisButton)
+    }
+
+    public func triggerEllipsisDragHoverForTesting(urls: [URL], isCopy: Bool = false) {
+        showAncestorDropMenu(urls: urls, isCopy: isCopy, anchor: ellipsisButton)
+    }
+
+    public func triggerSiblingMenuForTesting(for url: URL, anchor: NSView) {
+        showSiblingMenu(for: url, anchor: anchor)
+    }
+
+    public func waitForPendingSiblingMenuLoad() async {
+        while let task = siblingMenuTask {
+            await task.value
+            if siblingMenuTask == nil {
+                break
+            }
+        }
+    }
+
+    private func focusableBreadcrumbViews() -> [GotooFocusableView] {
+        var views: [GotooFocusableView] = []
+        if !ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer {
+            views.append(ellipsisButton)
+        }
+        views.append(contentsOf: visibleSegmentButtonsForTesting)
+        return views
+    }
+
+    private func moveSegmentFocus(from index: Int, delta: Int) {
+        let focusables = focusableBreadcrumbViews()
+        guard !focusables.isEmpty else { return }
+        let nextIndex = (index + delta + focusables.count) % focusables.count
+        window?.makeFirstResponder(focusables[nextIndex])
+    }
+
+    private func showSiblingMenu(for url: URL, anchor: NSView) {
+        let parent = url.deletingLastPathComponent()
+        let showHidden = AppState.shared.settings.showHiddenFiles
+        siblingMenuToken &+= 1
+        let token = siblingMenuToken
+        siblingMenuTask?.cancel()
+        siblingMenuTask = Task { @MainActor [weak self, weak anchor] in
+            let result = await FileService.loadSiblingDirectoriesResultAsync(
+                in: parent,
+                showHidden: showHidden,
+                limit: 30
+            )
+            guard let self else { return }
+            defer {
+                if self.siblingMenuToken == token {
+                    self.siblingMenuTask = nil
+                }
+            }
+            guard !Task.isCancelled,
+                self.siblingMenuToken == token,
+                let anchor,
+                anchor.window != nil || self.onPresentSiblingMenuForTesting != nil
+            else {
+                return
+            }
+
+            let menu = NSMenu()
+            switch result {
+            case .success(let siblings):
+                guard !siblings.isEmpty else { return }
+                for entry in siblings {
+                    let item = NSMenuItem(title: entry.name, action: #selector(self.siblingPicked(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = entry.url
+                    item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
+                    if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
+                        item.state = .on
+                    }
+                    menu.addItem(item)
+                }
+            case .failure(let readError):
+                menu.autoenablesItems = false
+                let item = NSMenuItem(
+                    title: String(
+                        format: GotooL10n.text(
+                            "statusBar.path.siblingMenuError",
+                            defaultValue: "Unable to load sibling folders: %@"
+                        ),
+                        readError.shortReason
+                    ),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                if let img = GotooSymbolMetrics.configuredImage(
+                    readError.symbolName,
+                    pointSize: 12,
+                    weight: .medium,
+                    accessibilityDescription: readError.title
+                ) {
+                    img.isTemplate = true
+                    item.image = img
+                }
+                menu.addItem(item)
+            }
+            if let presenter = self.onPresentSiblingMenuForTesting {
+                presenter(menu, anchor)
+            } else {
+                menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+            }
+        }
+    }
+
+    @objc private func siblingPicked(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        onNavigate?(url)
+    }
+
+    private func showAncestorMenu(anchor: NSView) {
+        let ancestors = hiddenAncestors
+        guard !ancestors.isEmpty else { return }
+        let menu = NSMenu()
+        for ancestor in ancestors {
+            let item = NSMenuItem(title: ancestor.title, action: #selector(ancestorPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = StatusBarAncestorMenuPayload(item: ancestor)
+            item.image = menuImage(for: ancestor)
+            menu.addItem(item)
+        }
+        if let presenter = onPresentAncestorMenuForTesting {
+            presenter(menu, anchor)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+        }
+    }
+
+    private func validateAncestorDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = FileDragDrop.fileURLs(from: sender)
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        return PathBarBreadcrumbHelper.validateOverflowAncestorDrop(ancestors: hiddenAncestors, urls: urls, isCopy: isCopy)
+    }
+
+    private func showAncestorDropMenu(urls: [URL], isCopy: Bool, anchor: NSView) {
+        let targets = PathBarBreadcrumbHelper.droppableAncestors(from: hiddenAncestors, urls: urls, isCopy: isCopy)
+        guard !targets.isEmpty else { return }
+        let menu = NSMenu()
+        for ancestor in targets {
+            let item = NSMenuItem(title: ancestor.title, action: #selector(ancestorDropPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = StatusBarAncestorDropPayload(urls: urls, destination: ancestor.url, isCopy: isCopy)
+            item.image = menuImage(for: ancestor)
+            menu.addItem(item)
+        }
+        if let presenter = onPresentAncestorMenuForTesting {
+            presenter(menu, anchor)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+        }
+    }
+
+    private func menuImage(for ancestor: PathBarView.AncestorItem) -> NSImage? {
+        if ancestor.cloudAccountID != nil {
+            let img = NSImage(systemSymbolName: "folder", accessibilityDescription: ancestor.title)
+            img?.size = NSSize(width: 14, height: 14)
+            return img
+        }
+        if ancestor.url.isFileURL {
+            let icon = NSWorkspace.shared.icon(forFile: ancestor.url.path)
+            icon.size = NSSize(width: 14, height: 14)
+            return icon
+        }
+        let img = NSImage(systemSymbolName: "folder", accessibilityDescription: ancestor.title)
+        img?.size = NSSize(width: 14, height: 14)
+        return img
+    }
+
+    @objc private func ancestorPicked(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? StatusBarAncestorMenuPayload else { return }
+        let item = payload.item
+        if let cloudID = item.cloudAccountID, let folderID = item.cloudFolderID, let onSelectCloudFolder {
+            onSelectCloudFolder(cloudID, folderID)
+        } else {
+            onNavigate?(item.url)
+        }
+    }
+
+    @objc private func ancestorDropPicked(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? StatusBarAncestorDropPayload else { return }
+        guard PathBarBreadcrumbHelper.canAcceptFileDrop(urls: payload.urls, destination: payload.destination, isCopy: payload.isCopy) else {
+            return
+        }
+        onDropURLsToDirectory?(payload.urls, payload.destination, payload.isCopy)
     }
 
     public func submitEditedPath(_ rawInput: String) {
@@ -507,17 +970,42 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         if !gitStatusChip.isHidden && gitStatusChip.frame.contains(local) {
             return gitStatusChip
         }
+        if !breadcrumbContainer.isHidden && breadcrumbContainer.frame.contains(local) {
+            let containerPt = breadcrumbContainer.convert(local, from: self)
+            if !ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer && ellipsisButton.frame.contains(containerPt) {
+                return ellipsisButton
+            }
+            for seg in segmentViews where !seg.isHidden && seg.frame.contains(containerPt) {
+                return seg
+            }
+        }
         return self
     }
 
     public override func mouseDown(with event: NSEvent) {
         clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
-        if !isEditingPath {
-            beginPathEditing()
-        } else {
+        guard !isEditingPath else {
             super.mouseDown(with: event)
+            return
         }
+        let local = convert(event.locationInWindow, from: nil)
+        if !gitStatusChip.isHidden && gitStatusChip.frame.contains(local) {
+            super.mouseDown(with: event)
+            return
+        }
+        if !breadcrumbContainer.isHidden && breadcrumbContainer.frame.contains(local) {
+            let containerPt = breadcrumbContainer.convert(local, from: self)
+            if !ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer && ellipsisButton.frame.contains(containerPt) {
+                super.mouseDown(with: event)
+                return
+            }
+            if segmentViews.contains(where: { !$0.isHidden && $0.frame.contains(containerPt) }) {
+                super.mouseDown(with: event)
+                return
+            }
+        }
+        beginPathEditing()
     }
 
     public override func updateTrackingAreas() {
@@ -535,13 +1023,13 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public override func resetCursorRects() {
         super.resetCursorRects()
         if !isEditingPath && bounds.width > 0 && bounds.height > 0 {
-            if !gitStatusChip.isHidden && gitStatusChip.frame.width > 0 {
-                let editRect = NSRect(x: 0, y: 0, width: max(0, gitStatusChip.frame.minX - 4), height: bounds.height)
-                if editRect.width > 0 {
-                    addCursorRect(editRect, cursor: .iBeam)
-                }
-            } else {
-                addCursorRect(bounds, cursor: .iBeam)
+            let iconEditRect = NSRect(x: 0, y: 0, width: min(25, bounds.width), height: bounds.height)
+            if iconEditRect.width > 0 {
+                addCursorRect(iconEditRect, cursor: .iBeam)
+            }
+            let trailing = trailingEditRect
+            if trailing.width > 0 {
+                addCursorRect(trailing, cursor: .iBeam)
             }
         }
     }
@@ -562,14 +1050,30 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
+    private func isPointOverInteractiveSubcontrol(_ point: NSPoint) -> Bool {
+        if !gitStatusChip.isHidden && gitStatusChip.frame.contains(point) {
+            return true
+        }
+        if !breadcrumbContainer.isHidden && breadcrumbContainer.frame.contains(point) {
+            let containerPt = breadcrumbContainer.convert(point, from: self)
+            if !ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer && ellipsisButton.frame.contains(containerPt) {
+                return true
+            }
+            if segmentViews.contains(where: { !$0.isHidden && $0.frame.contains(containerPt) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     private func updateHoverState(for point: NSPoint) {
-        let overGitChip = !gitStatusChip.isHidden && gitStatusChip.frame.contains(point)
-        let nextHover = !isEditingPath && !overGitChip && bounds.contains(point)
+        let nextHover = !isEditingPath && !isPointOverInteractiveSubcontrol(point) && bounds.contains(point)
         if isPathHovered != nextHover {
             isPathHovered = nextHover
             needsDisplay = true
             if nextHover {
-                GotooTooltipController.shared.schedule(text: pathTooltipText, for: self, anchorRect: bounds)
+                let anchorRect = trailingEditRect.width > 0 ? trailingEditRect : bounds
+                GotooTooltipController.shared.schedule(text: pathTooltipText, for: self, anchorRect: anchorRect)
             } else {
                 GotooTooltipController.shared.scheduleHoverHide(for: self)
             }
@@ -580,6 +1084,10 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             isPathHovered = false
+            siblingMenuToken &+= 1
+            siblingMenuTask?.cancel()
+            siblingMenuTask = nil
+            ellipsisButton.cancelPendingDragHover()
             gitStatusController.tearDown()
             submissionCoordinator.tearDown()
             GotooTooltipController.shared.hide(for: self)
@@ -612,14 +1120,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         isDropHighlighted = false
         needsDisplay = true
-        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-            urls.count == 1,
-            let dir = urls.first
-        else {
-            return false
-        }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+        guard let dir = PathBarBreadcrumbHelper.singleFolderNavigationTarget(from: sender) else {
             return false
         }
         onNavigate?(dir)
@@ -627,25 +1128,13 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private func validateFolderDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-            urls.count == 1,
-            let first = urls.first
-        else {
-            isDropHighlighted = false
-            needsDisplay = true
-            return []
-        }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir), isDir.boolValue else {
-            isDropHighlighted = false
-            needsDisplay = true
-            return []
-        }
-        if !isDropHighlighted {
-            isDropHighlighted = true
+        let op = PathBarBreadcrumbHelper.validateSingleFolderNavigationDrop(sender)
+        let nextHighlight = !op.isEmpty
+        if isDropHighlighted != nextHighlight {
+            isDropHighlighted = nextHighlight
             needsDisplay = true
         }
-        return .link
+        return op
     }
 
     public override func layout() {
@@ -659,14 +1148,17 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         let textX = leftPad + iconW + iconGap
 
         if isEditingPath {
-            pathLabel.isHidden = true
+            breadcrumbContainer.isHidden = true
+            breadcrumbContainer.frame = .zero
             gitStatusChip.isHidden = true
             gitStatusChip.frame = .zero
             pathEditor.isHidden = false
             pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, bounds.width - textX - rightPad), height: h)
+            lastPlacedContentMaxX = 0
         } else {
             pathEditor.isHidden = true
-            pathLabel.isHidden = false
+            breadcrumbContainer.isHidden = false
+            let containerMaxX: CGFloat
             if gitStatus != nil && bounds.width >= 180 {
                 let maxChipW = min(148, floor((bounds.width - textX - rightPad) * 0.45))
                 let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
@@ -676,19 +1168,142 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                     let chipX = bounds.width - rightPad - chipW
                     gitStatusChip.isHidden = false
                     gitStatusChip.frame = NSRect(x: chipX, y: chipY, width: chipW, height: chipH)
-                    pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, chipX - 6 - textX), height: h)
+                    containerMaxX = max(textX, chipX - 6)
                 } else {
                     gitStatusChip.isHidden = true
                     gitStatusChip.frame = .zero
-                    pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+                    containerMaxX = max(textX, bounds.width - rightPad)
                 }
             } else {
                 gitStatusChip.isHidden = true
                 gitStatusChip.frame = .zero
-                pathLabel.frame = NSRect(x: textX, y: 0, width: max(24, bounds.width - textX - rightPad), height: h)
+                containerMaxX = max(textX, bounds.width - rightPad)
             }
+            let containerW = max(0, containerMaxX - textX)
+            breadcrumbContainer.frame = NSRect(x: textX, y: 0, width: containerW, height: h)
+            layoutBreadcrumbSegments(availableWidth: containerW, height: h)
         }
         window?.invalidateCursorRects(for: self)
+    }
+
+    private func layoutBreadcrumbSegments(availableWidth: CGFloat, height: CGFloat) {
+        overflowAncestors.removeAll()
+        lastPlacedContentMaxX = 0
+        guard !segmentViews.isEmpty, availableWidth > 0 else {
+            ellipsisButton.isHidden = true
+            ellipsisButton.frame = .zero
+            ellipsisButton.removeFromSuperview()
+            return
+        }
+
+        let desiredWidths = segmentViews.map { max(24, ceil($0.intrinsicContentSize.width)) }
+        let ellipsisW = max(DesignTokens.minPointerTarget, ceil(ellipsisButton.intrinsicContentSize.width))
+        let ellipsisStride = ellipsisW + 2
+        var needsEllipsis = !truncatedAncestors.isEmpty
+        var totalW = desiredWidths.dropLast().reduce(CGFloat(0)) { $0 + $1 + 2 } + (desiredWidths.last ?? 0)
+        if needsEllipsis {
+            totalW += ellipsisStride
+        }
+
+        var visibleIndices = Set(segmentViews.indices)
+        if totalW > availableWidth, segmentViews.count > 1 {
+            for idx in 0..<(segmentViews.count - 1) {
+                if totalW <= availableWidth { break }
+                if !needsEllipsis {
+                    needsEllipsis = true
+                    totalW += ellipsisStride
+                }
+                visibleIndices.remove(idx)
+                totalW -= (desiredWidths[idx] + 2)
+            }
+        }
+
+        var x: CGFloat = 0
+        var placedEllipsis = false
+
+        func placeEllipsisIfNeeded() {
+            guard needsEllipsis && !placedEllipsis else { return }
+            let remaining = availableWidth - x
+            guard remaining >= ellipsisW + 2 + 24 else {
+                ellipsisButton.isHidden = true
+                ellipsisButton.frame = .zero
+                ellipsisButton.removeFromSuperview()
+                placedEllipsis = true
+                return
+            }
+            if ellipsisButton.superview !== breadcrumbContainer {
+                breadcrumbContainer.addSubview(ellipsisButton)
+            }
+            ellipsisButton.isHidden = false
+            ellipsisButton.frame = NSRect(x: x, y: 0, width: ellipsisW, height: height)
+            x += ellipsisW + 2
+            lastPlacedContentMaxX = ellipsisButton.frame.maxX
+            placedEllipsis = true
+        }
+
+        placeEllipsisIfNeeded()
+
+        let orderedVisible = segmentViews.indices.filter { visibleIndices.contains($0) }
+        for (pos, idx) in orderedVisible.enumerated() {
+            let seg = segmentViews[idx]
+            let isLastVisible = (pos == orderedVisible.count - 1)
+            let remaining = availableWidth - x
+            let minRequired: CGFloat = isLastVisible ? 24 : 32
+            if remaining < minRequired {
+                seg.isHidden = true
+                seg.frame = .zero
+                visibleIndices.remove(idx)
+                continue
+            }
+            let segW = min(desiredWidths[idx], remaining)
+            seg.isHidden = false
+            seg.frame = NSRect(x: x, y: 0, width: segW, height: height)
+            lastPlacedContentMaxX = seg.frame.maxX
+            x += segW + 2
+        }
+
+        for idx in segmentViews.indices where !visibleIndices.contains(idx) {
+            let seg = segmentViews[idx]
+            seg.isHidden = true
+            seg.frame = .zero
+            overflowAncestors.append(
+                PathBarView.AncestorItem(
+                    title: seg.segmentTitle,
+                    url: seg.url,
+                    cloudAccountID: seg.cloudAccountID,
+                    cloudFolderID: seg.cloudFolderID
+                )
+            )
+        }
+
+        if hiddenAncestors.isEmpty {
+            ellipsisButton.isHidden = true
+            ellipsisButton.frame = .zero
+            ellipsisButton.removeFromSuperview()
+        } else if !placedEllipsis {
+            needsEllipsis = true
+            placeEllipsisIfNeeded()
+        }
+
+        let visibleOpticalRef = PathBarBreadcrumbHelper.opticalReferenceText(for: visibleSegmentTitles)
+        ellipsisButton.opticalReferenceText = visibleOpticalRef
+        for seg in segmentViews where !seg.isHidden {
+            seg.opticalReferenceText = visibleOpticalRef
+        }
+
+        let focusables = focusableBreadcrumbViews()
+        for (idx, view) in focusables.enumerated() {
+            if let seg = view as? StatusBarBreadcrumbSegmentView {
+                seg.onMoveFocus = { [weak self] delta in
+                    self?.moveSegmentFocus(from: idx, delta: delta)
+                }
+            } else if let ellipsis = view as? StatusBarBreadcrumbEllipsisButton {
+                ellipsis.onMoveFocus = { [weak self] delta in
+                    self?.moveSegmentFocus(from: idx, delta: delta)
+                }
+            }
+        }
+        GotooKeyViewLoop.chain([self] + focusables)
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -716,8 +1331,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                 capsule.fill()
             }
         }
-
-        pathLabel.textColor = theme.inkPrimary
 
         let baseAccent =
             locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
@@ -775,6 +1388,12 @@ public final class StatusBarView: NSView {
     }
     public var onSelectGitFile: ((URL) -> Void)? {
         didSet { pathBarView.onSelectGitFile = onSelectGitFile }
+    }
+    public var onSelectCloudFolder: ((UUID, String) -> Void)? {
+        didSet { pathBarView.onSelectCloudFolder = onSelectCloudFolder }
+    }
+    public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)? {
+        didSet { pathBarView.onDropURLsToDirectory = onDropURLsToDirectory }
     }
     public var currentGitStatus: GitRepositoryStatus? { pathBarView.gitStatus }
     public var onPathEditingEnded: (() -> Void)? {
@@ -1044,6 +1663,12 @@ public final class StatusBarView: NSView {
         }
         pathBarView.onSelectGitFile = { [weak self] fileURL in
             self?.onSelectGitFile?(fileURL)
+        }
+        pathBarView.onSelectCloudFolder = { [weak self] accountID, folderID in
+            self?.onSelectCloudFolder?(accountID, folderID)
+        }
+        pathBarView.onDropURLsToDirectory = { [weak self] urls, destination, isCopy in
+            self?.onDropURLsToDirectory?(urls, destination, isCopy)
         }
         pathBarView.onPathEditingEnded = { [weak self] in
             self?.onPathEditingEnded?()
