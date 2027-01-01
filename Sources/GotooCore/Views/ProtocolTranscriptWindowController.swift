@@ -657,6 +657,8 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
                 protoAttrs = ftpBadgeAttrs
             case .webdav:
                 protoAttrs = webdavBadgeAttrs
+            case .s3:
+                protoAttrs = ftpBadgeAttrs
             case .cloud:
                 protoAttrs = cloudBadgeAttrs
             }

@@ -1983,6 +1983,13 @@ public enum SearchService {
                 password: password,
                 tailscaleRoute: tailscaleRoute
             )
+        case .s3:
+            return await NetworkService.listS3(
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            )
         case .sftp:
             return await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -2211,6 +2218,24 @@ public enum SearchService {
             guard case .success(let data) = result, !data.isEmpty else { return nil }
             return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
 
+        case .s3:
+            let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+            let (bucketOpt, key) = S3Client.splitBucketAndKey(config: config, remotePath: remotePath)
+            guard let bucket = bucketOpt, !bucket.isEmpty, !key.isEmpty else { return nil }
+            do {
+                let data = try await NetworkService.s3Client.getObjectData(
+                    config: config,
+                    bucket: bucket,
+                    key: key,
+                    credentials: credentials,
+                    tailscaleRoute: tailscaleRoute
+                )
+                guard !isCancelled(), !Task.isCancelled, !data.isEmpty else { return nil }
+                return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
+            } catch {
+                return nil
+            }
+
         case .ssh, .smb:
             return nil
         }
@@ -2219,7 +2244,7 @@ public enum SearchService {
     /// Returns protocol-aware bounded worker limits for concurrent remote directory traversal.
     public static func defaultRemoteSearchConcurrency(for kind: ServerProtocolKind) -> Int {
         switch kind {
-        case .webdav:
+        case .webdav, .s3:
             return 4
         case .sftp:
             return 3

@@ -4750,6 +4750,8 @@ public enum NetworkService {
         switch kind {
         case .webdav:
             return SearchService.defaultRemoteSearchConcurrency(for: .webdav)
+        case .s3:
+            return SearchService.defaultRemoteSearchConcurrency(for: .s3)
         case .sftp, .ssh:
             return SearchService.defaultRemoteSearchConcurrency(for: .sftp)
         case .ftp:
@@ -5019,6 +5021,20 @@ public enum NetworkService {
                 tailscaleRoute: tailscaleRoute,
                 maxDepth: maxDepth,
                 maxConcurrency: workerLimit
+            )
+        case .s3:
+            return await calculateDirectorySizeByTraversal(
+                rootPath: remotePath,
+                maxDepth: maxDepth,
+                maxConcurrency: workerLimit,
+                listDirectory: { path in
+                    await listS3(
+                        config: config,
+                        remotePath: path,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                }
             )
         case .smb:
             return .failure(
@@ -5503,6 +5519,13 @@ public enum NetworkService {
                 )
                 return res.map { "FTP 连接成功 · 找到 \($0.count) 项" }
             }
+
+        case .s3:
+            return await testS3Connection(
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            )
 
         case .smb:
             return await BlockingIOExecutor.run(qos: .userInitiated) {
@@ -6626,5 +6649,212 @@ internal final class SFTPBatchProgressTracker: Sendable {
             ratio = min(0.99, Double(state.completedCount) / Double(max(1, itemSizes.count)))
         }
         return (idx, ratio, state.completedBytes, totalBytes)
+    }
+}
+
+// MARK: - S3 Object Storage Operations
+
+public extension NetworkService {
+    static let s3Client = S3Client()
+
+    static func listS3(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> Result<[FileEntry], FileOpError> {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        do {
+            let entries = try await s3Client.listDirectoryEntries(
+                config: config,
+                remotePath: remotePath,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute
+            )
+            return .success(entries)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 List"))
+        }
+    }
+
+    static func downloadS3(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        to destination: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> OpResult {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        do {
+            try await s3Client.downloadObject(
+                config: config,
+                remotePath: remotePath,
+                to: destination,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute,
+                onProgress: onProgress
+            )
+            return .success(())
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 Download"))
+        }
+    }
+
+    static func uploadS3(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> OpResult {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        do {
+            try await s3Client.uploadFile(
+                config: config,
+                localURL: localURL,
+                remotePath: remotePath,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute,
+                onProgress: onProgress
+            )
+            return .success(())
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 Upload"))
+        }
+    }
+
+    static func createS3Directory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> OpResult {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        do {
+            try await s3Client.createFolder(
+                config: config,
+                remotePath: remotePath,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute
+            )
+            return .success(())
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 Create Folder"))
+        }
+    }
+
+    static func deleteS3(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> OpResult {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let (bucketOpt, key) = S3Client.splitBucketAndKey(config: config, remotePath: remotePath)
+        guard let bucket = bucketOpt, !bucket.isEmpty, !key.isEmpty else {
+            return .failure(FileOpError(message: GotooL10n.text("s3.error.missingBucketOrKey", defaultValue: "Missing S3 bucket or object key")))
+        }
+        do {
+            try await s3Client.deleteObject(
+                config: config,
+                bucket: bucket,
+                key: key,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute
+            )
+            return .success(())
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 Delete"))
+        }
+    }
+
+    static func copyS3(
+        config: ServerConnectionConfig,
+        sourcePath: String,
+        destinationPath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> OpResult {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let (srcBucketOpt, srcKey) = S3Client.splitBucketAndKey(config: config, remotePath: sourcePath)
+        let (dstBucketOpt, dstKey) = S3Client.splitBucketAndKey(config: config, remotePath: destinationPath)
+        guard let srcBucket = srcBucketOpt, !srcBucket.isEmpty, !srcKey.isEmpty,
+            let dstBucket = dstBucketOpt, !dstBucket.isEmpty, !dstKey.isEmpty
+        else {
+            return .failure(FileOpError(message: GotooL10n.text("s3.error.missingBucketOrKey", defaultValue: "Missing S3 bucket or object key")))
+        }
+        do {
+            try await s3Client.copyObject(
+                config: config,
+                sourceBucket: srcBucket,
+                sourceKey: srcKey,
+                destinationBucket: dstBucket,
+                destinationKey: dstKey,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute
+            )
+            return .success(())
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 Copy"))
+        }
+    }
+
+    static func renameS3(
+        config: ServerConnectionConfig,
+        sourcePath: String,
+        destinationPath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> OpResult {
+        let copyResult = await copyS3(
+            config: config,
+            sourcePath: sourcePath,
+            destinationPath: destinationPath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+        if case .failure(let err) = copyResult {
+            return .failure(err)
+        }
+        return await deleteS3(
+            config: config,
+            remotePath: sourcePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    static func testS3Connection(
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> Result<String, FileOpError> {
+        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        do {
+            let summary = try await s3Client.testConnection(
+                config: config,
+                credentials: credentials,
+                tailscaleRoute: tailscaleRoute
+            )
+            return .success(summary)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "S3 Test Connection"))
+        }
     }
 }

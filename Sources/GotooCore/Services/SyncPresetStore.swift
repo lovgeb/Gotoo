@@ -8,13 +8,14 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
     case webdav(serverID: UUID, basePath: String)
     case sftp(serverID: UUID, basePath: String)
     case ftp(serverID: UUID, basePath: String)
+    case s3(serverID: UUID, basePath: String)
     case cloud(accountID: UUID, rootFolderID: String, displayName: String)
 
     public var isRemote: Bool {
         switch self {
         case .local:
             return false
-        case .webdav, .sftp, .ftp, .cloud:
+        case .webdav, .sftp, .ftp, .s3, .cloud:
             return true
         }
     }
@@ -31,6 +32,9 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
         }
         if let ftp = endpoint as? FTPSyncEndpoint {
             return .ftp(serverID: ftp.config.id, basePath: ftp.basePath)
+        }
+        if let s3 = endpoint as? S3SyncEndpoint {
+            return .s3(serverID: s3.config.id, basePath: s3.basePath)
         }
         if let cloud = endpoint as? CloudSyncEndpoint {
             return .cloud(
@@ -79,6 +83,14 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
             let pwd = passwordLookup(cfg.id.uuidString)
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tailscaleStatus)
             return FTPSyncEndpoint(config: cfg, basePath: basePath, password: pwd, tailscaleRoute: route)
+
+        case .s3(let serverID, let basePath):
+            guard let cfg = servers.first(where: { $0.id == serverID && $0.kind == .s3 }) else {
+                return nil
+            }
+            let pwd = passwordLookup(cfg.id.uuidString)
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tailscaleStatus)
+            return S3SyncEndpoint(config: cfg, basePath: basePath, password: pwd, tailscaleRoute: route)
 
         case .cloud(let accountID, let rootFolderID, let displayName):
             guard let account = cloudAccounts.first(where: { $0.id == accountID && $0.isEnabled }) else {
@@ -142,7 +154,7 @@ public struct SyncEndpointResolutionSnapshot: Sendable {
         var servers = state.settings.savedServers
         for reference in references {
             switch reference {
-            case .webdav(let serverID, _), .sftp(let serverID, _), .ftp(let serverID, _):
+            case .webdav(let serverID, _), .sftp(let serverID, _), .ftp(let serverID, _), .s3(let serverID, _):
                 if !servers.contains(where: { $0.id == serverID }),
                     let transient = transientServerResolver?(serverID)
                 {

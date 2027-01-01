@@ -1,0 +1,863 @@
+import CryptoKit
+import Foundation
+import Testing
+
+@testable import GotooCore
+
+// MARK: - Test Doubles
+
+private final class StubCloudSecretStore: CloudSecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+
+    func save(_ data: Data, accountKey: String) -> Bool {
+        lock.withLock {
+            storage[accountKey] = data
+            return true
+        }
+    }
+
+    func load(accountKey: String) -> Data? {
+        lock.withLock { storage[accountKey] }
+    }
+
+    func delete(accountKey: String) {
+        lock.withLock {
+            _ = storage.removeValue(forKey: accountKey)
+        }
+    }
+}
+
+private final class StubCloudTransport: CloudHTTPTransport, @unchecked Sendable {
+    struct Captured: @unchecked Sendable {
+        let request: URLRequest
+        let bodyData: Data?
+    }
+
+    private let lock = NSLock()
+    private var _requests: [Captured] = []
+
+    var sendHandler: (@Sendable (URLRequest, Int) async throws -> (Data, HTTPURLResponse))?
+    var downloadHandler:
+        (@Sendable (URLRequest, URL, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)?
+    var uploadHandler:
+        (@Sendable (URLRequest, Data?, URL?, Int) async -> Result<(Data, HTTPURLResponse), FileOpError>)?
+
+    var requests: [Captured] {
+        lock.withLock { _requests }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let index = lock.withLock { () -> Int in
+            let idx = _requests.count
+            _requests.append(Captured(request: request, bodyData: request.httpBody))
+            return idx
+        }
+        guard let handler = sendHandler else {
+            throw FileOpError(message: "sendHandler not configured")
+        }
+        return try await handler(request, index)
+    }
+
+    func download(
+        _ request: URLRequest,
+        to destination: URL,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> OpResult {
+        await download(
+            request,
+            to: destination,
+            allowedHosts: [],
+            allowedDomainSuffixes: [],
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    func download(
+        _ request: URLRequest,
+        to destination: URL,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> OpResult {
+        lock.withLock {
+            _requests.append(Captured(request: request, bodyData: nil))
+        }
+        guard let handler = downloadHandler else {
+            return .failure(FileOpError(message: "downloadHandler not configured"))
+        }
+        return await handler(request, destination, onProgress)
+    }
+
+    func upload(
+        _ request: URLRequest,
+        bodyData: Data?,
+        fromFile fileURL: URL?,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
+        await upload(
+            request,
+            bodyData: bodyData,
+            fromFile: fileURL,
+            allowedHosts: [],
+            allowedDomainSuffixes: [],
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    func upload(
+        _ request: URLRequest,
+        bodyData: Data?,
+        fromFile fileURL: URL?,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
+        let index = lock.withLock { () -> Int in
+            let idx = _requests.count
+            _requests.append(Captured(request: request, bodyData: bodyData))
+            return idx
+        }
+        guard let handler = uploadHandler else {
+            return .failure(FileOpError(message: "uploadHandler not configured"))
+        }
+        return await handler(request, bodyData, fileURL, index)
+    }
+}
+
+private func makeHTTPResponse(url: URL, statusCode: Int = 200, headers: [String: String]? = nil) -> HTTPURLResponse {
+    HTTPURLResponse(
+        url: url,
+        statusCode: statusCode,
+        httpVersion: "HTTP/1.1",
+        headerFields: headers
+    )!
+}
+
+private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Date {
+    var comps = DateComponents()
+    comps.calendar = Calendar(identifier: .gregorian)
+    comps.timeZone = TimeZone(secondsFromGMT: 0)
+    comps.year = year
+    comps.month = month
+    comps.day = day
+    comps.hour = hour
+    comps.minute = minute
+    comps.second = second
+    return comps.date!
+}
+
+// MARK: - S3 SigV4 & XML Tests
+
+@Suite("S3 SigV4, XML, and Config Tests")
+struct S3ClientUnitTests {
+
+    @Test("AWS SigV4 GET Object official test vector matches expected signature")
+    func sigV4GetObjectVector() {
+        let creds = S3Credentials(
+            accessKeyID: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        )
+        let date = makeUTCDate(year: 2013, month: 5, day: 24, hour: 0, minute: 0, second: 0)
+        let emptyHash = S3SigV4Signer.sha256Hex(Data())
+        #expect(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+
+        let signed = S3SigV4Signer.computeSignature(
+            method: "GET",
+            canonicalURIPath: "/test.txt",
+            queryItems: [],
+            headers: [
+                "Host": "examplebucket.s3.amazonaws.com",
+                "Range": "bytes=0-9",
+            ],
+            payloadHash: emptyHash,
+            credentials: creds,
+            region: "us-east-1",
+            service: "s3",
+            date: date
+        )
+
+        #expect(signed.amzDate == "20130524T000000Z")
+        #expect(signed.signedHeaders == "host;range;x-amz-content-sha256;x-amz-date")
+        #expect(signed.signature == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+        #expect(
+            signed.authorizationHeader
+                == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        )
+    }
+
+    @Test("AWS SigV4 PUT Object official test vector matches expected signature")
+    func sigV4PutObjectVector() {
+        let creds = S3Credentials(
+            accessKeyID: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        )
+        let date = makeUTCDate(year: 2013, month: 5, day: 24, hour: 0, minute: 0, second: 0)
+        let payloadHash = S3SigV4Signer.sha256Hex("Welcome to Amazon S3.")
+        #expect(payloadHash == "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072")
+
+        let signed = S3SigV4Signer.computeSignature(
+            method: "PUT",
+            canonicalURIPath: "/test$file.text",
+            queryItems: [],
+            headers: [
+                "Host": "examplebucket.s3.amazonaws.com",
+                "Date": "Fri, 24 May 2013 00:00:00 GMT",
+                "x-amz-storage-class": "REDUCED_REDUNDANCY",
+            ],
+            payloadHash: payloadHash,
+            credentials: creds,
+            region: "us-east-1",
+            service: "s3",
+            date: date
+        )
+
+        #expect(signed.signature == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd")
+    }
+
+    @Test("AWS SigV4 GET ListObjects query string vector and STS token header")
+    func sigV4QueryStringAndSessionToken() {
+        let creds = S3Credentials(
+            accessKeyID: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        )
+        let date = makeUTCDate(year: 2013, month: 5, day: 24, hour: 0, minute: 0, second: 0)
+        let emptyHash = S3SigV4Signer.sha256Hex(Data())
+
+        let signed = S3SigV4Signer.computeSignature(
+            method: "GET",
+            canonicalURIPath: "/",
+            queryItems: [("prefix", "J"), ("max-keys", "2")],
+            headers: ["Host": "examplebucket.s3.amazonaws.com"],
+            payloadHash: emptyHash,
+            credentials: creds,
+            region: "us-east-1",
+            service: "s3",
+            date: date
+        )
+        #expect(signed.signature == "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7")
+
+        let stsCreds = S3Credentials(
+            accessKeyID: "ASIAEXAMPLE",
+            secretAccessKey: "secret",
+            sessionToken: "FwoGZXIvYXdzEBY="
+        )
+        let stsSigned = S3SigV4Signer.computeSignature(
+            method: "GET",
+            canonicalURIPath: "/bucket/key",
+            headers: ["Host": "s3.us-east-1.amazonaws.com"],
+            payloadHash: emptyHash,
+            credentials: stsCreds,
+            region: "us-east-1",
+            date: date
+        )
+        #expect(stsSigned.signedHeaders.contains("x-amz-security-token"))
+    }
+
+    @Test("S3XMLCodec parses ListBuckets, ListObjectsV2, InitiateMultipartUpload, and Error XML")
+    func xmlParsingAndCompleteMultipartAssembly() throws {
+        let bucketsXML = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+              <Buckets>
+                <Bucket>
+                  <Name>alpha-bucket</Name>
+                  <CreationDate>2025-01-15T10:20:30.000Z</CreationDate>
+                </Bucket>
+                <Bucket>
+                  <Name>beta-bucket</Name>
+                </Bucket>
+              </Buckets>
+            </ListAllMyBucketsResult>
+            """
+        let buckets = try S3XMLCodec.parseListBuckets(data: Data(bucketsXML.utf8))
+        #expect(buckets.count == 2)
+        #expect(buckets[0].name == "alpha-bucket")
+        #expect(buckets[0].creationDate != nil)
+        #expect(buckets[1].name == "beta-bucket")
+
+        let listV2XML = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+              <Name>alpha-bucket</Name>
+              <IsTruncated>true</IsTruncated>
+              <NextContinuationToken>tok-page-2</NextContinuationToken>
+              <CommonPrefixes>
+                <Prefix>docs/2026/</Prefix>
+              </CommonPrefixes>
+              <Contents>
+                <Key>docs/readme.md</Key>
+                <LastModified>2026-03-10T12:00:00.000Z</LastModified>
+                <ETag>&quot;abc123&quot;</ETag>
+                <Size>2048</Size>
+                <StorageClass>STANDARD</StorageClass>
+              </Contents>
+            </ListBucketResult>
+            """
+        let page = try S3XMLCodec.parseListObjectsV2(data: Data(listV2XML.utf8))
+        #expect(page.isTruncated == true)
+        #expect(page.nextContinuationToken == "tok-page-2")
+        #expect(page.commonPrefixes == ["docs/2026/"])
+        #expect(page.objects.count == 1)
+        #expect(page.objects[0].key == "docs/readme.md")
+        #expect(page.objects[0].size == 2048)
+        #expect(page.objects[0].eTag == "\"abc123\"")
+
+        let initXML = """
+            <InitiateMultipartUploadResult>
+              <Bucket>alpha-bucket</Bucket>
+              <Key>large.bin</Key>
+              <UploadId>upload-xyz-999</UploadId>
+            </InitiateMultipartUploadResult>
+            """
+        let uploadID = try S3XMLCodec.parseInitiateMultipartUpload(data: Data(initXML.utf8))
+        #expect(uploadID == "upload-xyz-999")
+
+        let errXML = """
+            <Error>
+              <Code>AccessDenied</Code>
+              <Message>Access Denied</Message>
+            </Error>
+            """
+        let err = try #require(S3XMLCodec.parseErrorResponse(data: Data(errXML.utf8)))
+        #expect(err.code == "AccessDenied")
+        #expect(err.message == "Access Denied")
+
+        let completeData = S3XMLCodec.buildCompleteMultipartUploadXML(parts: [
+            S3CompletedPart(partNumber: 2, eTag: "\"etag2\""),
+            S3CompletedPart(partNumber: 1, eTag: "etag1"),
+        ])
+        let completeStr = String(decoding: completeData, as: UTF8.self)
+        #expect(completeStr.contains("<PartNumber>1</PartNumber>"))
+        #expect(completeStr.contains("<PartNumber>2</PartNumber>"))
+        let part1Idx = try #require(completeStr.range(of: "<PartNumber>1</PartNumber>")?.lowerBound)
+        let part2Idx = try #require(completeStr.range(of: "<PartNumber>2</PartNumber>")?.lowerBound)
+        #expect(part1Idx < part2Idx)
+    }
+
+    @Test("S3 endpoint URL building supports virtual-hosted and path-style addressing")
+    func endpointURLBuildingAndSplitting() throws {
+        let awsCfg = ServerConnectionConfig(
+            name: "AWS",
+            kind: .s3,
+            host: "s3.us-west-2.amazonaws.com",
+            port: 443,
+            username: "AKIA",
+            useTLS: true,
+            s3Region: "us-west-2",
+            s3Bucket: "my-bucket",
+            s3UsePathStyle: false
+        )
+        let virtualURL = try #require(
+            S3Client.buildEndpointURL(config: awsCfg, bucket: "my-bucket", key: "folder/file name.txt")
+        )
+        #expect(virtualURL.scheme == "https")
+        #expect(virtualURL.host == "my-bucket.s3.us-west-2.amazonaws.com")
+        #expect(virtualURL.path == "/folder/file name.txt")
+
+        let minioCfg = ServerConnectionConfig(
+            name: "MinIO",
+            kind: .s3,
+            host: "127.0.0.1",
+            port: 9000,
+            username: "minioadmin",
+            useTLS: false,
+            s3Region: "us-east-1",
+            s3Bucket: "local-bucket",
+            s3UsePathStyle: true
+        )
+        let pathURL = try #require(
+            S3Client.buildEndpointURL(config: minioCfg, bucket: "local-bucket", key: "a/b.bin")
+        )
+        #expect(pathURL.scheme == "http")
+        #expect(pathURL.host == "127.0.0.1")
+        #expect(pathURL.port == 9000)
+        #expect(pathURL.path == "/local-bucket/a/b.bin")
+
+        let splitConfigured = S3Client.splitBucketAndKey(remotePath: "/sub/item.txt", config: awsCfg)
+        #expect(splitConfigured.bucket == "my-bucket")
+        #expect(splitConfigured.key == "sub/item.txt")
+
+        let bucketlessCfg = ServerConnectionConfig(
+            name: "AllBuckets",
+            kind: .s3,
+            host: "s3.amazonaws.com",
+            port: 443,
+            username: "AKIA",
+            useTLS: true
+        )
+        let splitBucketless = S3Client.splitBucketAndKey(remotePath: "/my-bucket/sub/item.txt", config: bucketlessCfg)
+        #expect(splitBucketless.bucket == "my-bucket")
+        #expect(splitBucketless.key == "sub/item.txt")
+    }
+
+    @Test("ServerConnectionConfig decodes legacy JSON without S3 fields and round-trips S3 config")
+    func serverConnectionConfigBackwardCompatibility() throws {
+        let legacyJSON = """
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "name": "Legacy DAV",
+              "kind": "WebDAV",
+              "host": "dav.example.com",
+              "port": 443,
+              "username": "alice",
+              "basePath": "/files",
+              "useTLS": true,
+              "passwordKeychainKey": "gotoo-server-11111111-1111-1111-1111-111111111111"
+            }
+            """
+        let decodedLegacy = try JSONDecoder().decode(ServerConnectionConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.kind == .webdav)
+        #expect(decodedLegacy.s3Region == nil)
+        #expect(decodedLegacy.s3Bucket == nil)
+        #expect(decodedLegacy.s3UsePathStyle == false)
+        #expect(decodedLegacy.s3SessionTokenKeychainKey == nil)
+        #expect(decodedLegacy.effectiveS3Region == "us-east-1")
+
+        let s3Cfg = ServerConnectionConfig(
+            name: "R2 Bucket",
+            kind: .s3,
+            host: "acct.r2.cloudflarestorage.com",
+            port: 443,
+            username: "access-key",
+            basePath: "/assets",
+            useTLS: true,
+            s3Region: "auto",
+            s3Bucket: "media",
+            s3UsePathStyle: true
+        )
+        let encoded = try JSONEncoder().encode(s3Cfg)
+        let roundTripped = try JSONDecoder().decode(ServerConnectionConfig.self, from: encoded)
+        #expect(roundTripped.kind == .s3)
+        #expect(roundTripped.s3Region == "auto")
+        #expect(roundTripped.s3Bucket == "media")
+        #expect(roundTripped.s3UsePathStyle == true)
+    }
+}
+
+// MARK: - CloudLocationURL, DropboxClient, OneDriveClient & CloudDriveService Tests
+
+@Suite("Dropbox, OneDrive, and CloudDriveService Tests")
+struct CloudProvidersUnitTests {
+
+    @Test("CloudLocationURL round-trips Dropbox and OneDrive URLs")
+    func cloudLocationURLRoundTrip() throws {
+        let accountID = UUID()
+
+        let dbxURL = CloudLocationURL.make(
+            provider: .dropbox,
+            accountID: accountID,
+            remoteID: "/Documents/report.pdf"
+        )
+        let parsedDbx = try #require(CloudLocationURL.parse(dbxURL))
+        #expect(parsedDbx.provider == .dropbox)
+        #expect(parsedDbx.accountID == accountID)
+        #expect(parsedDbx.remoteID == "/Documents/report.pdf")
+
+        let odURL = CloudLocationURL.make(
+            provider: .oneDrive,
+            accountID: accountID,
+            remoteID: "01BYE5RZ6QN3ZWBTUFOFD3GSPGOHDJD36K"
+        )
+        let parsedOD = try #require(CloudLocationURL.parse(odURL))
+        #expect(parsedOD.provider == .oneDrive)
+        #expect(parsedOD.accountID == accountID)
+        #expect(parsedOD.remoteID == "01BYE5RZ6QN3ZWBTUFOFD3GSPGOHDJD36K")
+    }
+
+    @Test("DropboxClient encodes non-ASCII Dropbox-API-Arg safely as ASCII JSON")
+    func dropboxAPIArgEncoding() throws {
+        let encoded = try DropboxClient.encodeDropboxAPIArg(["path": "/文档/报告.pdf"])
+        #expect(encoded.allSatisfy { $0.isASCII })
+        #expect(encoded.contains("\\u"))
+    }
+
+    @Test("DropboxClient supports quota, paginated listDirectory, CRUD, search, download, upload, and 401 refresh")
+    func dropboxClientEndToEndMocked() async throws {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let client = DropboxClient(transport: transport, secretStore: secrets)
+        let account = CloudDriveAccount(
+            provider: .dropbox,
+            displayName: "Work Dropbox",
+            customClientID: "dbx-app-key"
+        )
+        let initialToken = CloudOAuthToken(
+            accessToken: "expired-token",
+            refreshToken: "valid-refresh-token",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        #expect(client.saveToken(initialToken, accountID: account.id))
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let path = url.path
+
+            if path == "/oauth2/token" {
+                let json = #"{"access_token":"fresh-token","expires_in":14400,"token_type":"bearer"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url, statusCode: 200))
+            }
+
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer expired-token" {
+                return (Data(#"{"error_summary":"expired_access_token/"}"#.utf8), makeHTTPResponse(url: url, statusCode: 401))
+            }
+
+            switch path {
+            case "/2/users/get_space_usage":
+                let json = #"{"used":1024,"allocation":{".tag":"individual","allocated":1048576}}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/users/get_current_account":
+                let json = #"{"email":"alice@dropbox.example"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/files/list_folder":
+                let json = """
+                    {
+                      "entries": [
+                        {".tag":"folder","id":"id:f1","name":"Projects","path_display":"/Projects"}
+                      ],
+                      "cursor": "cur-1",
+                      "has_more": true
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/files/list_folder/continue":
+                let json = """
+                    {
+                      "entries": [
+                        {".tag":"file","id":"id:file1","name":"notes.txt","path_display":"/notes.txt","size":42,"server_modified":"2026-04-01T08:00:00Z"}
+                      ],
+                      "cursor": "cur-2",
+                      "has_more": false
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/files/create_folder_v2":
+                let json = #"{"metadata":{"id":"id:newdir","name":"NewDir","path_display":"/NewDir"}}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/files/move_v2":
+                let json = #"{"metadata":{".tag":"file","id":"id:file1","name":"renamed.txt","path_display":"/renamed.txt"}}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/files/copy_v2":
+                let json = #"{"metadata":{".tag":"file","id":"id:copy1","name":"copy.txt","path_display":"/copy.txt","size":42}}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            case "/2/files/delete_v2":
+                return (Data("{}".utf8), makeHTTPResponse(url: url))
+            case "/2/files/search_v2":
+                let json = """
+                    {
+                      "matches": [
+                        {
+                          "metadata": {
+                            ".tag": "metadata",
+                            "metadata": {".tag":"file","id":"id:s1","name":"budget.xlsx","path_display":"/budget.xlsx","size":99}
+                          }
+                        }
+                      ]
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            default:
+                return (Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404))
+            }
+        }
+
+        // First call triggers 401 -> token refresh -> retry with fresh-token
+        let quota = try await client.fetchQuota(account: account)
+        #expect(quota.usedBytes == 1024)
+        #expect(quota.totalBytes == 1_048_576)
+        #expect(quota.accountEmailOrName == "alice@dropbox.example")
+        #expect(client.loadToken(accountID: account.id)?.accessToken == "fresh-token")
+
+        let listed = try await client.listDirectory(account: account, folderID: "")
+        #expect(listed.count == 2)
+        #expect(listed[0].isDirectory == true)
+        #expect(listed[0].name == "Projects")
+        #expect(listed[1].name == "notes.txt")
+        #expect(listed[1].size == 42)
+
+        let created = try await client.createFolder(account: account, parentID: "", name: "NewDir")
+        #expect(created.isDirectory == true)
+        #expect(created.name == "NewDir")
+
+        try await client.rename(account: account, fileID: "/notes.txt", newName: "renamed.txt")
+        try await client.move(account: account, fileID: "/renamed.txt", toParentID: "/Projects")
+        let copied = try await client.copy(
+            account: account,
+            fileID: "/Projects/renamed.txt",
+            toParentID: "",
+            newName: "copy.txt"
+        )
+        #expect(copied.name == "copy.txt")
+        try await client.trash(account: account, fileID: "/copy.txt")
+
+        let searched = try await client.search(account: account, query: "budget", maxResults: 10)
+        #expect(searched.count == 1)
+        #expect(searched[0].name == "budget.xlsx")
+
+        transport.downloadHandler = { request, destination, progress in
+            #expect(request.value(forHTTPHeaderField: "Dropbox-API-Arg") != nil)
+            do {
+                try Data("hello-dbx".utf8).write(to: destination)
+                progress(1.0, 9, 9)
+                return .success
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+        }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbx-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dlDest = tempDir.appendingPathComponent("out.txt")
+        let dlRes = await client.downloadFile(
+            account: account,
+            fileID: "/notes.txt",
+            destination: dlDest,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        if case .failure(let err) = dlRes {
+            Issue.record("Dropbox download failed: \(err.message)")
+        }
+        #expect(try String(contentsOf: dlDest, encoding: .utf8) == "hello-dbx")
+
+        let uploadSrc = tempDir.appendingPathComponent("up.txt")
+        try Data("upload-payload".utf8).write(to: uploadSrc)
+        transport.uploadHandler = { request, _, _, _ in
+            #expect(request.url?.path == "/2/files/upload")
+            let json = #"{"id":"id:up1","name":"up.txt","path_display":"/up.txt","size":14}"#
+            return .success((Data(json.utf8), makeHTTPResponse(url: request.url!)))
+        }
+        let uploaded = try await client.uploadFile(
+            account: account,
+            localURL: uploadSrc,
+            parentID: "",
+            remoteName: "up.txt",
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        #expect(uploaded.name == "up.txt")
+        #expect(uploaded.size == 14)
+    }
+
+    @Test("OneDriveClient supports quota, @odata.nextLink pagination, CRUD, search, download, upload, and 401 refresh")
+    func oneDriveClientEndToEndMocked() async throws {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let client = OneDriveClient(transport: transport, secretStore: secrets)
+        let account = CloudDriveAccount(
+            provider: .oneDrive,
+            displayName: "Work OneDrive",
+            customClientID: "entra-client-id"
+        )
+        let initialToken = CloudOAuthToken(
+            accessToken: "stale-od-token",
+            refreshToken: "valid-od-refresh",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        #expect(client.saveToken(initialToken, accountID: account.id))
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let abs = url.absoluteString
+
+            if abs.contains("/oauth2/v2.0/token") {
+                let json = #"{"access_token":"fresh-od-token","expires_in":3600,"token_type":"Bearer"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer stale-od-token" {
+                return (Data(#"{"error":{"code":"InvalidAuthenticationToken"}}"#.utf8), makeHTTPResponse(url: url, statusCode: 401))
+            }
+
+            if url.path == "/v1.0/me/drive" {
+                let json = """
+                    {
+                      "quota": {"used": 2048, "total": 5368709120},
+                      "owner": {"user": {"displayName": "Bob OneDrive"}}
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            if abs.contains("/children") && !abs.contains("skiptoken=page2") {
+                let json = """
+                    {
+                      "value": [
+                        {"id":"folder-1","name":"Docs","folder":{"childCount":2}}
+                      ],
+                      "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/drive/root/children?skiptoken=page2"
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            if abs.contains("skiptoken=page2") {
+                let json = """
+                    {
+                      "value": [
+                        {"id":"file-1","name":"deck.pptx","size":4096,"file":{"mimeType":"application/vnd.ms-powerpoint"},"lastModifiedDateTime":"2026-04-02T09:30:00Z"}
+                      ]
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            if request.httpMethod == "POST" && url.path.hasSuffix("/children") {
+                let json = #"{"id":"folder-new","name":"Archive","folder":{"childCount":0}}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url, statusCode: 201))
+            }
+            if request.httpMethod == "PATCH" {
+                let json = #"{"id":"file-1","name":"deck-v2.pptx","size":4096}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            if request.httpMethod == "POST" && url.path.hasSuffix("/copy") {
+                return (
+                    Data(),
+                    makeHTTPResponse(
+                        url: url,
+                        statusCode: 202,
+                        headers: ["Location": "https://graph.microsoft.com/v1.0/me/drive/operations/op1"]
+                    )
+                )
+            }
+            if request.httpMethod == "DELETE" {
+                return (Data(), makeHTTPResponse(url: url, statusCode: 204))
+            }
+            if url.path.contains("/search(") {
+                let json = """
+                    {
+                      "value": [
+                        {"id":"file-2","name":"invoice.pdf","size":1234,"file":{"mimeType":"application/pdf"}}
+                      ]
+                    }
+                    """
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            return (Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404))
+        }
+
+        let quota = try await client.fetchQuota(account: account)
+        #expect(quota.usedBytes == 2048)
+        #expect(quota.totalBytes == 5_368_709_120)
+        #expect(quota.accountEmailOrName == "Bob OneDrive")
+        #expect(client.loadToken(accountID: account.id)?.accessToken == "fresh-od-token")
+
+        let listed = try await client.listDirectory(account: account, folderID: "root")
+        #expect(listed.count == 2)
+        #expect(listed[0].isDirectory == true)
+        #expect(listed[0].name == "Docs")
+        #expect(listed[1].name == "deck.pptx")
+        #expect(listed[1].size == 4096)
+
+        let created = try await client.createFolder(account: account, parentID: "root", name: "Archive")
+        #expect(created.isDirectory == true)
+        #expect(created.name == "Archive")
+
+        try await client.rename(account: account, fileID: "file-1", newName: "deck-v2.pptx")
+        try await client.move(account: account, fileID: "file-1", toParentID: "folder-1")
+        let copied = try await client.copy(account: account, fileID: "file-1", toParentID: "root", newName: "deck-copy.pptx")
+        #expect(copied.name == "deck-copy.pptx")
+        try await client.trash(account: account, fileID: "file-1")
+
+        let searched = try await client.search(account: account, query: "invoice", maxResults: 10)
+        #expect(searched.count == 1)
+        #expect(searched[0].name == "invoice.pdf")
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("od-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        transport.downloadHandler = { request, destination, progress in
+            #expect(request.url?.path.hasSuffix("/content") == true)
+            do {
+                try Data("hello-od".utf8).write(to: destination)
+                progress(1.0, 8, 8)
+                return .success
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+        }
+        let dlDest = tempDir.appendingPathComponent("od.txt")
+        let dlRes = await client.downloadFile(
+            account: account,
+            fileID: "file-2",
+            destination: dlDest,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        if case .failure(let err) = dlRes {
+            Issue.record("OneDrive download failed: \(err.message)")
+        }
+        #expect(try String(contentsOf: dlDest, encoding: .utf8) == "hello-od")
+
+        let uploadSrc = tempDir.appendingPathComponent("small.txt")
+        try Data("od-upload".utf8).write(to: uploadSrc)
+        transport.uploadHandler = { request, _, _, _ in
+            #expect(request.httpMethod == "PUT")
+            let json = #"{"id":"file-up","name":"small.txt","size":9,"file":{"mimeType":"text/plain"}}"#
+            return .success((Data(json.utf8), makeHTTPResponse(url: request.url!, statusCode: 201)))
+        }
+        let uploaded = try await client.uploadFile(
+            account: account,
+            localURL: uploadSrc,
+            parentID: "root",
+            remoteName: "small.txt",
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        #expect(uploaded.name == "small.txt")
+        #expect(uploaded.size == 9)
+    }
+
+    @Test("CloudDriveService dispatches polymorphically for Dropbox and OneDrive backends")
+    func cloudDriveServicePolymorphicRouting() async throws {
+        let dbxTransport = StubCloudTransport()
+        let odTransport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+
+        let dbxClient = DropboxClient(transport: dbxTransport, secretStore: secrets)
+        let odClient = OneDriveClient(transport: odTransport, secretStore: secrets)
+        let service = CloudDriveService(
+            googleClient: GoogleDriveClient(transport: StubCloudTransport(), secretStore: secrets),
+            pan123Client: Pan123Client(transport: StubCloudTransport(), secretStore: secrets),
+            dropboxClient: dbxClient,
+            oneDriveClient: odClient
+        )
+
+        let dbxAccount = CloudDriveAccount(provider: .dropbox, displayName: "DBX")
+        let odAccount = CloudDriveAccount(provider: .oneDrive, displayName: "OD")
+        #expect(service.saveDirectAccessToken(account: dbxAccount, accessToken: "t-dbx"))
+        #expect(service.saveDirectAccessToken(account: odAccount, accessToken: "t-od"))
+        #expect(service.hasCredentialsOrToken(for: dbxAccount))
+        #expect(service.hasCredentialsOrToken(for: odAccount))
+
+        dbxTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let json = #"{"entries":[],"cursor":"c","has_more":false}"#
+            return (Data(json.utf8), makeHTTPResponse(url: url))
+        }
+        odTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let json = #"{"value":[]}"#
+            return (Data(json.utf8), makeHTTPResponse(url: url))
+        }
+
+        let dbxList = await service.listDirectory(account: dbxAccount, folderID: "")
+        if case .failure(let err) = dbxList {
+            Issue.record("Service Dropbox listDirectory failed: \(err.message)")
+        }
+        let odList = await service.listDirectory(account: odAccount, folderID: "root")
+        if case .failure(let err) = odList {
+            Issue.record("Service OneDrive listDirectory failed: \(err.message)")
+        }
+
+        service.signOutAccount(dbxAccount)
+        service.signOutAccount(odAccount)
+        #expect(!service.hasCredentialsOrToken(for: dbxAccount))
+        #expect(!service.hasCredentialsOrToken(for: odAccount))
+    }
+}

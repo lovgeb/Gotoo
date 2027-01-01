@@ -10,6 +10,10 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     public static let googleOAuthSetupGuideURL = URL(string: "https://console.cloud.google.com/apis/credentials")!
     public static let pan123SetupGuideURL = URL(string: "https://www.123pan.com/developer")!
+    public static let dropboxSetupGuideURL = URL(string: "https://www.dropbox.com/developers/apps")!
+    public static let oneDriveSetupGuideURL = URL(
+        string: "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+    )!
     private static let displayNameFieldTitle = "显示名称"
     private static let selectedAccessibilityValue = "已选"
     private static let unselectedAccessibilityValue = "未选"
@@ -36,9 +40,12 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     private var showGoogleCustomOAuthSection = false
     private var showGoogleManualSection = false
     private var showPanManualSection = false
+    private var showOAuthManualSection = false
     private var showAdvancedSection = false
 
-    private let providerSegmented = GotooSegmentedPill(titles: ["Google Drive", "123云盘"])
+    private let providerSegmented = GotooSegmentedPill(
+        titles: CloudProviderKind.allCases.map(\.localizedTitle)
+    )
     private let formCard = GotooCardView(frame: .zero)
     private let formScrollView = GotooScrollView(frame: .zero)
     private let formDocumentView = FlippedView(frame: .zero)
@@ -72,6 +79,30 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     private let panManualBox = NSView(frame: .zero)
     private let panAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
 
+    // Dropbox / OneDrive OAuth2 表单控件
+    private let oauthFormBox = NSView(frame: .zero)
+    private let oauthNameField = GotooCapsuleTextField(frame: .zero)
+    private let oauthClientIDField = GotooCapsuleTextField(frame: .zero)
+    private let oauthClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let oauthSignInBtn = GotooPillButton(
+        title: GotooL10n.text("cloud.oauth.signInBrowser", defaultValue: "Sign In with Browser"),
+        symbol: "safari",
+        style: .accent
+    )
+    private let oauthGuideBtn = GotooPillButton(
+        title: GotooL10n.text("cloud.oauth.openDeveloperPortal", defaultValue: "Open Developer Console ↗"),
+        symbol: "safari",
+        style: .ghost
+    )
+    private let oauthManualToggleBtn = GotooPillButton(
+        title: GotooL10n.text("cloud.oauth.manualTokenToggle", defaultValue: "Enter Access Token Manually (Fallback)"),
+        symbol: "chevron.right",
+        style: .ghost
+    )
+    private let oauthManualBox = NSView(frame: .zero)
+    private let oauthAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let oauthRefreshTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
+
     // 高级自定义端点
     private let advancedToggleBtn = GotooPillButton(title: "高级选项（自定义服务器地址）", symbol: "chevron.right", style: .ghost)
     private let advancedBox = NSView(frame: .zero)
@@ -104,7 +135,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             backing: .buffered,
             defer: false
         )
-        win.title = "连接云盘 (Google Drive / 123云盘)"
+        win.title = GotooL10n.text("cloud.window.title", defaultValue: "Connect Cloud Drive")
         win.titlebarAppearsTransparent = true
         win.backgroundColor = AppState.shared.resolvedTheme.windowBackground
         win.isReleasedWhenClosed = false
@@ -125,12 +156,16 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
-        if selectedProvider == .googleDrive {
+        switch selectedProvider {
+        case .googleDrive:
             return (!hasBundledGoogleOAuth && showGoogleCustomOAuthSection)
                 ? googleClientIDField.textField
                 : googleNameField.textField
+        case .cloud123:
+            return panClientIDField.textField
+        case .dropbox, .oneDrive:
+            return oauthClientIDField.textField
         }
-        return panClientIDField.textField
     }
 
     public override func showWindow(_ sender: Any?) {
@@ -140,10 +175,13 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     private func focusPrimaryCredentialField() {
         let target: NSTextField
-        if selectedProvider == .googleDrive {
+        switch selectedProvider {
+        case .googleDrive:
             target = hasBundledGoogleOAuth ? googleNameField.textField : googleClientIDField.textField
-        } else {
+        case .cloud123:
             target = panClientIDField.textField
+        case .dropbox, .oneDrive:
+            target = oauthClientIDField.textField
         }
         window?.makeFirstResponder(target)
     }
@@ -156,7 +194,8 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     internal func selectProviderForTesting(_ provider: CloudProviderKind) {
         selectedProvider = provider
-        providerSegmented.selectedIndex = (provider == .googleDrive) ? 0 : 1
+        providerSegmented.selectedIndex = CloudProviderKind.allCases.firstIndex(of: provider) ?? 0
+        refreshOAuthProviderFormMetadata()
         relayout()
     }
 
@@ -186,10 +225,15 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     }
 
     internal var disclosureAndGuideButtonsForTesting: [NSButton] {
-        let candidates: [NSButton] =
-            (selectedProvider == .googleDrive)
-            ? [googleCustomOAuthToggleBtn, googleOAuthGuideBtn, googleManualToggleBtn, advancedToggleBtn]
-            : [panGuideBtn, panManualToggleBtn, advancedToggleBtn]
+        let candidates: [NSButton]
+        switch selectedProvider {
+        case .googleDrive:
+            candidates = [googleCustomOAuthToggleBtn, googleOAuthGuideBtn, googleManualToggleBtn, advancedToggleBtn]
+        case .cloud123:
+            candidates = [panGuideBtn, panManualToggleBtn, advancedToggleBtn]
+        case .dropbox, .oneDrive:
+            candidates = [oauthGuideBtn, oauthManualToggleBtn, advancedToggleBtn]
+        }
         return candidates.filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
@@ -318,7 +362,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             updateGoogleOAuthButtonState()
         case .cloud123:
             selectedProvider = .cloud123
-            providerSegmented.selectedIndex = 1
+            providerSegmented.selectedIndex = CloudProviderKind.allCases.firstIndex(of: .cloud123) ?? 1
             panNameField.stringValue = account.displayName
             if let creds = service.pan123Client.loadCredentials(accountID: account.id) {
                 panClientIDField.stringValue = creds.clientID
@@ -330,6 +374,30 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             if let token = service.pan123Client.loadToken(accountID: account.id) {
                 panAccessTokenField.stringValue = token.accessToken
             }
+        case .dropbox:
+            selectedProvider = .dropbox
+            providerSegmented.selectedIndex = CloudProviderKind.allCases.firstIndex(of: .dropbox) ?? 2
+            refreshOAuthProviderFormMetadata(preserveDisplayName: true)
+            oauthNameField.stringValue = account.displayName
+            oauthClientIDField.stringValue = account.customClientID ?? ""
+            oauthClientSecretField.stringValue = service.dropboxClient.loadClientSecret(accountID: account.id) ?? ""
+            if let token = service.dropboxClient.loadToken(accountID: account.id) {
+                oauthAccessTokenField.stringValue = token.accessToken
+                oauthRefreshTokenField.stringValue = token.refreshToken ?? ""
+            }
+            updateOAuthSignInButtonState()
+        case .oneDrive:
+            selectedProvider = .oneDrive
+            providerSegmented.selectedIndex = CloudProviderKind.allCases.firstIndex(of: .oneDrive) ?? 3
+            refreshOAuthProviderFormMetadata(preserveDisplayName: true)
+            oauthNameField.stringValue = account.displayName
+            oauthClientIDField.stringValue = account.customClientID ?? ""
+            oauthClientSecretField.stringValue = service.oneDriveClient.loadClientSecret(accountID: account.id) ?? ""
+            if let token = service.oneDriveClient.loadToken(accountID: account.id) {
+                oauthAccessTokenField.stringValue = token.accessToken
+                oauthRefreshTokenField.stringValue = token.refreshToken ?? ""
+            }
+            updateOAuthSignInButtonState()
         }
 
         updateColorSelectionUI()
@@ -369,6 +437,9 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         googleOAuthGuideBtn.applyTheme()
         panAuthBtn.applyTheme()
         panGuideBtn.applyTheme()
+        oauthSignInBtn.applyTheme()
+        oauthGuideBtn.applyTheme()
+        oauthManualToggleBtn.applyTheme()
         googleManualToggleBtn.applyTheme()
         panManualToggleBtn.applyTheme()
         advancedToggleBtn.applyTheme()
@@ -433,7 +504,9 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         )
         providerSegmented.onSelect = { [weak self] idx in
             guard let self else { return }
-            self.selectedProvider = (idx == 0) ? .googleDrive : .cloud123
+            let providers = CloudProviderKind.allCases
+            self.selectedProvider = providers.indices.contains(idx) ? providers[idx] : .googleDrive
+            self.refreshOAuthProviderFormMetadata()
             self.relayout()
         }
         content.addSubview(providerSegmented)
@@ -450,6 +523,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
         buildGoogleForm()
         buildPanForm()
+        buildOAuthProviderForm()
         buildAdvancedSection()
         buildColorPicker()
 
@@ -484,7 +558,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         saveBtn.action = #selector(saveClicked)
 
         for v: NSView in [
-            googleFormBox, panFormBox,
+            googleFormBox, panFormBox, oauthFormBox,
             advancedToggleBtn, advancedBox,
             colorLabel, colorStack,
         ] {
@@ -618,6 +692,113 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         ] {
             panFormBox.addSubview(v)
         }
+    }
+
+    private func buildOAuthProviderForm() {
+        oauthNameField.setAccessibilityLabel(Self.displayNameFieldTitle)
+        oauthClientIDField.setAccessibilityLabel("Client ID")
+        oauthClientSecretField.setAccessibilityLabel("Client Secret")
+        oauthClientIDField.onTextChanged = { [weak self] _ in
+            self?.updateOAuthSignInButtonState()
+        }
+
+        oauthSignInBtn.target = self
+        oauthSignInBtn.action = #selector(startProviderOAuthClicked)
+
+        oauthGuideBtn.symbolPosition = .leading
+        oauthGuideBtn.controlSize = .small
+        oauthGuideBtn.font = DesignTokens.fontSmall(11.5)
+        oauthGuideBtn.horizontalPadding = 8
+        oauthGuideBtn.verticalPadding = 3
+        oauthGuideBtn.target = self
+        oauthGuideBtn.action = #selector(openOAuthProviderSetupGuideClicked)
+
+        oauthManualToggleBtn.symbolPosition = .leading
+        oauthManualToggleBtn.controlSize = .small
+        oauthManualToggleBtn.font = DesignTokens.fontSmall(11.5)
+        oauthManualToggleBtn.horizontalPadding = 8
+        oauthManualToggleBtn.verticalPadding = 3
+        oauthManualToggleBtn.target = self
+        oauthManualToggleBtn.action = #selector(toggleOAuthManualSection)
+
+        oauthAccessTokenField.placeholderString = GotooL10n.text(
+            "cloud.oauth.accessTokenPlaceholder",
+            defaultValue: "Paste access token directly"
+        )
+        oauthRefreshTokenField.placeholderString = GotooL10n.text(
+            "cloud.oauth.refreshTokenPlaceholder",
+            defaultValue: "Optional: refresh token"
+        )
+        let accessLabel = makeFormLabel(
+            GotooL10n.text("cloud.oauth.accessTokenLabel", defaultValue: "Access Token")
+        )
+        let refreshLabel = makeFormLabel(
+            GotooL10n.text("cloud.oauth.refreshTokenLabel", defaultValue: "Refresh Token")
+        )
+        GotooAccessibilityHelpers.associateLabel(accessLabel, with: oauthAccessTokenField)
+        GotooAccessibilityHelpers.associateLabel(refreshLabel, with: oauthRefreshTokenField)
+        oauthManualBox.addSubview(accessLabel)
+        oauthManualBox.addSubview(oauthAccessTokenField)
+        oauthManualBox.addSubview(refreshLabel)
+        oauthManualBox.addSubview(oauthRefreshTokenField)
+
+        for v: NSView in [
+            oauthNameField, oauthClientIDField, oauthClientSecretField,
+            oauthSignInBtn, oauthGuideBtn, oauthManualToggleBtn, oauthManualBox,
+        ] {
+            oauthFormBox.addSubview(v)
+        }
+        refreshOAuthProviderFormMetadata()
+        updateOAuthSignInButtonState()
+    }
+
+    private func refreshOAuthProviderFormMetadata(preserveDisplayName: Bool = false) {
+        let currentName = oauthNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultDropboxName = GotooL10n.text("cloud.dropbox.defaultName", defaultValue: "My Dropbox")
+        let defaultOneDriveName = GotooL10n.text("cloud.onedrive.defaultName", defaultValue: "My OneDrive")
+        switch selectedProvider {
+        case .dropbox:
+            if !preserveDisplayName && (currentName.isEmpty || currentName == defaultOneDriveName) {
+                oauthNameField.stringValue = defaultDropboxName
+            }
+            oauthNameField.placeholderString = defaultDropboxName
+            oauthClientIDField.placeholderString = GotooL10n.text(
+                "cloud.dropbox.appKeyPlaceholder",
+                defaultValue: "Dropbox App Key (OAuth2 PKCE)"
+            )
+            oauthClientSecretField.placeholderString = GotooL10n.text(
+                "cloud.dropbox.appSecretPlaceholder",
+                defaultValue: "Optional: App Secret (stored in Keychain)"
+            )
+            oauthGuideBtn.title = GotooL10n.text(
+                "cloud.dropbox.setupGuideBtn",
+                defaultValue: "Open Dropbox App Console ↗"
+            )
+        case .oneDrive:
+            if !preserveDisplayName && (currentName.isEmpty || currentName == defaultDropboxName) {
+                oauthNameField.stringValue = defaultOneDriveName
+            }
+            oauthNameField.placeholderString = defaultOneDriveName
+            oauthClientIDField.placeholderString = GotooL10n.text(
+                "cloud.onedrive.clientIDPlaceholder",
+                defaultValue: "Microsoft Entra Application (Client) ID"
+            )
+            oauthClientSecretField.placeholderString = GotooL10n.text(
+                "cloud.onedrive.clientSecretPlaceholder",
+                defaultValue: "Optional: Client Secret (stored in Keychain)"
+            )
+            oauthGuideBtn.title = GotooL10n.text(
+                "cloud.onedrive.setupGuideBtn",
+                defaultValue: "Open Microsoft Entra App Registrations ↗"
+            )
+        case .googleDrive, .cloud123:
+            break
+        }
+    }
+
+    private func updateOAuthSignInButtonState() {
+        let clientID = oauthClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        oauthSignInBtn.isEnabled = !clientID.isEmpty
     }
 
     private func buildAdvancedSection() {
@@ -893,6 +1074,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
         let googleOAuthBtnH = max(DesignTokens.scaledDimension(26), ceil(googleOAuthBtn.intrinsicContentSize.height))
         let panAuthBtnH = max(DesignTokens.scaledDimension(26), ceil(panAuthBtn.intrinsicContentSize.height))
+        let oauthSignInBtnH = max(DesignTokens.scaledDimension(26), ceil(oauthSignInBtn.intrinsicContentSize.height))
 
         updateDisclosureButton(googleCustomOAuthToggleBtn, expanded: showGoogleCustomOAuthSection)
         googleCustomOAuthToggleBtn.horizontalPadding = 4
@@ -912,6 +1094,13 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         panManualToggleBtn.horizontalPadding = 4
         let pManualToggleH = compactButtonHeight(panManualToggleBtn)
 
+        oauthGuideBtn.horizontalPadding = 4
+        let oGuideBtnH = compactButtonHeight(oauthGuideBtn)
+
+        updateDisclosureButton(oauthManualToggleBtn, expanded: showOAuthManualSection)
+        oauthManualToggleBtn.horizontalPadding = 4
+        let oManualToggleH = compactButtonHeight(oauthManualToggleBtn)
+
         updateDisclosureButton(advancedToggleBtn, expanded: showAdvancedSection)
         advancedToggleBtn.horizontalPadding = 4
         let advToggleH = compactButtonHeight(advancedToggleBtn)
@@ -920,6 +1109,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? (fieldH * 2 + subRowGap + 2) : 0
         let googleManualH: CGFloat = showGoogleManualSection ? (fieldH * 2 + subRowGap + 2) : 0
         let panManualH: CGFloat = showPanManualSection ? (fieldH + 12) : 0
+        let oauthManualH: CGFloat = showOAuthManualSection ? (fieldH * 2 + subRowGap + 2) : 0
         let advH: CGFloat = showAdvancedSection ? (fieldH + 12) : 0
 
         let colorStackH = max(minTarget, ceil(defaultColorBtnSize.height))
@@ -956,7 +1146,21 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 + (scale <= 1.0 ? 4 : 6) + pGuideBtnH
                 + compactGap + pManualToggleH
                 + (showPanManualSection ? (compactGap + panManualH) : 0)
-            let formH: CGFloat = (selectedProvider == .googleDrive) ? googleFormH : panFormH
+            let oauthFormH: CGFloat =
+                3 * fieldH + 2 * rowGap
+                + rowGap + oauthSignInBtnH
+                + (scale <= 1.0 ? 4 : 6) + oGuideBtnH
+                + compactGap + oManualToggleH
+                + (showOAuthManualSection ? (compactGap + oauthManualH) : 0)
+            let formH: CGFloat
+            switch selectedProvider {
+            case .googleDrive:
+                formH = googleFormH
+            case .cloud123:
+                formH = panFormH
+            case .dropbox, .oneDrive:
+                formH = oauthFormH
+            }
             let cardContentH: CGFloat =
                 cardPadV + formH
                 + compactGap + advToggleH
@@ -1064,6 +1268,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         // 表单区域
         googleFormBox.isHidden = (selectedProvider != .googleDrive)
         panFormBox.isHidden = (selectedProvider != .cloud123)
+        oauthFormBox.isHidden = !(selectedProvider == .dropbox || selectedProvider == .oneDrive)
 
         if selectedProvider == .googleDrive {
             googleFormBox.frame = NSRect(x: 0, y: dy, width: docW, height: formH)
@@ -1135,7 +1340,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                     theme: theme
                 )
             }
-        } else {
+        } else if selectedProvider == .cloud123 {
             panFormBox.frame = NSRect(x: 0, y: dy, width: docW, height: formH)
             layoutFormRows(
                 in: panFormBox,
@@ -1172,6 +1377,54 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 layoutSubBoxRows(
                     in: panManualBox,
                     fields: [(panAccessTokenField, 6)],
+                    labelX: docLabelX,
+                    labelW: labelW,
+                    labelH: formLabelH,
+                    fieldX: docFieldX,
+                    fieldW: fieldW,
+                    fieldH: fieldH,
+                    theme: theme
+                )
+            }
+        } else {
+            oauthFormBox.frame = NSRect(x: 0, y: dy, width: docW, height: formH)
+            let idLabel = (selectedProvider == .dropbox) ? "App Key" : "Client ID"
+            let secretLabel = (selectedProvider == .dropbox) ? "App Secret" : "Client Secret"
+            layoutFormRows(
+                in: oauthFormBox,
+                rows: [
+                    (Self.displayNameFieldTitle, oauthNameField),
+                    (idLabel, oauthClientIDField),
+                    (secretLabel, oauthClientSecretField),
+                ],
+                labelX: docLabelX,
+                labelW: labelW,
+                labelH: formLabelH,
+                fieldX: docFieldX,
+                fieldW: fieldW,
+                fieldH: fieldH,
+                rowStep: rowStep,
+                theme: theme
+            )
+            var oy = formH - 3 * fieldH - 2 * rowGap - rowGap - oauthSignInBtnH
+            let oAuthW = min(fieldW, max(DesignTokens.scaledDimension(216), ceil(oauthSignInBtn.intrinsicContentSize.width)))
+            oauthSignInBtn.frame = NSRect(x: docFieldX, y: oy, width: oAuthW, height: oauthSignInBtnH)
+
+            oy -= ((scale <= 1.0 ? 4 : 6) + oGuideBtnH)
+            let oGuideW = min(fieldW, max(minTarget, ceil(oauthGuideBtn.intrinsicContentSize.width)))
+            oauthGuideBtn.frame = NSRect(x: docFieldX - 4, y: oy, width: oGuideW, height: oGuideBtnH)
+
+            oy -= (compactGap + oManualToggleH)
+            let oManualW = min(fieldW, max(minTarget, ceil(oauthManualToggleBtn.intrinsicContentSize.width)))
+            oauthManualToggleBtn.frame = NSRect(x: docFieldX - 4, y: oy, width: oManualW, height: oManualToggleH)
+
+            oauthManualBox.isHidden = !showOAuthManualSection
+            if showOAuthManualSection {
+                oy -= (compactGap + oauthManualH)
+                oauthManualBox.frame = NSRect(x: 0, y: oy, width: docW, height: oauthManualH)
+                layoutSubBoxRows(
+                    in: oauthManualBox,
+                    fields: [(oauthAccessTokenField, subRowStep), (oauthRefreshTokenField, 0)],
                     labelX: docLabelX,
                     labelW: labelW,
                     labelH: formLabelH,
@@ -1437,6 +1690,38 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 lastQuota: lastQuota,
                 createdAt: editingCreatedAt ?? Date()
             )
+        case .dropbox:
+            let name = oauthNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientID = oauthClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = GotooL10n.text("cloud.dropbox.defaultName", defaultValue: "My Dropbox")
+            return CloudDriveAccount(
+                id: id,
+                provider: .dropbox,
+                displayName: name.isEmpty ? fallbackName : name,
+                accountIdentifier: resolvedIdentifier,
+                customClientID: clientID.isEmpty ? nil : clientID,
+                customBaseURL: customBase.isEmpty ? nil : customBase,
+                rootFolderID: editingRootFolderID ?? CloudProviderKind.dropbox.rootFolderID,
+                isEnabled: true,
+                lastQuota: lastQuota,
+                createdAt: editingCreatedAt ?? Date()
+            )
+        case .oneDrive:
+            let name = oauthNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientID = oauthClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = GotooL10n.text("cloud.onedrive.defaultName", defaultValue: "My OneDrive")
+            return CloudDriveAccount(
+                id: id,
+                provider: .oneDrive,
+                displayName: name.isEmpty ? fallbackName : name,
+                accountIdentifier: resolvedIdentifier,
+                customClientID: clientID.isEmpty ? nil : clientID,
+                customBaseURL: customBase.isEmpty ? nil : customBase,
+                rootFolderID: editingRootFolderID ?? CloudProviderKind.oneDrive.rootFolderID,
+                isEnabled: true,
+                lastQuota: lastQuota,
+                createdAt: editingCreatedAt ?? Date()
+            )
         }
     }
 
@@ -1446,6 +1731,17 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     @objc private func openPan123SetupGuideClicked() {
         NSWorkspace.shared.open(Self.pan123SetupGuideURL)
+    }
+
+    @objc private func openOAuthProviderSetupGuideClicked() {
+        let targetURL = (selectedProvider == .dropbox) ? Self.dropboxSetupGuideURL : Self.oneDriveSetupGuideURL
+        NSWorkspace.shared.open(targetURL)
+    }
+
+    @objc private func toggleOAuthManualSection() {
+        showOAuthManualSection.toggle()
+        updateDisclosureButton(oauthManualToggleBtn, expanded: showOAuthManualSection, postNotification: true)
+        relayout()
     }
 
     @objc private func toggleGoogleCustomOAuthSection() {
@@ -1608,7 +1904,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 return
             }
             runQuotaCheck(for: draft)
-        } else {
+        } else if selectedProvider == .cloud123 {
             let directToken = panAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1623,6 +1919,131 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 runQuotaCheck(for: draft)
             } else {
                 setStatus("请先填写 123云盘应用 ID 与密钥，或填写访问凭证", kind: .error)
+            }
+        } else {
+            let manualAccess = oauthAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let manualRefresh = oauthRefreshTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = oauthClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = currentAccountDraft(id: accountID)
+            if !manualAccess.isEmpty {
+                _ = service.saveDirectAccessToken(
+                    account: draft,
+                    accessToken: manualAccess,
+                    refreshToken: manualRefresh.isEmpty ? nil : manualRefresh,
+                    clientSecret: secret.isEmpty ? nil : secret
+                )
+            } else if !secret.isEmpty {
+                if selectedProvider == .dropbox {
+                    _ = service.dropboxClient.saveClientSecret(secret, accountID: accountID)
+                } else {
+                    _ = service.oneDriveClient.saveClientSecret(secret, accountID: accountID)
+                }
+            }
+            guard service.hasCredentialsOrToken(for: draft) else {
+                setStatus(
+                    GotooL10n.text(
+                        "cloud.oauth.signInOrEnterTokenPrompt",
+                        defaultValue: "Please sign in with browser or enter an access token first"
+                    ),
+                    kind: .error
+                )
+                return
+            }
+            runQuotaCheck(for: draft)
+        }
+    }
+
+    @objc private func startProviderOAuthClicked() {
+        guard validateCustomBaseURLIfPresent() else { return }
+        guard selectedProvider == .dropbox || selectedProvider == .oneDrive else { return }
+        let clientID = oauthClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientID.isEmpty else {
+            setStatus(
+                GotooL10n.text("cloud.oauth.missingClientID", defaultValue: "Please enter a Client ID / App Key first"),
+                kind: .error
+            )
+            return
+        }
+        let accountID = editingAccountID ?? UUID()
+        editingAccountID = accountID
+        let secret = oauthClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = currentAccountDraft(id: accountID)
+        let service = AppState.shared.cloudDriveService
+        let providerTitle = selectedProvider.localizedTitle
+
+        authTask?.cancel()
+        setStatus(
+            String(
+                format: GotooL10n.text("cloud.oauth.openingBrowserFormat", defaultValue: "Opening browser to sign in to %@…"),
+                providerTitle
+            ),
+            kind: .info,
+            spinning: true
+        )
+        quotaLabel.stringValue = ""
+
+        let provider = selectedProvider
+        authTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let authRes: Result<CloudOAuthToken, FileOpError>
+            if provider == .dropbox {
+                authRes = await service.authenticateDropboxWithOAuth(
+                    account: draft,
+                    clientID: clientID,
+                    clientSecret: secret.isEmpty ? nil : secret
+                )
+            } else {
+                authRes = await service.authenticateOneDriveWithOAuth(
+                    account: draft,
+                    clientID: clientID,
+                    clientSecret: secret.isEmpty ? nil : secret
+                )
+            }
+            if Task.isCancelled { return }
+            switch authRes {
+            case .failure(let err):
+                self.setStatus(
+                    String(
+                        format: GotooL10n.text("cloud.oauth.authFailedFormat", defaultValue: "%@ authorization failed: %@"),
+                        providerTitle,
+                        err.message
+                    ),
+                    kind: .error
+                )
+            case .success:
+                self.setStatus(
+                    String(
+                        format: GotooL10n.text("cloud.oauth.fetchingQuotaFormat", defaultValue: "Authorized. Fetching %@ storage quota…"),
+                        providerTitle
+                    ),
+                    kind: .info,
+                    spinning: true
+                )
+                let quotaRes = await service.fetchQuota(account: draft)
+                if Task.isCancelled { return }
+                switch quotaRes {
+                case .success(let quota):
+                    self.lastQuota = quota
+                    if let email = quota.accountEmailOrName, !email.isEmpty {
+                        self.resolvedIdentifier = email
+                    }
+                    self.updateQuotaPreview(quota)
+                    self.setStatus(
+                        String(
+                            format: GotooL10n.text("cloud.oauth.verifiedSuccessFormat", defaultValue: "✓ %@ authorized and verified"),
+                            providerTitle
+                        ),
+                        kind: .success
+                    )
+                case .failure(let err):
+                    self.setStatus(
+                        String(
+                            format: GotooL10n.text("cloud.oauth.quotaWarningFormat", defaultValue: "✓ Token saved, but quota check failed: %@"),
+                            err.message
+                        ),
+                        kind: .warning
+                    )
+                }
             }
         }
     }
@@ -1677,7 +2098,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 return
             }
             finalizeSave(account: draft)
-        } else {
+        } else if selectedProvider == .cloud123 {
             let directToken = panAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1719,6 +2140,36 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                     self.finalizeSave(account: draft)
                 }
             }
+        } else {
+            let manualAccess = oauthAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let manualRefresh = oauthRefreshTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = oauthClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = currentAccountDraft(id: accountID)
+
+            if !manualAccess.isEmpty {
+                _ = service.saveDirectAccessToken(
+                    account: draft,
+                    accessToken: manualAccess,
+                    refreshToken: manualRefresh.isEmpty ? nil : manualRefresh,
+                    clientSecret: secret.isEmpty ? nil : secret
+                )
+            } else if selectedProvider == .dropbox {
+                _ = service.dropboxClient.saveClientSecret(secret.isEmpty ? nil : secret, accountID: accountID)
+            } else {
+                _ = service.oneDriveClient.saveClientSecret(secret.isEmpty ? nil : secret, accountID: accountID)
+            }
+
+            guard service.hasCredentialsOrToken(for: draft) else {
+                setStatus(
+                    GotooL10n.text(
+                        "cloud.oauth.signInOrEnterTokenPrompt",
+                        defaultValue: "Please sign in with browser or enter an access token first"
+                    ),
+                    kind: .error
+                )
+                return
+            }
+            finalizeSave(account: draft)
         }
     }
 

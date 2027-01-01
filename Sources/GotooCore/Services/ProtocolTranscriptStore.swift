@@ -11,6 +11,7 @@ public enum ProtocolTranscriptProtocol: String, CaseIterable, Codable, Sendable 
     case ssh
     case ftp
     case webdav
+    case s3
     case cloud
 
     public var displayName: String {
@@ -19,6 +20,7 @@ public enum ProtocolTranscriptProtocol: String, CaseIterable, Codable, Sendable 
         case .ssh: return "SSH"
         case .ftp: return "FTP"
         case .webdav: return "WebDAV"
+        case .s3: return "S3"
         case .cloud: return "Cloud"
         }
     }
@@ -29,6 +31,7 @@ public enum ProtocolTranscriptProtocol: String, CaseIterable, Codable, Sendable 
         case .ssh: return "terminal"
         case .ftp: return "arrow.up.arrow.down.circle"
         case .webdav: return "globe"
+        case .s3: return "externaldrive.connected.to.line.below"
         case .cloud: return "icloud"
         }
     }

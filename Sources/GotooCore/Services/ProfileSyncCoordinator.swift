@@ -329,6 +329,8 @@ public enum ProfileSyncMergeEngine {
             return .sftp(serverID: serverID, basePath: basePath.trimmingCharacters(in: .whitespacesAndNewlines))
         case .ftp(let serverID, let basePath):
             return .ftp(serverID: serverID, basePath: basePath.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .s3(let serverID, let basePath):
+            return .s3(serverID: serverID, basePath: basePath.trimmingCharacters(in: .whitespacesAndNewlines))
         case .cloud(let accountID, let rootFolderID, let displayName):
             return .cloud(
                 accountID: accountID,

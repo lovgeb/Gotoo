@@ -41,6 +41,8 @@ public final class CloudDriveService {
             return googleBatchConcurrencyLimit
         case .cloud123:
             return pan123MetadataConcurrencyLimit
+        case .dropbox, .oneDrive:
+            return 4
         }
     }
 
@@ -50,6 +52,8 @@ public final class CloudDriveService {
             return googleBatchConcurrencyLimit
         case .cloud123:
             return pan123StagedCopyConcurrencyLimit
+        case .dropbox, .oneDrive:
+            return 4
         }
     }
 
@@ -65,13 +69,16 @@ public final class CloudDriveService {
     public let cacheManager: CloudCacheManager
     public let googleClient: GoogleDriveClient
     public let pan123Client: Pan123Client
+    public let dropboxClient: DropboxClient
+    public let oneDriveClient: OneDriveClient
 
     public init(
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
         secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
         cacheManager: CloudCacheManager = CloudCacheManager(),
         retryPolicy: CloudRetryPolicy = CloudRetryPolicy(),
-        googleBundledOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration = .fromBundle()
+        googleBundledOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration = .fromBundle(),
+        allowLoopbackForTesting: Bool = false
     ) {
         self.transport = transport
         self.secretStore = secretStore
@@ -87,6 +94,31 @@ public final class CloudDriveService {
             secretStore: secretStore,
             retryPolicy: retryPolicy
         )
+        self.dropboxClient = DropboxClient(
+            transport: transport,
+            secretStore: secretStore,
+            retryPolicy: retryPolicy,
+            allowLoopbackForTesting: allowLoopbackForTesting
+        )
+        self.oneDriveClient = OneDriveClient(
+            transport: transport,
+            secretStore: secretStore,
+            retryPolicy: retryPolicy,
+            allowLoopbackForTesting: allowLoopbackForTesting
+        )
+    }
+
+    public func backend(for provider: CloudProviderKind) -> any CloudDriveBackend {
+        switch provider {
+        case .googleDrive:
+            return googleClient
+        case .cloud123:
+            return pan123Client
+        case .dropbox:
+            return dropboxClient
+        case .oneDrive:
+            return oneDriveClient
+        }
     }
 
     // MARK: - 目录浏览 / 搜索 / 配额
@@ -100,35 +132,20 @@ public final class CloudDriveService {
             host: hostLabel,
             message: "LIST folderID=\(targetID)"
         )
+        let client = backend(for: account.provider)
         do {
-            switch account.provider {
-            case .googleDrive:
-                let items = try await googleClient.listDirectory(
-                    account: account,
-                    folderID: targetID,
-                    cacheManager: cacheManager
-                )
-                ProtocolTranscriptStore.shared.record(
-                    protocolKind: .cloud,
-                    direction: .response,
-                    host: hostLabel,
-                    message: "LIST OK (\(items.count) items) folderID=\(targetID)"
-                )
-                return .success(items)
-            case .cloud123:
-                let items = try await pan123Client.listDirectory(
-                    account: account,
-                    parentID: targetID,
-                    cacheManager: cacheManager
-                )
-                ProtocolTranscriptStore.shared.record(
-                    protocolKind: .cloud,
-                    direction: .response,
-                    host: hostLabel,
-                    message: "LIST OK (\(items.count) items) folderID=\(targetID)"
-                )
-                return .success(items)
-            }
+            let items = try await client.listDirectory(
+                account: account,
+                folderID: targetID,
+                cacheManager: cacheManager
+            )
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .cloud,
+                direction: .response,
+                host: hostLabel,
+                message: "LIST OK (\(items.count) items) folderID=\(targetID)"
+            )
+            return .success(items)
         } catch let err as FileOpError {
             ProtocolTranscriptStore.shared.record(
                 protocolKind: .cloud,
@@ -154,71 +171,22 @@ public final class CloudDriveService {
         folderID: String? = nil
     ) -> AsyncThrowingStream<[FileEntry], Error> {
         let targetID = (folderID?.isEmpty == false) ? folderID! : account.rootFolderID
-        switch account.provider {
-        case .googleDrive:
-            return googleClient.listDirectoryPages(
-                account: account,
-                folderID: targetID,
-                cacheManager: cacheManager
-            )
-        case .cloud123:
-            return Self.makePan123DirectoryStream(
-                client: pan123Client,
-                account: account,
-                parentID: targetID,
-                cacheManager: cacheManager
-            )
-        }
-    }
-
-    private nonisolated static func makePan123DirectoryStream(
-        client: Pan123Client,
-        account: CloudDriveAccount,
-        parentID: String,
-        cacheManager: CloudCacheManager
-    ) -> AsyncThrowingStream<[FileEntry], Error> {
-        AsyncThrowingStream { continuation in
-            let producerTask = Task {
-                do {
-                    try Task.checkCancellation()
-                    let items = try await client.listDirectory(
-                        account: account,
-                        parentID: parentID,
-                        cacheManager: cacheManager
-                    )
-                    try Task.checkCancellation()
-                    continuation.yield(items)
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                producerTask.cancel()
-            }
-        }
+        return backend(for: account.provider).listDirectoryPages(
+            account: account,
+            folderID: targetID,
+            cacheManager: cacheManager
+        )
     }
 
     public func search(account: CloudDriveAccount, query: String) async -> Result<[FileEntry], FileOpError> {
+        let client = backend(for: account.provider)
         do {
-            switch account.provider {
-            case .googleDrive:
-                let items = try await googleClient.search(
-                    account: account,
-                    query: query,
-                    cacheManager: cacheManager
-                )
-                return .success(items)
-            case .cloud123:
-                let items = try await pan123Client.search(
-                    account: account,
-                    query: query,
-                    cacheManager: cacheManager
-                )
-                return .success(items)
-            }
+            let items = try await client.search(
+                account: account,
+                query: query,
+                cacheManager: cacheManager
+            )
+            return .success(items)
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -227,13 +195,9 @@ public final class CloudDriveService {
     }
 
     public func fetchQuota(account: CloudDriveAccount) async -> Result<CloudQuotaInfo, FileOpError> {
+        let client = backend(for: account.provider)
         do {
-            switch account.provider {
-            case .googleDrive:
-                return .success(try await googleClient.fetchQuota(account: account))
-            case .cloud123:
-                return .success(try await pan123Client.fetchQuota(account: account))
-            }
+            return .success(try await client.fetchQuota(account: account))
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -248,13 +212,9 @@ public final class CloudDriveService {
         parentFolderID: String,
         name: String
     ) async -> Result<FileEntry, FileOpError> {
+        let client = backend(for: account.provider)
         do {
-            switch account.provider {
-            case .googleDrive:
-                return .success(try await googleClient.createFolder(account: account, parentFolderID: parentFolderID, name: name))
-            case .cloud123:
-                return .success(try await pan123Client.createFolder(account: account, parentID: parentFolderID, name: name))
-            }
+            return .success(try await client.createFolder(account: account, parentFolderID: parentFolderID, name: name))
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -267,15 +227,10 @@ public final class CloudDriveService {
         fileID: String,
         newName: String
     ) async -> OpResult {
+        let client = backend(for: account.provider)
         do {
-            switch account.provider {
-            case .googleDrive:
-                _ = try await googleClient.rename(account: account, fileID: fileID, newName: newName)
-                return .success(())
-            case .cloud123:
-                try await pan123Client.rename(account: account, fileID: fileID, newName: newName)
-                return .success(())
-            }
+            try await client.rename(account: account, fileID: fileID, newName: newName)
+            return .success(())
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -295,14 +250,14 @@ public final class CloudDriveService {
             return .failure(FileOpError(message: "无法识别云端项目 ID：\(entry.name)"))
         }
         let resolvedParentID = toParentID.isEmpty ? account.rootFolderID : toParentID
+        let client = backend(for: account.provider)
         return await Self.copyTree(
             account: account,
             entry: entry,
             sourceID: sourceID,
             toParentID: resolvedParentID,
             newName: newName,
-            googleClient: googleClient,
-            pan123Client: pan123Client,
+            backend: client,
             cacheManager: cacheManager,
             isCancelled: isCancelled
         )
@@ -339,28 +294,17 @@ public final class CloudDriveService {
     private nonisolated static func listDirectoryDirect(
         account: CloudDriveAccount,
         folderID: String,
-        googleClient: GoogleDriveClient,
-        pan123Client: Pan123Client,
+        backend: any CloudDriveBackend,
         cacheManager: CloudCacheManager
     ) async -> Result<[FileEntry], FileOpError> {
         let targetID = folderID.isEmpty ? account.rootFolderID : folderID
         do {
-            switch account.provider {
-            case .googleDrive:
-                let items = try await googleClient.listDirectory(
-                    account: account,
-                    folderID: targetID,
-                    cacheManager: cacheManager
-                )
-                return .success(items)
-            case .cloud123:
-                let items = try await pan123Client.listDirectory(
-                    account: account,
-                    parentID: targetID,
-                    cacheManager: cacheManager
-                )
-                return .success(items)
-            }
+            let items = try await backend.listDirectory(
+                account: account,
+                folderID: targetID,
+                cacheManager: cacheManager
+            )
+            return .success(items)
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -372,16 +316,10 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         parentFolderID: String,
         name: String,
-        googleClient: GoogleDriveClient,
-        pan123Client: Pan123Client
+        backend: any CloudDriveBackend
     ) async -> Result<FileEntry, FileOpError> {
         do {
-            switch account.provider {
-            case .googleDrive:
-                return .success(try await googleClient.createFolder(account: account, parentFolderID: parentFolderID, name: name))
-            case .cloud123:
-                return .success(try await pan123Client.createFolder(account: account, parentID: parentFolderID, name: name))
-            }
+            return .success(try await backend.createFolder(account: account, parentFolderID: parentFolderID, name: name))
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -396,16 +334,15 @@ public final class CloudDriveService {
         toParentID: String,
         newName: String?,
         targetName: String,
-        googleClient: GoogleDriveClient,
-        pan123Client: Pan123Client
+        backend: any CloudDriveBackend
     ) async -> Result<FileEntry, FileOpError> {
         if Task.isCancelled {
             return .failure(FileOpError(message: Self.copyCancelledMessage))
         }
         switch account.provider {
-        case .googleDrive:
+        case .googleDrive, .dropbox, .oneDrive:
             do {
-                let copied = try await googleClient.copy(
+                let copied = try await backend.copy(
                     account: account,
                     fileID: sourceID,
                     toParentID: toParentID,
@@ -442,10 +379,11 @@ public final class CloudDriveService {
             }
             let safeName = Self.sanitizeDownloadFilename(targetName)
             let stagingFile = tempDir.appendingPathComponent(safeName, isDirectory: false)
-            let downloadRes = await pan123Client.downloadFile(
+            let downloadRes = await backend.downloadFile(
                 account: account,
                 fileID: sourceID,
                 filename: entry.name,
+                mimeType: entry.mimeType,
                 to: stagingFile,
                 onProgress: { _, _, _ in },
                 onTaskCreated: { _ in }
@@ -456,7 +394,7 @@ public final class CloudDriveService {
             if Task.isCancelled {
                 return .failure(FileOpError(message: Self.copyCancelledMessage))
             }
-            return await pan123Client.uploadFile(
+            return await backend.uploadFile(
                 account: account,
                 localURL: stagingFile,
                 parentFolderID: toParentID,
@@ -490,8 +428,7 @@ public final class CloudDriveService {
         sourceID: String,
         toParentID: String,
         newName: String?,
-        googleClient: GoogleDriveClient,
-        pan123Client: Pan123Client,
+        backend: any CloudDriveBackend,
         cacheManager: CloudCacheManager,
         isCancelled: @Sendable () -> Bool
     ) async -> Result<FileEntry, FileOpError> {
@@ -511,8 +448,7 @@ public final class CloudDriveService {
                 toParentID: toParentID,
                 newName: newName,
                 targetName: targetName,
-                googleClient: googleClient,
-                pan123Client: pan123Client
+                backend: backend
             )
         }
 
@@ -522,8 +458,7 @@ public final class CloudDriveService {
             account: account,
             parentFolderID: toParentID,
             name: targetName,
-            googleClient: googleClient,
-            pan123Client: pan123Client
+            backend: backend
         ) {
         case .success(let folder):
             rootCreatedFolder = folder
@@ -574,8 +509,7 @@ public final class CloudDriveService {
                             let res = await Self.listDirectoryDirect(
                                 account: account,
                                 folderID: item.sourceID,
-                                googleClient: googleClient,
-                                pan123Client: pan123Client,
+                                backend: backend,
                                 cacheManager: cacheManager
                             )
                             return (idx, item, res)
@@ -682,8 +616,7 @@ public final class CloudDriveService {
                                 account: account,
                                 parentFolderID: item.destinationParentID,
                                 name: item.name,
-                                googleClient: googleClient,
-                                pan123Client: pan123Client
+                                backend: backend
                             )
                             return (idx, item, res)
                         }
@@ -757,8 +690,7 @@ public final class CloudDriveService {
                                 toParentID: item.destinationParentID,
                                 newName: nil,
                                 targetName: item.entry.name,
-                                googleClient: googleClient,
-                                pan123Client: pan123Client
+                                backend: backend
                             )
                         }
                     }
@@ -846,6 +778,14 @@ public final class CloudDriveService {
             ) { chunk in
                 try await pClient.move(account: account, fileIDs: chunk, toParentID: toParentID)
             }
+        case .dropbox, .oneDrive:
+            let client = backend(for: account.provider)
+            return await Self.runBoundedBatch(
+                fileIDs: fileIDs,
+                maxConcurrency: client.metadataConcurrencyLimit
+            ) { fileID in
+                try await client.move(account: account, fileID: fileID, toParentID: toParentID)
+            }
         }
     }
 
@@ -862,14 +802,6 @@ public final class CloudDriveService {
             return CloudBatchOpResult(succeededIDs: [], lastError: nil)
         }
         switch account.provider {
-        case .googleDrive:
-            let gClient = googleClient
-            return await Self.runBoundedBatch(
-                fileIDs: fileIDs,
-                maxConcurrency: Self.googleBatchConcurrencyLimit
-            ) { fileID in
-                try await gClient.trash(account: account, fileID: fileID)
-            }
         case .cloud123:
             let pClient = pan123Client
             return await Self.runPan123ChunkedBatch(
@@ -877,6 +809,14 @@ public final class CloudDriveService {
                 chunkSize: Self.pan123BatchChunkSize
             ) { chunk in
                 try await pClient.trash(account: account, fileIDs: chunk)
+            }
+        case .googleDrive, .dropbox, .oneDrive:
+            let client = backend(for: account.provider)
+            return await Self.runBoundedBatch(
+                fileIDs: fileIDs,
+                maxConcurrency: client.metadataConcurrencyLimit
+            ) { fileID in
+                try await client.trash(account: account, fileID: fileID)
             }
         }
     }
@@ -895,14 +835,6 @@ public final class CloudDriveService {
         }
         let result: CloudBatchOpResult
         switch account.provider {
-        case .googleDrive:
-            let gClient = googleClient
-            result = await Self.runBoundedBatch(
-                fileIDs: fileIDs,
-                maxConcurrency: Self.googleBatchConcurrencyLimit
-            ) { fileID in
-                try await gClient.deletePermanently(account: account, fileID: fileID)
-            }
         case .cloud123:
             let pClient = pan123Client
             result = await Self.runPan123ChunkedBatch(
@@ -910,6 +842,14 @@ public final class CloudDriveService {
                 chunkSize: Self.pan123BatchChunkSize
             ) { chunk in
                 try await pClient.deletePermanently(account: account, fileIDs: chunk)
+            }
+        case .googleDrive, .dropbox, .oneDrive:
+            let client = backend(for: account.provider)
+            result = await Self.runBoundedBatch(
+                fileIDs: fileIDs,
+                maxConcurrency: client.metadataConcurrencyLimit
+            ) { fileID in
+                try await client.deletePermanently(account: account, fileID: fileID)
             }
         }
         for deletedID in result.succeededIDs {
@@ -1020,7 +960,7 @@ public final class CloudDriveService {
         switch provider {
         case .googleDrive:
             resolved = GoogleDriveClient.resolvedExportFilename(name: safeBase, mimeType: entry.mimeType)
-        case .cloud123:
+        case .cloud123, .dropbox, .oneDrive:
             resolved = safeBase
         }
         return Self.sanitizeDownloadFilename(resolved)
@@ -1116,12 +1056,12 @@ public final class CloudDriveService {
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<CloudDownloadPlan, FileOpError> {
         let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
+        let client = backend(for: account.provider)
         return await Self.collectRecursiveDownloadPlanConcurrent(
             account: account,
             entries: entries,
             destinationRoot: destinationRoot,
-            googleClient: googleClient,
-            pan123Client: pan123Client,
+            backend: client,
             cacheManager: cacheManager,
             skipRules: effectiveSkipRules,
             onItemSkipped: onItemSkipped,
@@ -1133,8 +1073,7 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         entries: [FileEntry],
         destinationRoot: URL,
-        googleClient: GoogleDriveClient,
-        pan123Client: Pan123Client,
+        backend: any CloudDriveBackend,
         cacheManager: CloudCacheManager,
         skipRules: [TransferSkipRule],
         onItemSkipped: (@Sendable () -> Void)?,
@@ -1216,8 +1155,7 @@ public final class CloudDriveService {
                             let listing = await Self.listDirectoryDirect(
                                 account: account,
                                 folderID: next.folderID,
-                                googleClient: googleClient,
-                                pan123Client: pan123Client,
+                                backend: backend,
                                 cacheManager: cacheManager
                             )
                             return DownloadPlanListResult(
@@ -1479,8 +1417,7 @@ public final class CloudDriveService {
 
         var remoteIDByNodeID: [Int: String] = [:]
         let metadataLimit = Self.metadataConcurrencyLimit(for: account.provider)
-        let gClient = googleClient
-        let pClient = pan123Client
+        let client = backend(for: account.provider)
 
         for level in snapshot.levels {
             if Task.isCancelled || isCancelled() {
@@ -1514,8 +1451,7 @@ public final class CloudDriveService {
                                 account: account,
                                 parentFolderID: remoteParentID,
                                 name: spec.name,
-                                googleClient: gClient,
-                                pan123Client: pClient
+                                backend: client
                             )
                             return (spec, res)
                         }
@@ -1605,27 +1541,15 @@ public final class CloudDriveService {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> OpResult {
-        switch account.provider {
-        case .googleDrive:
-            return await googleClient.downloadFile(
-                account: account,
-                fileID: fileID,
-                filename: filename,
-                mimeType: mimeType,
-                to: destination,
-                onProgress: onProgress,
-                onTaskCreated: onTaskCreated
-            )
-        case .cloud123:
-            return await pan123Client.downloadFile(
-                account: account,
-                fileID: fileID,
-                filename: filename,
-                to: destination,
-                onProgress: onProgress,
-                onTaskCreated: onTaskCreated
-            )
-        }
+        await backend(for: account.provider).downloadFile(
+            account: account,
+            fileID: fileID,
+            filename: filename,
+            mimeType: mimeType,
+            to: destination,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
     }
 
     public func uploadFile(
@@ -1638,8 +1562,7 @@ public final class CloudDriveService {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> Result<FileEntry, FileOpError> {
-        switch account.provider {
-        case .googleDrive:
+        if account.provider == .googleDrive {
             return await googleClient.uploadFile(
                 account: account,
                 localURL: localURL,
@@ -1650,16 +1573,15 @@ public final class CloudDriveService {
                 onProgress: onProgress,
                 onTaskCreated: onTaskCreated
             )
-        case .cloud123:
-            return await pan123Client.uploadFile(
-                account: account,
-                localURL: localURL,
-                parentFolderID: parentFolderID,
-                filename: filename,
-                onProgress: onProgress,
-                onTaskCreated: onTaskCreated
-            )
         }
+        return await backend(for: account.provider).uploadFile(
+            account: account,
+            localURL: localURL,
+            parentFolderID: parentFolderID,
+            filename: filename,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
     }
 
     public func materializeToCache(
@@ -1719,8 +1641,7 @@ public final class CloudDriveService {
         let remoteID = entry.remoteID ?? entry.url.lastPathComponent
         let filename = entry.name
         let mimeType = entry.mimeType
-        let gClient = googleClient
-        let pClient = pan123Client
+        let client = backend(for: account.provider)
 
         let taskTitle = "云端下载 \(filename)"
         let spec = PersistedTransferSpec(
@@ -1740,27 +1661,15 @@ public final class CloudDriveService {
             persistedSpec: spec
         ) { taskItem, report in
             let onTask = Self.makeTaskCancelBridge(for: taskItem)
-            switch account.provider {
-            case .googleDrive:
-                return await gClient.downloadFile(
-                    account: account,
-                    fileID: remoteID,
-                    filename: filename,
-                    mimeType: mimeType,
-                    to: destination,
-                    onProgress: report,
-                    onTaskCreated: onTask
-                )
-            case .cloud123:
-                return await pClient.downloadFile(
-                    account: account,
-                    fileID: remoteID,
-                    filename: filename,
-                    to: destination,
-                    onProgress: report,
-                    onTaskCreated: onTask
-                )
-            }
+            return await client.downloadFile(
+                account: account,
+                fileID: remoteID,
+                filename: filename,
+                mimeType: mimeType,
+                to: destination,
+                onProgress: report,
+                onTaskCreated: onTask
+            )
         }
     }
 
@@ -1775,8 +1684,7 @@ public final class CloudDriveService {
         let cacheURL = cacheManager.cachedFileURL(accountID: account.id, remoteID: remoteID, filename: resolvedName)
         let filename = entry.name
         let mimeType = entry.mimeType
-        let gClient = googleClient
-        let pClient = pan123Client
+        let client = backend(for: account.provider)
 
         return taskQueue.enqueueAsyncRemoteTransfer(
             kind: .download,
@@ -1784,27 +1692,15 @@ public final class CloudDriveService {
             destination: cacheURL
         ) { taskItem, report in
             let onTask = Self.makeTaskCancelBridge(for: taskItem)
-            switch account.provider {
-            case .googleDrive:
-                return await gClient.downloadFile(
-                    account: account,
-                    fileID: remoteID,
-                    filename: filename,
-                    mimeType: mimeType,
-                    to: cacheURL,
-                    onProgress: report,
-                    onTaskCreated: onTask
-                )
-            case .cloud123:
-                return await pClient.downloadFile(
-                    account: account,
-                    fileID: remoteID,
-                    filename: filename,
-                    to: cacheURL,
-                    onProgress: report,
-                    onTaskCreated: onTask
-                )
-            }
+            return await client.downloadFile(
+                account: account,
+                fileID: remoteID,
+                filename: filename,
+                mimeType: mimeType,
+                to: cacheURL,
+                onProgress: report,
+                onTaskCreated: onTask
+            )
         }
     }
 
@@ -1818,8 +1714,7 @@ public final class CloudDriveService {
     ) -> TaskQueue.TaskItem {
         let displayName = filename ?? localURL.lastPathComponent
         let destVirtualURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: parentFolderID)
-        let gClient = googleClient
-        let pClient = pan123Client
+        let client = backend(for: account.provider)
 
         let taskTitle = "上传到 \(account.displayName)：\(displayName)"
         let spec = PersistedTransferSpec(
@@ -1839,28 +1734,15 @@ public final class CloudDriveService {
             persistedSpec: spec
         ) { taskItem, report in
             let onTask = Self.makeTaskCancelBridge(for: taskItem)
-            switch account.provider {
-            case .googleDrive:
-                let res = await gClient.uploadFile(
-                    account: account,
-                    localURL: localURL,
-                    parentFolderID: parentFolderID,
-                    filename: filename,
-                    onProgress: report,
-                    onTaskCreated: onTask
-                )
-                return res.map { _ in () }
-            case .cloud123:
-                let res = await pClient.uploadFile(
-                    account: account,
-                    localURL: localURL,
-                    parentFolderID: parentFolderID,
-                    filename: filename,
-                    onProgress: report,
-                    onTaskCreated: onTask
-                )
-                return res.map { _ in () }
-            }
+            let res = await client.uploadFile(
+                account: account,
+                localURL: localURL,
+                parentFolderID: parentFolderID,
+                filename: filename,
+                onProgress: report,
+                onTaskCreated: onTask
+            )
+            return res.map { _ in () }
         }
     }
 
@@ -2007,25 +1889,163 @@ public final class CloudDriveService {
         return pan123Client.saveToken(token, accountID: account.id)
     }
 
-    public func hasCredentialsOrToken(for account: CloudDriveAccount) -> Bool {
+    @discardableResult
+    public func saveDirectAccessToken(
+        account: CloudDriveAccount,
+        accessToken: String,
+        refreshToken: String? = nil,
+        clientSecret: String? = nil
+    ) -> Bool {
+        let cleanAccess = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAccess.isEmpty else { return false }
+        let cleanRefresh = refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = CloudOAuthToken(
+            accessToken: cleanAccess,
+            refreshToken: (cleanRefresh?.isEmpty == false) ? cleanRefresh : nil,
+            expiresAt: nil,
+            tokenType: "Bearer"
+        )
         switch account.provider {
+        case .dropbox:
+            _ = dropboxClient.saveClientSecret(clientSecret, accountID: account.id)
+            return dropboxClient.saveToken(token, accountID: account.id)
+        case .oneDrive:
+            _ = oneDriveClient.saveClientSecret(clientSecret, accountID: account.id)
+            return oneDriveClient.saveToken(token, accountID: account.id)
         case .googleDrive:
-            return googleClient.loadToken(accountID: account.id) != nil
+            _ = googleClient.saveClientSecret(clientSecret, accountID: account.id)
+            return googleClient.saveToken(token, accountID: account.id)
         case .cloud123:
-            return pan123Client.loadToken(accountID: account.id) != nil
-                || pan123Client.loadCredentials(accountID: account.id) != nil
+            return pan123Client.saveToken(token, accountID: account.id)
         }
     }
 
-    public func signOutAccount(_ account: CloudDriveAccount) {
-        switch account.provider {
-        case .googleDrive:
-            googleClient.deleteToken(accountID: account.id)
-            googleClient.deleteClientSecret(accountID: account.id)
-        case .cloud123:
-            pan123Client.deleteToken(accountID: account.id)
-            pan123Client.deleteCredentials(accountID: account.id)
+    public func authenticateDropboxWithOAuth(
+        account: CloudDriveAccount,
+        clientID: String,
+        clientSecret: String?,
+        openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) async -> Result<CloudOAuthToken, FileOpError> {
+        let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "cloud.dropbox.error.missingClientID",
+                        defaultValue: "Dropbox App Key (Client ID) is required to sign in."
+                    )
+                )
+            )
         }
+        let listener = LoopbackOAuthListener(providerDisplayName: "Dropbox")
+        defer { listener.stop() }
+        do {
+            let redirectURL = try await listener.start()
+            let verifier = CloudOAuthHelper.generateCodeVerifier()
+            let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
+            let state = CloudOAuthHelper.generateState()
+            let authURL = try dropboxClient.buildAuthorizationURL(
+                clientID: cleanID,
+                redirectURI: redirectURL.absoluteString,
+                codeChallenge: challenge,
+                state: state
+            )
+            guard openURL(authURL) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "cloud.oauth.error.browserOpenFailed",
+                            defaultValue: "Unable to open the default browser for OAuth sign-in."
+                        )
+                    )
+                )
+            }
+            let code = try await listener.waitForCallback(expectedState: state)
+            let token = try await dropboxClient.exchangeAuthorizationCode(
+                code: code,
+                clientID: cleanID,
+                clientSecret: clientSecret,
+                redirectURI: redirectURL.absoluteString,
+                codeVerifier: verifier
+            )
+            _ = dropboxClient.saveClientSecret(clientSecret, accountID: account.id)
+            _ = dropboxClient.saveToken(token, accountID: account.id)
+            return .success(token)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "Dropbox OAuth"))
+        }
+    }
+
+    public func authenticateOneDriveWithOAuth(
+        account: CloudDriveAccount,
+        clientID: String,
+        clientSecret: String?,
+        openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) async -> Result<CloudOAuthToken, FileOpError> {
+        let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "cloud.onedrive.error.missingClientID",
+                        defaultValue: "OneDrive Application (Client) ID is required to sign in."
+                    )
+                )
+            )
+        }
+        let listener = LoopbackOAuthListener(providerDisplayName: "OneDrive")
+        defer { listener.stop() }
+        do {
+            let redirectURL = try await listener.start()
+            let verifier = CloudOAuthHelper.generateCodeVerifier()
+            let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
+            let state = CloudOAuthHelper.generateState()
+            let authURL = try oneDriveClient.buildAuthorizationURL(
+                clientID: cleanID,
+                redirectURI: redirectURL.absoluteString,
+                codeChallenge: challenge,
+                state: state
+            )
+            guard openURL(authURL) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "cloud.oauth.error.browserOpenFailed",
+                            defaultValue: "Unable to open the default browser for OAuth sign-in."
+                        )
+                    )
+                )
+            }
+            let code = try await listener.waitForCallback(expectedState: state)
+            let token = try await oneDriveClient.exchangeAuthorizationCode(
+                code: code,
+                clientID: cleanID,
+                clientSecret: clientSecret,
+                redirectURI: redirectURL.absoluteString,
+                codeVerifier: verifier
+            )
+            _ = oneDriveClient.saveClientSecret(clientSecret, accountID: account.id)
+            _ = oneDriveClient.saveToken(token, accountID: account.id)
+            return .success(token)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: "OneDrive OAuth"))
+        }
+    }
+
+    public func hasCredentialsOrToken(for account: CloudDriveAccount) -> Bool {
+        if account.provider == .cloud123 {
+            return pan123Client.loadToken(accountID: account.id) != nil
+                || pan123Client.loadCredentials(accountID: account.id) != nil
+        }
+        return backend(for: account.provider).loadToken(accountID: account.id) != nil
+    }
+
+    public func signOutAccount(_ account: CloudDriveAccount) {
+        backend(for: account.provider).deleteSecrets(accountID: account.id)
         try? cacheManager.evictAll(accountID: account.id)
     }
 }

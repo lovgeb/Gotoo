@@ -366,6 +366,15 @@ public enum RemoteChecksumService {
                 isCancelled: isCancelled
             )
 
+        case .s3:
+            return .unsupported(
+                protocolLabel: "S3",
+                reason: GotooL10n.text(
+                    "remoteChecksum.s3.unsupported",
+                    defaultValue: "S3 objects require streaming locally to calculate full checksums."
+                )
+            )
+
         case .cloud(let account, _, _, let cachedMD5, let materializedLocalURL):
             if let md5 = cachedMD5, let normalized = normalizedHexDigest(md5, for: .md5) {
                 let reason = GotooL10n.text(
@@ -2181,6 +2190,18 @@ public enum RemoteChecksumService {
                         if isCancelled() || Task.isCancelled {
                             task.cancel()
                         }
+                    }
+                )
+
+            case .s3(let config, let remotePath, let password, let tailscaleRoute):
+                return await NetworkService.downloadS3(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: localTempFile,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: { _, completed, total in
+                        onProgress?(completed, max(expectedSize, total))
                     }
                 )
 

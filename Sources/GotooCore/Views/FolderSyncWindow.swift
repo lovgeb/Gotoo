@@ -1412,6 +1412,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 return SFTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             case .ftp:
                 return FTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
+            case .s3:
+                return S3SyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             default:
                 break
             }
@@ -1483,7 +1485,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             }
         }
 
-        let remoteServers = appState.settings.savedServers.filter { $0.kind == .sftp || $0.kind == .webdav || $0.kind == .ftp }
+        let remoteServers = appState.settings.savedServers.filter { $0.kind == .sftp || $0.kind == .webdav || $0.kind == .ftp || $0.kind == .s3 }
         if !remoteServers.isEmpty {
             menu.addItem(.separator())
             let header = NSMenuItem(
@@ -1505,6 +1507,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                     proto = "WebDAV"
                 case .ftp:
                     proto = cfg.useTLS ? "FTPS" : "FTP"
+                case .s3:
+                    proto = "S3"
                 default:
                     proto = cfg.kind.rawValue.uppercased()
                 }
@@ -1521,6 +1525,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                         endpoint = SFTPSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
                     case .ftp:
                         endpoint = FTPSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
+                    case .s3:
+                        endpoint = S3SyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
                     default:
                         endpoint = WebDAVSyncEndpoint(config: cfg, basePath: cfg.basePath, password: pwd, tailscaleRoute: route)
                     }

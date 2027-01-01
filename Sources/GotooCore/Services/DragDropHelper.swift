@@ -93,6 +93,12 @@ public enum RemotePromiseSource: Sendable {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?
     )
+    case s3(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    )
     case cloud(account: CloudDriveAccount, entry: FileEntry)
 }
 
@@ -231,6 +237,32 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
                     onTaskCreated: { urlTask in
                         item.bindURLSessionTask(urlTask)
                     }
+                )
+                Task { @MainActor in
+                    listenerHandle.clear()
+                    Self.completePromisedDownload(
+                        result: res,
+                        isCancelled: item.isCancelled,
+                        fileName: payload.fileName,
+                        destination: destination,
+                        completionBox: completionBox
+                    )
+                }
+                return res
+            }
+        case .s3(let config, let remotePath, let password, let tailscaleRoute):
+            taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { item, onProgress in
+                let res = await NetworkService.downloadS3(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: destination,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress
                 )
                 Task { @MainActor in
                     listenerHandle.clear()
@@ -462,6 +494,9 @@ public enum FileDragDrop {
         case "ftps":
             targetKind = .ftp
             expectedTLS = true
+        case "s3":
+            targetKind = .s3
+            expectedTLS = nil
         default:
             return nil
         }
@@ -554,6 +589,13 @@ public enum FileDragDrop {
                 )
             case .ftp:
                 source = .ftp(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            case .s3:
+                source = .s3(
                     config: config,
                     remotePath: remotePath,
                     password: password,

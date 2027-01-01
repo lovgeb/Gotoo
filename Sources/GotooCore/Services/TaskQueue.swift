@@ -2207,27 +2207,16 @@ public final class TaskQueue {
                     let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
                         taskItem.bindURLSessionTask(urlTask)
                     }
-                    switch account.provider {
-                    case .googleDrive:
-                        return await cloudService.googleClient.downloadFile(
-                            account: account,
-                            fileID: fileID,
-                            filename: filename,
-                            mimeType: spec.remoteMimeType,
-                            to: destination,
-                            onProgress: report,
-                            onTaskCreated: onTask
-                        )
-                    case .cloud123:
-                        return await cloudService.pan123Client.downloadFile(
-                            account: account,
-                            fileID: fileID,
-                            filename: filename,
-                            to: destination,
-                            onProgress: report,
-                            onTaskCreated: onTask
-                        )
-                    }
+                    let backend = await MainActor.run { cloudService.backend(for: account.provider) }
+                    return await backend.downloadFile(
+                        account: account,
+                        fileID: fileID,
+                        filename: filename,
+                        mimeType: spec.remoteMimeType,
+                        to: destination,
+                        onProgress: report,
+                        onTaskCreated: onTask
+                    )
                 } else {
                     guard let localPath = spec.sourcePaths.first, !localPath.isEmpty else {
                         return .failure(
@@ -2245,28 +2234,16 @@ public final class TaskQueue {
                     let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
                         taskItem.bindURLSessionTask(urlTask)
                     }
-                    switch account.provider {
-                    case .googleDrive:
-                        let res = await cloudService.googleClient.uploadFile(
-                            account: account,
-                            localURL: localURL,
-                            parentFolderID: parentFolderID,
-                            filename: spec.remoteFilename,
-                            onProgress: report,
-                            onTaskCreated: onTask
-                        )
-                        return res.map { _ in () }
-                    case .cloud123:
-                        let res = await cloudService.pan123Client.uploadFile(
-                            account: account,
-                            localURL: localURL,
-                            parentFolderID: parentFolderID,
-                            filename: spec.remoteFilename,
-                            onProgress: report,
-                            onTaskCreated: onTask
-                        )
-                        return res.map { _ in () }
-                    }
+                    let backend = await MainActor.run { cloudService.backend(for: account.provider) }
+                    let res = await backend.uploadFile(
+                        account: account,
+                        localURL: localURL,
+                        parentFolderID: parentFolderID,
+                        filename: spec.remoteFilename,
+                        onProgress: report,
+                        onTaskCreated: onTask
+                    )
+                    return res.map { _ in () }
                 }
             }
         }
@@ -2352,6 +2329,16 @@ public final class TaskQueue {
                         }
                     )
                 }
+            case .s3:
+                return await NetworkService.downloadS3(
+                    config: config,
+                    remotePath: remotePath,
+                    isDirectory: spec.isRemoteDirectory,
+                    secretKey: password,
+                    to: localDest,
+                    isCancelled: { taskItem.isCancelled },
+                    onProgress: report
+                )
             case .smb:
                 return .failure(
                     FileOpError(
@@ -2447,6 +2434,15 @@ public final class TaskQueue {
                         }
                     )
                 }
+            case .s3:
+                res = await NetworkService.uploadS3(
+                    localURL: localURL,
+                    config: config,
+                    remotePath: targetRemotePath,
+                    secretKey: password,
+                    isCancelled: { taskItem.isCancelled },
+                    onProgress: report
+                )
             case .smb:
                 res = .failure(
                     FileOpError(

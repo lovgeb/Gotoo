@@ -124,7 +124,7 @@ public enum DropletExportError: Error, LocalizedError, Equatable, Sendable {
 public enum DropletExportService {
     public static let helperBinaryName = "GotooDropletLauncher"
     public static let bundleIdentifierPrefix = "com.gotoo.droplet."
-    public static let supportedProtocols: Set<ServerProtocolKind> = [.sftp, .webdav, .ftp]
+    public static let supportedProtocols: Set<ServerProtocolKind> = [.sftp, .webdav, .ftp, .s3]
 
     @usableFromInline
     static let installedAppHelpersDirectoryURL = URL(
@@ -147,7 +147,7 @@ public enum DropletExportService {
 
     public static func unsupportedReason(for kind: ServerProtocolKind) -> String? {
         switch kind {
-        case .sftp, .webdav, .ftp:
+        case .sftp, .webdav, .ftp, .s3:
             return nil
         case .ssh:
             return GotooL10n.text(
@@ -505,6 +505,11 @@ public enum DropletExportService {
             gradientColors = [
                 CGColor(red: 0.85, green: 0.46, blue: 0.16, alpha: 1.0),
                 CGColor(red: 0.60, green: 0.26, blue: 0.09, alpha: 1.0),
+            ]
+        case .s3:
+            gradientColors = [
+                CGColor(red: 0.90, green: 0.52, blue: 0.12, alpha: 1.0),
+                CGColor(red: 0.66, green: 0.28, blue: 0.06, alpha: 1.0),
             ]
         case .ssh, .smb:
             gradientColors = [
