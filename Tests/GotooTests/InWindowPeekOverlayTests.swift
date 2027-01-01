@@ -1442,4 +1442,157 @@ struct InWindowPeekOverlayTests {
         #expect((btn.toolTip ?? "").isEmpty == false)
         overlay.cancelAllBackgroundTasks()
     }
+
+    @Test("Standalone top bar reveals on keyboard focus, schedules fade on focus exit, and detaches observer")
+    func standaloneTopBarFocusRevealAndExitFadeScheduling() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-focus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("focus.txt")
+        try "focus test".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: fileURL, isDirectory: false, fileSize: 10)
+
+        let window = PeekKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1120, height: 700))
+        overlay.isStandaloneWindowMode = true
+        overlay.disableLiveQuickLookView = true
+        overlay.topBarIdleFadeDelay = .milliseconds(40)
+        window.contentView = overlay
+        defer {
+            overlay.cancelAllBackgroundTasks()
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        overlay.display(entry: entry, index: 0, total: 1)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.hasFirstResponderObservationForTesting == true)
+
+        // Start with focus outside topBar and fade the top bar
+        #expect(window.makeFirstResponder(overlay) == true)
+        overlay.fadeTopBarForIdle(animated: false)
+        #expect(overlay.isTopBarFaded == true)
+
+        // Moving keyboard focus into a topBar descendant reveals topBar and cancels/blocks idle fade
+        let topBarButton = overlay.sizingModeButtonForTesting
+        #expect(window.makeFirstResponder(topBarButton) == true)
+        #expect(overlay.isTopBarFaded == false)
+        #expect(overlay.hasPendingTopBarFadeTaskForTesting == false)
+        overlay.fadeTopBarForIdle(animated: false)
+        #expect(overlay.isTopBarFaded == false)
+
+        // Moving focus out of topBar schedules idle fade and fades after topBarIdleFadeDelay
+        #expect(window.makeFirstResponder(overlay) == true)
+        #expect(overlay.hasPendingTopBarFadeTaskForTesting == true)
+        for _ in 0..<50 where !overlay.isTopBarFaded {
+            try await Task.sleep(for: .milliseconds(20))
+            await Task.yield()
+        }
+        #expect(overlay.isTopBarFaded == true)
+
+        // Detaching from window invalidates KVO observation
+        window.contentView = nil
+        #expect(overlay.hasFirstResponderObservationForTesting == false)
+    }
+
+    @Test("Cmd+I reveals faded standalone top bar and popup menus guard against idle fade")
+    func standaloneTopBarCmdIRevealAndPopupMenuFadeGuards() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-menus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("sample.txt")
+        try "sample".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: fileURL, isDirectory: false, fileSize: 6)
+
+        let window = PeekKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 700),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1120, height: 700))
+        overlay.isStandaloneWindowMode = true
+        overlay.disableLiveQuickLookView = true
+        window.contentView = overlay
+        defer {
+            overlay.menuPresenterForTesting = nil
+            overlay.cancelAllBackgroundTasks()
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        overlay.display(entry: entry, index: 0, total: 1)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(window.makeFirstResponder(overlay) == true)
+
+        // Cmd+I while topBar is faded reveals topBar so the updated Info toggle state is visible
+        overlay.fadeTopBarForIdle(animated: false)
+        #expect(overlay.isTopBarFaded == true)
+        let cmdIEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "i",
+                charactersIgnoringModifiers: "i",
+                isARepeat: false,
+                keyCode: 34
+            )
+        )
+        #expect(overlay.handleKeyEvent(cmdIEvent) == true)
+        #expect(overlay.isInfoDrawerVisible == true)
+        #expect(overlay.isTopBarFaded == false)
+        #expect(overlay.hasPendingTopBarFadeTaskForTesting == true)
+
+        // All three top-bar popup menus synchronously reveal a faded topBar, block fade while open, and reschedule on close
+        let menuButtons: [GotooPillButton] = [
+            overlay.sizingModeButtonForTesting,
+            overlay.topBarActionButtonsForTesting[1],  // openWithBtn
+            overlay.topBarActionButtonsForTesting[3],  // addToHubBtn
+        ]
+        var presentedAnchors: [NSView] = []
+        overlay.menuPresenterForTesting = { menu, anchor in
+            presentedAnchors.append(anchor)
+            #expect(menu.items.isEmpty == false)
+            #expect(overlay.isMenuOpenForTesting == true)
+            #expect(overlay.isTopBarFaded == false)
+            #expect(overlay.topBarViewForTesting.alphaValue == 1.0)
+            #expect(overlay.hasPendingTopBarFadeTaskForTesting == false)
+            overlay.fadeTopBarForIdle(animated: false)
+            #expect(overlay.isTopBarFaded == false)
+        }
+
+        for button in menuButtons {
+            overlay.fadeTopBarForIdle(animated: false)
+            #expect(overlay.isTopBarFaded == true)
+            button.performClick(nil)
+            #expect(overlay.isMenuOpenForTesting == false)
+            #expect(overlay.isTopBarFaded == false)
+            #expect(overlay.hasPendingTopBarFadeTaskForTesting == true)
+        }
+        #expect(presentedAnchors.count == 3)
+        #expect(presentedAnchors[0] === menuButtons[0])
+        #expect(presentedAnchors[1] === menuButtons[1])
+        #expect(presentedAnchors[2] === menuButtons[2])
+    }
+}
+
+@MainActor
+private final class PeekKeyableTestWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var isKeyWindow: Bool { true }
 }

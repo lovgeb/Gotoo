@@ -377,6 +377,8 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     internal var posixPermissionsProviderForTesting: (@Sendable (URL) -> Int?)?
     /// Injectable hook for deterministic unit tests simulating slow or custom Markdown disk reads.
     internal var markdownDocumentLoaderForTesting: (@Sendable (URL) throws -> MarkdownLoadedDocument)?
+    /// Injectable hook for deterministic unit tests without blocking on modal `NSMenu.popUp`.
+    internal var menuPresenterForTesting: ((NSMenu, NSView) -> Void)?
     /// Optional provider resolving already-cached local preview URLs (e.g. `RemotePreviewCache`).
     public var materializedLocalURLProvider: ((FileEntry) -> URL?)?
 
@@ -438,6 +440,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     nonisolated(unsafe) private var markdownLoadTask: Task<Void, Never>?
     nonisolated(unsafe) private var markdownRenderTask: Task<Void, Never>?
     nonisolated(unsafe) private var topBarFadeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var firstResponderObservation: NSKeyValueObservation?
     private var pointerTrackingArea: NSTrackingArea?
     private var isPointerInsideTopBar: Bool = false
     private var isMenuOpen: Bool = false
@@ -641,6 +644,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     internal var bottomBarViewForTesting: NSView { bottomBar }
     internal var markdownSourceButtonForTesting: GotooPillButton { markdownSourceBtn }
     internal var topBarViewForTesting: NSView { topBar }
+    internal var isMenuOpenForTesting: Bool { isMenuOpen }
+    internal var hasPendingTopBarFadeTaskForTesting: Bool { topBarFadeTask != nil }
+    internal var hasFirstResponderObservationForTesting: Bool { firstResponderObservation != nil }
     internal var titleLabelForTesting: NSTextField { titleLabel }
     internal var folderNameLabelForTesting: NSTextField { folderNameLabel }
     internal var folderCountLabelForTesting: NSTextField { folderCountLabel }
@@ -685,6 +691,34 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         markdownLoadTask?.cancel()
         markdownRenderTask?.cancel()
         topBarFadeTask?.cancel()
+        firstResponderObservation?.invalidate()
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            firstResponderObservation?.invalidate()
+            firstResponderObservation = nil
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        firstResponderObservation?.invalidate()
+        firstResponderObservation = nil
+        guard let window else { return }
+        firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleWindowFirstResponderChanged()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleWindowFirstResponderChanged()
+                }
+            }
+        }
+        handleWindowFirstResponderChanged()
     }
 
     // MARK: - Setup
@@ -999,9 +1033,18 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         return fr.isDescendant(of: topBar)
     }
 
+    private func handleWindowFirstResponderChanged() {
+        guard isStandaloneWindowMode else { return }
+        if isTopBarKeyboardFocused {
+            revealTopBar(animated: isTopBarFaded)
+        } else if !isTopBarFaded {
+            scheduleTopBarIdleFadeIfNeeded()
+        }
+    }
+
     private func scheduleTopBarIdleFadeIfNeeded() {
         cancelTopBarFadeTask()
-        guard isStandaloneWindowMode, !isPointerInsideTopBar, !isMenuOpen else { return }
+        guard isStandaloneWindowMode, !isPointerInsideTopBar, !isMenuOpen, !isTopBarKeyboardFocused else { return }
         let delay = topBarIdleFadeDelay
         topBarFadeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
@@ -1279,6 +1322,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             loadPOSIXPermissionsIfNeeded()
         } else {
             cancelPermissionsTask()
+        }
+        if isStandaloneWindowMode {
+            revealTopBar(animated: isTopBarFaded)
         }
         needsLayout = true
         rebuildKeyViewLoop()
@@ -2150,13 +2196,24 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         onStepNext?()
     }
 
-    @objc private func actShowSizingModeMenu() {
+    private func presentTopBarMenu(_ menu: NSMenu, from anchorView: NSView) {
         isMenuOpen = true
         cancelTopBarFadeTask()
+        if isStandaloneWindowMode && isTopBarFaded {
+            revealTopBar(animated: false)
+        }
         defer {
             isMenuOpen = false
             scheduleTopBarIdleFadeIfNeeded()
         }
+        if let menuPresenterForTesting {
+            menuPresenterForTesting(menu, anchorView)
+            return
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorView.bounds.minY - 4), in: anchorView)
+    }
+
+    @objc private func actShowSizingModeMenu() {
         let menu = NSMenu(title: GotooL10n.text("peek.sizingMode.tooltip", defaultValue: "Window Sizing Mode"))
         for mode in PeekSizingMode.allCases {
             let item = NSMenuItem(
@@ -2169,7 +2226,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             item.state = (mode == currentSizingMode) ? .on : .off
             menu.addItem(item)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sizingModeBtn.bounds.minY - 4), in: sizingModeBtn)
+        presentTopBarMenu(menu, from: sizingModeBtn)
     }
 
     @objc private func actSelectSizingMode(_ sender: NSMenuItem) {
@@ -2236,7 +2293,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
                 menu.addItem(item)
             }
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: openWithBtn.bounds.minY - 4), in: openWithBtn)
+        presentTopBarMenu(menu, from: openWithBtn)
     }
 
     @objc private func actSelectOpenWithApp(_ sender: NSMenuItem) {
@@ -2275,7 +2332,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             createItem.target = self
             menu.addItem(createItem)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: addToHubBtn.bounds.minY - 4), in: addToHubBtn)
+        presentTopBarMenu(menu, from: addToHubBtn)
     }
 
     @objc private func actSelectProjectHub(_ sender: NSMenuItem) {
