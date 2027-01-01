@@ -76,7 +76,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     // Tab 0: Pending Inbox
     private let pendingContainer = NSView(frame: .zero)
-    private let pendingTable = NSTableView(frame: .zero)
+    private let pendingTable = GotooAccessibleTableView(frame: .zero)
     private let emptyPendingBox: PanelEmptyOverlayView
     private let approveAllBtn = GotooPillButton(
         title: GotooL10n.text("autoInbox.reviewChanges", defaultValue: "Review Changes"),
@@ -106,7 +106,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             defaultValue: "Describe a rule in plain language to create an automatic filter"
         )
     )
-    private let rulesTable = NSTableView(frame: .zero)
+    private let rulesTable = GotooAccessibleTableView(frame: .zero)
     private let emptyRulesBox = NSView(frame: .zero)
     private let emptyRulesIcon = NSImageView()
     private let emptyRulesTitle = NSTextField(
@@ -1715,6 +1715,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int {
         tableView === pendingTable ? pendingItems.count : rules.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

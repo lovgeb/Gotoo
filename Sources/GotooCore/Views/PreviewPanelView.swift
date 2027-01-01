@@ -2771,7 +2771,7 @@ private final class MarkdownOutlinePopoverController: NSViewController, NSTableV
     private let headings: [MarkdownHeadingItem]
     private let onSelect: (Int) -> Void
     private let scrollView = GotooScrollView(frame: .zero)
-    private let tableView = NSTableView(frame: .zero)
+    private let tableView = GotooAccessibleTableView(frame: .zero)
     private let headerLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("markdown.outline.title", defaultValue: "On this page"),
         font: DesignTokens.fontSection(11.0),
@@ -2833,6 +2833,12 @@ private final class MarkdownOutlinePopoverController: NSViewController, NSTableV
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         headings.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

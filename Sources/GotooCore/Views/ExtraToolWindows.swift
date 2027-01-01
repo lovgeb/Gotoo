@@ -397,7 +397,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private let xattrMultiSummaryLabel = NSTextField(labelWithString: "")
     private let xattrListCard = BackgroundView(frame: .zero)
     private let xattrListScrollView = GotooScrollView(frame: .zero)
-    private let xattrTableView = NSTableView(frame: .zero)
+    private let xattrTableView = GotooAccessibleTableView(frame: .zero)
+    internal var xattrTableViewForTesting: GotooAccessibleTableView { xattrTableView }
     private let xattrTableAdapter = FileInfoXattrTableAdapter()
     private let xattrPreviewCard = BackgroundView(frame: .zero)
     private let xattrPreviewScrollView = GotooScrollView(frame: .zero)
@@ -1128,6 +1129,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         xattrTableView.rowHeight = DesignTokens.minPointerTarget
         xattrTableView.dataSource = xattrTableAdapter
         xattrTableView.delegate = xattrTableAdapter
+        GotooAccessibilityHelpers.labelTable(
+            xattrTableView,
+            label: GotooL10n.text("fileInfo.xattr.title", defaultValue: "Extended Attributes")
+        )
         xattrTableAdapter.onSelectIndex = { [weak self] idx in
             self?.handleExtendedAttributeSelectionChanged(index: idx)
         }
@@ -4749,6 +4754,12 @@ private final class FileInfoXattrTableAdapter: NSObject, NSTableViewDataSource, 
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         attributes.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

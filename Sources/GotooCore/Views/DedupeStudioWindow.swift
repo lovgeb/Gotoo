@@ -68,7 +68,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     )
 
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
-    private let table = NSTableView(frame: .zero)
+    private let table = GotooAccessibleTableView(frame: .zero)
     private let emptyStateBox: PanelEmptyOverlayView
     private let operationBar = ToolOperationBar(frame: .zero, compact: true)
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("")
@@ -742,6 +742,12 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
         case .header: return DesignTokens.scaledRowHeight(24)
         case .item, .none: return DesignTokens.scaledRowHeight(44)
         }
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
