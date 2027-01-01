@@ -1,8 +1,8 @@
 import AppKit
 
-/// Draws breadcrumb text in flipped coordinates with half-down pixel rounding matching
-/// `OpticallyCenteredTextFieldCell.shiftedRect` and `GotooTextMetrics.drawOpticallyCenteredIconAndText`,
-/// keeping status bar breadcrumbs optically aligned with sibling labels and pill buttons at Retina @2x.
+/// Draws breadcrumb text in flipped coordinates with half-up pixel rounding matching
+/// `GotooTextMetrics.drawOpticallyCenteredText`, keeping status bar breadcrumbs optically
+/// aligned with sibling labels, icons, and pill buttons at Retina @2x.
 @MainActor
 private func drawStatusBarBreadcrumbText(
     _ text: String,
@@ -24,7 +24,7 @@ private func drawStatusBarBreadcrumbText(
     let textSize = (text as NSString).size(withAttributes: attrs)
     let optOff = GotooTextMetrics.opticalCenterOffsetFromTop(for: font, text: text)
     let drawH = textSize.height + 1
-    let topFromTop = floor((rect.height / 2 - optOff) * scale + 0.5 - 1e-6) / scale
+    let topFromTop = round((rect.height / 2 - optOff) * scale) / scale
 
     let cg = ctx.cgContext
     cg.saveGState()
