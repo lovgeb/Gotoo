@@ -1,6 +1,5 @@
 import Foundation
 import UniformTypeIdentifiers
-import os
 
 // MARK: - Dropbox API v2 Client
 
@@ -21,7 +20,6 @@ public final class DropboxClient: Sendable {
     public let secretStore: any CloudSecretStore
     public let retryPolicy: CloudRetryPolicy
     public let allowLoopbackForTesting: Bool
-    private let refreshLock = OSAllocatedUnfairLock<Void>(initialState: ())
 
     public init(
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
@@ -47,41 +45,46 @@ public final class DropboxClient: Sendable {
 
     @discardableResult
     public func saveToken(_ token: CloudOAuthToken, accountID: UUID) -> Bool {
-        guard let data = try? JSONEncoder().encode(token) else { return false }
-        return secretStore.saveData(data, key: tokenKey(for: accountID))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(token),
+            let json = String(data: data, encoding: .utf8)
+        else {
+            return false
+        }
+        return secretStore.saveSecret(json, key: tokenKey(for: accountID))
     }
 
     public func loadToken(accountID: UUID) -> CloudOAuthToken? {
-        guard let data = secretStore.loadData(key: tokenKey(for: accountID)) else { return nil }
-        return try? JSONDecoder().decode(CloudOAuthToken.self, from: data)
+        guard let json = secretStore.loadSecret(key: tokenKey(for: accountID)) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(CloudOAuthToken.self, from: Data(json.utf8))
     }
 
     public func deleteToken(accountID: UUID) {
-        secretStore.delete(key: tokenKey(for: accountID))
+        secretStore.deleteSecret(key: tokenKey(for: accountID))
     }
 
     @discardableResult
     public func saveClientSecret(_ secret: String?, accountID: UUID) -> Bool {
         let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
-            secretStore.delete(key: clientSecretKey(for: accountID))
+            secretStore.deleteSecret(key: clientSecretKey(for: accountID))
             return true
         }
-        return secretStore.saveData(Data(trimmed.utf8), key: clientSecretKey(for: accountID))
+        return secretStore.saveSecret(trimmed, key: clientSecretKey(for: accountID))
     }
 
     public func loadClientSecret(accountID: UUID) -> String? {
-        guard let data = secretStore.loadData(key: clientSecretKey(for: accountID)),
-            let str = String(data: data, encoding: .utf8),
-            !str.isEmpty
-        else {
+        guard let str = secretStore.loadSecret(key: clientSecretKey(for: accountID)), !str.isEmpty else {
             return nil
         }
         return str
     }
 
     public func deleteClientSecret(accountID: UUID) {
-        secretStore.delete(key: clientSecretKey(for: accountID))
+        secretStore.deleteSecret(key: clientSecretKey(for: accountID))
     }
 
     // MARK: - OAuth2 PKCE
@@ -159,7 +162,7 @@ public final class DropboxClient: Sendable {
                 )
             )
         }
-        guard let clientID = account.oauthClientID?.trimmingCharacters(in: .whitespacesAndNewlines), !clientID.isEmpty else {
+        guard let clientID = account.customClientID?.trimmingCharacters(in: .whitespacesAndNewlines), !clientID.isEmpty else {
             throw FileOpError(
                 message: GotooL10n.text(
                     "cloud.dropbox.error.missingClientID",
@@ -213,7 +216,6 @@ public final class DropboxClient: Sendable {
             accessToken: decoded.accessToken,
             refreshToken: decoded.refreshToken ?? fallbackRefreshToken,
             expiresAt: expiresAt,
-            scope: decoded.scope,
             tokenType: decoded.tokenType ?? "Bearer"
         )
     }
@@ -229,7 +231,7 @@ public final class DropboxClient: Sendable {
                 )
             )
         }
-        if forceRefresh || token.isExpiringSoon {
+        if forceRefresh || token.isExpiringSoon() {
             if token.refreshToken != nil {
                 let refreshed = try await refreshAccessToken(account: account, existingToken: token)
                 return refreshed.accessToken
@@ -290,7 +292,7 @@ public final class DropboxClient: Sendable {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.httpBody = try JSONSerialization.data(withJSONObject: body)
             }
-            let (data, response) = try await retryPolicy.execute {
+            let (data, response) = try await retryPolicy.perform {
                 try await self.transport.send(req)
             }
             if response.statusCode == 401, !didRefresh, loadToken(accountID: account.id)?.refreshToken != nil {
@@ -391,7 +393,7 @@ public final class DropboxClient: Sendable {
         let syncState: CloudSyncState
         if isDirectory {
             syncState = .cloudOnly
-        } else if let cacheManager, cacheManager.isMaterialized(account: account, remoteID: remoteID, filename: name) {
+        } else if let cacheManager, cacheManager.isMaterialized(accountID: account.id, remoteID: remoteID, filename: name) {
             syncState = .materialized
         } else {
             syncState = .cloudOnly
@@ -453,7 +455,7 @@ public final class DropboxClient: Sendable {
     public func listDirectory(
         account: CloudDriveAccount,
         folderID: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager? = nil
     ) async throws -> [FileEntry] {
         let path = Self.normalizeDropboxPath(folderID)
         var entries: [FileEntry] = []
@@ -492,7 +494,7 @@ public final class DropboxClient: Sendable {
     public func search(
         account: CloudDriveAccount,
         query: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager? = nil
     ) async throws -> [FileEntry] {
         let data = try await sendRPC(
             account: account,

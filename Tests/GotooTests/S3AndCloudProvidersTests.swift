@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Testing
 
@@ -8,22 +7,22 @@ import Testing
 
 private final class StubCloudSecretStore: CloudSecretStore, @unchecked Sendable {
     private let lock = NSLock()
-    private var storage: [String: Data] = [:]
+    private var storage: [String: String] = [:]
 
-    func save(_ data: Data, accountKey: String) -> Bool {
+    func saveSecret(_ value: String, key: String) -> Bool {
         lock.withLock {
-            storage[accountKey] = data
+            storage[key] = value
             return true
         }
     }
 
-    func load(accountKey: String) -> Data? {
-        lock.withLock { storage[accountKey] }
+    func loadSecret(key: String) -> String? {
+        lock.withLock { storage[key] }
     }
 
-    func delete(accountKey: String) {
+    func deleteSecret(key: String) {
         lock.withLock {
-            _ = storage.removeValue(forKey: accountKey)
+            _ = storage.removeValue(forKey: key)
         }
     }
 }
@@ -48,7 +47,7 @@ private final class StubCloudTransport: CloudHTTPTransport, @unchecked Sendable 
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let index = lock.withLock { () -> Int in
+        let index: Int = lock.withLock {
             let idx = _requests.count
             _requests.append(Captured(request: request, bodyData: request.httpBody))
             return idx
@@ -119,7 +118,7 @@ private final class StubCloudTransport: CloudHTTPTransport, @unchecked Sendable 
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
-        let index = lock.withLock { () -> Int in
+        let index: Int = lock.withLock {
             let idx = _requests.count
             _requests.append(Captured(request: request, bodyData: bodyData))
             return idx
@@ -380,7 +379,7 @@ struct S3ClientUnitTests {
         #expect(pathURL.port == 9000)
         #expect(pathURL.path == "/local-bucket/a/b.bin")
 
-        let splitConfigured = S3Client.splitBucketAndKey(remotePath: "/sub/item.txt", config: awsCfg)
+        let splitConfigured = S3Client.splitBucketAndKey(config: awsCfg, remotePath: "/sub/item.txt")
         #expect(splitConfigured.bucket == "my-bucket")
         #expect(splitConfigured.key == "sub/item.txt")
 
@@ -392,7 +391,7 @@ struct S3ClientUnitTests {
             username: "AKIA",
             useTLS: true
         )
-        let splitBucketless = S3Client.splitBucketAndKey(remotePath: "/my-bucket/sub/item.txt", config: bucketlessCfg)
+        let splitBucketless = S3Client.splitBucketAndKey(config: bucketlessCfg, remotePath: "/my-bucket/sub/item.txt")
         #expect(splitBucketless.bucket == "my-bucket")
         #expect(splitBucketless.key == "sub/item.txt")
     }
@@ -579,9 +578,9 @@ struct CloudProvidersUnitTests {
         #expect(listed[0].isDirectory == true)
         #expect(listed[0].name == "Projects")
         #expect(listed[1].name == "notes.txt")
-        #expect(listed[1].size == 42)
+        #expect(listed[1].fileSize == 42)
 
-        let created = try await client.createFolder(account: account, parentID: "", name: "NewDir")
+        let created = try await client.createFolder(account: account, parentFolderID: "", name: "NewDir")
         #expect(created.isDirectory == true)
         #expect(created.name == "NewDir")
 
@@ -596,7 +595,7 @@ struct CloudProvidersUnitTests {
         #expect(copied.name == "copy.txt")
         try await client.trash(account: account, fileID: "/copy.txt")
 
-        let searched = try await client.search(account: account, query: "budget", maxResults: 10)
+        let searched = try await client.search(account: account, query: "budget")
         #expect(searched.count == 1)
         #expect(searched[0].name == "budget.xlsx")
 
@@ -618,7 +617,9 @@ struct CloudProvidersUnitTests {
         let dlRes = await client.downloadFile(
             account: account,
             fileID: "/notes.txt",
-            destination: dlDest,
+            filename: "notes.txt",
+            mimeType: nil,
+            to: dlDest,
             onProgress: { _, _, _ in },
             onTaskCreated: { _ in }
         )
@@ -634,16 +635,17 @@ struct CloudProvidersUnitTests {
             let json = #"{"id":"id:up1","name":"up.txt","path_display":"/up.txt","size":14}"#
             return .success((Data(json.utf8), makeHTTPResponse(url: request.url!)))
         }
-        let uploaded = try await client.uploadFile(
+        let uploadRes = await client.uploadFile(
             account: account,
             localURL: uploadSrc,
-            parentID: "",
-            remoteName: "up.txt",
+            parentFolderID: "",
+            filename: "up.txt",
             onProgress: { _, _, _ in },
             onTaskCreated: { _ in }
         )
+        let uploaded = try uploadRes.get()
         #expect(uploaded.name == "up.txt")
-        #expect(uploaded.size == 14)
+        #expect(uploaded.fileSize == 14)
     }
 
     @Test("OneDriveClient supports quota, @odata.nextLink pagination, CRUD, search, download, upload, and 401 refresh")
@@ -685,7 +687,11 @@ struct CloudProvidersUnitTests {
                     """
                 return (Data(json.utf8), makeHTTPResponse(url: url))
             }
-            if abs.contains("/children") && !abs.contains("skiptoken=page2") {
+            if request.httpMethod == "POST" && url.path.hasSuffix("/children") {
+                let json = #"{"id":"folder-new","name":"Archive","folder":{"childCount":0}}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url, statusCode: 201))
+            }
+            if request.httpMethod == "GET" && abs.contains("/children") && !abs.contains("skiptoken=page2") {
                 let json = """
                     {
                       "value": [
@@ -696,7 +702,7 @@ struct CloudProvidersUnitTests {
                     """
                 return (Data(json.utf8), makeHTTPResponse(url: url))
             }
-            if abs.contains("skiptoken=page2") {
+            if request.httpMethod == "GET" && abs.contains("skiptoken=page2") {
                 let json = """
                     {
                       "value": [
@@ -705,10 +711,6 @@ struct CloudProvidersUnitTests {
                     }
                     """
                 return (Data(json.utf8), makeHTTPResponse(url: url))
-            }
-            if request.httpMethod == "POST" && url.path.hasSuffix("/children") {
-                let json = #"{"id":"folder-new","name":"Archive","folder":{"childCount":0}}"#
-                return (Data(json.utf8), makeHTTPResponse(url: url, statusCode: 201))
             }
             if request.httpMethod == "PATCH" {
                 let json = #"{"id":"file-1","name":"deck-v2.pptx","size":4096}"#
@@ -751,9 +753,9 @@ struct CloudProvidersUnitTests {
         #expect(listed[0].isDirectory == true)
         #expect(listed[0].name == "Docs")
         #expect(listed[1].name == "deck.pptx")
-        #expect(listed[1].size == 4096)
+        #expect(listed[1].fileSize == 4096)
 
-        let created = try await client.createFolder(account: account, parentID: "root", name: "Archive")
+        let created = try await client.createFolder(account: account, parentFolderID: "root", name: "Archive")
         #expect(created.isDirectory == true)
         #expect(created.name == "Archive")
 
@@ -763,7 +765,7 @@ struct CloudProvidersUnitTests {
         #expect(copied.name == "deck-copy.pptx")
         try await client.trash(account: account, fileID: "file-1")
 
-        let searched = try await client.search(account: account, query: "invoice", maxResults: 10)
+        let searched = try await client.search(account: account, query: "invoice")
         #expect(searched.count == 1)
         #expect(searched[0].name == "invoice.pdf")
 
@@ -785,7 +787,9 @@ struct CloudProvidersUnitTests {
         let dlRes = await client.downloadFile(
             account: account,
             fileID: "file-2",
-            destination: dlDest,
+            filename: "invoice.pdf",
+            mimeType: "application/pdf",
+            to: dlDest,
             onProgress: { _, _, _ in },
             onTaskCreated: { _ in }
         )
@@ -801,31 +805,26 @@ struct CloudProvidersUnitTests {
             let json = #"{"id":"file-up","name":"small.txt","size":9,"file":{"mimeType":"text/plain"}}"#
             return .success((Data(json.utf8), makeHTTPResponse(url: request.url!, statusCode: 201)))
         }
-        let uploaded = try await client.uploadFile(
+        let uploadRes = await client.uploadFile(
             account: account,
             localURL: uploadSrc,
-            parentID: "root",
-            remoteName: "small.txt",
+            parentFolderID: "root",
+            filename: "small.txt",
             onProgress: { _, _, _ in },
             onTaskCreated: { _ in }
         )
+        let uploaded = try uploadRes.get()
         #expect(uploaded.name == "small.txt")
-        #expect(uploaded.size == 9)
+        #expect(uploaded.fileSize == 9)
     }
 
     @Test("CloudDriveService dispatches polymorphically for Dropbox and OneDrive backends")
     func cloudDriveServicePolymorphicRouting() async throws {
-        let dbxTransport = StubCloudTransport()
-        let odTransport = StubCloudTransport()
+        let transport = StubCloudTransport()
         let secrets = StubCloudSecretStore()
-
-        let dbxClient = DropboxClient(transport: dbxTransport, secretStore: secrets)
-        let odClient = OneDriveClient(transport: odTransport, secretStore: secrets)
         let service = CloudDriveService(
-            googleClient: GoogleDriveClient(transport: StubCloudTransport(), secretStore: secrets),
-            pan123Client: Pan123Client(transport: StubCloudTransport(), secretStore: secrets),
-            dropboxClient: dbxClient,
-            oneDriveClient: odClient
+            transport: transport,
+            secretStore: secrets
         )
 
         let dbxAccount = CloudDriveAccount(provider: .dropbox, displayName: "DBX")
@@ -835,13 +834,12 @@ struct CloudProvidersUnitTests {
         #expect(service.hasCredentialsOrToken(for: dbxAccount))
         #expect(service.hasCredentialsOrToken(for: odAccount))
 
-        dbxTransport.sendHandler = { request, _ in
+        transport.sendHandler = { request, _ in
             let url = request.url!
-            let json = #"{"entries":[],"cursor":"c","has_more":false}"#
-            return (Data(json.utf8), makeHTTPResponse(url: url))
-        }
-        odTransport.sendHandler = { request, _ in
-            let url = request.url!
+            if url.host == "api.dropboxapi.com" {
+                let json = #"{"entries":[],"cursor":"c","has_more":false}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
             let json = #"{"value":[]}"#
             return (Data(json.utf8), makeHTTPResponse(url: url))
         }
