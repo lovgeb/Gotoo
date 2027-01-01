@@ -80947,6 +80947,22 @@
         }
       }
     },
+    "timeline.rollback.copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied rollback error details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制回滚错误详情"
+          }
+        }
+      }
+    },
     "timeline.rollback.copyAccessibility": {
       "localizations": {
         "en": {
