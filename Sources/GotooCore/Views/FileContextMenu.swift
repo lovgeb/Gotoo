@@ -66,6 +66,7 @@ public final class FileContextMenu: NSObject {
         case openArchiveWithSystem
         case extract
         case extractToFolder
+        case testArchiveIntegrity
         case archiveExtractSelectedHere
         case archiveExtractToOtherPane
         case archiveExtractToFolder
@@ -1461,27 +1462,39 @@ public final class FileContextMenu: NSObject {
                 )
             }
         }
-        if single && entries[0].isArchive {
+        let showSingleArchiveItems = single && entries[0].isArchive
+        let hasLocalArchive = entries.contains { $0.isArchive && !$0.isRemote && $0.url.isFileURL }
+        if showSingleArchiveItems || hasLocalArchive {
             archiveSub.addItem(.separator())
-            add(
-                archiveSub,
-                GotooL10n.text("contextMenu.browseArchive", defaultValue: "Browse Archive Contents…"),
-                #selector(actBrowseArchive),
-                enabled: !entries[0].isRemote && ArchiveBrowseService.isSupportedArchive(entries[0].url)
-            )
-            add(
-                archiveSub,
-                GotooL10n.text("contextMenu.openArchiveWithSystem", defaultValue: "Open with System Archive Utility"),
-                #selector(actOpenArchiveWithSystem),
-                enabled: !entries[0].isRemote
-            )
-            add(archiveSub, GotooL10n.text("contextMenu.extractHere", defaultValue: "Extract Here"), #selector(actExtract), enabled: true)
-            add(
-                archiveSub,
-                GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…"),
-                #selector(actExtractToFolder),
-                enabled: true
-            )
+            if showSingleArchiveItems {
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.browseArchive", defaultValue: "Browse Archive Contents…"),
+                    #selector(actBrowseArchive),
+                    enabled: !entries[0].isRemote && ArchiveBrowseService.isSupportedArchive(entries[0].url)
+                )
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.openArchiveWithSystem", defaultValue: "Open with System Archive Utility"),
+                    #selector(actOpenArchiveWithSystem),
+                    enabled: !entries[0].isRemote
+                )
+            }
+            if hasLocalArchive {
+                add(archiveSub, GotooL10n.text("contextMenu.extractHere", defaultValue: "Extract Here"), #selector(actExtract), enabled: true)
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…"),
+                    #selector(actExtractToFolder),
+                    enabled: true
+                )
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.testArchiveIntegrity", defaultValue: "Test Archive Integrity"),
+                    #selector(actTestArchiveIntegrity),
+                    enabled: true
+                )
+            }
         }
         archiveItem.submenu = archiveSub
         menu.addItem(archiveItem)
@@ -2297,6 +2310,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actOpenArchiveWithSystem() { onAction?(.openArchiveWithSystem) }
     @objc private func actExtract() { onAction?(.extract) }
     @objc private func actExtractToFolder() { onAction?(.extractToFolder) }
+    @objc private func actTestArchiveIntegrity() { onAction?(.testArchiveIntegrity) }
     @objc private func actArchiveExtractSelectedHere() { onAction?(.archiveExtractSelectedHere) }
     @objc private func actArchiveExtractToOtherPane() { onAction?(.archiveExtractToOtherPane) }
     @objc private func actArchiveExtractToFolder() { onAction?(.archiveExtractToFolder) }

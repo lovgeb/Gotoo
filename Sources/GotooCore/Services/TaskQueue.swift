@@ -266,7 +266,8 @@ public final class TaskQueue {
             archiveOptions: ArchiveCreationOptions,
             archiveName: String?,
             excludePatterns: [String]?,
-            password: String?
+            password: String?,
+            extractToSeparateSubfolders: Bool
         )
         case remoteSync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult)
         case remoteAsync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)
@@ -954,7 +955,8 @@ public final class TaskQueue {
         archiveOptions: ArchiveCreationOptions? = nil,
         archiveName: String? = nil,
         excludePatterns: [String]? = nil,
-        password: String? = nil
+        password: String? = nil,
+        extractToSeparateSubfolders: Bool = true
     ) -> TaskItem {
         let hasArchivePassword = !(password?.isEmpty ?? true)
         let effectiveOptions: ArchiveCreationOptions
@@ -1006,7 +1008,8 @@ public final class TaskQueue {
             archiveOptions: effectiveOptions,
             archiveName: archiveName,
             excludePatterns: excludePatterns,
-            password: password
+            password: password,
+            extractToSeparateSubfolders: extractToSeparateSubfolders
         )
         if !isPasswordProtectedArchive {
             task.persistedSpec = PersistedTransferSpec(
@@ -1022,6 +1025,7 @@ public final class TaskQueue {
                 archiveEncryptionMethod: kind == .compress ? effectiveOptions.encryptionMethod : nil,
                 archiveEncryptFileNames: kind == .compress ? effectiveOptions.encryptFileNames : nil,
                 archiveSplitVolumeSizeMB: kind == .compress ? effectiveOptions.splitVolumeSizeMB : nil,
+                extractToSeparateSubfolders: kind == .extract ? extractToSeparateSubfolders : nil,
                 excludePatterns: excludePatterns ?? [],
                 state: .waiting
             )
@@ -1186,11 +1190,12 @@ public final class TaskQueue {
             let archiveOptions,
             let archiveName,
             let excludePatterns,
-            let password
+            let password,
+            let extractToSeparateSubfolders
         ):
             let urls = (overrideLocalURLs?.isEmpty == false) ? (overrideLocalURLs ?? items.map(\.url)) : items.map(\.url)
             task.asyncWorkClosure = nil
-            task.workClosure = { taskItem in
+            task.workClosure = { [weak self] taskItem in
                 switch kind {
                 case .copy:
                     return Self.runPerItemTransfer(urls: urls, destination: destination, isMove: false, conflictPolicy: conflictPolicy, task: taskItem)
@@ -1235,35 +1240,98 @@ public final class TaskQueue {
                     }
                     return res
                 case .extract:
-                    guard let first = items.first else { return .success(()) }
-                    guard FileManager.default.fileExists(atPath: first.url.path) else {
-                        let msg = String(
-                            format: GotooL10n.text("taskQueue.error.missingSourceFile", defaultValue: "Source path no longer exists: %@"),
-                            first.name
-                        )
-                        return .failure(FileOpError(message: msg))
-                    }
-                    let stem = Self.stripArchiveExtensions(first.name)
-                    let targetDir = FileService.uniqueTarget(destination, stem)
-                    let res = FileService.extract(
-                        first,
-                        to: targetDir,
-                        password: password,
-                        processHandler: { proc in
-                            taskItem.activeProcess = proc
-                            if taskItem.isCancelled {
-                                if proc.isRunning {
-                                    proc.terminate()
-                                }
-                            } else if taskItem.isPaused && proc.isRunning && proc.processIdentifier > 0 {
-                                _ = kill(proc.processIdentifier, SIGSTOP)
-                            }
+                    let archives = items.filter { $0.isArchive && !$0.isRemote && $0.url.isFileURL }
+                    guard !archives.isEmpty else { return .success(()) }
+                    let totalCount = Double(archives.count)
+                    var extractedPairs: [(from: URL, to: URL)] = []
+                    var failures: [String] = []
+                    var failedEntries: [TaskErrorEntry] = []
+
+                    for (index, archive) in archives.enumerated() {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                            taskItem.completedPairs = extractedPairs
+                            taskItem.stagedErrorEntries = failedEntries
+                            return .failure(
+                                FileOpError(
+                                    message: GotooL10n.text("taskQueue.error.cancelled", defaultValue: "Task cancelled")
+                                )
+                            )
                         }
-                    )
-                    if case .success = res {
-                        taskItem.completedPairs = [(from: first.url, to: targetDir)]
+                        let startProgress = Double(index) / totalCount
+                        let detail = "\(index + 1)/\(archives.count) · \(archive.name)"
+                        Task { @MainActor [weak self, weak taskItem] in
+                            guard let taskItem, case .running = taskItem.state else { return }
+                            taskItem.progress = startProgress
+                            taskItem.detailText = detail
+                            self?.emitChange()
+                        }
+                        guard FileManager.default.fileExists(atPath: archive.url.path) else {
+                            let msg = String(
+                                format: GotooL10n.text("taskQueue.error.missingSourceFile", defaultValue: "Source path no longer exists: %@"),
+                                archive.name
+                            )
+                            failures.append(archives.count == 1 ? msg : "\(archive.name): \(msg)")
+                            failedEntries.append(TaskErrorEntry(itemName: archive.name, sourcePath: archive.url.path, message: msg))
+                            let doneProgress = Double(index + 1) / totalCount
+                            Task { @MainActor [weak self, weak taskItem] in
+                                guard let taskItem, case .running = taskItem.state else { return }
+                                taskItem.progress = doneProgress
+                                self?.emitChange()
+                            }
+                            continue
+                        }
+                        let targetDir: URL
+                        if extractToSeparateSubfolders {
+                            let stem = Self.stripArchiveExtensions(archive.name)
+                            targetDir = FileService.uniqueTarget(destination, stem)
+                        } else {
+                            targetDir = destination
+                        }
+                        let res = FileService.extract(
+                            archive,
+                            to: targetDir,
+                            password: password,
+                            processHandler: { proc in
+                                taskItem.activeProcess = proc
+                                if taskItem.isCancelled {
+                                    if proc.isRunning {
+                                        proc.terminate()
+                                    }
+                                } else if taskItem.isPaused && proc.isRunning && proc.processIdentifier > 0 {
+                                    _ = kill(proc.processIdentifier, SIGSTOP)
+                                }
+                            }
+                        )
+                        taskItem.activeProcess = nil
+                        if taskItem.isCancelled {
+                            taskItem.completedPairs = extractedPairs
+                            taskItem.stagedErrorEntries = failedEntries
+                            return .failure(
+                                FileOpError(
+                                    message: GotooL10n.text("taskQueue.error.cancelled", defaultValue: "Task cancelled")
+                                )
+                            )
+                        }
+                        switch res {
+                        case .success:
+                            extractedPairs.append((from: archive.url, to: targetDir))
+                        case .failure(let err):
+                            failures.append(archives.count == 1 ? err.message : "\(archive.name): \(err.message)")
+                            failedEntries.append(
+                                TaskErrorEntry(itemName: archive.name, sourcePath: archive.url.path, message: err.message)
+                            )
+                        }
+                        let doneProgress = Double(index + 1) / totalCount
+                        Task { @MainActor [weak self, weak taskItem] in
+                            guard let taskItem, case .running = taskItem.state else { return }
+                            taskItem.progress = doneProgress
+                            self?.emitChange()
+                        }
                     }
-                    return res
+
+                    taskItem.completedPairs = extractedPairs
+                    taskItem.stagedErrorEntries = failedEntries
+                    return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
                 case .download, .upload, .split, .combine:
                     return .success(())
                 }
@@ -2051,7 +2119,8 @@ public final class TaskQueue {
                 archiveOptions: spec.resolvedArchiveCreationOptions,
                 archiveName: spec.archiveName,
                 excludePatterns: spec.excludePatterns,
-                password: nil
+                password: nil,
+                extractToSeparateSubfolders: spec.extractToSeparateSubfolders ?? true
             )
         }
 

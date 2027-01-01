@@ -14137,6 +14137,22 @@
         }
       }
     },
+    "contextMenu.testArchiveIntegrity": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test Archive Integrity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验归档完整性"
+          }
+        }
+      }
+    },
     "contextMenu.archiveExtractToOtherPane": {
       "localizations": {
         "en": {
@@ -41603,6 +41619,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "解压到指定文件夹…"
+          }
+        }
+      }
+    },
+    "menu.file.testArchiveIntegrity": {
+      "comment": "Test archive integrity menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test Archive Integrity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验归档完整性"
           }
         }
       }
@@ -80814,6 +80847,22 @@
         }
       }
     },
+    "taskQueue.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务已取消"
+          }
+        }
+      }
+    },
     "taskQueue.error.missingSourcePaths": {
       "localizations": {
         "en": {
@@ -87391,6 +87440,326 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前工作区"
+          }
+        }
+      }
+    },
+    "archive.extract.cancelledAll": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extraction cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消解压"
+          }
+        }
+      }
+    },
+    "archive.extract.chooseDestinationMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose destination folder for extraction"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择解压目标文件夹"
+          }
+        }
+      }
+    },
+    "archive.extract.chooseDestinationPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extract Here"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解压到此处"
+          }
+        }
+      }
+    },
+    "archive.extract.queuedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued %lld archives for extraction → %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %lld 个归档加入解压队列 → %@"
+          }
+        }
+      }
+    },
+    "archive.extract.queuedBatchWithSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued %lld archive(s) for extraction → %@ (%lld skipped)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %lld 个归档加入解压队列 → %@（已跳过 %lld 个）"
+          }
+        }
+      }
+    },
+    "archive.extract.queuedSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added extraction task to queue → %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入解压任务队列 → %@"
+          }
+        }
+      }
+    },
+    "archive.extract.selectLocalArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please select local archive files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择本地压缩归档文件"
+          }
+        }
+      }
+    },
+    "archive.extract.separateSubfolders": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extract each archive into a separate subfolder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将每个归档解压到独立子文件夹"
+          }
+        }
+      }
+    },
+    "archive.test.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive integrity test was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消归档完整性校验"
+          }
+        }
+      }
+    },
+    "archive.test.failedExit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive integrity test failed (exit %d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档完整性校验失败（退出码 %d）"
+          }
+        }
+      }
+    },
+    "archive.test.inProgress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testing integrity of %lld archive(s)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在校验 %lld 个归档的完整性…"
+          }
+        }
+      }
+    },
+    "archive.test.passedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive integrity OK: %lld/%lld passed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档完整性正常：%lld/%lld 个全部通过"
+          }
+        }
+      }
+    },
+    "archive.test.passedSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive integrity OK: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档完整性正常：%@"
+          }
+        }
+      }
+    },
+    "archive.test.selectLocalArchive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please select local archive files to test"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择要校验的本地压缩归档文件"
+          }
+        }
+      }
+    },
+    "archive.test.summaryFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive integrity test: %lld passed, %lld failed (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档完整性校验：%lld 个通过，%lld 个失败（%@）"
+          }
+        }
+      }
+    },
+    "archive.test.summarySkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive integrity test: %lld passed, %lld skipped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档完整性校验：%lld 个通过，%lld 个已跳过"
+          }
+        }
+      }
+    },
+    "archive.test.unsupportedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported archive format: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的归档格式：%@"
+          }
+        }
+      }
+    },
+    "archiveInspector.testIntegrity": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test Integrity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验完整性"
+          }
+        }
+      }
+    },
+    "archiveInspector.testIntegrity.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test Archive Integrity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验归档完整性"
+          }
+        }
+      }
+    },
+    "archiveInspector.testingIntegrity": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testing archive integrity…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在校验归档完整性…"
           }
         }
       }

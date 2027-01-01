@@ -690,4 +690,142 @@ struct ArchiveDispatcherAndWritableZipTests {
         #expect(try Data(contentsOf: fullOut.appendingPathComponent("blob.bin")) == binaryPayload)
         #expect(try String(contentsOf: fullOut.appendingPathComponent("docs/added.txt"), encoding: .utf8) == "added-over-pty")
     }
+
+    @Test("buildTestArchiveCommand routes ZIP, TAR variants, 7Z, and RAR with password and missing-tool checks")
+    func buildTestArchiveCommandRouting() throws {
+        let fake7zz = "/opt/homebrew/bin/7zz"
+
+        let zipSpec = try ArchiveBrowseService.buildTestArchiveCommand(
+            archiveURL: URL(fileURLWithPath: "/tmp/sample.zip"),
+            password: nil,
+            sevenZZPathOverride: fake7zz
+        ).get()
+        #expect(zipSpec.executableURL.path == "/usr/bin/unzip")
+        #expect(zipSpec.arguments == ["-t", "-q", "/tmp/sample.zip"])
+        #expect(zipSpec.ptyPassword == nil)
+
+        let encryptedZipSpec = try ArchiveBrowseService.buildTestArchiveCommand(
+            archiveURL: URL(fileURLWithPath: "/tmp/locked.zip"),
+            password: "secret",
+            sevenZZPathOverride: fake7zz
+        ).get()
+        #expect(encryptedZipSpec.executableURL.path == "/usr/bin/unzip")
+        #expect(encryptedZipSpec.arguments == ["-t", "-q", "/tmp/locked.zip"])
+        #expect(encryptedZipSpec.ptyPassword != nil)
+
+        let tarSpec = try ArchiveBrowseService.buildTestArchiveCommand(
+            archiveURL: URL(fileURLWithPath: "/tmp/bundle.tar.gz"),
+            password: nil,
+            sevenZZPathOverride: fake7zz
+        ).get()
+        #expect(tarSpec.executableURL.path == "/usr/bin/tar")
+        #expect(tarSpec.arguments == ["-tf", "/tmp/bundle.tar.gz"])
+
+        let rarSpec = try ArchiveBrowseService.buildTestArchiveCommand(
+            archiveURL: URL(fileURLWithPath: "/tmp/data.rar"),
+            password: nil,
+            sevenZZPathOverride: fake7zz
+        ).get()
+        #expect(rarSpec.executableURL.path == fake7zz)
+        #expect(rarSpec.arguments == ["t", "-p-", "/tmp/data.rar"])
+
+        let sevenZSpec = try ArchiveBrowseService.buildTestArchiveCommand(
+            archiveURL: URL(fileURLWithPath: "/tmp/data.7z"),
+            password: "secret",
+            sevenZZPathOverride: fake7zz
+        ).get()
+        #expect(sevenZSpec.executableURL.path == fake7zz)
+        #expect(sevenZSpec.arguments == ["t", "/tmp/data.7z"])
+        #expect(sevenZSpec.ptyPassword != nil)
+
+        let unsupportedRes = ArchiveBrowseService.buildTestArchiveCommand(
+            archiveURL: URL(fileURLWithPath: "/tmp/notes.txt"),
+            password: nil,
+            sevenZZPathOverride: fake7zz
+        )
+        if case .failure = unsupportedRes {
+            // Expected failure for non-archive file
+        } else {
+            Issue.record("Expected unsupported format failure for notes.txt")
+        }
+    }
+
+    @Test("testArchive and FileService.testArchive pass on valid archives, fail on corrupted archives, and enforce encrypted ZIP passwords")
+    func testArchiveValidCorruptedAndEncrypted() async throws {
+        let root = try makeTempDir(prefix: "test-archive-integrity")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let srcFile = root.appendingPathComponent("hello.txt")
+        try "integrity-check-payload".write(to: srcFile, atomically: true, encoding: .utf8)
+        let srcEntry = FileService.makeEntry(for: srcFile)
+
+        // 1. Valid ZIP & TAR.GZ pass sync, async, and FileService.testArchive
+        let validZip = root.appendingPathComponent("valid.zip")
+        let zipCompressRes = FileService.compress([srcEntry], to: validZip, format: .zip)
+        guard case .success = zipCompressRes else {
+            Issue.record("Failed to create valid ZIP: \(zipCompressRes)")
+            return
+        }
+        let validTarGz = root.appendingPathComponent("valid.tar.gz")
+        let tarCompressRes = FileService.compress([srcEntry], to: validTarGz, format: .tarGz)
+        guard case .success = tarCompressRes else {
+            Issue.record("Failed to create valid TAR.GZ: \(tarCompressRes)")
+            return
+        }
+
+        let zipEntry = FileService.makeEntry(for: validZip)
+        let tarEntry = FileService.makeEntry(for: validTarGz)
+        if case .failure(let err) = FileService.testArchive(zipEntry) {
+            Issue.record("Expected valid ZIP to pass integrity test: \(err.message)")
+        }
+        if case .failure(let err) = await ArchiveBrowseService.testArchiveAsync(at: validZip) {
+            Issue.record("Expected valid ZIP async test to pass: \(err.message)")
+        }
+        if case .failure(let err) = FileService.testArchive(tarEntry) {
+            Issue.record("Expected valid TAR.GZ to pass integrity test: \(err.message)")
+        }
+
+        // 2. Corrupted ZIP & TAR.GZ fail integrity test
+        let corruptZip = root.appendingPathComponent("corrupt.zip")
+        try Data("not-a-valid-zip-stream".utf8).write(to: corruptZip)
+        let corruptZipRes = FileService.testArchive(FileService.makeEntry(for: corruptZip))
+        if case .success = corruptZipRes {
+            Issue.record("Expected corrupted ZIP to fail integrity test")
+        }
+
+        let corruptTarGz = root.appendingPathComponent("corrupt.tar.gz")
+        try Data("not-a-valid-gzip-stream".utf8).write(to: corruptTarGz)
+        let corruptTarRes = await ArchiveBrowseService.testArchiveAsync(at: corruptTarGz)
+        if case .success = corruptTarRes {
+            Issue.record("Expected corrupted TAR.GZ to fail integrity test")
+        }
+
+        // 3. Encrypted ZIP requires password, rejects wrong password, and passes with correct password
+        let lockedZip = root.appendingPathComponent("locked-test.zip")
+        let secret = "VerifyPass!2027"
+        let lockedRes = FileService.compress([srcEntry], to: lockedZip, format: .zip, password: secret)
+        guard case .success = lockedRes else {
+            Issue.record("Failed to create encrypted ZIP: \(lockedRes)")
+            return
+        }
+
+        let noPwdRes = ArchiveBrowseService.testArchive(at: lockedZip, password: nil)
+        guard case .failure(let noPwdErr) = noPwdRes else {
+            Issue.record("Expected passwordRequired error for encrypted ZIP without password")
+            return
+        }
+        #expect(noPwdErr.isArchivePasswordRequired)
+
+        let wrongPwdRes = ArchiveBrowseService.testArchive(at: lockedZip, password: "wrong")
+        guard case .failure(let wrongPwdErr) = wrongPwdRes else {
+            Issue.record("Expected wrongPassword error for encrypted ZIP with wrong password")
+            return
+        }
+        #expect(wrongPwdErr.isArchiveWrongPassword)
+
+        let okPwdRes = await ArchiveBrowseService.testArchiveAsync(at: lockedZip, password: secret)
+        if case .failure(let err) = okPwdRes {
+            Issue.record("Expected encrypted ZIP test to pass with correct password: \(err.message)")
+        }
+    }
 }

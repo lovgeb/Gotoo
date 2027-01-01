@@ -1201,6 +1201,284 @@ public enum ArchiveBrowseService {
         )
     }
 
+    /// 校验归档文件完整性（不向磁盘写入解压内容）：支持 ZIP、RAR、7Z 及全部 TAR 变体。
+    public static func testArchive(
+        at archiveURL: URL,
+        password: String? = nil,
+        processHandler: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        let context: ArchiveInputContext
+        switch prepareArchiveContext(for: archiveURL, password: password) {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        guard let kind = context.kind else {
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "archive.test.unsupportedFormat",
+                            defaultValue: "Unsupported archive format: %@"
+                        ),
+                        archiveURL.lastPathComponent
+                    )
+                )
+            )
+        }
+
+        if kind == .zip && context.password == nil && zipContainsEncryptedEntries(at: archiveURL) {
+            return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
+        }
+
+        let command: ArchiveCommandSpec
+        switch buildTestArchiveCommand(archiveURL: archiveURL, password: context.password) {
+        case .success(let spec):
+            command = spec
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        var output = executeSync(command, beforeRun: processHandler)
+        if kind == .zip,
+            let pwd = context.password,
+            shouldFallbackToSevenZZForZipAES(output),
+            let sevenZZPath = availableSevenZZTool()
+        {
+            let fallbackCommand = ArchiveCommandSpec(
+                executableURL: URL(fileURLWithPath: sevenZZPath),
+                arguments: ["t", archiveURL.path],
+                captureStdout: false,
+                ptyPassword: .singlePrompt(pwd)
+            )
+            output = executeSync(fallbackCommand, beforeRun: processHandler)
+        }
+
+        return decodeTestArchiveOutput(
+            output,
+            archiveURL: archiveURL,
+            kind: kind,
+            passwordProvided: context.password != nil
+        )
+    }
+
+    /// 异步校验归档文件完整性，避免阻塞主线程并响应 Swift Task 取消。
+    public static func testArchiveAsync(
+        at archiveURL: URL,
+        password: String? = nil
+    ) async -> OpResult {
+        if Task.isCancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.test.cancelled",
+                        defaultValue: "Archive integrity test was cancelled"
+                    )
+                )
+            )
+        }
+
+        let contextResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+            prepareArchiveContext(for: archiveURL, password: password)
+        }
+        let context: ArchiveInputContext
+        switch contextResult {
+        case .success(let ctx):
+            context = ctx
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        guard let kind = context.kind else {
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "archive.test.unsupportedFormat",
+                            defaultValue: "Unsupported archive format: %@"
+                        ),
+                        archiveURL.lastPathComponent
+                    )
+                )
+            )
+        }
+
+        if kind == .zip && context.password == nil {
+            let encrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
+                zipContainsEncryptedEntries(at: archiveURL)
+            }
+            if encrypted {
+                return .failure(FileOpError.archivePasswordRequired(archiveName: archiveURL.lastPathComponent))
+            }
+        }
+
+        let command: ArchiveCommandSpec
+        switch buildTestArchiveCommand(archiveURL: archiveURL, password: context.password) {
+        case .success(let spec):
+            command = spec
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        var output = await executeAsync(command)
+        if kind == .zip,
+            let pwd = context.password,
+            shouldFallbackToSevenZZForZipAES(output),
+            let sevenZZPath = availableSevenZZTool()
+        {
+            let fallbackCommand = ArchiveCommandSpec(
+                executableURL: URL(fileURLWithPath: sevenZZPath),
+                arguments: ["t", archiveURL.path],
+                captureStdout: false,
+                ptyPassword: .singlePrompt(pwd)
+            )
+            output = await executeAsync(fallbackCommand)
+        }
+
+        return decodeTestArchiveOutput(
+            output,
+            archiveURL: archiveURL,
+            kind: kind,
+            passwordProvided: context.password != nil
+        )
+    }
+
+    internal static func buildTestArchiveCommand(
+        archiveURL: URL,
+        password: String?,
+        sevenZZPathOverride: String? = nil
+    ) -> Result<ArchiveCommandSpec, FileOpError> {
+        guard let kind = archiveKind(for: archiveURL) else {
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "archive.test.unsupportedFormat",
+                            defaultValue: "Unsupported archive format: %@"
+                        ),
+                        archiveURL.lastPathComponent
+                    )
+                )
+            )
+        }
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
+        switch kind {
+        case .zip:
+            if let nonEmptyPassword {
+                return .success(verifyZipPasswordCommandSpec(nonEmptyPassword, for: archiveURL, sampleMember: nil))
+            }
+            return .success(
+                ArchiveCommandSpec(
+                    executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
+                    arguments: ["-t", "-q", archiveURL.path],
+                    captureStdout: false,
+                    useNullStdin: true
+                )
+            )
+
+        case .rar:
+            guard let sevenZZPath = sevenZZPathOverride ?? availableSevenZZTool() else {
+                return .failure(FileOpError(message: missingRarToolMessage))
+            }
+            var args = ["t"]
+            if nonEmptyPassword == nil {
+                args.append("-p-")
+            }
+            args.append(archiveURL.path)
+            return .success(
+                ArchiveCommandSpec(
+                    executableURL: URL(fileURLWithPath: sevenZZPath),
+                    arguments: args,
+                    captureStdout: false,
+                    ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                )
+            )
+
+        case .sevenZ:
+            if let sevenZZPath = sevenZZPathOverride ?? availableSevenZZTool() {
+                var args = ["t"]
+                if nonEmptyPassword == nil {
+                    args.append("-p-")
+                }
+                args.append(archiveURL.path)
+                return .success(
+                    ArchiveCommandSpec(
+                        executableURL: URL(fileURLWithPath: sevenZZPath),
+                        arguments: args,
+                        captureStdout: false,
+                        ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+                    )
+                )
+            }
+            if nonEmptyPassword != nil {
+                return .failure(FileOpError(message: missingRarToolMessage))
+            }
+            return .success(
+                ArchiveCommandSpec(
+                    executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
+                    arguments: ["-tf", archiveURL.path],
+                    captureStdout: false,
+                    useNullStdin: true
+                )
+            )
+
+        case .tar, .tgz, .tarGz, .tbz2, .tarBz2, .txz, .tarXz:
+            return .success(
+                ArchiveCommandSpec(
+                    executableURL: URL(fileURLWithPath: "/usr/bin/tar"),
+                    arguments: ["-tf", archiveURL.path],
+                    captureStdout: false,
+                    useNullStdin: true
+                )
+            )
+        }
+    }
+
+    private static func decodeTestArchiveOutput(
+        _ output: ArchiveProcessOutput,
+        archiveURL: URL,
+        kind: ArchiveKind?,
+        passwordProvided: Bool
+    ) -> OpResult {
+        if output.cancelled || output.terminationReason == .uncaughtSignal {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.test.cancelled",
+                        defaultValue: "Archive integrity test was cancelled"
+                    )
+                )
+            )
+        }
+        if let error = output.launchError {
+            return .failure(FileOpError.from(error))
+        }
+        if output.terminationStatus != 0 {
+            let err = trimmedUTF8(output.stderr)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: err,
+                stdout: String(decoding: output.stdout, as: UTF8.self),
+                kind: kind,
+                archiveName: archiveURL.lastPathComponent,
+                passwordProvided: passwordProvided
+            ) {
+                return .failure(pwdErr)
+            }
+            let fallbackMsg = String(
+                format: GotooL10n.text(
+                    "archive.test.failedExit",
+                    defaultValue: "Archive integrity test failed (exit %d)"
+                ),
+                output.terminationStatus
+            )
+            return .failure(FileOpError(message: err.isEmpty ? fallbackMsg : err))
+        }
+        return .success(())
+    }
+
     public static func children(of directoryPath: String, in allEntries: [ArchiveEntry]) -> [ArchiveEntry] {
         let normDir = directoryPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return

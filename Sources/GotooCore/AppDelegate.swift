@@ -744,6 +744,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.file.extractToFolder", defaultValue: "Extract to Folder…", comment: "Extract to folder menu item"),
                 #selector(extractToFolder)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.file.testArchiveIntegrity",
+                    defaultValue: "Test Archive Integrity",
+                    comment: "Test archive integrity menu item"
+                ),
+                #selector(testSelectedArchives)))
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
@@ -1955,7 +1963,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         case #selector(showOriginal):
             guard sel.count == 1, let first = sel.first, !first.isRemote else { return false }
             return first.isSymlink || FileService.isAliasFile(at: first.url)
-        case #selector(extractSelected), #selector(extractToFolder):
+        case #selector(extractSelected), #selector(extractToFolder), #selector(testSelectedArchives):
             return sel.contains { $0.isArchive && !$0.isRemote }
         case #selector(installSelectedPackages):
             return sel.contains { entry in
@@ -2170,6 +2178,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func compressWithOptions() { activeController?.compressWithOptions() }
     @objc private func extractSelected() { activeController?.extractSelected() }
     @objc private func extractToFolder() { activeController?.extractToFolder() }
+    @objc private func testSelectedArchives() { activeController?.testSelectedArchives() }
     @objc private func installSelectedPackages() { activeController?.installSelectedPackages() }
     @objc private func moveHere() { activeController?.pasteHere(forceMove: true) }
     @objc private func duplicateSelected() { activeController?.duplicateSelected() }

@@ -32,6 +32,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var isExtracting = false
     private var extractAllTask: Task<Void, Never>?
     private var extractAllGeneration: UInt64 = 0
+    private var testTask: Task<Void, Never>?
+    private var testGeneration: UInt64 = 0
+    private var isTesting = false
 
     private let mainCard = GotooCardView(frame: .zero)
     private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
@@ -56,6 +59,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private let operationBar = ToolOperationBar(frame: .zero)
     private var operationBarMinHeightConstraint: NSLayoutConstraint?
     private let selectionSummaryLabel = NSTextField(labelWithString: "")
+    private let testIntegrityBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.testIntegrity", defaultValue: "Test Integrity"),
+        symbol: "checkmark.shield",
+        style: .neutral
+    )
     private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
     private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
 
@@ -92,6 +100,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         extractAllTask?.cancel()
         extractAllTask = nil
         extractAllGeneration &+= 1
+        testTask?.cancel()
+        testTask = nil
+        testGeneration &+= 1
+        isTesting = false
         passwordStore.clearSession(passwordSessionID)
         super.close()
     }
@@ -105,6 +117,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         extractAllTask?.cancel()
         extractAllTask = nil
         extractAllGeneration &+= 1
+        testTask?.cancel()
+        testTask = nil
+        testGeneration &+= 1
+        isTesting = false
         passwordStore.clearSession(passwordSessionID)
     }
 
@@ -151,13 +167,25 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTask?.cancel()
         previewTask = nil
         previewGeneration &+= 1
-        if !isExtracting {
+        if !isExtracting && !isTesting {
             operationBar.stop(hide: true)
             selectionSummaryLabel.isHidden = false
         }
     }
 
     public func cancelActiveOperation() {
+        if isTesting || testTask != nil {
+            testTask?.cancel()
+            testTask = nil
+            testGeneration &+= 1
+            isTesting = false
+            let cancelMsg = GotooL10n.text("archive.test.cancelled", defaultValue: "Archive integrity test was cancelled")
+            operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
+            selectionSummaryLabel.isHidden = false
+            updateActionButtons()
+            statsLabel.stringValue = cancelMsg
+            return
+        }
         if isExtracting || extractTask != nil {
             extractTask?.cancel()
             extractTask = nil
@@ -311,6 +339,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTextLabel.font = DesignTokens.fontMonospace(11.5)
         selectionSummaryLabel.font = DesignTokens.fontSmall(11.5)
         upBtn.font = DesignTokens.fontMedium(11)
+        testIntegrityBtn.font = DesignTokens.fontMedium(11)
         extractPrimaryBtn.font = DesignTokens.fontMedium(11)
         extractToBtn.font = DesignTokens.fontMedium(11)
         searchField.applyTextScale()
@@ -354,6 +383,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         operationBar.applyTheme()
         mainCard.needsDisplay = true
         upBtn.needsDisplay = true
+        testIntegrityBtn.needsDisplay = true
         extractPrimaryBtn.needsDisplay = true
         extractToBtn.needsDisplay = true
         applyTextScale()
@@ -406,7 +436,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         mainCard.showsShadow = false
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
 
-        for v: NSView in [upBtn, pathLabel, statsLabel, searchField, mainCard, footerDivider, selectionSummaryLabel, extractToBtn, extractPrimaryBtn] {
+        for v: NSView in [
+            upBtn, pathLabel, statsLabel, searchField, mainCard, footerDivider, selectionSummaryLabel, testIntegrityBtn, extractToBtn, extractPrimaryBtn,
+        ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -485,6 +517,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             mc.addSubview(v)
         }
 
+        testIntegrityBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        testIntegrityBtn.toolTip = GotooL10n.text("archiveInspector.testIntegrity.tooltip", defaultValue: "Test Archive Integrity")
+        testIntegrityBtn.target = self
+        testIntegrityBtn.action = #selector(testIntegrityClicked)
         extractPrimaryBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         extractPrimaryBtn.target = self
         extractPrimaryBtn.action = #selector(extractPrimaryClicked)
@@ -582,7 +618,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
             extractToBtn.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
             extractToBtn.trailingAnchor.constraint(equalTo: extractPrimaryBtn.leadingAnchor, constant: -8),
-            extractToBtn.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 16),
+
+            testIntegrityBtn.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
+            testIntegrityBtn.trailingAnchor.constraint(equalTo: extractToBtn.leadingAnchor, constant: -8),
+            testIntegrityBtn.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 16),
         ])
 
         standardLayoutConstraints = [
@@ -604,9 +643,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
             footerDivider.bottomAnchor.constraint(equalTo: extractPrimaryBtn.topAnchor, constant: -12),
             selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
-            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
+            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: testIntegrityBtn.leadingAnchor, constant: -12),
             operationBar.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
-            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
+            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: testIntegrityBtn.leadingAnchor, constant: -12),
         ]
 
         wrappedLayoutConstraints = [
@@ -650,8 +689,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             extractPrimaryBtn.symbolName = "archivebox"
         }
         extractPrimaryBtn.invalidateIntrinsicContentSize()
-        extractPrimaryBtn.isEnabled = hasSel ? !isExtracting : true
-        extractToBtn.isEnabled = hasSel && !isExtracting
+        let busy = isExtracting || isTesting
+        extractPrimaryBtn.isEnabled = hasSel ? !busy : !isTesting
+        extractToBtn.isEnabled = hasSel && !busy
+        testIntegrityBtn.isEnabled = !busy
         selectionSummaryLabel.stringValue =
             hasSel
             ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
@@ -800,6 +841,43 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         enterDirectory(at: tableView.clickedRow)
     }
 
+    @objc private func testIntegrityClicked() {
+        guard !isTesting && !isExtracting else { return }
+        testGeneration &+= 1
+        let generation = testGeneration
+        isTesting = true
+        updateActionButtons()
+        let testingStatus = GotooL10n.text("archiveInspector.testingIntegrity", defaultValue: "Testing archive integrity…")
+        statsLabel.stringValue = testingStatus
+        selectionSummaryLabel.isHidden = true
+        operationBar.startIndeterminate(status: testingStatus)
+
+        let url = archiveURL
+        testTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.runWithArchivePassword { password in
+                await ArchiveBrowseService.testArchiveAsync(at: url, password: password)
+            }
+            guard !Task.isCancelled, self.testGeneration == generation else { return }
+            self.isTesting = false
+            self.testTask = nil
+            self.selectionSummaryLabel.isHidden = false
+            self.updateActionButtons()
+            switch result {
+            case .success:
+                let msg = String(
+                    format: GotooL10n.text("archive.test.passedSingle", defaultValue: "Archive integrity OK: %@"),
+                    url.lastPathComponent
+                )
+                self.statsLabel.stringValue = msg
+                self.operationBar.stop(hide: true, finalStatus: msg, priority: .medium)
+            case .failure(let err):
+                self.statsLabel.stringValue = err.message
+                self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
+            }
+        }
+    }
+
     @objc private func extractPrimaryClicked() {
         if selectedArchiveEntries().isEmpty {
             extractAllHere()
@@ -935,6 +1013,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     internal var isLoadingForTesting: Bool { isLoadingEntries }
     internal var isExtractingForTesting: Bool { isExtracting }
+    internal var isTestingForTesting: Bool { isTesting }
     internal var hasStoredPasswordForTesting: Bool {
         passwordStore.password(for: archiveURL, sessionID: passwordSessionID) != nil
     }
@@ -954,6 +1033,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     internal var previewTextLabelForTesting: NSTextField { previewTextLabel }
     internal var selectionSummaryLabelForTesting: NSTextField { selectionSummaryLabel }
     internal var upButtonForTesting: GotooPillButton { upBtn }
+    internal var testIntegrityButtonForTesting: GotooPillButton { testIntegrityBtn }
     internal var extractPrimaryButtonForTesting: GotooPillButton { extractPrimaryBtn }
     internal var extractToButtonForTesting: GotooPillButton { extractToBtn }
     internal var searchFieldForTesting: GotooCapsuleSearchField { searchField }
@@ -967,6 +1047,14 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         searchQuery = query
         searchField.stringValue = query
         reloadDisplayedEntries()
+    }
+
+    internal func triggerTestIntegrityForTesting() {
+        testIntegrityClicked()
+    }
+
+    internal func waitForTestForTesting() async {
+        await testTask?.value
     }
 
     internal func triggerExtractAllHereForTesting() {
