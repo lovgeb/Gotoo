@@ -638,8 +638,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ),
             (
                 GotooL10n.text("commandPalette.action.matchSelect.title", defaultValue: "Select by Criteria…"),
-                GotooL10n.text("commandPalette.action.matchSelect.subtitle", defaultValue: "Batch select by name, regex, extension, or size"),
+                GotooL10n.text("commandPalette.action.matchSelect.subtitle", defaultValue: "Batch select by wildcards, regex, extension, or size"),
                 "checklist", sc(.matchSelect), "matchSelect"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.deselectByPattern.title", defaultValue: "Deselect by Pattern…"),
+                GotooL10n.text(
+                    "commandPalette.action.deselectByPattern.subtitle",
+                    defaultValue: "Remove items matching wildcards, regex, extension, or size from selection"
+                ),
+                "checklist.unchecked", sc(.deselectByPattern), "deselectByPattern"
             ),
             (
                 GotooL10n.text("commandPalette.action.invertSelection.title", defaultValue: "Invert Selection"),

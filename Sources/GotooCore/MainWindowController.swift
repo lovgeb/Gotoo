@@ -18052,6 +18052,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .setFolderColor(let hex): applyFolderColor(hex, to: sel)
         case .resetFolderAppearance: resetFolderAppearance(for: sel)
         case .invertSelection: invertSelection()
+        case .matchSelect: showMatchSelect(initialMode: .replace)
+        case .deselectByPattern: showMatchSelect(initialMode: .deselect)
         case .imageTransform(let tr): transformSelectedImages(tr)
         case .convertImages: showConvertImages(entries: sel)
         case .compress: compressEntries(sel)
@@ -20240,7 +20242,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "browseArchive": browseArchive()
             case "splitFile": showSplitFileSheet()
             case "combineFiles": showCombineFilesSheet()
-            case "matchSelect": showMatchSelect()
+            case "matchSelect": showMatchSelect(initialMode: .replace)
+            case "deselectByPattern": showMatchSelect(initialMode: .deselect)
             case "invertSelection": invertSelection()
             case "selectSameType": selectSameType()
             case "quickFilter": openQuickFilter()
@@ -20593,17 +20596,51 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
-    public func showMatchSelect() {
-        let ctrl = MatchSelectWindowController()
-        ctrl.onApplySelection = { [weak self] query in
-            guard let self, let pane = self.state.activePane else { return }
+    public func showMatchSelect(initialMode: MatchSelectMode = .replace) {
+        let entries = state.activePane?.entries ?? []
+        let ctrl = MatchSelectWindowController(initialMode: initialMode, entries: entries)
+        ctrl.onApplySelection = { [weak self] query, mode in
+            guard let self, let pane = self.state.activePane, !query.isEmpty else { return }
             let matchNow = Date()
-            let evaluator = query.prepared(now: matchNow)
-            let matched = Set(pane.entries.filter { evaluator.matches($0) }.map(\.url))
-            self.state.updatePane(id: pane.id) { $0.selection = matched }
-            self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs(matched)
+            let matched = MatchSelectWindowController.matchedURLs(for: query, in: pane.entries, now: matchNow)
+            let updated = MatchSelectMode.applySelection(
+                mode: mode,
+                currentSelection: pane.selection,
+                matched: matched
+            )
+            self.state.updatePane(id: pane.id) { $0.selection = updated }
+            self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs(updated)
             self.syncStatusBarOnly()
-            self.state.setStatus("条件匹配选中 \(matched.count) 项", severity: .info)
+            let statusMessage: String
+            switch mode {
+            case .replace:
+                statusMessage = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.status.replaceFormat",
+                        defaultValue: "Selected %lld matching items"
+                    ),
+                    Int64(matched.count)
+                )
+            case .add:
+                statusMessage = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.status.addFormat",
+                        defaultValue: "Added %lld matching items (%lld selected)"
+                    ),
+                    Int64(matched.count),
+                    Int64(updated.count)
+                )
+            case .deselect:
+                statusMessage = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.status.deselectFormat",
+                        defaultValue: "Deselected %lld matching items (%lld remaining)"
+                    ),
+                    Int64(matched.count),
+                    Int64(updated.count)
+                )
+            }
+            self.state.setStatus(statusMessage, severity: .info)
         }
         matchSelectWindow = ctrl
         ctrl.showWindow(nil)

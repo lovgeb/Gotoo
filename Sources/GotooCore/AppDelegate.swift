@@ -851,6 +851,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 key: "f", mods: [.command, .option], actionID: .matchSelect))
         editMenu.addItem(
             makeItem(
+                GotooL10n.text(
+                    "menu.edit.deselectByPattern", defaultValue: "Deselect by Pattern…", comment: "Deselect by pattern menu item"
+                ),
+                #selector(deselectByPattern), key: "f", mods: [.command, .option, .shift], actionID: .deselectByPattern))
+        editMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.edit.quickFilter", defaultValue: "Inline Quick Filter", comment: "Inline quick filter menu item"),
                 #selector(openQuickFilter), key: "/", mods: [], actionID: .quickFilter))
         editMenu.addItem(
@@ -2206,7 +2212,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func invertSelection() { activeController?.invertSelection() }
     @objc private func selectSameType() { activeController?.selectSameType() }
     @objc private func openQuickFilter() { activeController?.openQuickFilter() }
-    @objc private func matchSelect() { activeController?.showMatchSelect() }
+    @objc private func matchSelect() { activeController?.showMatchSelect(initialMode: .replace) }
+    @objc private func deselectByPattern() { activeController?.showMatchSelect(initialMode: .deselect) }
     @objc private func focusSearch() { activeController?.focusSearchField() }
     @objc private func switchView(_ sender: NSMenuItem) {
         if let m = ViewMode.allCases[safe: sender.tag] { activeController?.setViewMode(m) }

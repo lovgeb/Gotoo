@@ -2993,38 +2993,125 @@ public final class FileHashWindowController:
 
 // MARK: - 2. 按条件选择窗口 (⌥⌘F)
 
+public enum MatchSelectMode: String, CaseIterable, Sendable {
+    case replace
+    case add
+    case deselect
+
+    public var localizedTitle: String {
+        switch self {
+        case .replace:
+            return GotooL10n.text("fileTools.matchSelect.mode.replace", defaultValue: "Replace")
+        case .add:
+            return GotooL10n.text("fileTools.matchSelect.mode.add", defaultValue: "Add")
+        case .deselect:
+            return GotooL10n.text("fileTools.matchSelect.mode.deselect", defaultValue: "Deselect")
+        }
+    }
+
+    public var applyButtonTitle: String {
+        switch self {
+        case .replace:
+            return GotooL10n.text("fileTools.matchSelect.apply", defaultValue: "Select Matches")
+        case .add:
+            return GotooL10n.text("fileTools.matchSelect.applyAdd", defaultValue: "Add Matches")
+        case .deselect:
+            return GotooL10n.text("fileTools.matchSelect.applyDeselect", defaultValue: "Deselect Matches")
+        }
+    }
+
+    public var windowTitle: String {
+        switch self {
+        case .replace, .add:
+            return GotooL10n.text("fileTools.matchSelect.title", defaultValue: "Match & Select")
+        case .deselect:
+            return GotooL10n.text("fileTools.matchSelect.deselectTitle", defaultValue: "Deselect by Pattern")
+        }
+    }
+
+    public static func applySelection(
+        mode: MatchSelectMode,
+        currentSelection: Set<URL>,
+        matched: Set<URL>
+    ) -> Set<URL> {
+        switch mode {
+        case .replace:
+            return matched
+        case .add:
+            return currentSelection.union(matched)
+        case .deselect:
+            return currentSelection.subtracting(matched)
+        }
+    }
+}
+
 @MainActor
 public final class MatchSelectWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
 
-    public var onApplySelection: ((SearchQuery) -> Void)?
+    public static let recentPatternsDefaultsKey = "Gotoo.MatchSelect.RecentPatterns"
+    public static let maxRecentPatterns = 15
+
+    public var onApplySelection: ((SearchQuery, MatchSelectMode) -> Void)?
+    public private(set) var selectedMode: MatchSelectMode
+    private let entries: [FileEntry]
+    private let defaults: UserDefaults
+    private var recentPatterns: [String] = []
+
     private let formCard = GotooCardView(frame: .zero)
+    private let modeLabel: NSTextField
+    private let modeControl: GotooSegmentedPill
     private let hintLabel: NSTextField
     private let queryField = GotooCapsuleTextField(frame: .zero)
     private let kindLabel: NSTextField
     private let kindPopUp = GotooPopUpButton(frame: .zero)
+    private let recentLabel: NSTextField
+    private let recentPopUp = GotooPopUpButton(frame: .zero)
+    private let matchCountLabel: NSTextField
     private let cancelBtn: GotooPillButton
     private let okBtn: GotooPillButton
     private var secondaryLabels: [NSTextField] = []
 
     private var formCardTopConstraint: NSLayoutConstraint?
     private var formCardBottomConstraint: NSLayoutConstraint?
+    private var modeControlTopConstraint: NSLayoutConstraint?
+    private var modeControlHeightConstraint: NSLayoutConstraint?
     private var hintTopConstraint: NSLayoutConstraint?
     private var queryFieldTopConstraint: NSLayoutConstraint?
     private var queryFieldHeightConstraint: NSLayoutConstraint?
     private var kindPopUpTopConstraint: NSLayoutConstraint?
     private var kindPopUpHeightConstraint: NSLayoutConstraint?
     private var kindPopUpMinWidthConstraint: NSLayoutConstraint?
+    private var recentPopUpTopConstraint: NSLayoutConstraint?
+    private var recentPopUpHeightConstraint: NSLayoutConstraint?
+    private var recentPopUpMinWidthConstraint: NSLayoutConstraint?
+    private var matchCountTopConstraint: NSLayoutConstraint?
+    private var matchCountHeightConstraint: NSLayoutConstraint?
     private var okBtnBottomConstraint: NSLayoutConstraint?
     private var okBtnHeightConstraint: NSLayoutConstraint?
     private var okBtnMinWidthConstraint: NSLayoutConstraint?
     private var cancelBtnHeightConstraint: NSLayoutConstraint?
     private var cancelBtnMinWidthConstraint: NSLayoutConstraint?
 
-    public init() {
+    public init(
+        initialMode: MatchSelectMode = .replace,
+        entries: [FileEntry] = [],
+        defaults: UserDefaults = .standard
+    ) {
+        self.selectedMode = initialMode
+        self.entries = entries
+        self.defaults = defaults
+        self.modeLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("fileTools.matchSelect.modeLabel", defaultValue: "Mode"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .left
+        )
+        self.modeControl = GotooSegmentedPill(
+            titles: MatchSelectMode.allCases.map(\.localizedTitle)
+        )
         self.hintLabel = NSTextField(
             wrappingLabelWithString: GotooL10n.text(
                 "fileTools.matchSelect.syntaxHint",
-                defaultValue: "Syntax: ext:swift  -exclude  /regex/  size:>1MB  modified:7d"
+                defaultValue: "Syntax: *.log  IMG_??.png  ext:swift  -exclude  /regex/  size:>1MB  modified:7d"
             )
         )
         self.kindLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -3032,31 +3119,81 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             font: DesignTokens.fontSmall(11.5),
             alignment: .left
         )
+        self.recentLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("fileTools.matchSelect.recentLabel", defaultValue: "Recent"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .left
+        )
+        self.matchCountLabel = NSTextField.gotooOpticallyCenteredLabel(
+            "",
+            font: DesignTokens.fontSmall(11),
+            alignment: .left
+        )
         self.cancelBtn = GotooPillButton(
             title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
             style: .neutral
         )
         self.okBtn = GotooPillButton(
-            title: GotooL10n.text("fileTools.matchSelect.apply", defaultValue: "Select Matches"),
+            title: initialMode.applyButtonTitle,
             style: .accent
         )
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 468, height: 210),
+            contentRect: NSRect(x: 0, y: 0, width: 492, height: 300),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        win.title = GotooL10n.text("fileTools.matchSelect.title", defaultValue: "Match & Select")
+        win.title = initialMode.windowTitle
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI()
+        reloadRecentPatterns()
+        updateModeUI()
+        updateLiveMatchCount()
         registerForThemeUpdates()
         applyTheme()
         rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public static func matchedURLs(
+        for query: SearchQuery,
+        in entries: [FileEntry],
+        now: Date = Date()
+    ) -> Set<URL> {
+        guard !query.isEmpty else { return [] }
+        let evaluator = query.prepared(now: now)
+        return Set(entries.filter { evaluator.matches($0) }.map(\.url))
+    }
+
+    public static func loadRecentPatterns(from defaults: UserDefaults = .standard) -> [String] {
+        let raw = defaults.stringArray(forKey: recentPatternsDefaultsKey) ?? []
+        var deduped: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !deduped.contains(trimmed) {
+                deduped.append(trimmed)
+                if deduped.count >= maxRecentPatterns {
+                    break
+                }
+            }
+        }
+        return deduped
+    }
+
+    public static func recordRecentPattern(_ pattern: String, in defaults: UserDefaults = .standard) {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = loadRecentPatterns(from: defaults)
+        list.removeAll { $0 == trimmed }
+        list.insert(trimmed, at: 0)
+        if list.count > maxRecentPatterns {
+            list = Array(list.prefix(maxRecentPatterns))
+        }
+        defaults.set(list, forKey: recentPatternsDefaultsKey)
+    }
 
     public override func preferredInitialFirstResponder() -> NSView? {
         queryField.textField
@@ -3070,9 +3207,12 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         for label in secondaryLabels {
             label.textColor = theme.inkSecondary
         }
+        matchCountLabel.textColor = theme.inkTertiary
         queryField.applyTheme()
         formCard.needsDisplay = true
+        modeControl.needsDisplay = true
         kindPopUp.needsDisplay = true
+        recentPopUp.needsDisplay = true
         applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
     }
@@ -3082,44 +3222,56 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
         let hintFont = DesignTokens.fontSmall(11)
         let labelFont = DesignTokens.fontSmall(11.5)
+        let countFont = DesignTokens.fontSmall(11)
         let buttonFont = DesignTokens.fontMedium(11)
 
+        modeLabel.font = labelFont
         hintLabel.font = hintFont
         kindLabel.font = labelFont
+        recentLabel.font = labelFont
+        matchCountLabel.font = countFont
         queryField.font = DesignTokens.fontBody(13)
+        modeControl.applyTextScale()
         queryField.applyTextScale()
         kindPopUp.applyTextScale()
+        recentPopUp.applyTextScale()
         cancelBtn.font = buttonFont
         okBtn.font = buttonFont
 
+        let modeH = GotooScaledSheetLayout.controlHeight(26)
         let fieldH = GotooScaledSheetLayout.controlHeight(28)
         let popUpH = GotooScaledSheetLayout.controlHeight(26)
+        let countH = GotooScaledSheetLayout.singleLineHeight(for: countFont, minimum: 16)
         let btnH = GotooScaledSheetLayout.controlHeight(28)
-        let cardTop = GotooScaledSheetLayout.rowSpacing(18)
+        let cardTop = GotooScaledSheetLayout.rowSpacing(16)
         let cardPad = GotooScaledSheetLayout.rowSpacing(12)
-        let rowGap = GotooScaledSheetLayout.rowSpacing(12)
-        let sectionGap = GotooScaledSheetLayout.rowSpacing(16)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(10)
+        let sectionGap = GotooScaledSheetLayout.rowSpacing(12)
         let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
         let footerGap = GotooScaledSheetLayout.rowSpacing(12)
         let footerHeight = footerBottom + btnH + footerGap
 
-        let okMinW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 84, extraPadding: 8)
+        let okMinW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 96, extraPadding: 8)
         let cancelMinW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+        let modeLblW = ceil(modeLabel.intrinsicContentSize.width)
         let kindLblW = ceil(kindLabel.intrinsicContentSize.width)
+        let recentLblW = ceil(recentLabel.intrinsicContentSize.width)
+        let maxLblW = max(modeLblW, max(kindLblW, recentLblW))
+        let modeCtrlW = ceil(modeControl.intrinsicContentSize.width)
         let desiredPopMinW = max(
             GotooScaledSheetLayout.textHeight(224),
-            ceil(kindPopUp.intrinsicContentSize.width)
+            max(ceil(kindPopUp.intrinsicContentSize.width), ceil(recentPopUp.intrinsicContentSize.width))
         )
         let desiredW = max(
-            GotooScaledSheetLayout.textHeight(468),
+            GotooScaledSheetLayout.textHeight(492),
             max(
-                32 + 24 + kindLblW + 10 + desiredPopMinW,
+                32 + 24 + maxLblW + 10 + max(desiredPopMinW, modeCtrlW),
                 32 + cancelMinW + 8 + okMinW
             )
         )
         let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
-            desired: NSSize(width: desiredW, height: 210),
-            minSize: NSSize(width: 468, height: 210),
+            desired: NSSize(width: desiredW, height: 300),
+            minSize: NSSize(width: 492, height: 300),
             for: win
         )
         let innerCardW = max(160, widthBounded.width - 32 - 24)
@@ -3130,26 +3282,36 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             width: innerCardW,
             minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
         )
+        let modeRowH = max(modeH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
         let kindRowH = max(popUpH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
+        let recentRowH = max(popUpH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
         let desiredH = max(
-            210,
-            cardTop + cardPad + hintH + rowGap + fieldH + sectionGap + kindRowH + cardPad + footerHeight
+            300,
+            cardTop + cardPad + modeRowH + rowGap + hintH + rowGap + fieldH + sectionGap
+                + kindRowH + rowGap + recentRowH + rowGap + countH + cardPad + footerHeight
         )
         let bounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: desiredH),
-            minSize: NSSize(width: 468, height: 210),
+            minSize: NSSize(width: 492, height: 300),
             for: win
         )
 
-        let availablePopW = max(120, bounded.width - 32 - 24 - kindLblW - 10)
+        let availablePopW = max(120, bounded.width - 32 - 24 - maxLblW - 10)
         formCardTopConstraint?.constant = cardTop
         formCardBottomConstraint?.constant = -footerHeight
-        hintTopConstraint?.constant = cardPad
+        modeControlTopConstraint?.constant = cardPad
+        modeControlHeightConstraint?.constant = modeH
+        hintTopConstraint?.constant = rowGap
         queryFieldTopConstraint?.constant = rowGap
         queryFieldHeightConstraint?.constant = fieldH
         kindPopUpTopConstraint?.constant = sectionGap
         kindPopUpHeightConstraint?.constant = popUpH
         kindPopUpMinWidthConstraint?.constant = min(desiredPopMinW, availablePopW)
+        recentPopUpTopConstraint?.constant = rowGap
+        recentPopUpHeightConstraint?.constant = popUpH
+        recentPopUpMinWidthConstraint?.constant = min(desiredPopMinW, availablePopW)
+        matchCountTopConstraint?.constant = rowGap
+        matchCountHeightConstraint?.constant = countH
         okBtnBottomConstraint?.constant = -footerBottom
         okBtnHeightConstraint?.constant = btnH
         okBtnMinWidthConstraint?.constant = okMinW
@@ -3158,8 +3320,11 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
         GotooScaledSheetLayout.applyContentSize(bounded, to: win)
         hintLabel.preferredMaxLayoutWidth = max(160, content.bounds.width - 32 - 24)
+        modeLabel.invalidateIntrinsicContentSize()
         hintLabel.invalidateIntrinsicContentSize()
         kindLabel.invalidateIntrinsicContentSize()
+        recentLabel.invalidateIntrinsicContentSize()
+        matchCountLabel.invalidateIntrinsicContentSize()
         content.needsLayout = true
         content.layoutSubtreeIfNeeded()
         content.needsDisplay = true
@@ -3177,6 +3342,24 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         formCard.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(formCard)
 
+        modeLabel.textColor = theme.inkSecondary
+        modeLabel.translatesAutoresizingMaskIntoConstraints = false
+        modeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        modeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        secondaryLabels.append(modeLabel)
+        content.addSubview(modeLabel)
+
+        modeControl.selectedIndex = MatchSelectMode.allCases.firstIndex(of: selectedMode) ?? 0
+        modeControl.translatesAutoresizingMaskIntoConstraints = false
+        modeControl.onSelect = { [weak self] idx in
+            guard let self, let mode = MatchSelectMode.allCases[safe: idx] else { return }
+            self.selectedMode = mode
+            self.updateModeUI()
+            self.updateLiveMatchCount()
+        }
+        GotooAccessibilityHelpers.associateLabel(modeLabel, with: modeControl)
+        content.addSubview(modeControl)
+
         hintLabel.font = DesignTokens.fontSmall(11)
         hintLabel.textColor = theme.inkSecondary
         hintLabel.alignment = .left
@@ -3186,12 +3369,17 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
         queryField.placeholderString = GotooL10n.text(
             "fileTools.matchSelect.queryPlaceholder",
-            defaultValue: "e.g. ext:png -thumb or /report_\\d+/"
+            defaultValue: "e.g. *.png -thumb, IMG_??.jpg, or /report_\\d+/"
         )
         queryField.font = DesignTokens.fontBody(13)
         queryField.translatesAutoresizingMaskIntoConstraints = false
+        queryField.onTextChanged = { [weak self] _ in self?.updateLiveMatchCount() }
         queryField.onSubmit = { [weak self] _ in self?.apply() }
-        GotooAccessibilityHelpers.associateLabel(hintLabel, with: queryField, fallbackLabel: "匹配条件")
+        GotooAccessibilityHelpers.associateLabel(
+            hintLabel,
+            with: queryField,
+            fallbackLabel: GotooL10n.text("fileTools.matchSelect.queryFieldA11y", defaultValue: "Match criteria")
+        )
         content.addSubview(queryField)
 
         kindLabel.textColor = theme.inkSecondary
@@ -3204,6 +3392,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         kindPopUp.setItems(
             [
                 GotooL10n.text("fileTools.matchSelect.kind.any", defaultValue: "Any"),
+                GotooL10n.text("fileTools.matchSelect.kind.filesOnly", defaultValue: "Files Only (-kind:folder)"),
                 GotooL10n.text("fileTools.matchSelect.kind.folder", defaultValue: "Folders Only (kind:folder)"),
                 GotooL10n.text("fileTools.matchSelect.kind.image", defaultValue: "Images (kind:image)"),
                 GotooL10n.text("fileTools.matchSelect.kind.video", defaultValue: "Videos (kind:video)"),
@@ -3213,8 +3402,31 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             selectedIndex: 0
         )
         kindPopUp.translatesAutoresizingMaskIntoConstraints = false
+        kindPopUp.onSelect = { [weak self] _, _ in self?.updateLiveMatchCount() }
         GotooAccessibilityHelpers.associateLabel(kindLabel, with: kindPopUp)
         content.addSubview(kindPopUp)
+
+        recentLabel.textColor = theme.inkSecondary
+        recentLabel.translatesAutoresizingMaskIntoConstraints = false
+        recentLabel.setContentHuggingPriority(.required, for: .horizontal)
+        recentLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        secondaryLabels.append(recentLabel)
+        content.addSubview(recentLabel)
+
+        recentPopUp.translatesAutoresizingMaskIntoConstraints = false
+        recentPopUp.onSelect = { [weak self] idx, _ in
+            guard let self, idx > 0, let pattern = self.recentPatterns[safe: idx - 1] else { return }
+            self.queryField.stringValue = pattern
+            self.kindPopUp.selectItem(at: 0)
+            self.recentPopUp.selectItem(at: 0)
+            self.updateLiveMatchCount()
+        }
+        GotooAccessibilityHelpers.associateLabel(recentLabel, with: recentPopUp)
+        content.addSubview(recentPopUp)
+
+        matchCountLabel.textColor = theme.inkTertiary
+        matchCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(matchCountLabel)
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
@@ -3231,39 +3443,64 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         okBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         content.addSubview(okBtn)
 
-        let cardTop = formCard.topAnchor.constraint(equalTo: content.topAnchor, constant: 18)
+        let cardTop = formCard.topAnchor.constraint(equalTo: content.topAnchor, constant: 16)
         let cardBottom = formCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -54)
-        let hintTop = hintLabel.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 12)
-        let queryTop = queryField.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 12)
+        let modeTop = modeControl.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 12)
+        let modeH = modeControl.heightAnchor.constraint(equalToConstant: 26)
+        let hintTop = hintLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 10)
+        let queryTop = queryField.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 10)
         let queryH = queryField.heightAnchor.constraint(equalToConstant: 28)
-        let popTop = kindPopUp.topAnchor.constraint(equalTo: queryField.bottomAnchor, constant: 16)
+        let popTop = kindPopUp.topAnchor.constraint(equalTo: queryField.bottomAnchor, constant: 12)
         let popMinW = kindPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224)
         let popH = kindPopUp.heightAnchor.constraint(equalToConstant: 26)
+        let recentTop = recentPopUp.topAnchor.constraint(equalTo: kindPopUp.bottomAnchor, constant: 10)
+        let recentMinW = recentPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224)
+        let recentH = recentPopUp.heightAnchor.constraint(equalToConstant: 26)
+        let countTop = matchCountLabel.topAnchor.constraint(equalTo: recentPopUp.bottomAnchor, constant: 10)
+        let countH = matchCountLabel.heightAnchor.constraint(equalToConstant: 16)
         let okBottom = okBtn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
         let okH = okBtn.heightAnchor.constraint(equalToConstant: 28)
-        let okMinW = okBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 84)
+        let okMinW = okBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 96)
         let cancelH = cancelBtn.heightAnchor.constraint(equalToConstant: 28)
         let cancelMinW = cancelBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 76)
 
         formCardTopConstraint = cardTop
         formCardBottomConstraint = cardBottom
+        modeControlTopConstraint = modeTop
+        modeControlHeightConstraint = modeH
         hintTopConstraint = hintTop
         queryFieldTopConstraint = queryTop
         queryFieldHeightConstraint = queryH
         kindPopUpTopConstraint = popTop
         kindPopUpMinWidthConstraint = popMinW
         kindPopUpHeightConstraint = popH
+        recentPopUpTopConstraint = recentTop
+        recentPopUpMinWidthConstraint = recentMinW
+        recentPopUpHeightConstraint = recentH
+        matchCountTopConstraint = countTop
+        matchCountHeightConstraint = countH
         okBtnBottomConstraint = okBottom
         okBtnHeightConstraint = okH
         okBtnMinWidthConstraint = okMinW
         cancelBtnHeightConstraint = cancelH
         cancelBtnMinWidthConstraint = cancelMinW
 
+        let popLeadingPreferred = kindPopUp.leadingAnchor.constraint(equalTo: kindLabel.trailingAnchor, constant: 10)
+        popLeadingPreferred.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
             formCard.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             formCard.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             cardTop,
             cardBottom,
+
+            modeLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            modeLabel.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+
+            modeControl.leadingAnchor.constraint(equalTo: kindPopUp.leadingAnchor),
+            modeControl.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),
+            modeTop,
+            modeH,
 
             hintLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
             hintLabel.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
@@ -3277,11 +3514,28 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             kindLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
             kindLabel.centerYAnchor.constraint(equalTo: kindPopUp.centerYAnchor),
 
-            kindPopUp.leadingAnchor.constraint(equalTo: kindLabel.trailingAnchor, constant: 10),
+            kindPopUp.leadingAnchor.constraint(greaterThanOrEqualTo: modeLabel.trailingAnchor, constant: 10),
+            kindPopUp.leadingAnchor.constraint(greaterThanOrEqualTo: kindLabel.trailingAnchor, constant: 10),
+            kindPopUp.leadingAnchor.constraint(greaterThanOrEqualTo: recentLabel.trailingAnchor, constant: 10),
+            popLeadingPreferred,
             kindPopUp.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),
             popTop,
             popMinW,
             popH,
+
+            recentLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            recentLabel.centerYAnchor.constraint(equalTo: recentPopUp.centerYAnchor),
+
+            recentPopUp.leadingAnchor.constraint(equalTo: kindPopUp.leadingAnchor),
+            recentPopUp.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),
+            recentTop,
+            recentMinW,
+            recentH,
+
+            matchCountLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            matchCountLabel.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
+            countTop,
+            countH,
 
             okBtn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             okBottom,
@@ -3296,21 +3550,75 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         content.layoutSubtreeIfNeeded()
     }
 
+    private func reloadRecentPatterns() {
+        recentPatterns = Self.loadRecentPatterns(from: defaults)
+        if recentPatterns.isEmpty {
+            recentPopUp.setItems(
+                [GotooL10n.text("fileTools.matchSelect.recentEmpty", defaultValue: "No Recent Patterns")],
+                selectedIndex: 0
+            )
+            recentPopUp.isEnabled = false
+        } else {
+            let placeholder = GotooL10n.text("fileTools.matchSelect.recentPlaceholder", defaultValue: "Choose a recent pattern…")
+            recentPopUp.setItems([placeholder] + recentPatterns, selectedIndex: 0)
+            recentPopUp.isEnabled = true
+        }
+    }
+
+    private func updateModeUI() {
+        window?.title = selectedMode.windowTitle
+        okBtn.title = selectedMode.applyButtonTitle
+        let okMinW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 96, extraPadding: 8)
+        okBtnMinWidthConstraint?.constant = okMinW
+    }
+
+    private func currentRawQuery() -> String {
+        var parts = [queryField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)]
+        switch kindPopUp.indexOfSelectedItem {
+        case 1: parts.append("-kind:folder")
+        case 2: parts.append("kind:folder")
+        case 3: parts.append("kind:image")
+        case 4: parts.append("kind:video")
+        case 5: parts.append("kind:code")
+        case 6: parts.append("kind:archive")
+        default: break
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private func updateLiveMatchCount() {
+        let raw = currentRawQuery()
+        let query = SearchQuery(rawQuery: raw)
+        if query.isEmpty {
+            matchCountLabel.stringValue = GotooL10n.text(
+                "fileTools.matchSelect.liveCountEmpty",
+                defaultValue: "Enter a pattern or choose a type to preview matches"
+            )
+            return
+        }
+        let matched = Self.matchedURLs(for: query, in: entries)
+        matchCountLabel.stringValue = String(
+            format: GotooL10n.text(
+                "fileTools.matchSelect.liveCountFormat",
+                defaultValue: "%lld of %lld items match"
+            ),
+            Int64(matched.count),
+            Int64(entries.count)
+        )
+    }
+
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
 
     @objc private func apply() {
-        var parts = [queryField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)]
-        switch kindPopUp.indexOfSelectedItem {
-        case 1: parts.append("kind:folder")
-        case 2: parts.append("kind:image")
-        case 3: parts.append("kind:video")
-        case 4: parts.append("kind:code")
-        case 5: parts.append("kind:archive")
-        default: break
+        let raw = currentRawQuery()
+        let query = SearchQuery(rawQuery: raw)
+        guard !query.isEmpty else {
+            window?.close()
+            return
         }
-        let raw = parts.filter { !$0.isEmpty }.joined(separator: " ")
-        onApplySelection?(SearchQuery(rawQuery: raw))
+        Self.recordRecentPattern(raw, in: defaults)
+        onApplySelection?(query, selectedMode)
         window?.close()
     }
 }
