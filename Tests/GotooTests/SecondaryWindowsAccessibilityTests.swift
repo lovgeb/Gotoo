@@ -380,6 +380,264 @@ struct SecondaryWindowsAccessibilityTests {
         #expect(roHarness.poster.posted.last?.message == MarkdownDocumentError.readOnlyDocument.localizedDescription)
     }
 
+    @MainActor
+    @Test("MarkdownEditorWindowController outline supports keyboard focus ring, Space/Return jump, H1-H6 semantics, and announcements")
+    func markdownEditorOutlineFocusSemanticsAndAnnouncements() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("outline-a11y.md")
+        let markdown = """
+            # Overview
+
+            Intro paragraph.
+
+            ## Architecture
+
+            Details paragraph.
+
+            ### Rendering
+
+            More details.
+
+            #### Accessibility
+
+            WCAG details.
+
+            ##### Contrast
+
+            Light theme details.
+
+            ###### Notes
+
+            Footer notes.
+            """
+        try markdown.write(to: mdURL, atomically: true, encoding: .utf8)
+
+        let harness = makeAnnouncementHarness()
+        let editor = MarkdownEditorWindowController(
+            fileURL: mdURL,
+            initialMode: .split,
+            announcementService: harness.service
+        )
+        let window = try #require(editor.window)
+        defer { editor.close() }
+
+        // Initial setup must not emit mode or heading announcements.
+        harness.scheduler.advance(by: 0.30)
+        #expect(harness.poster.posted.isEmpty)
+
+        // Outline table uses GotooAccessibleTableView and GotooAccessibleTableRowView.
+        let outlineTable = try #require(editor.outlineTableViewForTesting as? GotooAccessibleTableView)
+        #expect(editor.headings.count == 6)
+
+        let rowView = try #require(editor.tableView(outlineTable, rowViewForRow: 0) as? GotooAccessibleTableRowView)
+        #expect(rowView.drawsSelectionBackground == true)
+
+        // Every outline row cell exposes a non-empty accessibilityLabel with heading level (1-6) and title.
+        let expectedTitles = ["Overview", "Architecture", "Rendering", "Accessibility", "Contrast", "Notes"]
+        for row in 0..<6 {
+            let cell = try #require(editor.tableView(outlineTable, viewFor: nil, row: row))
+            let a11yLabel = try #require(cell.accessibilityLabel())
+            #expect(!a11yLabel.isEmpty)
+            #expect(a11yLabel.contains("\(row + 1)"))
+            #expect(a11yLabel.contains(expectedTitles[row]))
+            #expect(cell.toolTip == expectedTitles[row])
+        }
+
+        // Keyboard focus into outline activates focus ring and auto-selects row 0.
+        outlineTable.deselectAll(nil)
+        #expect(outlineTable.selectedRow == -1)
+        let focused = window.makeFirstResponder(outlineTable)
+        #expect(focused == true)
+        #expect(outlineTable.showsKeyboardFocusRing == true)
+        #expect(outlineTable.selectedRow == 0)
+        harness.scheduler.advance(by: 0.20)
+        harness.poster.posted.removeAll()
+
+        // Space and Return trigger jumpToHeading without moving first responder away from outline.
+        outlineTable.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        harness.scheduler.advance(by: 0.20)
+        harness.poster.posted.removeAll()
+        harness.clock.advance(by: 3.0)
+
+        let spaceEvent = try makeKeyEvent(keyCode: 49, characters: " ")
+        outlineTable.keyDown(with: spaceEvent)
+        harness.scheduler.advance(by: 0.20)
+        #expect(window.firstResponder === outlineTable)
+        #expect(editor.editorTextViewForTesting.selectedRange() == editor.headings[2].sourceRange)
+        #expect(harness.poster.posted.count == 1)
+        let spaceMessage = try #require(harness.poster.posted.last?.message)
+        #expect(spaceMessage.contains("3"))
+        #expect(spaceMessage.contains("Rendering"))
+
+        harness.clock.advance(by: 3.0)
+        let returnEvent = try makeKeyEvent(keyCode: 36, characters: "\r")
+        outlineTable.keyDown(with: returnEvent)
+        harness.scheduler.advance(by: 0.20)
+        #expect(window.firstResponder === outlineTable)
+        #expect(harness.poster.posted.count == 2)
+
+        // Rapid arrow-key heading jumps coalesce through AccessibilityAnnouncementService debounce.
+        harness.poster.posted.removeAll()
+        harness.clock.advance(by: 3.0)
+        editor.jumpToHeading(at: 0)
+        editor.jumpToHeading(at: 1)
+        editor.jumpToHeading(at: 4)
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.count == 1)
+        let coalescedMessage = try #require(harness.poster.posted.last?.message)
+        #expect(coalescedMessage.contains("5"))
+        #expect(coalescedMessage.contains("Contrast"))
+
+        // setViewMode announces only when mode actually changes.
+        harness.poster.posted.removeAll()
+        harness.clock.advance(by: 3.0)
+        editor.setViewMode(.split)
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.isEmpty)
+
+        editor.setViewMode(.preview)
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.count == 1)
+        let previewAnnouncement = try #require(harness.poster.posted.last?.message)
+        #expect(previewAnnouncement.contains(GotooL10n.text("markdown.mode.preview", defaultValue: "Preview")))
+
+        editor.setViewMode(.edit)
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.count == 2)
+        let editAnnouncement = try #require(harness.poster.posted.last?.message)
+        #expect(editAnnouncement.contains(GotooL10n.text("markdown.mode.edit", defaultValue: "Edit")))
+    }
+
+    @MainActor
+    @Test("MarkdownDocumentService large-file notice meets 4.5:1 standard and 7.0:1 increased contrast across all five light themes")
+    func markdownLargeFileNoticeContrastAcrossLightThemes() throws {
+        _ = NSApplication.shared
+        let notice = MarkdownDocumentService.largeFileNotice(fileSizeBytes: 6 * 1024 * 1024)
+
+        for preset in ThemePreset.allCases {
+            let standardTheme = ResolvedTheme.resolve(
+                preset: preset,
+                isDark: false,
+                increasedContrast: false
+            )
+            let standardRendered = MarkdownDocumentService.render(
+                "# Large Document\n",
+                theme: standardTheme,
+                baseFontSize: 13.0,
+                largeFileNotice: notice
+            )
+            let standardAttrs = standardRendered.attributedString.attributes(at: 0, effectiveRange: nil)
+            let standardFG = try #require(standardAttrs[.foregroundColor] as? NSColor)
+            let standardBG = try #require(standardAttrs[.backgroundColor] as? NSColor)
+            let standardEffectiveBG = standardBG.composited(over: standardTheme.surfaceBackground)
+            #expect(standardFG.wcagContrastRatio(over: standardEffectiveBG) >= 4.5)
+
+            let increasedTheme = ResolvedTheme.resolve(
+                preset: preset,
+                isDark: false,
+                increasedContrast: true
+            )
+            let increasedRendered = MarkdownDocumentService.render(
+                "# Large Document\n",
+                theme: increasedTheme,
+                baseFontSize: 13.0,
+                largeFileNotice: notice
+            )
+            let increasedAttrs = increasedRendered.attributedString.attributes(at: 0, effectiveRange: nil)
+            let increasedFG = try #require(increasedAttrs[.foregroundColor] as? NSColor)
+            let increasedBG = try #require(increasedAttrs[.backgroundColor] as? NSColor)
+            let increasedEffectiveBG = increasedBG.composited(over: increasedTheme.surfaceBackground)
+            #expect(increasedFG.wcagContrastRatio(over: increasedEffectiveBG) >= 7.0)
+        }
+    }
+
+    @MainActor
+    @Test("MarkdownEditorWindowController wraps headerBar without overlap and scrolls loadErrorCard at 200% text scale and 680x460")
+    func markdownEditorResponsiveHeaderAndScrollableLoadErrorAt200Scale() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("very-long-architecture-specification-document.md")
+        try "# Heading\n\nBody.\n".write(to: mdURL, atomically: true, encoding: .utf8)
+
+        let editor = MarkdownEditorWindowController(fileURL: mdURL, initialMode: .split)
+        let window = try #require(editor.window)
+        defer { editor.close() }
+
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(editor.isHeaderWrappedForTesting == false)
+
+        // Make statusLabel visible ("Unsaved changes") and test 200% text scale at 680x460 min size.
+        editor.setEditorTextForTesting("# Heading\n\nEdited body.\n")
+        DesignTokens.configureTextScale(2.0)
+        window.setContentSize(NSSize(width: 680, height: 460))
+        editor.applyTextScale()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(editor.isHeaderWrappedForTesting == true)
+
+        let headerBar = editor.headerBarForTesting
+        let titleRect = editor.titleLabelForTesting.convert(editor.titleLabelForTesting.bounds, to: headerBar)
+        let statusRect = editor.statusLabelForTesting.convert(editor.statusLabelForTesting.bounds, to: headerBar)
+        let modeRect = editor.modeSegmentedForTesting.convert(editor.modeSegmentedForTesting.bounds, to: headerBar)
+        let saveRect = editor.saveBtnForTesting.convert(editor.saveBtnForTesting.bounds, to: headerBar)
+
+        let headerControls = [titleRect, statusRect, modeRect, saveRect]
+        for rect in headerControls {
+            #expect(rect.width > 0)
+            #expect(rect.height > 0)
+            #expect(rect.minX >= -1)
+            #expect(rect.maxX <= headerBar.bounds.width + 1)
+            #expect(rect.minY >= -1)
+            #expect(rect.maxY <= headerBar.bounds.height + 1)
+        }
+        for firstIdx in 0..<headerControls.count {
+            for secondIdx in (firstIdx + 1)..<headerControls.count {
+                #expect(!headerControls[firstIdx].intersects(headerControls[secondIdx]))
+            }
+        }
+
+        // Load error card scrolls inside GotooScrollView without clipping at 200% text scale and 680x460.
+        let missingURL = dir.appendingPathComponent("missing-at-200-percent-scale.md")
+        let errorEditor = MarkdownEditorWindowController(fileURL: missingURL, initialMode: .split)
+        let errorWindow = try #require(errorEditor.window)
+        defer { errorEditor.close() }
+
+        errorWindow.setContentSize(NSSize(width: 680, height: 460))
+        errorEditor.setOutlineVisible(false)
+        errorEditor.applyTextScale()
+        errorWindow.contentView?.layoutSubtreeIfNeeded()
+        errorEditor.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: errorWindow))
+
+        #expect(errorEditor.isLoadErrorViewVisible == true)
+        let scrollView = errorEditor.loadErrorScrollViewForTesting
+        let documentView = try #require(scrollView.documentView)
+        let card = errorEditor.loadErrorCardForTesting
+        #expect(card.superview === documentView)
+        #expect(card.frame.width > 420)
+        #expect(documentView.frame.height >= card.frame.height)
+
+        let errTitle = errorEditor.loadErrorTitleLabelForTesting.frame
+        let errDetail = errorEditor.loadErrorDetailLabelForTesting.frame
+        let errRetry = errorEditor.loadErrorRetryBtnForTesting.frame
+        for subRect in [errTitle, errDetail, errRetry] {
+            #expect(subRect.width > 0)
+            #expect(subRect.height > 0)
+            #expect(card.bounds.contains(subRect))
+        }
+        #expect(!errTitle.intersects(errDetail))
+        #expect(!errDetail.intersects(errRetry))
+        #expect(!errTitle.intersects(errRetry))
+    }
+
     // MARK: - 4. ArchiveInspectorWindowController
 
     @MainActor
