@@ -159,6 +159,82 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Restore git file timestamps
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+          import time
+
+          start = time.monotonic()
+          tracked = [
+              path
+              for path in subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+              if path
+          ]
+          remaining = set(tracked)
+
+          if not remaining:
+              print("No git-tracked files found.")
+              sys.exit(0)
+
+          log_output = subprocess.check_output(
+              [
+                  "git",
+                  "log",
+                  "-m",
+                  "--first-parent",
+                  "--no-renames",
+                  "--name-only",
+                  "-z",
+                  "--format=%x00COMMIT:%ct",
+              ]
+          )
+
+          utime_kwargs = (
+              {"follow_symlinks": False}
+              if os.utime in os.supports_follow_symlinks
+              else {}
+          )
+
+          current_ts = None
+          expect_first_file = False
+          updated = 0
+
+          for token in log_output.split(b"\0"):
+              if not token:
+                  continue
+              if token.startswith(b"COMMIT:"):
+                  current_ts = int(token[7:])
+                  expect_first_file = True
+                  continue
+              if expect_first_file and token.startswith(b"\n"):
+                  token = token[1:]
+                  expect_first_file = False
+              if token in remaining:
+                  if current_ts is None:
+                      raise RuntimeError(f"Missing commit timestamp for {token!r}")
+                  os.utime(token, (current_ts, current_ts), **utime_kwargs)
+                  remaining.remove(token)
+                  updated += 1
+                  if not remaining:
+                      break
+
+          if remaining:
+              sample = [p.decode("utf-8", "replace") for p in sorted(remaining)[:10]]
+              raise RuntimeError(
+                  f"Failed to resolve git timestamps for {len(remaining)} tracked file(s): {sample}"
+              )
+
+          elapsed = time.monotonic() - start
+          print(f"Restored git commit timestamps for {updated} tracked files in {elapsed:.3f}s.")
+          PY
 
       - name: Determine Swift toolchain version
         id: swift-version
@@ -172,7 +248,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-${{ hashFiles('Sources/**/*.swift', 'Tests/**/*.swift') }}
+          key: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
           restore-keys: |
             ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-
             ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
@@ -183,7 +259,7 @@ jobs:
         run: swift build --build-tests
 
       - name: Save SwiftPM build artifacts
-        if: ${{ !cancelled() && steps.build-swift.outcome == 'success' && steps.swift-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build-swift.outcome == 'success' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
@@ -197,6 +273,48 @@ jobs:
         if: ${{ !cancelled() && steps.build-swift.outcome == 'success' }}
         timeout-minutes: 20
         run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooTests < /dev/null
+
+  prune-swift-cache:
+    name: Prune Old SwiftPM Caches
+    needs: swift
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.swift.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Prune superseded SwiftPM caches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          CACHES_JSON="$(gh api --paginate --slurp "repos/${REPO}/actions/caches?per_page=100&sort=created_at&direction=desc")"
+
+          TO_DELETE="$(jq -r '
+            [.[].actions_caches[] | select(.key | contains("-swift-"))] as $swift
+            | ([$swift[] | select(.ref == "refs/heads/main")] | sort_by(.created_at) | reverse | .[0:2] | map(.id)) as $keep_ids
+            | [$swift[] | select(.id as $id | ($keep_ids | index($id)) == null)]
+            | .[]
+            | "\(.id)\t\(.ref)\t\(.key)\t\(.created_at)"
+          ' <<< "$CACHES_JSON")"
+
+          if [ -z "$TO_DELETE" ]; then
+            echo "No older SwiftPM caches to prune."
+            exit 0
+          fi
+
+          DELETED_COUNT=0
+          while IFS=$'\t' read -r cache_id cache_ref cache_key cache_created; do
+            [ -n "$cache_id" ] || continue
+            echo "Deleting SwiftPM cache id=${cache_id} ref=${cache_ref} created_at=${cache_created} key=${cache_key}"
+            gh api --method DELETE "repos/${REPO}/actions/caches/${cache_id}"
+            DELETED_COUNT=$((DELETED_COUNT + 1))
+          done <<< "$TO_DELETE"
+
+          echo "Pruned ${DELETED_COUNT} old SwiftPM cache(s)."
 
   plugin-js:
     name: Plugin JS (PluginJSTests)
