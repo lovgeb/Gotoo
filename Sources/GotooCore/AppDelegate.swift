@@ -757,6 +757,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.file.convertMedia", defaultValue: "Convert…", comment: "Convert media menu item"),
                 #selector(convertImages), key: "c", mods: [.control, .command], actionID: .convertMedia))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.file.exportDirectoryListing",
+                    defaultValue: "Export Directory Listing…",
+                    comment: "Export directory listing menu item"
+                ),
+                #selector(exportDirectoryListing)))
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
@@ -785,6 +793,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.edit.copy", defaultValue: "Copy", comment: "Copy menu item"), #selector(smartCopy), key: "c", mods: [.command],
                 actionID: .copy))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.copyFileDetails", defaultValue: "Copy File Details", comment: "Copy file details menu item"),
+                #selector(copyFileDetails)))
         editMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.edit.paste", defaultValue: "Paste", comment: "Paste menu item"), #selector(smartPaste), key: "v", mods: [.command],
@@ -1978,6 +1990,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
         case #selector(calcHash):
             return sel.contains(where: \.isHashableItem)
+        case #selector(copyFileDetails), #selector(exportDirectoryListing):
+            guard let pane else { return false }
+            return !pane.selectedEntries.isEmpty || !pane.entries.isEmpty
         case #selector(convertImages):
             return sel.contains(where: \.isConvertibleMedia)
         case #selector(rotateImageLeft), #selector(rotateImageRight):
@@ -2339,6 +2354,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func refreshTailscale() { activeController?.refreshTailscaleServers() }
     @objc private func showTasks() { activeController?.showTaskList() }
     @objc private func calcHash() { activeController?.showHashWindow() }
+    @objc private func copyFileDetails() { activeController?.copyDirectoryListingToClipboard() }
+    @objc private func exportDirectoryListing() { activeController?.exportDirectoryListing() }
     @objc private func convertImages() { activeController?.showConvertImages() }
     @objc private func rotateImageLeft() { activeController?.transformSelectedImages(.rotateLeft90) }
     @objc private func rotateImageRight() { activeController?.transformSelectedImages(.rotateRight90) }

@@ -3575,7 +3575,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if refreshedResponsiveViews.insert(rootID).inserted {
                     responsiveView.applyTextScale()
                 }
-                if root is GotooAccessoryFormView || root is DropletSaveAccessoryView {
+                if root is GotooAccessoryFormView || root is DropletSaveAccessoryView || root is DirectoryListingSaveAccessoryView {
                     return
                 }
             }
@@ -18095,6 +18095,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             state.setStatus("已复制路径", severity: .success)
+        case .copyListing(let format):
+            copyDirectoryListingToClipboard(format: format, paneID: pid, explicitSelection: sel)
+        case .exportListing:
+            exportDirectoryListing(paneID: pid, explicitSelection: sel)
         case .copyWebURL:
             let pane = state.activeTab?.panes.first(where: { $0.id == pid })
             guard let serverID = pane?.activeServerID, let server = resolveServerConfig(id: serverID) else { return }
@@ -20295,6 +20299,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "openEditor": openActiveOrSelectionInEditor()
             case "editPath": focusPathEditor()
             case "goToFolder": openGoToFolder()
+            case "copyFileDetails": copyDirectoryListingToClipboard()
+            case "exportDirectoryListing": exportDirectoryListing()
             case "refresh": refresh()
             case "toggleSortDirection": toggleSortDirection()
             case "saveSortAsDefault": saveCurrentSortAsDefault()
@@ -25949,6 +25955,321 @@ internal struct RemoteDirectoryLoadDescriptor: Equatable, Sendable {
         case .ssh, .smb:
             return nil
         }
+    }
+}
+
+extension MainWindowController {
+    private func resolvedListingPane(paneID: UUID?) -> PaneState? {
+        if let paneID, let match = state.activeTab?.panes.first(where: { $0.id == paneID }) {
+            return match
+        }
+        return state.activePane
+    }
+
+    private func resolvedListingEntries(
+        for pane: PaneState?,
+        explicitSelection: [FileEntry] = []
+    ) -> [FileEntry] {
+        if !explicitSelection.isEmpty {
+            return explicitSelection
+        }
+        if let selected = pane?.selectedEntries, !selected.isEmpty {
+            return selected
+        }
+        return pane?.entries ?? []
+    }
+
+    private static func listingContentType(for format: DirectoryListingFormat) -> UTType {
+        switch format {
+        case .tsv:
+            return .tabSeparatedText
+        case .csv:
+            return .commaSeparatedText
+        case .markdown:
+            return UTType(filenameExtension: "md") ?? .plainText
+        case .plainText:
+            return .plainText
+        }
+    }
+
+    private static func defaultDirectoryListingFilenameStem(for pane: PaneState?) -> String {
+        let fallback = "directory-listing"
+        guard let pane else { return fallback }
+        let rawName: String
+        if pane.activeCloudAccountID != nil, let lastCrumb = pane.cloudBreadcrumbs.last?.name, !lastCrumb.isEmpty {
+            rawName = lastCrumb
+        } else if pane.activeServerID != nil, let remotePath = pane.remotePath {
+            let candidate = (remotePath as NSString).lastPathComponent
+            rawName = (candidate.isEmpty || candidate == "/") ? fallback : candidate
+        } else {
+            let candidate = pane.currentURL.lastPathComponent
+            rawName = (candidate.isEmpty || candidate == "/") ? fallback : candidate
+        }
+        let sanitized = rawName
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return sanitized.isEmpty ? fallback : "\(sanitized)-listing"
+    }
+
+    private static func updatedListingFilename(_ currentName: String, for format: DirectoryListingFormat) -> String {
+        let trimmed = currentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: String
+        if trimmed.isEmpty {
+            base = "directory-listing"
+        } else {
+            let nsName = trimmed as NSString
+            let ext = nsName.pathExtension.lowercased()
+            let knownExtensions = Set(DirectoryListingFormat.allCases.map(\.fileExtension))
+            base = knownExtensions.contains(ext) ? nsName.deletingPathExtension : trimmed
+        }
+        return "\(base).\(format.fileExtension)"
+    }
+
+    public func copyDirectoryListingToClipboard(
+        format: DirectoryListingFormat = .tsv,
+        paneID: UUID? = nil,
+        explicitSelection: [FileEntry] = []
+    ) {
+        let pane = resolvedListingPane(paneID: paneID)
+        let entries = resolvedListingEntries(for: pane, explicitSelection: explicitSelection)
+        guard !entries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "listingExport.status.empty",
+                    defaultValue: "No items to copy or export in the current folder"
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        let visibleColumns = state.settings.resolvedVisibleListColumns(for: pane?.currentURL)
+        let options = DirectoryListingExportOptions(
+            visibleColumnIDs: visibleColumns,
+            includeHeader: true,
+            includeFullPath: false
+        )
+        let formatted = FileService.formatDirectoryListing(entries: entries, format: format, options: options)
+        guard !formatted.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "listingExport.status.empty",
+                    defaultValue: "No items to copy or export in the current folder"
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(formatted, forType: .string)
+        let msg = String(
+            format: GotooL10n.text(
+                "listingExport.status.copiedCount",
+                defaultValue: "Copied details for %lld item(s) to clipboard"
+            ),
+            Int64(entries.count)
+        )
+        state.setStatus(msg, severity: .success)
+    }
+
+    public func exportDirectoryListing(
+        paneID: UUID? = nil,
+        explicitSelection: [FileEntry] = []
+    ) {
+        let pane = resolvedListingPane(paneID: paneID)
+        let entries = resolvedListingEntries(for: pane, explicitSelection: explicitSelection)
+        guard !entries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "listingExport.status.empty",
+                    defaultValue: "No items to copy or export in the current folder"
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        let defaultFormat: DirectoryListingFormat = .tsv
+        let visibleColumns = state.settings.resolvedVisibleListColumns(for: pane?.currentURL)
+        let filenameStem = Self.defaultDirectoryListingFilenameStem(for: pane)
+
+        let panel = NSSavePanel()
+        panel.title = GotooL10n.text("listingExport.savePanel.title", defaultValue: "Export Directory Listing")
+        panel.prompt = GotooL10n.text("listingExport.savePanel.prompt", defaultValue: "Export")
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [Self.listingContentType(for: defaultFormat)]
+        panel.allowsOtherFileTypes = false
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = "\(filenameStem).\(defaultFormat.fileExtension)"
+        if let pane,
+            pane.activeServerID == nil,
+            pane.activeCloudAccountID == nil,
+            !pane.isBrowsingArchive,
+            pane.currentURL.isFileURL
+        {
+            panel.directoryURL = pane.currentURL
+        } else {
+            panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+        }
+
+        let accessory = DirectoryListingSaveAccessoryView(
+            defaultFormat: defaultFormat,
+            includeHeader: true,
+            includeFullPath: false
+        )
+        accessory.onFormatChanged = { [weak panel] newFormat in
+            guard let panel else { return }
+            panel.allowedContentTypes = [Self.listingContentType(for: newFormat)]
+            panel.nameFieldStringValue = Self.updatedListingFilename(panel.nameFieldStringValue, for: newFormat)
+        }
+        panel.accessoryView = accessory
+
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            let selectedFormat = accessory.selectedFormat
+            let options = DirectoryListingExportOptions(
+                visibleColumnIDs: visibleColumns,
+                includeHeader: accessory.includeHeader,
+                includeFullPath: accessory.includeFullPath
+            )
+            let writeResult: Result<URL, Error> = await BlockingIOExecutor.run(qos: .userInitiated) {
+                do {
+                    let content = FileService.formatDirectoryListing(
+                        entries: entries,
+                        format: selectedFormat,
+                        options: options
+                    )
+                    try content.write(to: destinationURL, atomically: true, encoding: .utf8)
+                    return .success(destinationURL)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            switch writeResult {
+            case .success(let savedURL):
+                let msg = String(
+                    format: GotooL10n.text(
+                        "listingExport.status.exported",
+                        defaultValue: "Exported %lld item(s) to %@"
+                    ),
+                    Int64(entries.count),
+                    savedURL.lastPathComponent
+                )
+                self.state.setStatus(msg, severity: .success)
+            case .failure(let error):
+                let msg = String(
+                    format: GotooL10n.text(
+                        "listingExport.status.exportFailed",
+                        defaultValue: "Failed to export directory listing: %@"
+                    ),
+                    error.localizedDescription
+                )
+                self.state.setStatus(msg, severity: .error)
+            }
+        }
+    }
+}
+
+/// Compact accessory view embedded in the directory listing export `NSSavePanel`.
+@MainActor
+public final class DirectoryListingSaveAccessoryView: NSView, TextScaleResponsive {
+    internal let formView: GotooAccessoryFormView
+    private let formatPopUp = GotooPopUpButton(frame: .zero)
+    private let includeHeaderCheckBox: GotooCheckBox
+    private let includeFullPathCheckBox: GotooCheckBox
+
+    public var onFormatChanged: ((DirectoryListingFormat) -> Void)?
+
+    public var selectedFormat: DirectoryListingFormat {
+        formatPopUp.selectedCase(from: DirectoryListingFormat.allCases) ?? .tsv
+    }
+
+    public var includeHeader: Bool {
+        includeHeaderCheckBox.isChecked
+    }
+
+    public var includeFullPath: Bool {
+        includeFullPathCheckBox.isChecked
+    }
+
+    public init(
+        defaultFormat: DirectoryListingFormat = .tsv,
+        includeHeader: Bool = true,
+        includeFullPath: Bool = false
+    ) {
+        let theme = AppState.shared.resolvedTheme
+        formView = GotooAccessoryFormView(
+            baseWidth: 380,
+            maxWidth: 500,
+            baseLabelWidth: 96,
+            baseControlHeight: 26,
+            baseRowSpacing: 8,
+            baseHorizontalPadding: 14,
+            baseVerticalPadding: 10,
+            baseFontSize: 11.5,
+            labelAlignment: .right,
+            labelTextColor: theme.inkSecondary
+        )
+        includeHeaderCheckBox = GotooCheckBox(
+            title: GotooL10n.text("listingExport.savePanel.includeHeader", defaultValue: "Include column headers"),
+            isChecked: includeHeader
+        )
+        includeFullPathCheckBox = GotooCheckBox(
+            title: GotooL10n.text("listingExport.savePanel.includeFullPath", defaultValue: "Include full path column"),
+            isChecked: includeFullPath
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 108))
+
+        formatPopUp.setCases(DirectoryListingFormat.allCases, selected: defaultFormat, title: \.localizedTitle)
+        formatPopUp.onSelect = { [weak self] index, _ in
+            guard let self, let format = DirectoryListingFormat.allCases[safe: index] else { return }
+            self.onFormatChanged?(format)
+        }
+
+        formView.addLabeledGotooPopUp(
+            labelText: GotooL10n.text("listingExport.savePanel.formatLabel", defaultValue: "Format"),
+            popUp: formatPopUp
+        )
+        formView.addRow(
+            labelText: GotooL10n.text("listingExport.savePanel.optionsLabel", defaultValue: "Options"),
+            control: includeHeaderCheckBox
+        )
+        formView.addRow(
+            labelText: "",
+            control: includeFullPathCheckBox
+        )
+
+        addSubview(formView)
+        applyTextScale()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var intrinsicContentSize: NSSize { formView.intrinsicContentSize }
+
+    public override func layout() {
+        super.layout()
+        formView.frame = bounds
+        formView.layoutSubtreeIfNeeded()
+    }
+
+    public func applyTextScale() {
+        formView.labelTextColor = AppState.shared.resolvedTheme.inkSecondary
+        formView.applyTextScale()
+        let desired = formView.preferredFormSize
+        let targetWidth = superview != nil ? max(bounds.width, desired.width) : desired.width
+        let targetSize = NSSize(width: targetWidth, height: desired.height)
+        if abs(frame.size.width - targetSize.width) > 0.5 || abs(frame.size.height - targetSize.height) > 0.5 {
+            frame.size = targetSize
+        }
+        formView.frame = bounds
+        formView.layoutSubtreeIfNeeded()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 }
 

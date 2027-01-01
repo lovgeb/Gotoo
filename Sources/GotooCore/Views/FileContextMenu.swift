@@ -73,6 +73,8 @@ public final class FileContextMenu: NSObject {
         case archiveCopyInternalPath
         case calculateHash
         case copyPath(PathCopyStyle)
+        case copyListing(DirectoryListingFormat)
+        case exportListing
         case copyWebURL
         case openWebURL
         case openEnclosingFolder
@@ -301,6 +303,7 @@ public final class FileContextMenu: NSObject {
                 add(copyPathSub, GotooL10n.text("contextMenu.copyCloudURL", defaultValue: "Copy Cloud URL"), #selector(actCopyURL), enabled: true)
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
+                addListingExportItems(to: menu)
                 add(
                     menu,
                     GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
@@ -320,6 +323,8 @@ public final class FileContextMenu: NSObject {
             add(menu, GotooL10n.text("contextMenu.cloudNewFolder", defaultValue: "New Cloud Folder…"), #selector(actCloudNewFolder), enabled: true)
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             if !hasSel {
+                menu.addItem(.separator())
+                addListingExportItems(to: menu)
                 addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
             }
             sanitizeSeparators(in: menu)
@@ -465,6 +470,7 @@ public final class FileContextMenu: NSObject {
                 }
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
+                addListingExportItems(to: menu)
                 add(
                     menu,
                     GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
@@ -491,6 +497,10 @@ public final class FileContextMenu: NSObject {
                 )
             }
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
+            if !hasSel {
+                menu.addItem(.separator())
+                addListingExportItems(to: menu)
+            }
             if supportsRemoteSSH {
                 menu.addItem(.separator())
                 let embeddedMode = AppState.shared.settings.terminalLaunchMode == .embedded
@@ -578,6 +588,7 @@ public final class FileContextMenu: NSObject {
                 add(copyPathSub, GotooL10n.text("contextMenu.copyFilename", defaultValue: "Copy Filename"), #selector(actCopyFilename), enabled: true)
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
+                addListingExportItems(to: menu)
                 menu.addItem(.separator())
                 add(menu, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: false)
                 add(menu, GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"), #selector(actTrash), enabled: false, actionID: .moveToTrash)
@@ -612,6 +623,8 @@ public final class FileContextMenu: NSObject {
                     #selector(actArchiveExtractToFolder),
                     enabled: true
                 )
+                menu.addItem(.separator())
+                addListingExportItems(to: menu)
                 menu.addItem(.separator())
                 add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
                 addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
@@ -999,6 +1012,8 @@ public final class FileContextMenu: NSObject {
                 enabled: directory != nil,
                 actionID: .invertSelection
             )
+            menu.addItem(.separator())
+            addListingExportItems(to: menu)
 
             menu.addItem(.separator())
             addDeveloperToolsSubmenu(
@@ -1843,6 +1858,7 @@ public final class FileContextMenu: NSObject {
         add(copyPathSub, GotooL10n.text("contextMenu.copyFileURL", defaultValue: "Copy File URL"), #selector(actCopyURL), enabled: true)
         copyPathItem.submenu = copyPathSub
         moreSub.addItem(copyPathItem)
+        addListingExportItems(to: moreSub)
 
         add(
             moreSub,
@@ -2351,6 +2367,33 @@ public final class FileContextMenu: NSObject {
     @objc private func actCopyShell() { onAction?(.copyPath(.shellEscaped)) }
     @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }
     @objc private func actCopyURL() { onAction?(.copyPath(.fileURL)) }
+    @objc private func actCopyListingTSV() { onAction?(.copyListing(.tsv)) }
+    @objc private func actCopyListingCSV() { onAction?(.copyListing(.csv)) }
+    @objc private func actCopyListingMarkdown() { onAction?(.copyListing(.markdown)) }
+    @objc private func actCopyListingPlainText() { onAction?(.copyListing(.plainText)) }
+    @objc private func actExportListing() { onAction?(.exportListing) }
+
+    private func addListingExportItems(to menu: NSMenu) {
+        let copyDetailsItem = NSMenuItem(
+            title: GotooL10n.text("contextMenu.copyDetails", defaultValue: "Copy Details"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let copyDetailsSub = NSMenu()
+        copyDetailsSub.autoenablesItems = false
+        add(copyDetailsSub, DirectoryListingFormat.tsv.localizedTitle, #selector(actCopyListingTSV), enabled: true)
+        add(copyDetailsSub, DirectoryListingFormat.csv.localizedTitle, #selector(actCopyListingCSV), enabled: true)
+        add(copyDetailsSub, DirectoryListingFormat.markdown.localizedTitle, #selector(actCopyListingMarkdown), enabled: true)
+        add(copyDetailsSub, DirectoryListingFormat.plainText.localizedTitle, #selector(actCopyListingPlainText), enabled: true)
+        copyDetailsItem.submenu = copyDetailsSub
+        menu.addItem(copyDetailsItem)
+        add(
+            menu,
+            GotooL10n.text("contextMenu.exportListing", defaultValue: "Export Listing…"),
+            #selector(actExportListing),
+            enabled: true
+        )
+    }
     @objc private func actCopyWebURL() { onAction?(.copyWebURL) }
     @objc private func actOpenWebURL() { onAction?(.openWebURL) }
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }

@@ -342,6 +342,51 @@ public enum PathCopyStyle: Sendable {
     case fileURL
 }
 
+public enum DirectoryListingFormat: String, CaseIterable, Equatable, Hashable, Sendable {
+    case tsv
+    case csv
+    case markdown
+    case plainText
+
+    public var fileExtension: String {
+        switch self {
+        case .tsv: return "tsv"
+        case .csv: return "csv"
+        case .markdown: return "md"
+        case .plainText: return "txt"
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .tsv:
+            return GotooL10n.text("listingExport.format.tsv", defaultValue: "Tab-Separated (TSV)")
+        case .csv:
+            return GotooL10n.text("listingExport.format.csv", defaultValue: "Comma-Separated (CSV)")
+        case .markdown:
+            return GotooL10n.text("listingExport.format.markdown", defaultValue: "Markdown Table (.md)")
+        case .plainText:
+            return GotooL10n.text("listingExport.format.plainText", defaultValue: "Plain Text (.txt)")
+        }
+    }
+}
+
+public struct DirectoryListingExportOptions: Equatable, Hashable, Sendable {
+    public var visibleColumnIDs: [String]
+    public var includeHeader: Bool
+    public var includeFullPath: Bool
+
+    public init(
+        visibleColumnIDs: [String] = ["name", "size", "kind", "date"],
+        includeHeader: Bool = true,
+        includeFullPath: Bool = false
+    ) {
+        self.visibleColumnIDs = visibleColumnIDs
+        self.includeHeader = includeHeader
+        self.includeFullPath = includeFullPath
+    }
+}
+
 public enum ArchiveFormat: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
     case zip = "ZIP (.zip)"
     case sevenZ = "7Z (.7z)"
@@ -5184,6 +5229,257 @@ public enum FileService {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    public static func formatDirectoryListing(
+        entries: [FileEntry],
+        format: DirectoryListingFormat,
+        options: DirectoryListingExportOptions = DirectoryListingExportOptions()
+    ) -> String {
+        guard !entries.isEmpty else { return "" }
+        let columns = resolvedDirectoryListingColumns(options: options)
+        let headerRow = columns.map { directoryListingHeaderTitle(for: $0) }
+        let dataRows = entries.map { entry in
+            columns.map { directoryListingCellValue(for: entry, columnID: $0) }
+        }
+
+        switch format {
+        case .tsv:
+            var lines: [String] = []
+            lines.reserveCapacity(dataRows.count + (options.includeHeader ? 1 : 0))
+            if options.includeHeader {
+                lines.append(headerRow.map(sanitizeTSVCell).joined(separator: "\t"))
+            }
+            for row in dataRows {
+                lines.append(row.map(sanitizeTSVCell).joined(separator: "\t"))
+            }
+            return lines.joined(separator: "\n")
+
+        case .csv:
+            var lines: [String] = []
+            lines.reserveCapacity(dataRows.count + (options.includeHeader ? 1 : 0))
+            if options.includeHeader {
+                lines.append(headerRow.map(escapeCSVCell).joined(separator: ","))
+            }
+            for row in dataRows {
+                lines.append(row.map(escapeCSVCell).joined(separator: ","))
+            }
+            return lines.joined(separator: "\n")
+
+        case .markdown:
+            var lines: [String] = []
+            lines.reserveCapacity(dataRows.count + (options.includeHeader ? 2 : 0))
+            if options.includeHeader {
+                lines.append("| " + headerRow.map(escapeMarkdownCell).joined(separator: " | ") + " |")
+                lines.append("| " + columns.map { _ in "---" }.joined(separator: " | ") + " |")
+            }
+            for row in dataRows {
+                lines.append("| " + row.map(escapeMarkdownCell).joined(separator: " | ") + " |")
+            }
+            return lines.joined(separator: "\n")
+
+        case .plainText:
+            var allRows: [[String]] = []
+            allRows.reserveCapacity(dataRows.count + (options.includeHeader ? 1 : 0))
+            if options.includeHeader {
+                allRows.append(headerRow.map(sanitizeSingleLineCell))
+            }
+            for row in dataRows {
+                allRows.append(row.map(sanitizeSingleLineCell))
+            }
+            var widths = Array(repeating: 0, count: columns.count)
+            for row in allRows {
+                for (index, cell) in row.enumerated() where index < widths.count {
+                    widths[index] = max(widths[index], cell.count)
+                }
+            }
+            let lines = allRows.map { row -> String in
+                var parts: [String] = []
+                parts.reserveCapacity(row.count)
+                for (index, cell) in row.enumerated() {
+                    if index == row.count - 1 {
+                        parts.append(cell)
+                    } else {
+                        let padCount = max(0, widths[index] - cell.count)
+                        parts.append(cell + String(repeating: " ", count: padCount))
+                    }
+                }
+                let joined = parts.joined(separator: "  ")
+                return joined.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    private static let supportedDirectoryListingColumns: Set<String> = [
+        "name",
+        "size",
+        "sizeOnDisk",
+        "kind",
+        "date",
+        "created",
+        "dateAdded",
+        "location",
+        "availability",
+        "tags",
+        "permissions",
+        "owner",
+        "group",
+        "extension",
+        "checksum",
+        "symlinkTarget",
+        "path",
+    ]
+
+    private static let iso8601UTCFormatStyle = Date.ISO8601FormatStyle(timeZone: .gmt)
+
+    private static func resolvedDirectoryListingColumns(options: DirectoryListingExportOptions) -> [String] {
+        var columns: [String] = []
+        var seen = Set<String>()
+        for rawID in options.visibleColumnIDs {
+            let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard supportedDirectoryListingColumns.contains(trimmed) else { continue }
+            if seen.insert(trimmed).inserted {
+                columns.append(trimmed)
+            }
+        }
+        if columns.isEmpty {
+            columns = ["name", "size", "kind", "date"]
+            seen = Set(columns)
+        } else if !seen.contains("name") {
+            columns.insert("name", at: 0)
+            seen.insert("name")
+        }
+        if options.includeFullPath && !seen.contains("path") {
+            columns.append("path")
+        }
+        return columns
+    }
+
+    private static func directoryListingHeaderTitle(for columnID: String) -> String {
+        switch columnID {
+        case "name":
+            return GotooL10n.text("listingExport.column.name", defaultValue: "Name")
+        case "size":
+            return GotooL10n.text("listingExport.column.size", defaultValue: "Size")
+        case "sizeOnDisk":
+            return GotooL10n.text("listingExport.column.sizeOnDisk", defaultValue: "Size on Disk")
+        case "kind":
+            return GotooL10n.text("listingExport.column.kind", defaultValue: "Kind")
+        case "date":
+            return GotooL10n.text("listingExport.column.date", defaultValue: "Date Modified")
+        case "created":
+            return GotooL10n.text("listingExport.column.created", defaultValue: "Date Created")
+        case "dateAdded":
+            return GotooL10n.text("listingExport.column.dateAdded", defaultValue: "Date Added")
+        case "location":
+            return GotooL10n.text("listingExport.column.location", defaultValue: "Location")
+        case "availability":
+            return GotooL10n.text("listingExport.column.availability", defaultValue: "Availability")
+        case "tags":
+            return GotooL10n.text("listingExport.column.tags", defaultValue: "Tags")
+        case "permissions":
+            return GotooL10n.text("listingExport.column.permissions", defaultValue: "Permissions")
+        case "owner":
+            return GotooL10n.text("listingExport.column.owner", defaultValue: "Owner")
+        case "group":
+            return GotooL10n.text("listingExport.column.group", defaultValue: "Group")
+        case "extension":
+            return GotooL10n.text("listingExport.column.extension", defaultValue: "Extension")
+        case "checksum":
+            return GotooL10n.text("listingExport.column.checksum", defaultValue: "Checksum")
+        case "symlinkTarget":
+            return GotooL10n.text("listingExport.column.symlinkTarget", defaultValue: "Symlink Target")
+        case "path":
+            return GotooL10n.text("listingExport.column.path", defaultValue: "Path")
+        default:
+            return columnID
+        }
+    }
+
+    private static func directoryListingCellValue(for entry: FileEntry, columnID: String) -> String {
+        switch columnID {
+        case "name":
+            return entry.name
+        case "size":
+            if entry.isDirectory && !entry.isPackage {
+                return ""
+            }
+            return entry.fileSize.map(String.init) ?? ""
+        case "sizeOnDisk":
+            if entry.isDirectory && !entry.isPackage {
+                return ""
+            }
+            return entry.sizeOnDisk.map(String.init) ?? ""
+        case "kind":
+            return entry.localizedKind
+        case "date":
+            return formatISO8601UTC(entry.modificationDate)
+        case "created":
+            return formatISO8601UTC(entry.creationDate)
+        case "dateAdded":
+            return formatISO8601UTC(entry.addedDate)
+        case "location":
+            return entry.formattedLocation
+        case "availability":
+            return entry.availabilityText
+        case "tags":
+            return entry.tagNames.joined(separator: ", ")
+        case "permissions":
+            guard let perms = entry.posixPermissions else { return "" }
+            return String(format: "%04o", perms & 0o7777)
+        case "owner":
+            return entry.ownerName ?? ""
+        case "group":
+            return entry.groupName ?? ""
+        case "extension":
+            return entry.fileExtension
+        case "checksum":
+            return entry.remoteMD5Checksum ?? ""
+        case "symlinkTarget":
+            return entry.symlinkTarget ?? ""
+        case "path":
+            if !entry.isRemote && entry.url.isFileURL {
+                return entry.url.path
+            }
+            if let parsedArchive = ArchiveLocationURL.parse(entry.url) {
+                return parsedArchive.internalPath.isEmpty ? entry.name : parsedArchive.internalPath
+            }
+            if let parsedRemote = RemoteLocationURL.parse(entry.url) {
+                return parsedRemote.remotePath
+            }
+            return entry.url.absoluteString
+        default:
+            return ""
+        }
+    }
+
+    private static func formatISO8601UTC(_ date: Date?) -> String {
+        guard let date else { return "" }
+        return date.formatted(iso8601UTCFormatStyle)
+    }
+
+    private static func sanitizeSingleLineCell(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+    }
+
+    private static func sanitizeTSVCell(_ value: String) -> String {
+        sanitizeSingleLineCell(value)
+    }
+
+    private static func escapeCSVCell(_ value: String) -> String {
+        let needsQuoting = value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")
+        guard needsQuoting else { return value }
+        let escaped = value.replacingOccurrences(of: "\"", with: "\"\"")
+        return "\"\(escaped)\""
+    }
+
+    private static func escapeMarkdownCell(_ value: String) -> String {
+        sanitizeSingleLineCell(value).replacingOccurrences(of: "|", with: "\\|")
     }
 
     public static func mappedWebURLs(
