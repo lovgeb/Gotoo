@@ -22,13 +22,21 @@ public final class TransferBandwidthLimiter: Sendable {
         }
     }
 
+    private struct WaiterEntry {
+        let deadline: DispatchTime
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
     private struct BucketState {
         var tokens: Double = 0
         var lastRefill: ContinuousClock.Instant?
-        var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+        var waiters: [UUID: WaiterEntry] = [:]
+        var timer: DispatchSourceTimer?
+        var timerCreationCount: Int = 0
     }
 
     private let lock = NSLock()
+    private let timerQueue = DispatchQueue(label: "com.gotoo.transfer-bandwidth-limiter.timer", qos: .utility)
     private let limitProvider: @Sendable (TransferDirection) -> Int
     private let clock = ContinuousClock()
     private let minBurstBytes: Double
@@ -52,6 +60,27 @@ public final class TransferBandwidthLimiter: Sendable {
         self.burstWindowSeconds = max(0.01, burstWindowSeconds)
         self.maxWaitSliceSeconds = max(0.02, maxWaitSliceSeconds)
         self.limitProvider = limitProvider
+    }
+
+    deinit {
+        let (uploadTimer, downloadTimer, pendingWaiters): (
+            DispatchSourceTimer?, DispatchSourceTimer?, [CheckedContinuation<Void, any Error>]
+        ) = lock.withLock {
+            let upTimer = uploadBucket.timer
+            let downTimer = downloadBucket.timer
+            uploadBucket.timer = nil
+            downloadBucket.timer = nil
+            let up = uploadBucket.waiters.values.map(\.continuation)
+            let down = downloadBucket.waiters.values.map(\.continuation)
+            uploadBucket.waiters.removeAll()
+            downloadBucket.waiters.removeAll()
+            return (upTimer, downTimer, up + down)
+        }
+        uploadTimer?.cancel()
+        downloadTimer?.cancel()
+        for continuation in pendingWaiters {
+            continuation.resume(throwing: CancellationError())
+        }
     }
 
     /// Returns the live cap in KB/s (`0` means unlimited).
@@ -152,10 +181,12 @@ public final class TransferBandwidthLimiter: Sendable {
     /// Wakes all tasks currently waiting for tokens so updated speed limits take effect immediately.
     public func notifyLimitsChanged() {
         let pendingWaiters: [CheckedContinuation<Void, any Error>] = lock.withLock {
-            let up = Array(uploadBucket.waiters.values)
-            let down = Array(downloadBucket.waiters.values)
+            let up = uploadBucket.waiters.values.map(\.continuation)
+            let down = downloadBucket.waiters.values.map(\.continuation)
             uploadBucket.waiters.removeAll()
             downloadBucket.waiters.removeAll()
+            rescheduleBucketTimerLocked(&uploadBucket, direction: .upload)
+            rescheduleBucketTimerLocked(&downloadBucket, direction: .download)
             return up + down
         }
         for continuation in pendingWaiters {
@@ -166,6 +197,18 @@ public final class TransferBandwidthLimiter: Sendable {
     /// Number of active waiting continuations (exposed for deterministic unit tests).
     internal var activeWaiterCountForTesting: Int {
         lock.withLock { uploadBucket.waiters.count + downloadBucket.waiters.count }
+    }
+
+    /// Number of `DispatchSourceTimer` instances created for `direction` (exposed for unit tests).
+    internal func timerCreationCountForTesting(for direction: TransferDirection) -> Int {
+        lock.withLock {
+            switch direction {
+            case .upload:
+                return uploadBucket.timerCreationCount
+            case .download:
+                return downloadBucket.timerCreationCount
+            }
+        }
     }
 
     private func bucketCapacity(bytesPerSecond: Double) -> Double {
@@ -211,16 +254,8 @@ public final class TransferBandwidthLimiter: Sendable {
     private func waitForRefillOrSignal(direction: TransferDirection, seconds: Double) async throws {
         let waiterID = UUID()
         let sleepNanos = max(1_000_000, Int64(seconds * 1_000_000_000.0))
-
-        let timerTask = Task<Void, Never> { [weak self] in
-            do {
-                try await Task.sleep(for: .nanoseconds(sleepNanos))
-            } catch {
-                return
-            }
-            self?.resumeWaiter(id: waiterID, direction: direction, with: .success(()))
-        }
-        defer { timerTask.cancel() }
+        let clampedNanos = Int(min(sleepNanos, Int64(Int.max)))
+        let deadline = DispatchTime.now() + .nanoseconds(clampedNanos)
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -232,11 +267,14 @@ public final class TransferBandwidthLimiter: Sendable {
                     if Task.isCancelled {
                         return true
                     }
+                    let entry = WaiterEntry(deadline: deadline, continuation: continuation)
                     switch direction {
                     case .upload:
-                        uploadBucket.waiters[waiterID] = continuation
+                        uploadBucket.waiters[waiterID] = entry
+                        rescheduleBucketTimerLocked(&uploadBucket, direction: .upload)
                     case .download:
-                        downloadBucket.waiters[waiterID] = continuation
+                        downloadBucket.waiters[waiterID] = entry
+                        rescheduleBucketTimerLocked(&downloadBucket, direction: .download)
                     }
                     return false
                 }
@@ -245,9 +283,62 @@ public final class TransferBandwidthLimiter: Sendable {
                 }
             }
         } onCancel: { [weak self] in
-            timerTask.cancel()
             self?.resumeWaiter(id: waiterID, direction: direction, with: .failure(CancellationError()))
         }
+    }
+
+    private func rescheduleBucketTimerLocked(_ bucket: inout BucketState, direction: TransferDirection) {
+        guard let earliest = bucket.waiters.values.map(\.deadline).min() else {
+            bucket.timer?.schedule(deadline: .distantFuture)
+            return
+        }
+        let timer: DispatchSourceTimer
+        if let existing = bucket.timer {
+            timer = existing
+        } else {
+            let newTimer = DispatchSource.makeTimerSource(queue: timerQueue)
+            newTimer.setEventHandler { [weak self] in
+                self?.handleTimerFired(for: direction)
+            }
+            newTimer.resume()
+            bucket.timer = newTimer
+            bucket.timerCreationCount += 1
+            timer = newTimer
+        }
+        timer.schedule(deadline: earliest, repeating: .never, leeway: .milliseconds(1))
+    }
+
+    private func handleTimerFired(for direction: TransferDirection) {
+        let now = DispatchTime.now()
+        let dueContinuations: [CheckedContinuation<Void, any Error>] = lock.withLock {
+            switch direction {
+            case .upload:
+                return takeDueWaitersLocked(&uploadBucket, direction: .upload, now: now)
+            case .download:
+                return takeDueWaitersLocked(&downloadBucket, direction: .download, now: now)
+            }
+        }
+        for continuation in dueContinuations {
+            continuation.resume()
+        }
+    }
+
+    private func takeDueWaitersLocked(
+        _ bucket: inout BucketState,
+        direction: TransferDirection,
+        now: DispatchTime
+    ) -> [CheckedContinuation<Void, any Error>] {
+        var dueIDs: [UUID] = []
+        var dueContinuations: [CheckedContinuation<Void, any Error>] = []
+        for (id, entry) in bucket.waiters where entry.deadline <= now {
+            dueIDs.append(id)
+            dueContinuations.append(entry.continuation)
+        }
+        for id in dueIDs {
+            bucket.waiters.removeValue(forKey: id)
+        }
+        rescheduleBucketTimerLocked(&bucket, direction: direction)
+        return dueContinuations
     }
 
     private func resumeWaiter(
@@ -258,9 +349,17 @@ public final class TransferBandwidthLimiter: Sendable {
         let continuation: CheckedContinuation<Void, any Error>? = lock.withLock {
             switch direction {
             case .upload:
-                return uploadBucket.waiters.removeValue(forKey: id)
+                let removed = uploadBucket.waiters.removeValue(forKey: id)
+                if removed != nil {
+                    rescheduleBucketTimerLocked(&uploadBucket, direction: .upload)
+                }
+                return removed?.continuation
             case .download:
-                return downloadBucket.waiters.removeValue(forKey: id)
+                let removed = downloadBucket.waiters.removeValue(forKey: id)
+                if removed != nil {
+                    rescheduleBucketTimerLocked(&downloadBucket, direction: .download)
+                }
+                return removed?.continuation
             }
         }
         guard let continuation else { return }
@@ -273,6 +372,74 @@ public final class TransferBandwidthLimiter: Sendable {
     }
 }
 
+/// Shared lightweight background `RunLoop` thread used to receive event-driven `StreamDelegate`
+/// callbacks for `ThrottledUploadStream` without idle CPU or timer wakeups.
+private final class StreamRunLoopThread: @unchecked Sendable {
+    static let shared = StreamRunLoopThread()
+
+    private let lock = NSLock()
+    private let readySemaphore = DispatchSemaphore(value: 0)
+    private var cfRunLoop: CFRunLoop?
+    private var thread: Thread?
+
+    private init() {
+        let worker = Thread { [weak self] in
+            guard let self else { return }
+            let runLoop = CFRunLoopGetCurrent()
+            self.lock.withLock {
+                self.cfRunLoop = runLoop
+            }
+            RunLoop.current.add(NSMachPort(), forMode: .default)
+            self.readySemaphore.signal()
+            CFRunLoopRun()
+        }
+        worker.name = "com.gotoo.throttled-upload-stream-runloop"
+        worker.qualityOfService = .utility
+        self.thread = worker
+        worker.start()
+        readySemaphore.wait()
+    }
+
+    func perform(_ work: @escaping @Sendable () -> Void) {
+        let runLoop = lock.withLock { cfRunLoop }
+        guard let runLoop else { return }
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) {
+            work()
+        }
+        CFRunLoopWakeUp(runLoop)
+    }
+
+    func performSync(_ work: @escaping @Sendable () -> Void) {
+        let currentThread = Thread.current
+        let isSameThread = lock.withLock { thread === currentThread }
+        if isSameThread {
+            work()
+            return
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        perform {
+            work()
+            semaphore.signal()
+        }
+        semaphore.wait()
+    }
+}
+
+/// Lock-free sequential wrapper for passing a `FileHandle` across `BlockingIOExecutor.run` hops
+/// within a single `ThrottledUploadStream.pumpFile` task.
+private final class SequentialFileHandleBox: @unchecked Sendable {
+    let handle: FileHandle
+
+    init(_ handle: FileHandle) {
+        self.handle = handle
+    }
+}
+
+/// Transfers an `OutputStream` reference across `@Sendable` RunLoop setup/teardown closures.
+private struct SendableOutputStreamBox: @unchecked Sendable {
+    let stream: OutputStream
+}
+
 /// Wraps a source file or in-memory `Data` payload in a native Foundation bound `InputStream`
 /// whose producer task acquires upload tokens from `TransferBandwidthLimiter` before yielding each chunk.
 internal final class ThrottledUploadStream: @unchecked Sendable {
@@ -282,18 +449,55 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
         case data(Data)
     }
 
+    private final class WriteStreamEventBridge: NSObject, StreamDelegate, @unchecked Sendable {
+        private weak var owner: ThrottledUploadStream?
+
+        func attach(to owner: ThrottledUploadStream) {
+            self.owner = owner
+        }
+
+        func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+            guard let owner else { return }
+            if eventCode.contains(.errorOccurred) || eventCode.contains(.endEncountered) {
+                owner.handleStreamEvent(canWrite: false)
+            } else if eventCode.contains(.hasSpaceAvailable) {
+                owner.handleStreamEvent(canWrite: true)
+            }
+        }
+    }
+
+    private static let allocationCounterLock = NSLock()
+    private nonisolated(unsafe) static var allocationCounter = 0
+
+    internal static var allocationCountForTesting: Int {
+        allocationCounterLock.withLock { allocationCounter }
+    }
+
     let inputStream: InputStream
 
     private let lock = NSLock()
-    private let outputStream: OutputStream
+    private let outputStreamBox: SendableOutputStreamBox
+    private let streamBridge: WriteStreamEventBridge
+    private let onFileReadForTesting: (@Sendable () -> Void)?
     private var producerTask: Task<Void, Never>?
+    private var spaceContinuation: CheckedContinuation<Bool, Never>?
+    private var backpressureWaitCount = 0
     private var isClosed = false
+
+    internal var backpressureWaitCountForTesting: Int {
+        lock.withLock { backpressureWaitCount }
+    }
+
+    internal var pollSleepCountForTesting: Int {
+        0
+    }
 
     init?(
         source: Source,
         chunkSize: Int = 32 * 1024,
         bufferSize: Int = 64 * 1024,
-        limiter: TransferBandwidthLimiter = .shared
+        limiter: TransferBandwidthLimiter = .shared,
+        onFileReadForTesting: (@Sendable () -> Void)? = nil
     ) {
         var readStream: InputStream?
         var writeStream: OutputStream?
@@ -305,12 +509,26 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
         guard let boundInput = readStream, let boundOutput = writeStream else {
             return nil
         }
+
+        Self.allocationCounterLock.withLock {
+            Self.allocationCounter += 1
+        }
+
+        let streamBox = SendableOutputStreamBox(stream: boundOutput)
+        let bridge = WriteStreamEventBridge()
         self.inputStream = boundInput
-        self.outputStream = boundOutput
+        self.outputStreamBox = streamBox
+        self.streamBridge = bridge
+        self.onFileReadForTesting = onFileReadForTesting
+
+        bridge.attach(to: self)
+        StreamRunLoopThread.shared.performSync {
+            streamBox.stream.delegate = bridge
+            streamBox.stream.schedule(in: RunLoop.current, forMode: .default)
+            streamBox.stream.open()
+        }
 
         let effectiveChunkSize = max(4 * 1024, chunkSize)
-        boundOutput.open()
-
         self.producerTask = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             await self.pump(source: source, chunkSize: effectiveChunkSize, limiter: limiter)
@@ -322,25 +540,66 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
     }
 
     func cancel() {
-        let taskToCancel: Task<Void, Never>? = lock.withLock {
+        let cleanup: (task: Task<Void, Never>?, continuation: CheckedContinuation<Bool, Never>?, shouldClose: Bool) = lock.withLock {
             let task = producerTask
             producerTask = nil
-            if !isClosed {
+            let pending = spaceContinuation
+            spaceContinuation = nil
+            let shouldClose = !isClosed
+            if shouldClose {
                 isClosed = true
-                outputStream.close()
             }
-            return task
+            return (task, pending, shouldClose)
         }
-        taskToCancel?.cancel()
+        cleanup.task?.cancel()
+        cleanup.continuation?.resume(returning: false)
+        if cleanup.shouldClose {
+            scheduleStreamTeardown()
+        }
     }
 
     private func closeOutputStreamIfNeeded() {
-        lock.withLock {
-            if !isClosed {
+        let cleanup: (continuation: CheckedContinuation<Bool, Never>?, shouldClose: Bool) = lock.withLock {
+            let pending = spaceContinuation
+            spaceContinuation = nil
+            let shouldClose = !isClosed
+            if shouldClose {
                 isClosed = true
-                outputStream.close()
             }
+            return (pending, shouldClose)
         }
+        cleanup.continuation?.resume(returning: false)
+        if cleanup.shouldClose {
+            scheduleStreamTeardown()
+        }
+    }
+
+    private func scheduleStreamTeardown() {
+        let streamBox = self.outputStreamBox
+        let bridge = self.streamBridge
+        let streamLock = self.lock
+        StreamRunLoopThread.shared.perform {
+            streamLock.withLock {
+                streamBox.stream.delegate = nil
+                streamBox.stream.remove(from: RunLoop.current, forMode: .default)
+                streamBox.stream.close()
+            }
+            _ = bridge
+        }
+    }
+
+    private func handleStreamEvent(canWrite: Bool) {
+        let outcome: (continuation: CheckedContinuation<Bool, Never>?, result: Bool) = lock.withLock {
+            let pending = spaceContinuation
+            spaceContinuation = nil
+            if isClosed {
+                return (pending, false)
+            }
+            let status = outputStreamBox.stream.streamStatus
+            let alive = status != .closed && status != .error
+            return (pending, canWrite && alive)
+        }
+        outcome.continuation?.resume(returning: outcome.result)
     }
 
     private func pump(source: Source, chunkSize: Int, limiter: TransferBandwidthLimiter) async {
@@ -366,36 +625,52 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
             }
 
         case .file(let fileURL):
-            guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return }
-            defer { try? handle.close() }
-            while true {
-                if Task.isCancelled || isStreamClosedOrErrored() { return }
-                guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else {
-                    return
-                }
-                do {
-                    try await limiter.acquire(bytes: chunk.count, direction: .upload)
-                } catch {
-                    return
-                }
-                if !(await writeAll(chunk)) {
-                    return
-                }
+            await pumpFile(fileURL: fileURL, chunkSize: chunkSize, limiter: limiter)
+        }
+    }
+
+    private func pumpFile(fileURL: URL, chunkSize: Int, limiter: TransferBandwidthLimiter) async {
+        let handleBox = await BlockingIOExecutor.run(qos: .utility) {
+            (try? FileHandle(forReadingFrom: fileURL)).map(SequentialFileHandleBox.init)
+        }
+        guard let handleBox else {
+            return
+        }
+
+        let onFileRead = self.onFileReadForTesting
+        while !Task.isCancelled && !isStreamClosedOrErrored() {
+            let chunk = await BlockingIOExecutor.run(qos: .utility) {
+                onFileRead?()
+                return try? handleBox.handle.read(upToCount: chunkSize)
             }
+            guard let chunk, !chunk.isEmpty else {
+                break
+            }
+            do {
+                try await limiter.acquire(bytes: chunk.count, direction: .upload)
+            } catch {
+                break
+            }
+            if !(await writeAll(chunk)) {
+                break
+            }
+        }
+
+        await BlockingIOExecutor.run(qos: .utility) {
+            try? handleBox.handle.close()
         }
     }
 
     private func isStreamClosedOrErrored() -> Bool {
         lock.withLock {
             if isClosed { return true }
-            let status = outputStream.streamStatus
+            let status = outputStreamBox.stream.streamStatus
             return status == .closed || status == .error
         }
     }
 
     private func writeAll(_ bytes: Data) async -> Bool {
         var offset = 0
-        var backoffMs: Int64 = 1
         let total = bytes.count
         while offset < total {
             if Task.isCancelled || isStreamClosedOrErrored() {
@@ -407,10 +682,10 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
                 }
                 return lock.withLock {
                     if isClosed { return -1 }
-                    let status = outputStream.streamStatus
+                    let status = outputStreamBox.stream.streamStatus
                     if status == .closed || status == .error { return -1 }
-                    guard outputStream.hasSpaceAvailable else { return nil }
-                    return outputStream.write(basePtr.advanced(by: offset), maxLength: total - offset)
+                    guard outputStreamBox.stream.hasSpaceAvailable else { return nil }
+                    return outputStreamBox.stream.write(basePtr.advanced(by: offset), maxLength: total - offset)
                 }
             }
             if let written = writeResult {
@@ -418,25 +693,58 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
                     return false
                 }
                 offset += written
-                backoffMs = 1
             } else {
-                do {
-                    try await Task.sleep(for: .milliseconds(backoffMs))
-                } catch {
+                let canContinue = await waitForSpaceAvailable()
+                if !canContinue {
                     return false
                 }
-                backoffMs = min(5, backoffMs + 1)
             }
         }
         return true
     }
+
+    private func waitForSpaceAvailable() async -> Bool {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let immediateResult: Bool? = lock.withLock {
+                    if isClosed || Task.isCancelled {
+                        return false
+                    }
+                    let status = outputStreamBox.stream.streamStatus
+                    if status == .closed || status == .error {
+                        return false
+                    }
+                    if outputStreamBox.stream.hasSpaceAvailable {
+                        return true
+                    }
+                    backpressureWaitCount += 1
+                    spaceContinuation = continuation
+                    return nil
+                }
+                if let immediateResult {
+                    continuation.resume(returning: immediateResult)
+                }
+            }
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            let pending: CheckedContinuation<Bool, Never>? = self.lock.withLock {
+                let current = self.spaceContinuation
+                self.spaceContinuation = nil
+                return current
+            }
+            pending?.resume(returning: false)
+        }
+    }
 }
 
-/// Manages balanced 1-to-1 `suspend()` / `resume()` TCP backpressure pacing for a streamed
-/// `URLSessionDataTask` download.
-internal final class DownloadThrottleController: @unchecked Sendable {
+internal typealias DownloadThrottleController = TransferThrottleController
+
+/// Manages balanced 1-to-1 `suspend()` / `resume()` TCP backpressure pacing for streamed
+/// `URLSessionTask` downloads and native `URLSessionUploadTask` uploads when limits are enabled.
+internal final class TransferThrottleController: @unchecked Sendable {
 
     private let lock = NSLock()
+    private let direction: TransferDirection
     private let limiter: TransferBandwidthLimiter
     private weak var task: URLSessionTask?
     private var isSuspendedForThrottle = false
@@ -444,7 +752,8 @@ internal final class DownloadThrottleController: @unchecked Sendable {
     private var pendingDeficitBytes = 0
     private var activeWaitTask: Task<Void, Never>?
 
-    init(limiter: TransferBandwidthLimiter = .shared) {
+    init(direction: TransferDirection = .download, limiter: TransferBandwidthLimiter = .shared) {
+        self.direction = direction
         self.limiter = limiter
     }
 
@@ -453,12 +762,16 @@ internal final class DownloadThrottleController: @unchecked Sendable {
     }
 
     func pace(receivedBytes: Int, for sessionTask: URLSessionTask) {
-        guard receivedBytes > 0 else { return }
-        if limiter.currentLimitKBps(for: .download) <= 0 {
+        pace(bytes: receivedBytes, for: sessionTask)
+    }
+
+    func pace(bytes: Int, for sessionTask: URLSessionTask) {
+        guard bytes > 0 else { return }
+        if limiter.currentLimitKBps(for: direction) <= 0 {
             return
         }
 
-        let deficit = limiter.tryConsumeImmediately(bytes: receivedBytes, direction: .download)
+        let deficit = limiter.tryConsumeImmediately(bytes: bytes, direction: direction)
         guard deficit > 0 else { return }
 
         let shouldStartWaiter: Bool = lock.withLock {
@@ -546,7 +859,7 @@ internal final class DownloadThrottleController: @unchecked Sendable {
             }
             if step.deficit > 0 {
                 do {
-                    try await limiter.acquire(bytes: step.deficit, direction: .download)
+                    try await limiter.acquire(bytes: step.deficit, direction: direction)
                 } catch {
                     return
                 }
