@@ -649,7 +649,7 @@ struct ProfileSyncCoordinatorTests {
         }
 
         #expect(results.count == workerCount)
-        #expect(results.allSatisfy(\.succeeded))
+        #expect(results.allSatisfy { $0.succeeded })
         #expect(ranOnMainThread.withLock { $0 } == false)
         #expect(timedOutWaiters.withLock { $0 } == 0)
     }
