@@ -28,14 +28,15 @@ public final class FileListView: NSView {
     public static let maxExpandedRows: Int = 5_000
     private static let defaultMaxConcurrentFolderLoads: Int = 6
     public var announcementService: AccessibilityAnnouncementService = .shared
-    internal typealias FolderEntriesLoader = @Sendable (
-        URL,
-        Bool,
-        SortKey,
-        Bool,
-        FolderPlacement,
-        [String]
-    ) async -> Result<[FileEntry], DirectoryLoadError>
+    internal typealias FolderEntriesLoader =
+        @Sendable (
+            URL,
+            Bool,
+            SortKey,
+            Bool,
+            FolderPlacement,
+            [String]
+        ) async -> Result<[FileEntry], DirectoryLoadError>
     internal var maxExpansionDepthForTesting: Int?
     internal var maxExpandedRowsForTesting: Int?
     internal var maxConcurrentFolderLoadsForTesting: Int?
