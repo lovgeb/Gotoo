@@ -234,7 +234,7 @@ struct HexViewerTests {
         let panel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 220, height: 640))
         panel.disableLiveQuickLookView = true
         panel.layoutSubtreeIfNeeded()
-        panel.update(entries: [entry], forceReload: true)
+        panel.setEntries([entry], force: true)
         panel.setHexModeEnabled(true)
         panel.layoutSubtreeIfNeeded()
 
