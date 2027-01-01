@@ -62,8 +62,8 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private let txPane = NSView(frame: .zero)
     private let opsPane = NSView(frame: .zero)
     private let splitHairline = HairlineView(frame: .zero)
-    private let txTable = NSTableView(frame: .zero)
-    private let opsTable = NSTableView(frame: .zero)
+    private let txTable = GotooAccessibleTableView(frame: .zero)
+    private let opsTable = GotooAccessibleTableView(frame: .zero)
     private let emptyTxBox: PanelEmptyOverlayView
     private let loadErrorView = TimelineLoadErrorView(frame: .zero)
     private let rollbackErrorBanner = TimelineErrorBannerView(frame: .zero)
@@ -613,7 +613,7 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        TimelineRowView()
+        Reuse.row(tableView, TimelineRowView.self)
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1104,13 +1104,17 @@ private final class TimelineLoadErrorView: NSView {
 }
 
 @MainActor
-private final class TimelineRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let pill = bounds.insetBy(dx: 4, dy: 2)
-        theme.rowSelected.setFill()
-        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
-        path.fill()
+private final class TimelineRowView: GotooAccessibleTableRowView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingInset = NSSize(width: 4, height: 2)
+        drawsSelectionBackground = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingInset = NSSize(width: 4, height: 2)
+        drawsSelectionBackground = true
     }
 }
 

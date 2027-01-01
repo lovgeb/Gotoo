@@ -144,7 +144,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         style: .neutral
     )
 
-    private let tableView = NSTableView(frame: .zero)
+    private let tableView = GotooAccessibleTableView(frame: .zero)
     private let errorDrawerToggleBtn = GotooPillButton(
         title: String(format: GotooL10n.text("folderSync.errors.toggleTitleFormat", defaultValue: "Error Details (%d)"), 0),
         symbol: "exclamationmark.triangle.fill",
@@ -2179,6 +2179,12 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
 extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
+    }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let item = items[safe: row] else { return nil }

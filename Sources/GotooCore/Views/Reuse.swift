@@ -3168,7 +3168,11 @@ open class GotooAccessibleTableView: NSTableView {
         if accepted {
             showsKeyboardFocusRing = !isCurrentEventMouseClick()
             if showsKeyboardFocusRing && selectedRow < 0 && numberOfRows > 0 {
-                selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+                if let firstSelectable = (0..<numberOfRows).first(where: {
+                    delegate?.tableView?(self, shouldSelectRow: $0) ?? true
+                }) {
+                    selectRowIndexes(IndexSet(integer: firstSelectable), byExtendingSelection: false)
+                }
             }
             invalidateVisibleRowFocusRings()
         }
@@ -3197,11 +3201,23 @@ open class GotooAccessibleTableView: NSTableView {
             showsKeyboardFocusRing = true
             invalidateVisibleRowFocusRings()
         }
+        if handleKeyboardKeyDown(event) {
+            return
+        }
         if event.keyCode == 49 && selectedRow >= 0, let onSpacePressed {
             onSpacePressed(selectedRow)
             return
         }
         super.keyDown(with: event)
+    }
+
+    open func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
+        false
+    }
+
+    public func setKeyboardFocusRingForRestoration(_ show: Bool) {
+        showsKeyboardFocusRing = show
+        invalidateVisibleRowFocusRings()
     }
 
     open override func selectRowIndexes(_ indexes: IndexSet, byExtendingSelection extend: Bool) {
@@ -3232,15 +3248,26 @@ open class GotooAccessibleTableRowView: NSTableRowView {
         return tableView.isKeyboardFocused
     }
 
-    open override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: focusRingInset.width, dy: focusRingInset.height)
+    open func pillFillColor(for theme: ResolvedTheme) -> NSColor? {
         if drawsSelectionBackground && isSelected {
-            let theme = AppState.shared.resolvedTheme
+            return theme.rowSelected
+        }
+        return nil
+    }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let fillColor = pillFillColor(for: theme)
+        let drawFocusRing = shouldDrawKeyboardFocusRing
+        guard fillColor != nil || drawFocusRing else { return }
+
+        let rect = bounds.insetBy(dx: focusRingInset.width, dy: focusRingInset.height)
+        if let fillColor {
             let path = NSBezierPath(roundedRect: rect, xRadius: focusRingCornerRadius, yRadius: focusRingCornerRadius)
-            theme.rowSelected.setFill()
+            fillColor.setFill()
             path.fill()
         }
-        if shouldDrawKeyboardFocusRing {
+        if drawFocusRing {
             GotooFocusableView.drawFocusRing(in: rect, cornerRadius: focusRingCornerRadius, lineWidth: 1.5)
         }
     }

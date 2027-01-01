@@ -168,7 +168,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let serviceStatusCard = PrefsServiceStatusCard(frame: .zero)
     private let searchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("prefs.search.empty", defaultValue: "No matching settings"), font: DesignTokens.fontSmall(12), alignment: .center)
-    private let sidebarTable = NSTableView(frame: .zero)
+    private let sidebarTable = GotooAccessibleTableView(frame: .zero)
     private let sideScroll = GotooScrollView(frame: .zero)
     private let detailCard = GotooCardView(frame: .zero)
     private let detailContainer = NSView(frame: .zero)
@@ -360,7 +360,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let shortcutsContainer = BackgroundView(frame: .zero)
     private let shortcutsScroll = GotooScrollView(frame: .zero)
     private let shortcutsBottomFade = BottomFadeScrimView(frame: .zero)
-    private let shortcutsTable = NSTableView(frame: .zero)
+    private let shortcutsTable = GotooAccessibleTableView(frame: .zero)
     private let resetShortcutsBtn = GotooPillButton(title: GotooL10n.text("prefs.shortcuts.resetAll", defaultValue: "Reset All"), style: .neutral)
     private let conflictBanner = BackgroundView(frame: .zero)
     private let conflictIcon = GotooCenteredSymbolView(
@@ -12359,11 +12359,18 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        guard tableView === sidebarTable else { return nil }
-        if case .groupSpacer? = sidebarRows[safe: row] {
-            return NSTableRowView(frame: .zero)
+        if tableView === sidebarTable {
+            if case .groupSpacer? = sidebarRows[safe: row] {
+                return NSTableRowView(frame: .zero)
+            }
+            return Reuse.row(tableView, PrefsSidebarRowView.self)
         }
-        return PrefsSidebarRowView()
+        if tableView === shortcutsTable {
+            let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+            rowView.drawsSelectionBackground = true
+            return rowView
+        }
+        return nil
     }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
@@ -12765,10 +12772,23 @@ private final class ShortcutRowCell: NSTableCellView {
 }
 
 @MainActor
-private final class PrefsSidebarRowView: NSTableRowView {
+private final class PrefsSidebarRowView: GotooAccessibleTableRowView {
     private var hovered = false
 
-    override var isSelected: Bool { didSet { needsDisplay = true } }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingInset = NSSize(width: 10, height: 2)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingInset = NSSize(width: 10, height: 2)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        hovered = false
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -12776,19 +12796,23 @@ private final class PrefsSidebarRowView: NSTableRowView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let pill = bounds.insetBy(dx: 10, dy: 2)
-        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+
+    override func pillFillColor(for theme: ResolvedTheme) -> NSColor? {
         if isSelected {
-            theme.sidebarSelected.setFill()
-            path.fill()
-        } else if hovered {
-            theme.rowHover.setFill()
-            path.fill()
+            return theme.sidebarSelected
         }
+        if hovered {
+            return theme.rowHover
+        }
+        return nil
     }
 }

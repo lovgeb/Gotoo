@@ -1222,8 +1222,7 @@ extension SmartCleanWindowController: @preconcurrency QLPreviewPanelDataSource, 
 // MARK: - Keyboard-Accessible Table & Row Views
 
 @MainActor
-internal final class SmartCleanTableView: KeyboardFocusTableView {
-    var onSpacePressed: ((Int) -> Void)?
+internal final class SmartCleanTableView: GotooAccessibleTableView {
     var onReturnPressed: ((Int) -> Void)?
     var onLeftArrowPressed: ((Int) -> Void)?
     var onRightArrowPressed: ((Int) -> Void)?
@@ -1250,7 +1249,21 @@ internal final class SmartCleanTableView: KeyboardFocusTableView {
 }
 
 @MainActor
-internal final class SmartCleanRowView: KeyboardFocusTableRowView {}
+internal final class SmartCleanRowView: GotooAccessibleTableRowView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingInset = NSSize(width: 4, height: 2)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingInset = NSSize(width: 4, height: 2)
+    }
+
+    override func pillFillColor(for theme: ResolvedTheme) -> NSColor? {
+        shouldDrawKeyboardFocusRing ? theme.rowSelected : nil
+    }
+}
 
 // MARK: - Table Cells
 

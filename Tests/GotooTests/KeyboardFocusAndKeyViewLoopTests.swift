@@ -1877,4 +1877,116 @@ struct KeyboardFocusAndKeyViewLoopTests {
             #expect(walkKeyViewLoop(in: scWindow).closed)
         }
     }
+
+    @MainActor
+    @Test("Migrated secondary tool-window tables use GotooAccessibleTableView and transition keyboard focus rings")
+    func migratedSecondaryTablesFocusRingTransitions() throws {
+        _ = NSApplication.shared
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
+
+        // 1. BatchRenameWindowController: Tab auto-selects row 0, draws selection background + focus ring, mouse clears ring without clearing selection
+        let entryA = FileEntry(url: URL(fileURLWithPath: "/tmp/rename-a.txt"), isDirectory: false, fileSize: 12)
+        let entryB = FileEntry(url: URL(fileURLWithPath: "/tmp/rename-b.txt"), isDirectory: false, fileSize: 24)
+        let renameWC = BatchRenameWindowController(entries: [entryA, entryB])
+        defer { renameWC.close() }
+
+        let renameContent = try #require(renameWC.window?.contentView)
+        let renameKeyWin = makeTestWindow(contentView: renameContent)
+        defer { renameKeyWin.orderOut(nil) }
+        renameContent.layoutSubtreeIfNeeded()
+
+        let renameTable = try #require(renameWC.previewTableForTesting as? GotooAccessibleTableView)
+        #expect(renameTable.numberOfRows == 2)
+        renameTable.deselectAll(nil)
+        #expect(renameTable.selectedRow == -1)
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(renameKeyWin.makeFirstResponder(renameTable))
+        #expect(renameTable.selectedRow == 0)
+        #expect(renameTable.showsKeyboardFocusRing)
+        #expect(renameTable.isKeyboardFocused)
+
+        let renameRow = try #require(renameTable.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
+        #expect(renameRow.drawsSelectionBackground)
+        #expect(renameRow.shouldDrawKeyboardFocusRing)
+
+        let mouseEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: renameKeyWin.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        renameTable.mouseDown(with: mouseEvent)
+        #expect(!renameTable.showsKeyboardFocusRing)
+        #expect(!renameTable.isKeyboardFocused)
+        #expect(!renameRow.shouldDrawKeyboardFocusRing)
+        #expect(renameTable.selectedRow == 0)
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        renameTable.keyDown(with: try makeKeyEvent(keyCode: 125))
+        #expect(renameTable.showsKeyboardFocusRing)
+        #expect(renameTable.isKeyboardFocused)
+
+        #expect(renameKeyWin.makeFirstResponder(nil))
+        #expect(!renameTable.showsKeyboardFocusRing)
+        #expect(!renameTable.isKeyboardFocused)
+        #expect(!renameRow.shouldDrawKeyboardFocusRing)
+
+        // 2. PreferencesWindowController: sidebarTable uses PrefsSidebarRowView (GotooAccessibleTableRowView subclass)
+        let prefsWC = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefsWC.close() }
+        let prefsContent = try #require(prefsWC.window?.contentView)
+        let prefsKeyWin = makeTestWindow(contentView: prefsContent)
+        defer { prefsKeyWin.orderOut(nil) }
+        prefsContent.layoutSubtreeIfNeeded()
+
+        let sidebarTable = try #require(prefsWC.sidebarTableForTesting as? GotooAccessibleTableView)
+        sidebarTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let sidebarRow = try #require(sidebarTable.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
+        #expect(!sidebarRow.shouldDrawKeyboardFocusRing)
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(prefsKeyWin.makeFirstResponder(sidebarTable))
+        #expect(sidebarTable.isKeyboardFocused)
+        #expect(sidebarRow.shouldDrawKeyboardFocusRing)
+
+        // 3. FontPickerPopoverController: uses GotooAccessibleTableView and defers pill fill to FontOptionRowCell
+        let fontPicker = FontPickerPopoverController(mode: .ui)
+        _ = fontPicker.view
+        let fontTable = try #require(fontPicker.tableViewForTesting as? GotooAccessibleTableView)
+        let fontRow = try #require(fontPicker.tableView(fontTable, rowViewForRow: 0) as? GotooAccessibleTableRowView)
+        #expect(!fontRow.drawsSelectionBackground)
+        #expect(fontRow.focusRingInset == NSSize(width: 4, height: 2))
+
+        // 4. BookmarkImportSheetController: uses GotooAccessibleTableView with selection background enabled
+        let bookmarkSheet = BookmarkImportSheetController()
+        defer { bookmarkSheet.close() }
+        let bookmarkTable = try #require(bookmarkSheet.tableViewForTesting as? GotooAccessibleTableView)
+        let bookmarkRow = try #require(bookmarkSheet.tableView(bookmarkTable, rowViewForRow: 0) as? GotooAccessibleTableRowView)
+        #expect(bookmarkRow.drawsSelectionBackground)
+    }
+
+    @MainActor
+    @Test("FileInfoWindowController xattrTableView uses GotooAccessibleTableView and sets a localized accessibility label")
+    func fileInfoXattrTableAccessibilityAndRowView() throws {
+        _ = NSApplication.shared
+        let entry = FileEntry(url: URL(fileURLWithPath: "/tmp/xattr-a11y.txt"), isDirectory: false, fileSize: 16)
+        let infoWC = FileInfoWindowController(entry: entry)
+        defer { infoWC.close() }
+
+        let xattrTable = infoWC.xattrTableViewForTesting
+        let label = try #require(xattrTable.accessibilityLabel())
+        #expect(!label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        let rowView = try #require(xattrTable.delegate?.tableView?(xattrTable, rowViewForRow: 0) as? GotooAccessibleTableRowView)
+        #expect(rowView.drawsSelectionBackground)
+    }
 }

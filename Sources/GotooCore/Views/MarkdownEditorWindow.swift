@@ -112,7 +112,7 @@ public final class MarkdownEditorWindowController:
         wrappingLabelWithString: GotooL10n.text("markdown.outline.empty", defaultValue: "No headings")
     )
     private let outlineScroll = GotooScrollView(frame: .zero)
-    private let outlineTableView = NSTableView(frame: .zero)
+    private let outlineTableView = GotooAccessibleTableView(frame: .zero)
 
     private let workspaceContainer = NSView(frame: .zero)
     private let editorSplitView = NSSplitView(frame: .zero)
@@ -1183,6 +1183,12 @@ public final class MarkdownEditorWindowController:
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         headings.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

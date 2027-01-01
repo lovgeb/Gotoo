@@ -2740,7 +2740,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     private let queue = TaskQueue.shared
     private let listCard = GotooCardView(frame: .zero)
     private let listScrollView = NSScrollView(frame: .zero)
-    private let table = NSTableView(frame: .zero)
+    private let table = GotooAccessibleTableView(frame: .zero)
     private let emptyStateView = NSView(frame: .zero)
     private let emptyIconView = NSImageView(frame: .zero)
     private let emptyTitleLabel = NSTextField(labelWithString: "")
@@ -3919,6 +3919,12 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
         }
         selectedTaskID = task.id
         updateErrorDrawer(for: task)
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

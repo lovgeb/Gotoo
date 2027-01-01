@@ -1042,17 +1042,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
 }
 
 @MainActor
-internal final class GhostDiffTableView: KeyboardFocusTableView {
-    var onSpacePressed: ((Int) -> Void)?
-
-    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
-        if event.keyCode == 49 && selectedRow >= 0 {
-            onSpacePressed?(selectedRow)
-            return true
-        }
-        return false
-    }
-}
+internal final class GhostDiffTableView: GotooAccessibleTableView {}
 
 extension GhostDiffWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int {
@@ -1078,8 +1068,23 @@ extension GhostDiffWindowController: NSTableViewDataSource, NSTableViewDelegate 
 }
 
 @MainActor
-internal final class GhostDiffRowView: KeyboardFocusTableRowView {
+internal final class GhostDiffRowView: GotooAccessibleTableRowView {
     private var hovered = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingInset = NSSize(width: 4, height: 2)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingInset = NSSize(width: 4, height: 2)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        hovered = false
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

@@ -263,7 +263,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     private let countLabel = NSTextField(labelWithString: "")
     private let topHairline = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
-    private let tableView = NSTableView(frame: .zero)
+    private let tableView = GotooAccessibleTableView(frame: .zero)
     private let emptyLabel = NSTextField(labelWithString: "未找到匹配的系统字体")
     private let bottomHairline = HairlineView(frame: .zero)
     private let footerHintsLabel = NSTextField(labelWithString: "↑↓ 选择 · ↵ 应用 · ⌘⌫ 恢复默认 · Esc 关闭")
@@ -738,6 +738,12 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         filteredOptions.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.focusRingInset = NSSize(width: 4, height: 2)
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

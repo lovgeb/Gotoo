@@ -62,7 +62,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
     private let sourceSummaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5), alignment: .left)
 
     private let tableScrollView = NSScrollView(frame: .zero)
-    private let tableView = NSTableView(frame: .zero)
+    private let tableView = GotooAccessibleTableView(frame: .zero)
     private let selectAllBtn = GotooPillButton(
         title: GotooL10n.text("bookmarkImport.selectAll", defaultValue: "Select All"),
         style: .neutral
@@ -703,6 +703,12 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         currentResult?.candidates.count ?? 0
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

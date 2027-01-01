@@ -254,7 +254,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     private let pipelineContainer = NSView(frame: .zero)
     private var pipelineRowViews: [BatchRenameStepRowView] = []
     private let previewCard = GotooCardView(frame: .zero)
-    private let previewTable = NSTableView(frame: .zero)
+    private let previewTable = GotooAccessibleTableView(frame: .zero)
     private let previewScroll = GotooScrollView(frame: .zero)
     private let progressSpinner = NSProgressIndicator(frame: .zero)
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
@@ -2130,6 +2130,12 @@ extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegat
         case .collision:
             return GotooL10n.text("batchRename.preview.error.collision", defaultValue: "Conflict")
         }
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

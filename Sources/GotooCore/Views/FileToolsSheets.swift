@@ -219,7 +219,7 @@ public final class FileHashWindowController:
         style: .neutral
     )
     private let batchScrollView = NSScrollView(frame: .zero)
-    private let batchTableView = NSTableView(frame: .zero)
+    private let batchTableView = GotooAccessibleTableView(frame: .zero)
     private let selectedDetailLabel = NSTextField(wrappingLabelWithString: "")
 
     internal var visibleScreenFrameOverrideForTesting: NSRect?
@@ -2641,6 +2641,12 @@ public final class FileHashWindowController:
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         displayedBatchRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -7585,7 +7591,7 @@ public final class CombineFilesWindowController:
 
     private let listCard = GotooCardView(frame: .zero)
     private let tableScrollView = NSScrollView(frame: .zero)
-    internal let tableView = NSTableView(frame: .zero)
+    internal let tableView = GotooAccessibleTableView(frame: .zero)
 
     private let moveUpBtn = GotooPillButton(
         title: GotooL10n.text("fileTools.combine.moveUp", defaultValue: "Move Up"),
@@ -7863,6 +7869,12 @@ public final class CombineFilesWindowController:
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         partURLs.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = true
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
