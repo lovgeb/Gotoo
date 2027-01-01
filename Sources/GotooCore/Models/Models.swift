@@ -678,6 +678,7 @@ public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
     case local
     case remote
     case cloud
+    case archive
 
     public var availableScopes: [SearchScope] {
         switch self {
@@ -685,6 +686,8 @@ public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
             return [.currentFolder, .spotlight, .semantic]
         case .remote, .cloud:
             return [.remote]
+        case .archive:
+            return [.currentFolder]
         }
     }
 
@@ -702,6 +705,8 @@ public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
             return scope == .remote ? .currentFolder : scope
         case .remote, .cloud:
             return .remote
+        case .archive:
+            return .currentFolder
         }
     }
 }
@@ -3613,6 +3618,7 @@ public enum PaneLoadSource: Equatable, Sendable {
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
     case ftp(serverID: UUID, path: String)
+    case remoteSearch(serverID: UUID, path: String, query: String)
     case archiveDirectory(archiveURL: URL, internalPath: String)
     case archiveSearch(archiveURL: URL, internalPath: String, query: String)
 }
@@ -4429,6 +4435,9 @@ public struct PaneState: Identifiable, Sendable {
         if activeServerID != nil {
             return .remote
         }
+        if isBrowsingArchive {
+            return .archive
+        }
         return .local
     }
 
@@ -4475,7 +4484,7 @@ public struct PaneState: Identifiable, Sendable {
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
-            case .webdav, .sftp, .ftp:
+            case .webdav, .sftp, .ftp, .remoteSearch:
                 return activeCloudAccountID != nil ? message : nil
             }
         }
@@ -4499,7 +4508,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .webdav, .sftp, .ftp:
+            case .webdav, .sftp, .ftp, .remoteSearch:
                 return message
             case .localDirectory, .localFlatView, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
                 return nil
@@ -4521,6 +4530,8 @@ public struct PaneState: Identifiable, Sendable {
                 } else if case .sftp = source {
                     loadState = .idle
                 } else if case .ftp = source {
+                    loadState = .idle
+                } else if case .remoteSearch = source {
                     loadState = .idle
                 }
             }

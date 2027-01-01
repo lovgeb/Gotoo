@@ -239,6 +239,9 @@ public final class SearchFilterBarView: NSView {
         if searchBackend == .cloud {
             return GotooL10n.text("search.scope.cloud.title", defaultValue: "Cloud")
         }
+        if searchBackend == .archive {
+            return GotooL10n.text("search.scope.archive.title", defaultValue: "Archive")
+        }
         switch scope {
         case .currentFolder: return "当前目录"
         case .spotlight: return "本机"
@@ -255,10 +258,16 @@ public final class SearchFilterBarView: NSView {
 
         let font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
         for scope in availableScopes() {
+            let tooltip: String
+            if searchBackend == .archive {
+                tooltip = GotooL10n.text("search.scope.archive.tooltip", defaultValue: "Search current archive")
+            } else {
+                tooltip = "搜索范围：\(scope.localizedTitle)"
+            }
             let btn = GotooPillButton(
                 title: scopeDisplayTitle(scope),
                 style: .ghost,
-                tooltip: "搜索范围：\(scope.localizedTitle)",
+                tooltip: tooltip,
                 isToggleable: true
             )
             btn.font = font

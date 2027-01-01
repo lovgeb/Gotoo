@@ -33604,22 +33604,6 @@
         }
       }
     },
-    "folderSync.preset.deleted": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deleted sync preset \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已删除同步预设「%@」"
-          }
-        }
-      }
-    },
     "folderSync.preset.deleteFailedAction": {
       "localizations": {
         "en": {
@@ -33648,6 +33632,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法删除预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.deleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted sync preset \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除同步预设「%@」"
           }
         }
       }
@@ -33844,38 +33844,6 @@
         }
       }
     },
-    "folderSync.preset.saved": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved sync preset \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存同步预设「%@」"
-          }
-        }
-      }
-    },
-    "folderSync.preset.savedStatus": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved Synclet \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存同步预设「%@」"
-          }
-        }
-      }
-    },
     "folderSync.preset.saveFailedAction": {
       "localizations": {
         "en": {
@@ -33904,6 +33872,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法保存预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.saved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved sync preset \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存同步预设「%@」"
+          }
+        }
+      }
+    },
+    "folderSync.preset.savedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Synclet \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存同步预设「%@」"
           }
         }
       }
@@ -51576,6 +51576,86 @@
         }
       }
     },
+    "prefs.ai.models.closeConfirmCancelDownload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Download & Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消下载并关闭"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmKeepDownloading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Downloading"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续下载"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmMessageGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing Settings will cancel the active Ollama model download. Do you want to cancel the download and close Settings?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置窗口将取消正在进行的 Ollama 模型下载。确定要取消下载并关闭设置吗？"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmMessageNamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Closing Settings will cancel the active download for %@. Do you want to cancel the download and close Settings?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置窗口将取消正在下载的模型「%@」。确定要取消下载并关闭设置吗？"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.closeConfirmTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Download in Progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型正在下载"
+          }
+        }
+      }
+    },
     "prefs.ai.models.contextBadge": {
       "localizations": {
         "en": {
@@ -51684,86 +51764,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "超出本机显存"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmCancelDownload": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel Download & Close"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消下载并关闭"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmKeepDownloading": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Downloading"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续下载"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmMessageGeneric": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Closing Settings will cancel the active Ollama model download. Do you want to cancel the download and close Settings?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭设置窗口将取消正在进行的 Ollama 模型下载。确定要取消下载并关闭设置吗？"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmMessageNamed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Closing Settings will cancel the active download for %@. Do you want to cancel the download and close Settings?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭设置窗口将取消正在下载的模型「%@」。确定要取消下载并关闭设置吗？"
-          }
-        }
-      }
-    },
-    "prefs.ai.models.closeConfirmTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model Download in Progress"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型正在下载"
           }
         }
       }
@@ -65417,6 +65417,22 @@
         }
       }
     },
+    "prefs.status.terminalMemoryCleared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared local terminal command memory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清空本地终端命令记忆"
+          }
+        }
+      }
+    },
     "prefs.statusBanner.dismiss": {
       "localizations": {
         "en": {
@@ -65493,22 +65509,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "成功"
-          }
-        }
-      }
-    },
-    "prefs.status.terminalMemoryCleared": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cleared local terminal command memory"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已清空本地终端命令记忆"
           }
         }
       }
@@ -67431,6 +67431,54 @@
         }
       }
     },
+    "remote.search.error.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索失败"
+          }
+        }
+      }
+    },
+    "remote.search.status.failedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索失败：%@"
+          }
+        }
+      }
+    },
+    "remote.search.status.loadingFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching remote folder for \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在远程搜索「%@」…"
+          }
+        }
+      }
+    },
     "remoteArchive.action.compress": {
       "localizations": {
         "en": {
@@ -68963,6 +69011,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑搜索条件…"
+          }
+        }
+      }
+    },
+    "search.scope.archive.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search scope Archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索范围 压缩包"
+          }
+        }
+      }
+    },
+    "search.scope.archive.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包"
+          }
+        }
+      }
+    },
+    "search.scope.archive.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search current archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索当前压缩包"
           }
         }
       }

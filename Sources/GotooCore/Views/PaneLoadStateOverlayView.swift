@@ -495,7 +495,7 @@ public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
             return "exclamationmark.triangle.fill"
         case .cloudDirectory, .cloudSearch:
             return "icloud.slash"
-        case .webdav, .sftp, .ftp:
+        case .webdav, .sftp, .ftp, .remoteSearch:
             return "externaldrive.badge.exclamationmark"
         case .archiveDirectory, .archiveSearch:
             return "doc.zipper"
@@ -518,7 +518,7 @@ public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
             }
         case .localFlatView:
             return theme.warning
-        case .cloudDirectory, .cloudSearch, .webdav, .sftp, .ftp, .archiveDirectory, .archiveSearch:
+        case .cloudDirectory, .cloudSearch, .webdav, .sftp, .ftp, .remoteSearch, .archiveDirectory, .archiveSearch:
             return theme.danger
         }
     }
