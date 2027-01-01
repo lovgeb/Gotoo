@@ -4222,6 +4222,26 @@ public enum NetworkService {
         timeoutSeconds: TimeInterval = 180,
         retryOnStaleSocket: Bool = true
     ) async -> Result<String, FileOpError> {
+        await runSSHCommandUsingExecutable(
+            config: config,
+            remoteCommand: remoteCommand,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh")
+        )
+    }
+
+    internal static func runSSHCommandUsingExecutable(
+        config: ServerConnectionConfig,
+        remoteCommand: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        executableURL: URL
+    ) async -> Result<String, FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
         case .success(let spec): targetSpec = spec
@@ -4253,7 +4273,7 @@ public enum NetworkService {
         }
 
         let result = await AsyncProcessRunner.run(
-            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            executableURL: executableURL,
             arguments: args,
             environment: env,
             captureStdout: true,
@@ -4280,13 +4300,14 @@ public enum NetworkService {
         if result.terminationStatus != 0 {
             if let controlSocketPath, retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText) {
                 SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
-                return await runSSHCommand(
+                return await runSSHCommandUsingExecutable(
                     config: config,
                     remoteCommand: remoteCommand,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
                     timeoutSeconds: timeoutSeconds,
-                    retryOnStaleSocket: false
+                    retryOnStaleSocket: false,
+                    executableURL: executableURL
                 )
             }
             return .failure(

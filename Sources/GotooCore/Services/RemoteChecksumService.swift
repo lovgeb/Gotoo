@@ -268,56 +268,99 @@ public enum RemoteChecksumService {
 
     // MARK: - SFTP (SSH Command via SSHControlMasterPool)
 
-    public static func buildSFTPChecksumCommand(
-        remotePath: String,
-        algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases
-    ) -> Result<String, FileOpError> {
-        let validPath: String
-        switch NetworkService.validateRemoteShellPath(remotePath) {
-        case .success(let path):
-            validPath = path
-        case .failure(let err):
-            return .failure(err)
+    public struct SFTPBatchChecksumItem: Sendable, Equatable {
+        public let remotePath: String
+        public let displayName: String
+        public let byteCount: Int64?
+
+        public init(remotePath: String, displayName: String, byteCount: Int64? = nil) {
+            self.remotePath = remotePath
+            self.displayName = displayName
+            self.byteCount = byteCount
         }
-        let quoted = QuickLaunchService.shellQuote(validPath)
+    }
+
+    public struct SFTPBatchChecksumParsedItem: Sendable, Equatable {
+        public let digests: [ChecksumAlgorithm: String]
+        public let notFound: Bool
+
+        public init(digests: [ChecksumAlgorithm: String] = [:], notFound: Bool = false) {
+            self.digests = digests
+            self.notFound = notFound
+        }
+    }
+
+    private struct SFTPConnectionIdentity: Hashable, Sendable {
+        let config: ServerConnectionConfig
+        let password: String?
+        let tailscaleRoute: TailscaleDialRoute?
+    }
+
+    public static let defaultSFTPBatchMaxPaths = 32
+    public static let defaultSFTPBatchMaxCommandBytes = 16 * 1024
+
+    private static let sftpChecksumTagMap: [(prefix: String, algorithm: ChecksumAlgorithm)] = [
+        ("GOTOO_MD5:", .md5),
+        ("GOTOO_SHA1:", .sha1),
+        ("GOTOO_SHA256:", .sha256),
+        ("GOTOO_SHA384:", .sha384),
+        ("GOTOO_SHA512:", .sha512),
+        ("GOTOO_CRC32:", .crc32),
+    ]
+
+    public static func adaptiveSFTPChecksumTimeout(
+        fileCount: Int,
+        totalByteCount: Int64?,
+        algorithmCount: Int = 1
+    ) -> TimeInterval {
+        let minTimeout: TimeInterval = 30
+        let maxTimeout: TimeInterval = 300
+        let count = Double(max(1, fileCount))
+        let bytes = Double(max(0, totalByteCount ?? 0))
+        let passes = Double(max(1, algorithmCount))
+        // Conservative 25 MiB/s remote disk + hash throughput estimate per algorithm pass.
+        let throughputBytesPerSec: Double = 25.0 * 1024.0 * 1024.0
+        let estimated = 20.0 + (count * 1.5) + ((bytes * passes) / throughputBytesPerSec)
+        return min(maxTimeout, max(minTimeout, estimated))
+    }
+
+    private static func sftpAlgorithmShellSnippets(for algorithms: [ChecksumAlgorithm]) -> [String] {
         let requested = Set(algorithms)
         var snippets: [String] = []
-        snippets.append("p=\(quoted)")
-        snippets.append("[ -f \"$p\" ] || { echo 'GOTOO_ERR:NOT_FOUND'; exit 2; }")
 
         if requested.contains(.sha256) {
             snippets.append(
-                "(command -v sha256sum >/dev/null 2>&1 && printf 'GOTOO_SHA256:' && sha256sum -- \"$p\" | awk '{print $1}')"
-                    + " || (command -v shasum >/dev/null 2>&1 && printf 'GOTOO_SHA256:' && shasum -a 256 -- \"$p\" | awk '{print $1}')"
-                    + " || true"
+                "h=''; if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum -- \"$p\" 2>/dev/null | awk '{print $1}');"
+                    + " elif command -v shasum >/dev/null 2>&1; then h=$(shasum -a 256 -- \"$p\" 2>/dev/null | awk '{print $1}'); fi;"
+                    + " [ -n \"$h\" ] && printf 'GOTOO_SHA256:%s\\n' \"$h\""
             )
         }
         if requested.contains(.md5) {
             snippets.append(
-                "(command -v md5sum >/dev/null 2>&1 && printf 'GOTOO_MD5:' && md5sum -- \"$p\" | awk '{print $1}')"
-                    + " || (command -v md5 >/dev/null 2>&1 && printf 'GOTOO_MD5:' && md5 -q -- \"$p\")"
-                    + " || true"
+                "h=''; if command -v md5sum >/dev/null 2>&1; then h=$(md5sum -- \"$p\" 2>/dev/null | awk '{print $1}');"
+                    + " elif command -v md5 >/dev/null 2>&1; then h=$(md5 -q -- \"$p\" 2>/dev/null); fi;"
+                    + " [ -n \"$h\" ] && printf 'GOTOO_MD5:%s\\n' \"$h\""
             )
         }
         if requested.contains(.sha1) {
             snippets.append(
-                "(command -v sha1sum >/dev/null 2>&1 && printf 'GOTOO_SHA1:' && sha1sum -- \"$p\" | awk '{print $1}')"
-                    + " || (command -v shasum >/dev/null 2>&1 && printf 'GOTOO_SHA1:' && shasum -a 1 -- \"$p\" | awk '{print $1}')"
-                    + " || true"
+                "h=''; if command -v sha1sum >/dev/null 2>&1; then h=$(sha1sum -- \"$p\" 2>/dev/null | awk '{print $1}');"
+                    + " elif command -v shasum >/dev/null 2>&1; then h=$(shasum -a 1 -- \"$p\" 2>/dev/null | awk '{print $1}'); fi;"
+                    + " [ -n \"$h\" ] && printf 'GOTOO_SHA1:%s\\n' \"$h\""
             )
         }
         if requested.contains(.sha384) {
             snippets.append(
-                "(command -v sha384sum >/dev/null 2>&1 && printf 'GOTOO_SHA384:' && sha384sum -- \"$p\" | awk '{print $1}')"
-                    + " || (command -v shasum >/dev/null 2>&1 && printf 'GOTOO_SHA384:' && shasum -a 384 -- \"$p\" | awk '{print $1}')"
-                    + " || true"
+                "h=''; if command -v sha384sum >/dev/null 2>&1; then h=$(sha384sum -- \"$p\" 2>/dev/null | awk '{print $1}');"
+                    + " elif command -v shasum >/dev/null 2>&1; then h=$(shasum -a 384 -- \"$p\" 2>/dev/null | awk '{print $1}'); fi;"
+                    + " [ -n \"$h\" ] && printf 'GOTOO_SHA384:%s\\n' \"$h\""
             )
         }
         if requested.contains(.sha512) {
             snippets.append(
-                "(command -v sha512sum >/dev/null 2>&1 && printf 'GOTOO_SHA512:' && sha512sum -- \"$p\" | awk '{print $1}')"
-                    + " || (command -v shasum >/dev/null 2>&1 && printf 'GOTOO_SHA512:' && shasum -a 512 -- \"$p\" | awk '{print $1}')"
-                    + " || true"
+                "h=''; if command -v sha512sum >/dev/null 2>&1; then h=$(sha512sum -- \"$p\" 2>/dev/null | awk '{print $1}');"
+                    + " elif command -v shasum >/dev/null 2>&1; then h=$(shasum -a 512 -- \"$p\" 2>/dev/null | awk '{print $1}'); fi;"
+                    + " [ -n \"$h\" ] && printf 'GOTOO_SHA512:%s\\n' \"$h\""
             )
         }
         if requested.contains(.crc32) {
@@ -330,28 +373,72 @@ public enum RemoteChecksumService {
                 print(format(c&0xffffffff,'08x'))
                 """
             snippets.append(
-                "(command -v crc32 >/dev/null 2>&1 && printf 'GOTOO_CRC32:' && crc32 -- \"$p\" | awk '{print $1}')"
-                    + " || (command -v python3 >/dev/null 2>&1 && printf 'GOTOO_CRC32:' && python3 -c \"\(pyCRC32)\" \"$p\")"
-                    + " || true"
+                "h=''; if command -v crc32 >/dev/null 2>&1; then h=$(crc32 -- \"$p\" 2>/dev/null | awk '{print $1}');"
+                    + " elif command -v python3 >/dev/null 2>&1; then h=$(python3 -c \"\(pyCRC32)\" \"$p\" 2>/dev/null); fi;"
+                    + " [ -n \"$h\" ] && printf 'GOTOO_CRC32:%s\\n' \"$h\""
             )
         }
+        return snippets
+    }
+
+    public static func buildSFTPChecksumCommand(
+        remotePath: String,
+        algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases
+    ) -> Result<String, FileOpError> {
+        let validPath: String
+        switch NetworkService.validateRemoteShellPath(remotePath) {
+        case .success(let path):
+            validPath = path
+        case .failure(let err):
+            return .failure(err)
+        }
+        let quoted = QuickLaunchService.shellQuote(validPath)
+        var snippets: [String] = []
+        snippets.append("p=\(quoted)")
+        snippets.append("[ -f \"$p\" ] || { echo 'GOTOO_ERR:NOT_FOUND'; exit 2; }")
+        snippets.append(contentsOf: sftpAlgorithmShellSnippets(for: algorithms))
+        snippets.append("true")
         return .success(snippets.joined(separator: "; "))
+    }
+
+    public static func buildSFTPBatchChecksumCommand(
+        remotePaths: [String],
+        algorithms: [ChecksumAlgorithm]
+    ) -> Result<String, FileOpError> {
+        guard !remotePaths.isEmpty else {
+            return .failure(FileOpError(message: "At least one remote path is required for batch checksum calculation."))
+        }
+        let algoSnippets = sftpAlgorithmShellSnippets(for: algorithms)
+        guard !algoSnippets.isEmpty else {
+            return .failure(FileOpError(message: "At least one checksum algorithm is required for batch checksum calculation."))
+        }
+        var quotedPaths: [String] = []
+        quotedPaths.reserveCapacity(remotePaths.count)
+        for remotePath in remotePaths {
+            switch NetworkService.validateRemoteShellPath(remotePath) {
+            case .success(let validPath):
+                quotedPaths.append(QuickLaunchService.shellQuote(validPath))
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+        let algoBody = algoSnippets.joined(separator: "; ")
+        let joinedPaths = quotedPaths.joined(separator: " ")
+        let command =
+            "i=0; for p in \(joinedPaths); do"
+            + " printf 'GOTOO_ITEM:%d\\n' \"$i\";"
+            + " if [ -f \"$p\" ] && [ -r \"$p\" ]; then \(algoBody);"
+            + " else echo 'GOTOO_ERR:NOT_FOUND'; fi;"
+            + " i=$((i+1)); done; true"
+        return .success(command)
     }
 
     public static func parseSFTPChecksumOutput(_ output: String) -> [ChecksumAlgorithm: String] {
         var digests: [ChecksumAlgorithm: String] = [:]
-        let tagMap: [(prefix: String, algorithm: ChecksumAlgorithm)] = [
-            ("GOTOO_MD5:", .md5),
-            ("GOTOO_SHA1:", .sha1),
-            ("GOTOO_SHA256:", .sha256),
-            ("GOTOO_SHA384:", .sha384),
-            ("GOTOO_SHA512:", .sha512),
-            ("GOTOO_CRC32:", .crc32),
-        ]
         for rawLine in output.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            for entry in tagMap where line.hasPrefix(entry.prefix) {
+            for entry in sftpChecksumTagMap where line.hasPrefix(entry.prefix) {
                 let candidate =
                     String(line.dropFirst(entry.prefix.count))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -366,6 +453,56 @@ public enum RemoteChecksumService {
         return digests
     }
 
+    public static func parseSFTPBatchChecksumOutput(
+        _ output: String,
+        expectedCount: Int
+    ) -> [Int: SFTPBatchChecksumParsedItem] {
+        guard expectedCount > 0 else { return [:] }
+        var currentIndex: Int?
+        var rawItems: [Int: (digests: [ChecksumAlgorithm: String], notFound: Bool)] = [:]
+        rawItems.reserveCapacity(expectedCount)
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("GOTOO_ITEM:") {
+                let indexToken = String(line.dropFirst("GOTOO_ITEM:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let idx = Int(indexToken), idx >= 0, idx < expectedCount {
+                    currentIndex = idx
+                    if rawItems[idx] == nil {
+                        rawItems[idx] = (digests: [:], notFound: false)
+                    }
+                } else {
+                    currentIndex = nil
+                }
+                continue
+            }
+            guard let index = currentIndex else { continue }
+            if line == "GOTOO_ERR:NOT_FOUND" || line.hasPrefix("GOTOO_ERR:NOT_FOUND") {
+                rawItems[index]?.notFound = true
+                continue
+            }
+            for entry in sftpChecksumTagMap where line.hasPrefix(entry.prefix) {
+                let candidate =
+                    String(line.dropFirst(entry.prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .split(whereSeparator: { $0.isWhitespace })
+                    .first
+                    .map(String.init) ?? ""
+                if let valid = normalizedHexDigest(candidate, for: entry.algorithm) {
+                    rawItems[index]?.digests[entry.algorithm] = valid
+                }
+            }
+        }
+
+        var result: [Int: SFTPBatchChecksumParsedItem] = [:]
+        result.reserveCapacity(rawItems.count)
+        for (idx, value) in rawItems {
+            result[idx] = SFTPBatchChecksumParsedItem(digests: value.digests, notFound: value.notFound)
+        }
+        return result
+    }
+
     public static func resolveSFTPChecksums(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -375,6 +512,32 @@ public enum RemoteChecksumService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases,
         timeoutSeconds: TimeInterval = 30,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> RemoteChecksumResolution {
+        await resolveSFTPChecksumsUsingExecutable(
+            config: config,
+            remotePath: remotePath,
+            displayName: displayName,
+            byteCount: byteCount,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            algorithms: algorithms,
+            timeoutSeconds: timeoutSeconds,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func resolveSFTPChecksumsUsingExecutable(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        displayName: String,
+        byteCount: Int64? = nil,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases,
+        timeoutSeconds: TimeInterval = 30,
+        executableURL: URL,
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async -> RemoteChecksumResolution {
         if isCancelled() || Task.isCancelled {
@@ -388,12 +551,21 @@ public enum RemoteChecksumService {
             return .failed(err)
         }
 
-        let res = await NetworkService.runSSHCommand(
+        let effectiveTimeout = max(
+            timeoutSeconds,
+            adaptiveSFTPChecksumTimeout(
+                fileCount: 1,
+                totalByteCount: byteCount,
+                algorithmCount: max(1, Set(algorithms).count)
+            )
+        )
+        let res = await NetworkService.runSSHCommandUsingExecutable(
             config: config,
             remoteCommand: command,
             password: password,
             tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: effectiveTimeout,
+            executableURL: executableURL
         )
         if isCancelled() || Task.isCancelled {
             return .cancelled
@@ -448,6 +620,342 @@ public enum RemoteChecksumService {
             }
             return .failed(err)
         }
+    }
+
+    public static func resolveSFTPChecksumsBatch(
+        config: ServerConnectionConfig,
+        items: [SFTPBatchChecksumItem],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases,
+        maxPathsPerChunk: Int = defaultSFTPBatchMaxPaths,
+        maxCommandBytes: Int = defaultSFTPBatchMaxCommandBytes,
+        timeoutSeconds: TimeInterval? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (_ chunkResolutions: [(index: Int, resolution: RemoteChecksumResolution)]) async -> Void)? = nil
+    ) async -> [RemoteChecksumResolution] {
+        await resolveSFTPChecksumsBatchUsingExecutable(
+            config: config,
+            items: items,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            algorithms: algorithms,
+            maxPathsPerChunk: maxPathsPerChunk,
+            maxCommandBytes: maxCommandBytes,
+            timeoutSeconds: timeoutSeconds,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled,
+            onChunkCompleted: onChunkCompleted
+        )
+    }
+
+    internal static func resolveSFTPChecksumsBatchUsingExecutable(
+        config: ServerConnectionConfig,
+        items: [SFTPBatchChecksumItem],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases,
+        maxPathsPerChunk: Int = defaultSFTPBatchMaxPaths,
+        maxCommandBytes: Int = defaultSFTPBatchMaxCommandBytes,
+        timeoutSeconds: TimeInterval? = nil,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (_ chunkResolutions: [(index: Int, resolution: RemoteChecksumResolution)]) async -> Void)? = nil
+    ) async -> [RemoteChecksumResolution] {
+        guard !items.isEmpty else { return [] }
+        if isCancelled() || Task.isCancelled {
+            return Array(repeating: .cancelled, count: items.count)
+        }
+        let requestedAlgorithms = Array(Set(algorithms))
+        guard !requestedAlgorithms.isEmpty else {
+            let err = FileOpError(message: "At least one checksum algorithm is required for batch checksum calculation.")
+            return Array(repeating: .failed(err), count: items.count)
+        }
+
+        var resolutions = Array<RemoteChecksumResolution>(repeating: .cancelled, count: items.count)
+        var validEntries: [(index: Int, item: SFTPBatchChecksumItem, validPath: String, quotedByteCount: Int)] = []
+        validEntries.reserveCapacity(items.count)
+        var invalidResolutions: [(index: Int, resolution: RemoteChecksumResolution)] = []
+
+        for (idx, item) in items.enumerated() {
+            switch NetworkService.validateRemoteShellPath(item.remotePath) {
+            case .success(let validPath):
+                let quotedBytes = QuickLaunchService.shellQuote(validPath).utf8.count
+                validEntries.append((index: idx, item: item, validPath: validPath, quotedByteCount: quotedBytes))
+            case .failure(let err):
+                let failure: RemoteChecksumResolution = .failed(err)
+                resolutions[idx] = failure
+                invalidResolutions.append((index: idx, resolution: failure))
+            }
+        }
+        if !invalidResolutions.isEmpty {
+            await onChunkCompleted?(invalidResolutions)
+        }
+
+        guard !validEntries.isEmpty else {
+            return resolutions
+        }
+
+        let pathLimit = max(1, maxPathsPerChunk)
+        let byteLimit = max(512, maxCommandBytes)
+        let algoSnippets = sftpAlgorithmShellSnippets(for: algorithms)
+        let templateOverheadBytes =
+            "i=0; for p in ; do printf 'GOTOO_ITEM:%d\\n' \"$i\"; if [ -f \"$p\" ] && [ -r \"$p\" ]; then "
+            .utf8.count
+            + algoSnippets.joined(separator: "; ").utf8.count
+            + "; else echo 'GOTOO_ERR:NOT_FOUND'; fi; i=$((i+1)); done; true".utf8.count
+
+        var chunks: [[(index: Int, item: SFTPBatchChecksumItem, validPath: String, quotedByteCount: Int)]] = []
+        var currentChunk: [(index: Int, item: SFTPBatchChecksumItem, validPath: String, quotedByteCount: Int)] = []
+        var currentBytes = templateOverheadBytes
+
+        for entry in validEntries {
+            let addition = (currentChunk.isEmpty ? 0 : 1) + entry.quotedByteCount
+            let wouldExceedPaths = currentChunk.count >= pathLimit
+            let wouldExceedBytes = !currentChunk.isEmpty && (currentBytes + addition > byteLimit)
+            if wouldExceedPaths || wouldExceedBytes {
+                chunks.append(currentChunk)
+                currentChunk = [entry]
+                currentBytes = templateOverheadBytes + entry.quotedByteCount
+            } else {
+                currentChunk.append(entry)
+                currentBytes += addition
+            }
+        }
+        if !currentChunk.isEmpty {
+            chunks.append(currentChunk)
+        }
+
+        for chunk in chunks {
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+
+            let command: String
+            switch buildSFTPBatchChecksumCommand(remotePaths: chunk.map(\.validPath), algorithms: algorithms) {
+            case .success(let cmd):
+                command = cmd
+            case .failure(let err):
+                let chunkPairs = chunk.map { (index: $0.index, resolution: RemoteChecksumResolution.failed(err)) }
+                for pair in chunkPairs {
+                    resolutions[pair.index] = pair.resolution
+                }
+                await onChunkCompleted?(chunkPairs)
+                continue
+            }
+
+            let chunkTotalBytes: Int64 = chunk.reduce(Int64(0)) { acc, entry in
+                acc + max(0, entry.item.byteCount ?? 0)
+            }
+            let effectiveTimeout =
+                timeoutSeconds
+                ?? adaptiveSFTPChecksumTimeout(
+                    fileCount: chunk.count,
+                    totalByteCount: chunkTotalBytes > 0 ? chunkTotalBytes : nil,
+                    algorithmCount: requestedAlgorithms.count
+                )
+
+            let sshResult = await NetworkService.runSSHCommandUsingExecutable(
+                config: config,
+                remoteCommand: command,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: effectiveTimeout,
+                executableURL: executableURL
+            )
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+
+            var chunkPairs: [(index: Int, resolution: RemoteChecksumResolution)] = []
+            chunkPairs.reserveCapacity(chunk.count)
+
+            switch sshResult {
+            case .success(let output):
+                let parsed = parseSFTPBatchChecksumOutput(output, expectedCount: chunk.count)
+                for (chunkOffset, entry) in chunk.enumerated() {
+                    let resolution: RemoteChecksumResolution
+                    if let parsedItem = parsed[chunkOffset] {
+                        if parsedItem.notFound {
+                            resolution = .failed(
+                                FileOpError(
+                                    message: GotooL10n.text(
+                                        "remoteChecksum.error.remoteFileNotFound",
+                                        defaultValue: "Remote file does not exist or is not a regular file."
+                                    )
+                                )
+                            )
+                        } else if parsedItem.digests.isEmpty {
+                            resolution = .serverUnsupported(
+                                reason: GotooL10n.text(
+                                    "remoteChecksum.sftp.noHashTools",
+                                    defaultValue: "The remote SFTP server does not provide standard checksum tools (sha256sum, shasum, md5sum)."
+                                )
+                            )
+                        } else {
+                            let missingAny = requestedAlgorithms.contains { parsedItem.digests[$0] == nil }
+                            let note =
+                                missingAny
+                                ? GotooL10n.text(
+                                    "remoteChecksum.sftp.partialNote",
+                                    defaultValue: "Some algorithms were unavailable on the remote SFTP server."
+                                )
+                                : nil
+                            resolution = .resolved(
+                                RemoteChecksumResult(
+                                    fileName: entry.item.displayName,
+                                    byteCount: entry.item.byteCount,
+                                    digests: parsedItem.digests,
+                                    source: .server(protocolLabel: "SFTP"),
+                                    unavailableReason: note
+                                )
+                            )
+                        }
+                    } else {
+                        resolution = .serverUnsupported(
+                            reason: GotooL10n.text(
+                                "remoteChecksum.sftp.noHashTools",
+                                defaultValue: "The remote SFTP server does not provide standard checksum tools (sha256sum, shasum, md5sum)."
+                            )
+                        )
+                    }
+                    resolutions[entry.index] = resolution
+                    chunkPairs.append((index: entry.index, resolution: resolution))
+                }
+
+            case .failure(let err):
+                let chunkFailure: RemoteChecksumResolution
+                if NetworkService.isSSHShellUnavailableError(stderr: err.message) {
+                    chunkFailure = .serverUnsupported(
+                        reason: GotooL10n.text(
+                            "remoteChecksum.sftp.shellUnavailable",
+                            defaultValue: "SSH shell command execution is disabled on this SFTP server. You can stream the file locally to compute checksums."
+                        )
+                    )
+                } else {
+                    chunkFailure = .failed(err)
+                }
+                for entry in chunk {
+                    resolutions[entry.index] = chunkFailure
+                    chunkPairs.append((index: entry.index, resolution: chunkFailure))
+                }
+            }
+
+            await onChunkCompleted?(chunkPairs)
+        }
+
+        return resolutions
+    }
+
+    public static func resolveSFTPChecksumsBatch(
+        targets: [HashTarget],
+        algorithms: [ChecksumAlgorithm],
+        maxPathsPerChunk: Int = defaultSFTPBatchMaxPaths,
+        maxCommandBytes: Int = defaultSFTPBatchMaxCommandBytes,
+        timeoutSeconds: TimeInterval? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (_ chunkResolutions: [(index: Int, resolution: RemoteChecksumResolution)]) async -> Void)? = nil
+    ) async -> [RemoteChecksumResolution] {
+        await resolveSFTPChecksumsBatchUsingExecutable(
+            targets: targets,
+            algorithms: algorithms,
+            maxPathsPerChunk: maxPathsPerChunk,
+            maxCommandBytes: maxCommandBytes,
+            timeoutSeconds: timeoutSeconds,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled,
+            onChunkCompleted: onChunkCompleted
+        )
+    }
+
+    internal static func resolveSFTPChecksumsBatchUsingExecutable(
+        targets: [HashTarget],
+        algorithms: [ChecksumAlgorithm],
+        maxPathsPerChunk: Int = defaultSFTPBatchMaxPaths,
+        maxCommandBytes: Int = defaultSFTPBatchMaxCommandBytes,
+        timeoutSeconds: TimeInterval? = nil,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (_ chunkResolutions: [(index: Int, resolution: RemoteChecksumResolution)]) async -> Void)? = nil
+    ) async -> [RemoteChecksumResolution] {
+        guard !targets.isEmpty else { return [] }
+        if isCancelled() || Task.isCancelled {
+            return Array(repeating: .cancelled, count: targets.count)
+        }
+
+        var resolutions = Array<RemoteChecksumResolution>(repeating: .cancelled, count: targets.count)
+        var groupOrder: [SFTPConnectionIdentity] = []
+        var groupedEntries: [SFTPConnectionIdentity: [(originalIndex: Int, item: SFTPBatchChecksumItem)]] = [:]
+        var nonSFTPEntries: [(originalIndex: Int, target: HashTarget)] = []
+
+        for (idx, target) in targets.enumerated() {
+            if case .sftp(let config, let remotePath, let password, let tailscaleRoute) = target.location {
+                let identity = SFTPConnectionIdentity(
+                    config: config,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                if groupedEntries[identity] == nil {
+                    groupOrder.append(identity)
+                    groupedEntries[identity] = []
+                }
+                groupedEntries[identity]?.append(
+                    (
+                        originalIndex: idx,
+                        item: SFTPBatchChecksumItem(
+                            remotePath: remotePath,
+                            displayName: target.displayName,
+                            byteCount: target.byteCount
+                        )
+                    )
+                )
+            } else {
+                nonSFTPEntries.append((originalIndex: idx, target: target))
+            }
+        }
+
+        for identity in groupOrder {
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+            guard let entries = groupedEntries[identity], !entries.isEmpty else { continue }
+            let indexMap = entries.map(\.originalIndex)
+            let groupResolutions = await resolveSFTPChecksumsBatchUsingExecutable(
+                config: identity.config,
+                items: entries.map(\.item),
+                password: identity.password,
+                tailscaleRoute: identity.tailscaleRoute,
+                algorithms: algorithms,
+                maxPathsPerChunk: maxPathsPerChunk,
+                maxCommandBytes: maxCommandBytes,
+                timeoutSeconds: timeoutSeconds,
+                executableURL: executableURL,
+                isCancelled: isCancelled,
+                onChunkCompleted: { chunkPairs in
+                    let remapped = chunkPairs.map { (index: indexMap[$0.index], resolution: $0.resolution) }
+                    await onChunkCompleted?(remapped)
+                }
+            )
+            for (offset, resolution) in groupResolutions.enumerated() {
+                resolutions[indexMap[offset]] = resolution
+            }
+        }
+
+        for entry in nonSFTPEntries {
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+            let resolution = await resolveChecksums(
+                for: entry.target,
+                algorithms: algorithms,
+                timeoutSeconds: timeoutSeconds ?? 30,
+                isCancelled: isCancelled
+            )
+            resolutions[entry.originalIndex] = resolution
+            await onChunkCompleted?([(index: entry.originalIndex, resolution: resolution)])
+        }
+
+        return resolutions
     }
 
     // MARK: - FTP / FTPS (FEAT + HASH / XSHA256 / XSHA1 / XMD5 / XCRC)

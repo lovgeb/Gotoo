@@ -139,6 +139,351 @@ struct RemoteChecksumServiceTests {
         #expect(parsed[.sha512] == nil)
     }
 
+    @Test("Builds safely shell-quoted SFTP batch checksum commands scoped to requested algorithms")
+    func sftpBatchCommandBuildingAndInjectionRejection() {
+        let safePaths = [
+            "/srv/releases/my 'quoted' $(whoami) `id` file.dmg",
+            "/srv/releases/second file.tar.gz",
+        ]
+        let cmdResult = RemoteChecksumService.buildSFTPBatchChecksumCommand(
+            remotePaths: safePaths,
+            algorithms: [.sha256]
+        )
+        switch cmdResult {
+        case .success(let cmd):
+            #expect(cmd.contains("GOTOO_ITEM:"))
+            #expect(cmd.contains("GOTOO_SHA256:"))
+            #expect(cmd.contains("GOTOO_ERR:NOT_FOUND"))
+            #expect(cmd.contains("'\\''"))
+            // Only the requested algorithm should be emitted
+            #expect(!cmd.contains("GOTOO_MD5:"))
+            #expect(!cmd.contains("GOTOO_SHA1:"))
+            #expect(!cmd.contains("GOTOO_SHA384:"))
+            #expect(!cmd.contains("GOTOO_SHA512:"))
+            #expect(!cmd.contains("GOTOO_CRC32:"))
+            #expect(!cmd.contains("python3"))
+        case .failure(let err):
+            Issue.record("Expected safe SFTP batch paths to succeed, got error: \(err.message)")
+        }
+
+        if case .success = RemoteChecksumService.buildSFTPBatchChecksumCommand(
+            remotePaths: ["/tmp/ok.bin", "/tmp/bad\nrm -rf /"],
+            algorithms: [.sha256]
+        ) {
+            Issue.record("Expected newline injection path in batch to be rejected")
+        }
+
+        if case .success = RemoteChecksumService.buildSFTPBatchChecksumCommand(
+            remotePaths: ["/tmp/ok.bin", "/tmp/bad\0nul"],
+            algorithms: [.sha256]
+        ) {
+            Issue.record("Expected NUL injection path in batch to be rejected")
+        }
+
+        if case .success = RemoteChecksumService.buildSFTPBatchChecksumCommand(
+            remotePaths: [],
+            algorithms: [.sha256]
+        ) {
+            Issue.record("Expected empty remotePaths to be rejected")
+        }
+
+        if case .success = RemoteChecksumService.buildSFTPBatchChecksumCommand(
+            remotePaths: ["/tmp/ok.bin"],
+            algorithms: []
+        ) {
+            Issue.record("Expected empty algorithms to be rejected")
+        }
+    }
+
+    @Test("Parses SFTP batch checksum output per item without corrupting neighbors on NOT_FOUND or noise")
+    func parsesSFTPBatchChecksumOutput() {
+        let sha0 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let sha2 = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+        let md5_2 = "5eb63bbbe01eeed093cb22bb8f5acdc3"
+        let sha3 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        let stdout = """
+            Welcome to SFTP server MOTD
+            GOTOO_SHA256:\(sha0)
+            GOTOO_ITEM:0
+            GOTOO_SHA256:\(sha0.uppercased())
+            GOTOO_ITEM:1
+            GOTOO_ERR:NOT_FOUND
+            GOTOO_ITEM:2
+            GOTOO_SHA256:\(sha2)
+            GOTOO_MD5:\(md5_2.uppercased())
+            GOTOO_ITEM:99
+            GOTOO_SHA256:\(sha0)
+            GOTOO_ITEM:3
+            GOTOO_SHA256:\(sha3)
+            """
+        let parsed = RemoteChecksumService.parseSFTPBatchChecksumOutput(stdout, expectedCount: 4)
+        #expect(parsed.count == 4)
+        #expect(parsed[0]?.notFound == false)
+        #expect(parsed[0]?.digests[.sha256] == sha0)
+        #expect(parsed[1]?.notFound == true)
+        #expect(parsed[1]?.digests.isEmpty == true)
+        #expect(parsed[2]?.notFound == false)
+        #expect(parsed[2]?.digests[.sha256] == sha2)
+        #expect(parsed[2]?.digests[.md5] == md5_2)
+        #expect(parsed[3]?.notFound == false)
+        #expect(parsed[3]?.digests[.sha256] == sha3)
+        #expect(parsed[99] == nil)
+    }
+
+    @Test("Computes bounded adaptive SFTP checksum timeouts for small batches and multi-GB files")
+    func adaptiveSFTPChecksumTimeoutBounds() {
+        let smallSingle = RemoteChecksumService.adaptiveSFTPChecksumTimeout(fileCount: 1, totalByteCount: 1024, algorithmCount: 1)
+        #expect(smallSingle == 30)
+
+        let batchSmall = RemoteChecksumService.adaptiveSFTPChecksumTimeout(fileCount: 32, totalByteCount: 1024 * 1024, algorithmCount: 1)
+        #expect(batchSmall > 30)
+        #expect(batchSmall <= 300)
+
+        let fourGiB = Int64(4) * 1024 * 1024 * 1024
+        let multiGB = RemoteChecksumService.adaptiveSFTPChecksumTimeout(fileCount: 1, totalByteCount: fourGiB, algorithmCount: 1)
+        #expect(multiGB > 120)
+        #expect(multiGB <= 300)
+
+        let hundredGiB = Int64(100) * 1024 * 1024 * 1024
+        let capped = RemoteChecksumService.adaptiveSFTPChecksumTimeout(fileCount: 1, totalByteCount: hundredGiB, algorithmCount: 1)
+        #expect(capped == 300)
+    }
+
+    @Test("Benchmarks 64 remote SFTP files: batch mode reduces SSH calls from 64 to 2 and hash commands from 384 to 64")
+    func sftpBatchChecksumBenchmarkAndMissingPeerIsolation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sftp-checksum-bench-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let filesDir = tempDir.appendingPathComponent("files", isDirectory: true)
+        let fakeBinDir = tempDir.appendingPathComponent("fakebin", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fakeBinDir, withIntermediateDirectories: true)
+
+        let sshLog = tempDir.appendingPathComponent("ssh-calls.log")
+        let hashLog = tempDir.appendingPathComponent("hash-cmds.log")
+
+        func writeExecutable(_ content: String, at url: URL) throws {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+
+        let fakeTools: [(name: String, hex: String)] = [
+            ("sha256sum", String(repeating: "a", count: 64)),
+            ("md5sum", String(repeating: "b", count: 32)),
+            ("sha1sum", String(repeating: "c", count: 40)),
+            ("sha384sum", String(repeating: "d", count: 96)),
+            ("sha512sum", String(repeating: "e", count: 128)),
+            ("crc32", "deadbeef"),
+        ]
+        for tool in fakeTools {
+            let script = """
+                #!/bin/sh
+                echo "\(tool.name)" >> "\(hashLog.path)"
+                echo "\(tool.hex)  $2"
+                """
+            try writeExecutable(script, at: fakeBinDir.appendingPathComponent(tool.name))
+        }
+
+        let fakeSSH = tempDir.appendingPathComponent("fake-ssh.sh")
+        let sshScript = """
+            #!/bin/sh
+            echo "SSH_CALL" >> "\(sshLog.path)"
+            cmd=""
+            for arg in "$@"; do
+                cmd="$arg"
+            done
+            PATH="\(fakeBinDir.path):$PATH" /bin/sh -c "$cmd"
+            """
+        try writeExecutable(sshScript, at: fakeSSH)
+
+        var items: [RemoteChecksumService.SFTPBatchChecksumItem] = []
+        items.reserveCapacity(64)
+        for i in 0..<64 {
+            let name = String(format: "payload-%02d.bin", i)
+            let fileURL = filesDir.appendingPathComponent(name)
+            try Data("file-\(i)".utf8).write(to: fileURL)
+            items.append(
+                RemoteChecksumService.SFTPBatchChecksumItem(
+                    remotePath: fileURL.path,
+                    displayName: name,
+                    byteCount: Int64("file-\(i)".utf8.count)
+                )
+            )
+        }
+
+        let config = ServerConnectionConfig(
+            name: "Bench SFTP",
+            kind: .sftp,
+            host: "127.0.0.1",
+            port: 22,
+            username: "tester",
+            basePath: filesDir.path
+        )
+
+        func lineCount(at url: URL) -> Int {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return 0 }
+            return text.split(separator: "\n", omittingEmptySubsequences: true).count
+        }
+
+        // Before: legacy single-file resolution with all 6 algorithms
+        for item in items {
+            let res = await RemoteChecksumService.resolveSFTPChecksumsUsingExecutable(
+                config: config,
+                remotePath: item.remotePath,
+                displayName: item.displayName,
+                byteCount: item.byteCount,
+                algorithms: ChecksumAlgorithm.allCases,
+                executableURL: fakeSSH
+            )
+            if case .resolved(let resolved) = res {
+                #expect(resolved.digests.count == 6)
+            } else {
+                Issue.record("Expected legacy single-file SFTP resolution to succeed for \(item.displayName)")
+            }
+        }
+        let beforeSSHCalls = lineCount(at: sshLog)
+        let beforeHashCommands = lineCount(at: hashLog)
+        #expect(beforeSSHCalls == 64)
+        #expect(beforeHashCommands == 384)
+
+        try? FileManager.default.removeItem(at: sshLog)
+        try? FileManager.default.removeItem(at: hashLog)
+
+        // After: batched resolution scoped to [.sha256]
+        let batchResolutions = await RemoteChecksumService.resolveSFTPChecksumsBatchUsingExecutable(
+            config: config,
+            items: items,
+            algorithms: [.sha256],
+            executableURL: fakeSSH
+        )
+        let afterSSHCalls = lineCount(at: sshLog)
+        let afterHashCommands = lineCount(at: hashLog)
+        #expect(afterSSHCalls == 2)
+        #expect(afterHashCommands == 64)
+        #expect(batchResolutions.count == 64)
+        for resolution in batchResolutions {
+            if case .resolved(let resolved) = resolution {
+                #expect(resolved.digests[.sha256] == String(repeating: "a", count: 64))
+                #expect(resolved.digests[.md5] == nil)
+            } else {
+                Issue.record("Expected batched SFTP resolution to succeed")
+            }
+        }
+
+        // Verify a missing peer fails only its own slot while valid peers succeed
+        let missingPath = filesDir.appendingPathComponent("does-not-exist.bin").path
+        let mixedItems = [
+            items[0],
+            RemoteChecksumService.SFTPBatchChecksumItem(remotePath: missingPath, displayName: "does-not-exist.bin"),
+            items[1],
+        ]
+        let mixedResolutions = await RemoteChecksumService.resolveSFTPChecksumsBatchUsingExecutable(
+            config: config,
+            items: mixedItems,
+            algorithms: [.sha256],
+            executableURL: fakeSSH
+        )
+        #expect(mixedResolutions.count == 3)
+        if case .resolved(let r0) = mixedResolutions[0] {
+            #expect(r0.digests[.sha256] == String(repeating: "a", count: 64))
+        } else {
+            Issue.record("Expected item 0 to resolve cleanly")
+        }
+        if case .failed = mixedResolutions[1] {
+            // Expected NOT_FOUND failure for missing peer only
+        } else {
+            Issue.record("Expected missing item 1 to fail without affecting neighbors")
+        }
+        if case .resolved(let r2) = mixedResolutions[2] {
+            #expect(r2.digests[.sha256] == String(repeating: "a", count: 64))
+        } else {
+            Issue.record("Expected item 2 to resolve cleanly")
+        }
+    }
+
+    @MainActor
+    @Test("FileHashWindowController batches SFTP hashes for selectedAlgorithm and fetches missing algorithms on demand")
+    func fileHashWindowControllerBatchesSFTPAndFetchesOnAlgorithmSwitch() async {
+        let config = ServerConnectionConfig(
+            name: "Batch SFTP",
+            kind: .sftp,
+            host: "files.example.com",
+            port: 22,
+            username: "tester",
+            basePath: "/srv/releases"
+        )
+        let targets: [HashTarget] = (0..<40).map { idx in
+            let name = String(format: "release-%02d.dmg", idx)
+            let remotePath = "/srv/releases/\(name)"
+            return HashTarget(
+                id: "sftp-\(idx)",
+                displayName: name,
+                url: URL(string: "sftp://files.example.com\(remotePath)")!,
+                byteCount: Int64(1024 + idx),
+                location: .sftp(config: config, remotePath: remotePath, password: nil, tailscaleRoute: nil)
+            )
+        }
+
+        let recordedCalls = OSAllocatedUnfairLock(initialState: [(count: Int, algorithms: [ChecksumAlgorithm])]())
+        let sha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let md5Hex = "d41d8cd98f00b204e9800998ecf8427e"
+
+        let controller = FileHashWindowController(targets: targets)
+        defer { controller.close() }
+
+        controller.sftpBatchChecksumResolverForTesting = { chunkTargets, algorithms in
+            recordedCalls.withLock { $0.append((count: chunkTargets.count, algorithms: algorithms)) }
+            return chunkTargets.map { target in
+                var digests: [ChecksumAlgorithm: String] = [:]
+                if algorithms.contains(.sha256) {
+                    digests[.sha256] = sha256Hex
+                }
+                if algorithms.contains(.md5) {
+                    digests[.md5] = md5Hex
+                }
+                return .resolved(
+                    RemoteChecksumService.RemoteChecksumResult(
+                        fileName: target.displayName,
+                        byteCount: target.byteCount,
+                        digests: digests,
+                        source: .server(protocolLabel: "SFTP")
+                    )
+                )
+            }
+        }
+        controller.startBatchHashingForTesting()
+
+        for _ in 0..<200 where controller.hasActiveHashTaskForTesting {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        let initialCalls = recordedCalls.withLock { $0 }
+        #expect(initialCalls.count == 2)
+        #expect(initialCalls.map(\.count) == [32, 8])
+        #expect(initialCalls.allSatisfy { $0.algorithms == [.sha256] })
+        #expect(controller.batchRows.count == 40)
+        #expect(controller.batchRows.allSatisfy { $0.hashResult?.sha256 == sha256Hex && $0.hashResult?.md5 == "" })
+
+        // Switching to MD5 should fetch only [.md5] in 2 chunked batch calls and merge with existing SHA-256 digests
+        controller.setAlgorithm(.md5)
+        for _ in 0..<200 where controller.hasActiveHashTaskForTesting {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        let afterSwitchCalls = recordedCalls.withLock { $0 }
+        #expect(afterSwitchCalls.count == 4)
+        #expect(afterSwitchCalls[2].count == 32 && afterSwitchCalls[2].algorithms == [.md5])
+        #expect(afterSwitchCalls[3].count == 8 && afterSwitchCalls[3].algorithms == [.md5])
+        #expect(controller.batchRows.allSatisfy { $0.hashResult?.sha256 == sha256Hex && $0.hashResult?.md5 == md5Hex })
+
+        // Switching back to already-fetched SHA-256 should not trigger any new SSH calls
+        controller.setAlgorithm(.sha256)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(recordedCalls.withLock { $0.count } == 4)
+    }
+
     // MARK: - FTP / FTPS FEAT, Quote Commands, and Response Parsing
 
     @Test("Parses FTP FEAT capabilities and builds quote commands while rejecting CRLF injection")
