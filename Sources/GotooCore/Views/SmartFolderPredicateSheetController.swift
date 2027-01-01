@@ -943,7 +943,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     private let saveButton: GotooPillButton
 
     private var availableScopes: [SearchScope] {
-        searchBackend.availableScopes
+        isRemoteBackend ? [.remote] : [.currentFolder, .spotlight, .semantic]
     }
 
     private var tagCatalogNames: [String] {
@@ -1577,14 +1577,9 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         scopeLabel.font = DesignTokens.fontMedium(12)
         scopeLabel.stringValue = GotooL10n.text("smartFolder.sheet.scopeLabel", defaultValue: "Scope")
         let scopes = availableScopes
-        scopePopUp.setCases(scopes, selected: selectedScope) { [searchBackend] scope in
-            if searchBackend == .archive {
-                return GotooL10n.text("search.scope.archive.title", defaultValue: "Archive")
-            }
-            return scope.localizedTitle
-        }
+        scopePopUp.setCases(scopes, selected: selectedScope) { $0.localizedTitle }
         GotooAccessibilityHelpers.associateLabel(scopeLabel, with: scopePopUp)
-        scopePopUp.isEnabled = searchBackend.allowsScopeSelection
+        scopePopUp.isEnabled = !isRemoteBackend
         scopePopUp.onSelect = { [weak self] idx, _ in
             guard let self, scopes.indices.contains(idx) else { return }
             self.selectedScope = scopes[idx]

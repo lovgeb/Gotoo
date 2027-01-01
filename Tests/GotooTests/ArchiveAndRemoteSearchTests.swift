@@ -99,7 +99,7 @@ struct ArchiveAndRemoteSearchTests {
     }
 
     @MainActor
-    @Test("SearchFilterBarView, CompactSearchPopoverController, and SmartFolderPredicateSheetController render archive controls")
+    @Test("SearchFilterBarView and CompactSearchPopoverController render archive controls")
     func archiveSearchUIRestrictsUnsupportedControls() throws {
         let archiveScopeTitle = GotooL10n.text("search.scope.archive.title", defaultValue: "Archive")
 
@@ -134,25 +134,6 @@ struct ArchiveAndRemoteSearchTests {
         popover.updateState(query: "", scope: .spotlight, matchContent: true, searchBackend: .archive)
         #expect(popover.visibleScopeTitlesForTesting == [archiveScopeTitle])
         #expect(popover.isContentToggleHiddenForTesting == true)
-
-        // SmartFolderPredicateSheetController normalizes scope and disables content match for .archive.
-        let sheetController = SmartFolderPredicateSheetController(
-            mode: .editSearchCriteria,
-            name: "",
-            query: "ext:txt",
-            ruleGroup: nil,
-            scope: .spotlight,
-            scopePath: nil,
-            matchContent: true,
-            rawSpotlightPredicate: nil,
-            rawSpotlightScopes: nil,
-            isRemoteBackend: true,
-            searchBackend: .archive
-        )
-        let draft = sheetController.buildDraft()
-        #expect(draft.scope == .currentFolder)
-        #expect(draft.matchContent == false)
-        #expect(sheetController.matchContentCheckBoxForTesting.isEnabled == false)
     }
 
     @Test("PaneEmptyState.resolve disables Search This Mac and Match Content for archive searches")
