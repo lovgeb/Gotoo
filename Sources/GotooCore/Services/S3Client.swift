@@ -707,6 +707,10 @@ public final class S3Client: Sendable {
         )
     }
 
+    public static func loadSessionToken(for config: ServerConnectionConfig) -> String? {
+        KeychainHelper.loadPassword(account: config.effectiveS3SessionTokenAccountKey)
+    }
+
     @discardableResult
     public static func saveSessionToken(_ token: String?, for config: ServerConnectionConfig) -> Bool {
         let key = config.effectiveS3SessionTokenAccountKey

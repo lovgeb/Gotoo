@@ -16,17 +16,17 @@ public protocol CloudDriveBackend: Sendable {
     func listDirectory(
         account: CloudDriveAccount,
         folderID: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager?
     ) async throws -> [FileEntry]
     func listDirectoryPages(
         account: CloudDriveAccount,
         folderID: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager?
     ) -> AsyncThrowingStream<[FileEntry], Error>
     func search(
         account: CloudDriveAccount,
         query: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager?
     ) async throws -> [FileEntry]
 
     func createFolder(
@@ -73,7 +73,7 @@ extension CloudDriveBackend {
     public func listDirectoryPages(
         account: CloudDriveAccount,
         folderID: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager?
     ) -> AsyncThrowingStream<[FileEntry], Error> {
         AsyncThrowingStream { continuation in
             let producerTask = Task {
@@ -118,7 +118,27 @@ extension GoogleDriveClient: CloudDriveBackend {
     }
 
     public func move(account: CloudDriveAccount, fileID: String, toParentID: String) async throws {
-        _ = try await move(account: account, fileID: fileID, toParentID: toParentID) as FileEntry
+        _ = try await move(account: account, fileID: fileID, toParentID: toParentID, currentParentIDs: nil) as FileEntry
+    }
+
+    public func uploadFile(
+        account: CloudDriveAccount,
+        localURL: URL,
+        parentFolderID: String,
+        filename: String?,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<FileEntry, FileOpError> {
+        await uploadFile(
+            account: account,
+            localURL: localURL,
+            parentFolderID: parentFolderID,
+            filename: filename,
+            mimeType: nil,
+            existingFileID: nil,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
     }
 }
 
@@ -138,9 +158,17 @@ extension Pan123Client: CloudDriveBackend {
     public func listDirectory(
         account: CloudDriveAccount,
         folderID: String,
-        cacheManager: CloudCacheManager
+        cacheManager: CloudCacheManager?
     ) async throws -> [FileEntry] {
         try await listDirectory(account: account, parentID: folderID, cacheManager: cacheManager)
+    }
+
+    public func search(
+        account: CloudDriveAccount,
+        query: String,
+        cacheManager: CloudCacheManager?
+    ) async throws -> [FileEntry] {
+        try await search(account: account, query: query, parentID: "0", cacheManager: cacheManager)
     }
 
     public func createFolder(
@@ -179,6 +207,25 @@ extension Pan123Client: CloudDriveBackend {
             fileID: fileID,
             filename: filename,
             to: destination,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    public func uploadFile(
+        account: CloudDriveAccount,
+        localURL: URL,
+        parentFolderID: String,
+        filename: String?,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<FileEntry, FileOpError> {
+        await uploadFile(
+            account: account,
+            localURL: localURL,
+            parentFolderID: parentFolderID,
+            filename: filename,
+            duplicate: 1,
             onProgress: onProgress,
             onTaskCreated: onTaskCreated
         )
