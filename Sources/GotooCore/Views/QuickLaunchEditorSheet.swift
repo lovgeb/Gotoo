@@ -43,7 +43,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             QuickLaunchKind.shellCommand.localizedTitle,
             QuickLaunchKind.application.localizedTitle,
         ])
-        self.refreshToggle = GotooToggleSwitch(isOn: existing.refreshPanesOnExit, onToggle: { _ in })
+        self.refreshToggle = GotooToggleSwitch(isOn: existing.refreshPanesOnExit)
         self.shortcutButton = GotooPillButton(title: "", style: .neutral)
         self.clearShortcutButton = GotooPillButton(
             title: GotooL10n.text("prefs.quickLaunch.editor.clearShortcut", defaultValue: "Clear"),

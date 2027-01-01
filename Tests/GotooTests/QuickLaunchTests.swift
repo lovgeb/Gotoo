@@ -9,16 +9,16 @@ struct QuickLaunchTests {
     @Test("QuickLaunchItem decodes legacy JSON with backward-compatible defaults and round-trips new fields")
     func quickLaunchItemBackwardCompatibleDecoding() throws {
         let legacyJSON = """
-        {
-          "id": "11111111-2222-3333-4444-555555555555",
-          "name": "Git Status",
-          "kind": "shellCommand",
-          "target": "git status -sb",
-          "arguments": "",
-          "symbolName": "terminal.fill",
-          "isEnabled": true
-        }
-        """
+            {
+              "id": "11111111-2222-3333-4444-555555555555",
+              "name": "Git Status",
+              "kind": "shellCommand",
+              "target": "git status -sb",
+              "arguments": "",
+              "symbolName": "terminal.fill",
+              "isEnabled": true
+            }
+            """
         let decoded = try JSONDecoder().decode(QuickLaunchItem.self, from: Data(legacyJSON.utf8))
         #expect(decoded.id == UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
         #expect(decoded.name == "Git Status")
@@ -88,7 +88,7 @@ struct QuickLaunchTests {
             context: context,
             shellEscape: true
         )
-        let expected = [
+        let expectedParts = [
             "cmd",
             "'/tmp/dst $file/it'\\''s here'",
             "'/tmp/dst $file/it'\\''s here/dest '\\''alpha'\\'' $stem.md'",
@@ -96,7 +96,8 @@ struct QuickLaunchTests {
             "'dest '\\''alpha'\\'' $stem.md'",
             "'my \"report\" '\\''v1'\\''.tar'",
             "'gz'",
-        ].joined(separator: " ")
+        ]
+        let expected = expectedParts.joined(separator: " ")
         #expect(expanded == expected)
 
         // File without extension expands $stem to full filename and $ext to empty string
