@@ -119,6 +119,159 @@ public enum RemoteChecksumService {
         case xcrc
     }
 
+    public struct FTPServerCapabilityKey: Hashable, Sendable {
+        public let host: String
+        public let port: Int
+        public let username: String
+        public let useTLS: Bool
+        public let allowInsecureTLS: Bool
+        public let tailscaleRoute: TailscaleDialRoute?
+
+        public init(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute? = nil) {
+            self.host = config.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            self.port = config.port
+            self.username = config.username
+            self.useTLS = config.useTLS
+            self.allowInsecureTLS = config.allowInsecureTLS
+            self.tailscaleRoute = tailscaleRoute
+        }
+    }
+
+    public struct FTPBatchChecksumItem: Hashable, Sendable {
+        public let remotePath: String
+        public let displayName: String
+        public let byteCount: Int64?
+
+        public init(remotePath: String, displayName: String, byteCount: Int64? = nil) {
+            self.remotePath = remotePath
+            self.displayName = displayName
+            self.byteCount = byteCount
+        }
+    }
+
+    internal typealias FTPQuoteRunner =
+        @Sendable (
+            ServerConnectionConfig,
+            [String],
+            String?,
+            TailscaleDialRoute?,
+            TimeInterval
+        ) async -> Result<FTPService.FTPQuoteTranscriptResult, FileOpError>
+
+    @TaskLocal internal static var ftpQuoteRunnerForTesting: FTPQuoteRunner?
+    @TaskLocal internal static var ftpFeatCacheForTesting: FTPFeatCapabilityCache?
+
+    internal enum FTPFeatProbeOutcome: Sendable {
+        case capabilities(Set<FTPChecksumCapability>)
+        case timedOut
+        case cancelled
+        case failed(FileOpError)
+    }
+
+    internal actor FTPFeatCapabilityCache {
+        internal static let shared = FTPFeatCapabilityCache()
+        internal static let defaultMaxEntries = 128
+        internal static let defaultTTL: TimeInterval = 300
+
+        private struct CacheEntry {
+            let capabilities: Set<FTPChecksumCapability>
+            let storedAt: Date
+            var lastAccessedAt: Date
+        }
+
+        private let maxEntries: Int
+        private let ttl: TimeInterval
+        private let now: @Sendable () -> Date
+        private var entries: [FTPServerCapabilityKey: CacheEntry] = [:]
+        private var inFlight: [FTPServerCapabilityKey: Task<FTPFeatProbeOutcome, Never>] = [:]
+
+        internal init(
+            maxEntries: Int = FTPFeatCapabilityCache.defaultMaxEntries,
+            ttl: TimeInterval = FTPFeatCapabilityCache.defaultTTL,
+            now: @escaping @Sendable () -> Date = Date.init
+        ) {
+            self.maxEntries = max(1, maxEntries)
+            self.ttl = max(0, ttl)
+            self.now = now
+        }
+
+        internal func clear() {
+            entries.removeAll()
+            inFlight.removeAll()
+        }
+
+        internal func cachedEntryCount() -> Int {
+            entries.count
+        }
+
+        internal func resolveCapabilities(
+            for key: FTPServerCapabilityKey,
+            probe: @escaping @Sendable () async -> FTPFeatProbeOutcome
+        ) async -> FTPFeatProbeOutcome {
+            let currentTime = now()
+            if var existing = entries[key] {
+                if currentTime.timeIntervalSince(existing.storedAt) < ttl {
+                    existing.lastAccessedAt = currentTime
+                    entries[key] = existing
+                    return .capabilities(existing.capabilities)
+                }
+                entries.removeValue(forKey: key)
+            }
+
+            if let existingTask = inFlight[key] {
+                return await existingTask.value
+            }
+
+            let task = Task<FTPFeatProbeOutcome, Never> {
+                let outcome = await probe()
+                await self.finishProbe(for: key, outcome: outcome)
+                return outcome
+            }
+            inFlight[key] = task
+            return await task.value
+        }
+
+        private func finishProbe(for key: FTPServerCapabilityKey, outcome: FTPFeatProbeOutcome) {
+            inFlight.removeValue(forKey: key)
+            guard case .capabilities(let capabilities) = outcome else {
+                return
+            }
+            let currentTime = now()
+            pruneExpiredEntries(asOf: currentTime)
+            if entries[key] == nil, entries.count >= maxEntries {
+                evictOldestEntry()
+            }
+            entries[key] = CacheEntry(
+                capabilities: capabilities,
+                storedAt: currentTime,
+                lastAccessedAt: currentTime
+            )
+        }
+
+        private func pruneExpiredEntries(asOf currentTime: Date) {
+            entries = entries.filter { currentTime.timeIntervalSince($0.value.storedAt) < ttl }
+        }
+
+        private func evictOldestEntry() {
+            guard
+                let oldestKey = entries.min(by: { lhs, rhs in
+                    if lhs.value.lastAccessedAt != rhs.value.lastAccessedAt {
+                        return lhs.value.lastAccessedAt < rhs.value.lastAccessedAt
+                    }
+                    return lhs.value.storedAt < rhs.value.storedAt
+                })?.key
+            else {
+                return
+            }
+            entries.removeValue(forKey: oldestKey)
+        }
+    }
+
+    internal static func clearFTPFeatCapabilityCache() async {
+        let cache = ftpFeatCacheForTesting ?? FTPFeatCapabilityCache.shared
+        await cache.clear()
+    }
+
     // MARK: - Hex Normalization
 
     public static func normalizedHexDigest(_ raw: String, for algorithm: ChecksumAlgorithm) -> String? {
@@ -1125,6 +1278,615 @@ public enum RemoteChecksumService {
         return digests
     }
 
+    private enum FTPAlgorithmQuoteMode: Equatable, Sendable {
+        case hash(optsToken: String)
+        case legacy(command: String)
+    }
+
+    private struct FTPBatchQuoteOperation: Sendable {
+        let algorithm: ChecksumAlgorithm
+        let mode: FTPAlgorithmQuoteMode
+        let path: String
+    }
+
+    private static let ftpAlgorithmOrder: [ChecksumAlgorithm] = [
+        .sha256,
+        .sha1,
+        .md5,
+        .sha512,
+        .crc32,
+    ]
+
+    private static func ftpQuoteMode(
+        for algorithm: ChecksumAlgorithm,
+        capabilities: Set<FTPChecksumCapability>
+    ) -> FTPAlgorithmQuoteMode? {
+        switch algorithm {
+        case .sha256:
+            if capabilities.contains(.hashSHA256) {
+                return .hash(optsToken: "SHA-256")
+            }
+            if capabilities.contains(.xsha256) {
+                return .legacy(command: "XSHA256")
+            }
+            return nil
+        case .sha1:
+            if capabilities.contains(.hashSHA1) {
+                return .hash(optsToken: "SHA-1")
+            }
+            if capabilities.contains(.xsha1) {
+                return .legacy(command: "XSHA1")
+            }
+            return nil
+        case .md5:
+            if capabilities.contains(.hashMD5) {
+                return .hash(optsToken: "MD5")
+            }
+            if capabilities.contains(.xmd5) {
+                return .legacy(command: "XMD5")
+            }
+            return nil
+        case .sha512:
+            if capabilities.contains(.hashSHA512) {
+                return .hash(optsToken: "SHA-512")
+            }
+            return nil
+        case .crc32:
+            if capabilities.contains(.hashCRC32) {
+                return .hash(optsToken: "CRC32")
+            }
+            if capabilities.contains(.xcrc) {
+                return .legacy(command: "XCRC")
+            }
+            return nil
+        case .sha384:
+            return nil
+        }
+    }
+
+    public static func buildFTPBatchChecksumQuoteCommandChunks(
+        remotePaths: [String],
+        capabilities: Set<FTPChecksumCapability>,
+        requestedAlgorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases,
+        chunkSize: Int = FTPService.defaultQuoteChunkSize
+    ) -> Result<[[String]], FileOpError> {
+        var validatedPaths: [String] = []
+        var seenPaths = Set<String>()
+        validatedPaths.reserveCapacity(remotePaths.count)
+        for rawPath in remotePaths {
+            let validPath: String
+            switch FTPService.validateFTPRemotePath(rawPath) {
+            case .success(let path):
+                validPath = path
+            case .failure(let err):
+                return .failure(err)
+            }
+            if seenPaths.insert(validPath).inserted {
+                validatedPaths.append(validPath)
+            }
+        }
+
+        guard !validatedPaths.isEmpty else {
+            return .success([])
+        }
+
+        let requested = Set(requestedAlgorithms)
+        var operations: [FTPBatchQuoteOperation] = []
+        for algorithm in ftpAlgorithmOrder where requested.contains(algorithm) {
+            guard let mode = ftpQuoteMode(for: algorithm, capabilities: capabilities) else {
+                continue
+            }
+            for path in validatedPaths {
+                operations.append(FTPBatchQuoteOperation(algorithm: algorithm, mode: mode, path: path))
+            }
+        }
+
+        guard !operations.isEmpty else {
+            return .success([])
+        }
+
+        let operationChunks = FTPService.chunkItems(operations, chunkSize: max(1, chunkSize))
+        var commandChunks: [[String]] = []
+        commandChunks.reserveCapacity(operationChunks.count)
+
+        for chunk in operationChunks {
+            var commands: [String] = []
+            commands.reserveCapacity(chunk.count + 2)
+            var activeHashToken: String?
+            for op in chunk {
+                switch op.mode {
+                case .hash(let optsToken):
+                    if activeHashToken != optsToken {
+                        commands.append("*OPTS HASH \(optsToken)")
+                        activeHashToken = optsToken
+                    }
+                    commands.append("*HASH \(op.path)")
+                case .legacy(let command):
+                    commands.append("*\(command) \(op.path)")
+                }
+            }
+            commandChunks.append(commands)
+        }
+
+        return .success(commandChunks)
+    }
+
+    public static func parseFTPBatchChecksumResponses(_ transcript: String) -> [String: [ChecksumAlgorithm: String]] {
+        var digestsByPath: [String: [ChecksumAlgorithm: String]] = [:]
+        var activeHashAlgo: ChecksumAlgorithm?
+        var currentCommandAlgo: ChecksumAlgorithm?
+        var currentCommandPath: String?
+
+        for rawLine in transcript.components(separatedBy: .newlines) {
+            let withoutNewlines = rawLine.trimmingCharacters(in: .newlines)
+            let leadingTrimmed = String(withoutNewlines.drop(while: { $0 == " " || $0 == "\t" }))
+            if leadingTrimmed.hasPrefix("> ") {
+                let sent = String(leadingTrimmed.dropFirst(2))
+                if let (verb, arg) = splitFTPCommandLine(sent) {
+                    switch verb {
+                    case "OPTS":
+                        let upperArg = arg.trimmingCharacters(in: .whitespaces).uppercased()
+                        if upperArg.hasPrefix("HASH ") {
+                            let token = String(upperArg.dropFirst("HASH ".count)).trimmingCharacters(in: .whitespaces)
+                            activeHashAlgo = mapFTPAlgorithmToken(token)
+                        }
+                        currentCommandAlgo = nil
+                        currentCommandPath = nil
+                    case "HASH":
+                        currentCommandAlgo = activeHashAlgo
+                        currentCommandPath = arg.isEmpty ? nil : arg
+                    case "XSHA256":
+                        currentCommandAlgo = .sha256
+                        currentCommandPath = arg.isEmpty ? nil : arg
+                    case "XSHA1":
+                        currentCommandAlgo = .sha1
+                        currentCommandPath = arg.isEmpty ? nil : arg
+                    case "XMD5":
+                        currentCommandAlgo = .md5
+                        currentCommandPath = arg.isEmpty ? nil : arg
+                    case "XCRC":
+                        currentCommandAlgo = .crc32
+                        currentCommandPath = arg.isEmpty ? nil : arg
+                    default:
+                        currentCommandAlgo = nil
+                        currentCommandPath = nil
+                    }
+                } else {
+                    currentCommandAlgo = nil
+                    currentCommandPath = nil
+                }
+                continue
+            }
+
+            let trimmed = withoutNewlines.trimmingCharacters(in: .whitespaces)
+            let reply = stripCurlVerbosePrefix(trimmed)
+
+            if isFTPErrorReplyLine(reply) {
+                currentCommandAlgo = nil
+                currentCommandPath = nil
+                continue
+            }
+
+            guard reply.hasPrefix("213 ") || reply.hasPrefix("250 ") else { continue }
+            guard let targetPath = currentCommandPath else { continue }
+            defer {
+                currentCommandAlgo = nil
+                currentCommandPath = nil
+            }
+
+            let body = String(reply.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            guard !body.isEmpty else { continue }
+
+            // RFC draft-bryan-ftpext-hash: "213 SHA-256 0-123 <hex> /path"
+            let parts = body.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            if parts.count >= 3, let namedAlgo = mapFTPAlgorithmToken(parts[0]) {
+                for token in parts.dropFirst() {
+                    if let valid = normalizedHexDigest(token, for: namedAlgo) {
+                        digestsByPath[targetPath, default: [:]][namedAlgo] = valid
+                        break
+                    }
+                }
+                continue
+            }
+
+            // Classic XSHA256 / XSHA1 / XMD5 / XCRC: "250 <hex>" or "213 <hex>"
+            for token in parts {
+                if let expectedAlgo = currentCommandAlgo,
+                    let valid = normalizedHexDigest(token, for: expectedAlgo)
+                {
+                    digestsByPath[targetPath, default: [:]][expectedAlgo] = valid
+                    break
+                }
+                if let inferred = ChecksumAlgorithm.inferred(fromDigestLength: token.count),
+                    let valid = normalizedHexDigest(token, for: inferred)
+                {
+                    digestsByPath[targetPath, default: [:]][inferred] = valid
+                    break
+                }
+            }
+        }
+        return digestsByPath
+    }
+
+    private static func splitFTPCommandLine(_ sent: String) -> (verb: String, argument: String)? {
+        let trimmedLeading = String(sent.drop(while: { $0 == " " || $0 == "\t" }))
+        guard !trimmedLeading.isEmpty else { return nil }
+        if let spaceIdx = trimmedLeading.firstIndex(of: " ") {
+            let verb = String(trimmedLeading[..<spaceIdx]).uppercased()
+            let argStart = trimmedLeading.index(after: spaceIdx)
+            let argument = String(trimmedLeading[argStart...])
+            return (verb, argument)
+        }
+        return (trimmedLeading.uppercased(), "")
+    }
+
+    private static func isFTPErrorReplyLine(_ reply: String) -> Bool {
+        let chars = Array(reply.prefix(4))
+        guard chars.count >= 3 else { return false }
+        guard chars[0] == "4" || chars[0] == "5" else { return false }
+        guard chars[1].isASCII && chars[1].isNumber && chars[2].isASCII && chars[2].isNumber else { return false }
+        if chars.count == 4 {
+            return chars[3] == " " || chars[3] == "-"
+        }
+        return true
+    }
+
+    private static func hasFTPFeatReply(_ transcript: String) -> Bool {
+        var sawFeatCommand = false
+        for rawLine in transcript.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("> ") {
+                let sent = String(trimmed.dropFirst(2))
+                if let (verb, _) = splitFTPCommandLine(sent) {
+                    sawFeatCommand = (verb == "FEAT")
+                }
+                continue
+            }
+            let reply = stripCurlVerbosePrefix(trimmed)
+            let chars = Array(reply.prefix(4))
+            guard chars.count >= 4 else { continue }
+            guard chars[0].isASCII && chars[0].isNumber && chars[1].isASCII && chars[1].isNumber && chars[2].isASCII && chars[2].isNumber else {
+                continue
+            }
+            guard chars[3] == " " || chars[3] == "-" else { continue }
+            let code = String(chars[0..<3])
+            if code == "211" || sawFeatCommand {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasFTPServerReply(_ transcript: String) -> Bool {
+        for rawLine in transcript.components(separatedBy: .newlines) {
+            let reply = stripCurlVerbosePrefix(rawLine.trimmingCharacters(in: .whitespaces))
+            let chars = Array(reply.prefix(4))
+            guard chars.count >= 4 else { continue }
+            guard chars[0].isASCII && chars[0].isNumber && chars[1].isASCII && chars[1].isNumber && chars[2].isASCII && chars[2].isNumber else {
+                continue
+            }
+            if chars[3] == " " || chars[3] == "-" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func runFTPQuoteTranscript(
+        config: ServerConnectionConfig,
+        quoteCommands: [String],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval
+    ) async -> Result<FTPService.FTPQuoteTranscriptResult, FileOpError> {
+        if let overrideRunner = ftpQuoteRunnerForTesting {
+            return await overrideRunner(config, quoteCommands, password, tailscaleRoute, timeoutSeconds)
+        }
+        return await FTPService.runFTPQuoteTranscriptAsync(
+            config: config,
+            quoteCommands: quoteCommands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    private static func resolveFTPFeatCapabilities(
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> FTPFeatProbeOutcome {
+        if isCancelled() || Task.isCancelled {
+            return .cancelled
+        }
+        let cache = ftpFeatCacheForTesting ?? FTPFeatCapabilityCache.shared
+        let key = FTPServerCapabilityKey(config: config, tailscaleRoute: tailscaleRoute)
+        let featTimeout = min(15, timeoutSeconds)
+        let outcome = await cache.resolveCapabilities(for: key) {
+            let featResult = await runFTPQuoteTranscript(
+                config: config,
+                quoteCommands: ["*FEAT"],
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: featTimeout
+            )
+            switch featResult {
+            case .success(let res):
+                if res.cancelled {
+                    return .cancelled
+                }
+                if res.timedOut {
+                    return .timedOut
+                }
+                let transcript = res.stderr + "\n" + res.stdout
+                let capabilities = parseFTPFeatCapabilities(transcript)
+                if res.exitCode != 0 && capabilities.isEmpty && !hasFTPFeatReply(transcript) {
+                    let message = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return .failed(
+                        FileOpError(
+                            message: message.isEmpty
+                                ? "FTP FEAT failed (exit \(res.exitCode))"
+                                : message
+                        )
+                    )
+                }
+                return .capabilities(capabilities)
+            case .failure(let err):
+                return .failed(err)
+            }
+        }
+        if isCancelled() || Task.isCancelled {
+            return .cancelled
+        }
+        return outcome
+    }
+
+    private static func makeFTPChecksumResolution(
+        item: FTPBatchChecksumItem,
+        digests: [ChecksumAlgorithm: String],
+        config: ServerConnectionConfig,
+        algorithms: [ChecksumAlgorithm]
+    ) -> RemoteChecksumResolution {
+        guard !digests.isEmpty else {
+            return .serverUnsupported(
+                reason: GotooL10n.text(
+                    "remoteChecksum.ftp.noDigestReturned",
+                    defaultValue: "The FTP server did not return a checksum for this file. You can stream the file locally to compute hashes."
+                )
+            )
+        }
+        let protoLabel = config.useTLS ? "FTPS" : "FTP"
+        let missingAny = algorithms.contains { digests[$0] == nil }
+        let note =
+            missingAny
+            ? GotooL10n.text(
+                "remoteChecksum.ftp.partialNote",
+                defaultValue: "Only server-supported FTP checksum algorithms are shown. Stream locally for all algorithms."
+            )
+            : nil
+        return .resolved(
+            RemoteChecksumResult(
+                fileName: item.displayName,
+                byteCount: item.byteCount,
+                digests: digests,
+                source: .server(protocolLabel: protoLabel),
+                unavailableReason: note
+            )
+        )
+    }
+
+    public static func resolveFTPChecksumsBatch(
+        config: ServerConnectionConfig,
+        items: [FTPBatchChecksumItem],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        algorithms: [ChecksumAlgorithm] = ChecksumAlgorithm.allCases,
+        timeoutSeconds: TimeInterval = 25,
+        chunkSize: Int = FTPService.defaultQuoteChunkSize,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable ([(index: Int, resolution: RemoteChecksumResolution)]) async -> Void)? = nil
+    ) async -> [RemoteChecksumResolution] {
+        guard !items.isEmpty else { return [] }
+        if isCancelled() || Task.isCancelled {
+            return Array(repeating: .cancelled, count: items.count)
+        }
+
+        var resolutions: [RemoteChecksumResolution?] = Array(repeating: nil, count: items.count)
+        var validPathsOrdered: [String] = []
+        var indicesByValidPath: [String: [Int]] = [:]
+        validPathsOrdered.reserveCapacity(items.count)
+
+        for (idx, item) in items.enumerated() {
+            switch FTPService.validateFTPRemotePath(item.remotePath) {
+            case .success(let validPath):
+                if indicesByValidPath[validPath] == nil {
+                    validPathsOrdered.append(validPath)
+                }
+                indicesByValidPath[validPath, default: []].append(idx)
+            case .failure(let err):
+                resolutions[idx] = .failed(err)
+            }
+        }
+
+        guard !validPathsOrdered.isEmpty else {
+            return resolutions.map { $0 ?? .cancelled }
+        }
+
+        let featOutcome = await resolveFTPFeatCapabilities(
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            isCancelled: isCancelled
+        )
+        if isCancelled() || Task.isCancelled {
+            return resolutions.map { $0 ?? .cancelled }
+        }
+
+        let unsupportedReason = GotooL10n.text(
+            "remoteChecksum.ftp.unsupported",
+            defaultValue: "This FTP server does not advertise checksum extensions (HASH / XSHA256 / XSHA1 / XMD5 / XCRC)."
+        )
+        let timeoutError = FileOpError(
+            message: GotooL10n.text("remoteChecksum.error.timeout", defaultValue: "Remote checksum request timed out.")
+        )
+
+        let capabilities: Set<FTPChecksumCapability>
+        switch featOutcome {
+        case .capabilities(let caps):
+            capabilities = caps
+        case .cancelled:
+            return resolutions.map { $0 ?? .cancelled }
+        case .timedOut:
+            return resolutions.map { $0 ?? .failed(timeoutError) }
+        case .failed(let err):
+            return resolutions.map { $0 ?? .failed(err) }
+        }
+
+        guard !capabilities.isEmpty else {
+            return resolutions.map { $0 ?? .serverUnsupported(reason: unsupportedReason) }
+        }
+
+        let commandChunks: [[String]]
+        switch buildFTPBatchChecksumQuoteCommandChunks(
+            remotePaths: validPathsOrdered,
+            capabilities: capabilities,
+            requestedAlgorithms: algorithms,
+            chunkSize: chunkSize
+        ) {
+        case .success(let chunks):
+            commandChunks = chunks
+        case .failure(let err):
+            return resolutions.map { $0 ?? .failed(err) }
+        }
+
+        guard !commandChunks.isEmpty else {
+            return resolutions.map { $0 ?? .serverUnsupported(reason: unsupportedReason) }
+        }
+
+        var accumulatedDigestsByPath: [String: [ChecksumAlgorithm: String]] = [:]
+        var fatalError: FileOpError?
+        var wasCancelled = false
+
+        for chunk in commandChunks {
+            if isCancelled() || Task.isCancelled {
+                wasCancelled = true
+                break
+            }
+
+            let effectiveTimeout = max(timeoutSeconds, FTPService.scaledQuoteTimeout(commandCount: chunk.count))
+            let hashResult = await runFTPQuoteTranscript(
+                config: config,
+                quoteCommands: chunk,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: effectiveTimeout
+            )
+            if isCancelled() || Task.isCancelled {
+                wasCancelled = true
+                break
+            }
+
+            var chunkDigestsByPath: [String: [ChecksumAlgorithm: String]] = [:]
+            switch hashResult {
+            case .success(let res):
+                if res.cancelled {
+                    wasCancelled = true
+                } else if res.timedOut {
+                    fatalError = timeoutError
+                } else {
+                    let transcript = res.stderr + "\n" + res.stdout
+                    chunkDigestsByPath = parseFTPBatchChecksumResponses(transcript)
+                    if res.exitCode != 0 && chunkDigestsByPath.isEmpty && !hasFTPServerReply(transcript) {
+                        let message = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        fatalError = FileOpError(
+                            message: message.isEmpty
+                                ? "FTP checksum batch failed (exit \(res.exitCode))"
+                                : message
+                        )
+                    }
+                }
+            case .failure(let err):
+                fatalError = err
+            }
+
+            if wasCancelled || fatalError != nil {
+                break
+            }
+
+            var touchedPaths = Set<String>()
+            for command in chunk {
+                let rawCommand = command.hasPrefix("*") ? String(command.dropFirst()) : command
+                if let (verb, arg) = splitFTPCommandLine(rawCommand),
+                    verb == "HASH" || verb == "XSHA256" || verb == "XSHA1" || verb == "XMD5" || verb == "XCRC",
+                    !arg.isEmpty
+                {
+                    touchedPaths.insert(arg)
+                }
+            }
+
+            for (path, parsedDigests) in chunkDigestsByPath {
+                touchedPaths.insert(path)
+                for (algo, hex) in parsedDigests {
+                    accumulatedDigestsByPath[path, default: [:]][algo] = hex
+                }
+            }
+
+            if let onChunkCompleted, !touchedPaths.isEmpty {
+                var chunkUpdates: [(index: Int, resolution: RemoteChecksumResolution)] = []
+                for path in validPathsOrdered where touchedPaths.contains(path) {
+                    guard let indices = indicesByValidPath[path] else { continue }
+                    let digests = accumulatedDigestsByPath[path] ?? [:]
+                    for idx in indices {
+                        let resolution = makeFTPChecksumResolution(
+                            item: items[idx],
+                            digests: digests,
+                            config: config,
+                            algorithms: algorithms
+                        )
+                        chunkUpdates.append((index: idx, resolution: resolution))
+                    }
+                }
+                if !chunkUpdates.isEmpty {
+                    await onChunkCompleted(chunkUpdates)
+                }
+            }
+        }
+
+        if wasCancelled || isCancelled() || Task.isCancelled {
+            return resolutions.map { $0 ?? .cancelled }
+        }
+
+        for path in validPathsOrdered {
+            guard let indices = indicesByValidPath[path] else { continue }
+            let digests = accumulatedDigestsByPath[path] ?? [:]
+            for idx in indices {
+                if resolutions[idx] != nil { continue }
+                if !digests.isEmpty {
+                    resolutions[idx] = makeFTPChecksumResolution(
+                        item: items[idx],
+                        digests: digests,
+                        config: config,
+                        algorithms: algorithms
+                    )
+                } else if let fatalError {
+                    resolutions[idx] = .failed(fatalError)
+                } else {
+                    resolutions[idx] = makeFTPChecksumResolution(
+                        item: items[idx],
+                        digests: [:],
+                        config: config,
+                        algorithms: algorithms
+                    )
+                }
+            }
+        }
+
+        return resolutions.map { $0 ?? .cancelled }
+    }
+
     public static func resolveFTPChecksums(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -1136,117 +1898,16 @@ public enum RemoteChecksumService {
         timeoutSeconds: TimeInterval = 25,
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async -> RemoteChecksumResolution {
-        if isCancelled() || Task.isCancelled {
-            return .cancelled
-        }
-        if case .failure(let err) = FTPService.validateFTPRemotePath(remotePath) {
-            return .failed(err)
-        }
-
-        let featResult = await FTPService.runFTPQuoteTranscriptAsync(
+        let batch = await resolveFTPChecksumsBatch(
             config: config,
-            quoteCommands: ["*FEAT"],
+            items: [FTPBatchChecksumItem(remotePath: remotePath, displayName: displayName, byteCount: byteCount)],
             password: password,
             tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: min(15, timeoutSeconds)
+            algorithms: algorithms,
+            timeoutSeconds: timeoutSeconds,
+            isCancelled: isCancelled
         )
-        if isCancelled() || Task.isCancelled {
-            return .cancelled
-        }
-        let featTranscript: String
-        switch featResult {
-        case .success(let res):
-            if res.cancelled { return .cancelled }
-            if res.timedOut {
-                return .failed(
-                    FileOpError(message: GotooL10n.text("remoteChecksum.error.timeout", defaultValue: "Remote checksum request timed out."))
-                )
-            }
-            featTranscript = res.stderr + "\n" + res.stdout
-        case .failure(let err):
-            return .failed(err)
-        }
-
-        let capabilities = parseFTPFeatCapabilities(featTranscript)
-        guard !capabilities.isEmpty else {
-            return .serverUnsupported(
-                reason: GotooL10n.text(
-                    "remoteChecksum.ftp.unsupported",
-                    defaultValue: "This FTP server does not advertise checksum extensions (HASH / XSHA256 / XSHA1 / XMD5 / XCRC)."
-                )
-            )
-        }
-
-        let quoteCommands: [String]
-        switch buildFTPChecksumQuoteCommands(
-            remotePath: remotePath,
-            capabilities: capabilities,
-            requestedAlgorithms: algorithms
-        ) {
-        case .success(let cmds):
-            quoteCommands = cmds
-        case .failure(let err):
-            return .failed(err)
-        }
-
-        guard !quoteCommands.isEmpty else {
-            return .serverUnsupported(
-                reason: GotooL10n.text(
-                    "remoteChecksum.ftp.unsupported",
-                    defaultValue: "This FTP server does not advertise checksum extensions (HASH / XSHA256 / XSHA1 / XMD5 / XCRC)."
-                )
-            )
-        }
-
-        let hashResult = await FTPService.runFTPQuoteTranscriptAsync(
-            config: config,
-            quoteCommands: quoteCommands,
-            password: password,
-            tailscaleRoute: tailscaleRoute,
-            timeoutSeconds: timeoutSeconds
-        )
-        if isCancelled() || Task.isCancelled {
-            return .cancelled
-        }
-
-        switch hashResult {
-        case .success(let res):
-            if res.cancelled { return .cancelled }
-            if res.timedOut {
-                return .failed(
-                    FileOpError(message: GotooL10n.text("remoteChecksum.error.timeout", defaultValue: "Remote checksum request timed out."))
-                )
-            }
-            let digests = parseFTPChecksumResponses(res.stderr + "\n" + res.stdout)
-            guard !digests.isEmpty else {
-                return .serverUnsupported(
-                    reason: GotooL10n.text(
-                        "remoteChecksum.ftp.noDigestReturned",
-                        defaultValue: "The FTP server did not return a checksum for this file. You can stream the file locally to compute hashes."
-                    )
-                )
-            }
-            let protoLabel = config.useTLS ? "FTPS" : "FTP"
-            let missingAny = algorithms.contains { digests[$0] == nil }
-            let note =
-                missingAny
-                ? GotooL10n.text(
-                    "remoteChecksum.ftp.partialNote",
-                    defaultValue: "Only server-supported FTP checksum algorithms are shown. Stream locally for all algorithms."
-                )
-                : nil
-            return .resolved(
-                RemoteChecksumResult(
-                    fileName: displayName,
-                    byteCount: byteCount,
-                    digests: digests,
-                    source: .server(protocolLabel: protoLabel),
-                    unavailableReason: note
-                )
-            )
-        case .failure(let err):
-            return .failed(err)
-        }
+        return batch.first ?? .cancelled
     }
 
     // MARK: - WebDAV (OC-Checksum / Digest / Repr-Digest / Strong Hex ETag)
