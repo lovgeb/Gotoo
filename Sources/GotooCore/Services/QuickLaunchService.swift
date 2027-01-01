@@ -260,13 +260,19 @@ public enum QuickLaunchService {
         }
 
         let resolvedName: String = {
-            if let bundle = Bundle(url: url) {
-                if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+            let infoPlistURL =
+                url
+                .appendingPathComponent("Contents", isDirectory: true)
+                .appendingPathComponent("Info.plist", isDirectory: false)
+            if let data = try? Data(contentsOf: infoPlistURL),
+                let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+            {
+                if let displayName = plist["CFBundleDisplayName"] as? String,
                     !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 {
                     return displayName
                 }
-                if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
+                if let bundleName = plist["CFBundleName"] as? String,
                     !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 {
                     return bundleName

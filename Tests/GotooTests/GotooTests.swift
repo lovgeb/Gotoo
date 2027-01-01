@@ -13852,7 +13852,7 @@ struct GotooTests {
         try writeDisplayName("CacheProbeAlpha")
         QuickLaunchService.resetCaches()
 
-        // 1. displayNameForApp caches result within TTL without re-reading Bundle Info.plist
+        // 1. displayNameForApp caches result within TTL without re-reading Info.plist
         let firstDisplayName = QuickLaunchService.displayNameForApp(at: customApp.path)
         #expect(firstDisplayName == "CacheProbeAlpha")
         #expect(QuickLaunchService.displayNameCacheMissCountForTesting == 1)
@@ -13886,6 +13886,21 @@ struct GotooTests {
         let refreshedDisplayName = QuickLaunchService.displayNameForApp(at: customApp.path)
         #expect(refreshedDisplayName == "CacheProbeBeta")
         #expect(QuickLaunchService.displayNameCacheMissCountForTesting == 1)
+
+        // 4. Fallback order: CFBundleName when CFBundleDisplayName is blank/absent, then filename without .app
+        QuickLaunchService.resetCaches()
+        let fallbackNamePlist: [String: Any] = [
+            "CFBundleIdentifier": "com.gotoo.test.cacheprobe",
+            "CFBundleDisplayName": "   ",
+            "CFBundleName": "CacheProbeFallbackName",
+        ]
+        let fallbackNameData = try PropertyListSerialization.data(fromPropertyList: fallbackNamePlist, format: .xml, options: 0)
+        try fallbackNameData.write(to: infoPlistURL)
+        #expect(QuickLaunchService.displayNameForApp(at: customApp.path) == "CacheProbeFallbackName")
+
+        QuickLaunchService.resetCaches()
+        try FileManager.default.removeItem(at: infoPlistURL)
+        #expect(QuickLaunchService.displayNameForApp(at: customApp.path) == "CacheProbeEditor")
     }
 
     @MainActor
