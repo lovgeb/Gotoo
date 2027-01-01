@@ -1,5 +1,46 @@
 import AppKit
 
+/// Draws breadcrumb text in flipped coordinates with half-down pixel rounding matching
+/// `OpticallyCenteredTextFieldCell.shiftedRect` and `GotooTextMetrics.drawOpticallyCenteredIconAndText`,
+/// keeping status bar breadcrumbs optically aligned with sibling labels and pill buttons at Retina @2x.
+@MainActor
+private func drawStatusBarBreadcrumbText(
+    _ text: String,
+    font: NSFont,
+    color: NSColor,
+    in rect: NSRect,
+    backingScale: CGFloat
+) {
+    guard !text.isEmpty, let ctx = NSGraphicsContext.current else { return }
+    let scale = GotooTextMetrics.resolvedBackingScale(fallback: backingScale)
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.alignment = .left
+    paragraph.lineBreakMode = .byTruncatingTail
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: color,
+        .paragraphStyle: paragraph,
+    ]
+    let textSize = (text as NSString).size(withAttributes: attrs)
+    let optOff = GotooTextMetrics.opticalCenterOffsetFromTop(for: font, text: text)
+    let drawH = textSize.height + 1
+    let topFromTop = floor((rect.height / 2 - optOff) * scale + 0.5 - 1e-6) / scale
+
+    let cg = ctx.cgContext
+    cg.saveGState()
+    cg.translateBy(x: 0, y: rect.maxY)
+    cg.scaleBy(x: 1, y: -1)
+    let prevCtx = NSGraphicsContext.current
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+    (text as NSString).draw(
+        with: NSRect(x: rect.minX, y: topFromTop, width: max(8, rect.width), height: drawH),
+        options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+        attributes: attrs
+    )
+    NSGraphicsContext.current = prevCtx
+    cg.restoreGState()
+}
+
 @MainActor
 internal final class StatusBarAncestorMenuPayload: NSObject {
     let item: PathBarView.AncestorItem
@@ -181,20 +222,15 @@ internal final class StatusBarBreadcrumbEllipsisButton: GotooFocusableView, NSSp
 
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
         let font = DesignTokens.fontSmall(typographyTier == .standard ? 11.5 : 10.5)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: theme.inkSecondary,
-        ]
         let textW = max(8, bounds.width - 16)
-        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+        drawStatusBarBreadcrumbText(
             "…",
-            attributes: attrs,
+            font: font,
+            color: theme.inkSecondary,
             in: NSRect(x: 4, y: 0, width: textW, height: bounds.height),
-            isFlipped: false,
-            backingScale: scale,
-            centerByInkContent: true
+            backingScale: scale
         )
-        let chevronBox = NSRect(x: bounds.width - 12, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
+        let chevronBox = NSRect(x: bounds.width - 12, y: 0, width: 10, height: bounds.height)
         GotooSymbolMetrics.drawCenteredSymbol(
             "chevron.right",
             pointSize: 8.0,
@@ -513,18 +549,16 @@ internal final class StatusBarBreadcrumbSegmentView: GotooFocusableView, NSSprin
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
         let font = labelFont()
         let color = isLast ? theme.inkPrimary : theme.inkSecondary
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         let leadingReserve: CGFloat = leadingSymbol != nil ? 15 : 0
-        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+        drawStatusBarBreadcrumbText(
             title,
-            attributes: attrs,
+            font: font,
+            color: color,
             in: NSRect(x: 5 + leadingReserve, y: 0, width: max(10, textW - leadingReserve), height: bounds.height),
-            isFlipped: false,
-            backingScale: scale,
-            centerByInkContent: true
+            backingScale: scale
         )
         if let leadingSymbol {
-            let iconBox = NSRect(x: 5, y: textMidY - bounds.height / 2, width: 12, height: bounds.height)
+            let iconBox = NSRect(x: 5, y: 0, width: 12, height: bounds.height)
             GotooSymbolMetrics.drawCenteredSymbol(
                 leadingSymbol,
                 pointSize: typographyTier == .standard ? 10.5 : 9.5,
@@ -539,8 +573,8 @@ internal final class StatusBarBreadcrumbSegmentView: GotooFocusableView, NSSprin
         if !isLast {
             let chevronBox =
                 hasSiblingMenu
-                ? NSRect(x: chevronHitRect.minX, y: textMidY - bounds.height / 2, width: chevronHitRect.width, height: bounds.height)
-                : NSRect(x: bounds.width - 11, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
+                ? NSRect(x: chevronHitRect.minX, y: 0, width: chevronHitRect.width, height: bounds.height)
+                : NSRect(x: bounds.width - 11, y: 0, width: 10, height: bounds.height)
             GotooSymbolMetrics.drawCenteredSymbol(
                 "chevron.right",
                 pointSize: 8.0,
