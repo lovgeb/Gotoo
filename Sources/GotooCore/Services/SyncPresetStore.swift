@@ -382,10 +382,10 @@ public enum SyncPresetStore {
         private let state = OSAllocatedUnfairLock(initialState: State())
         private let diskIOLock = NSLock()
 
-        func withDiskIOLock<T>(_ body: () -> T) -> T {
+        func withDiskIOLock<T>(_ body: () throws -> T) rethrows -> T {
             diskIOLock.lock()
             defer { diskIOLock.unlock() }
-            return body()
+            return try body()
         }
 
         func cachedPresets(for url: URL) -> [SyncPreset]? {
@@ -605,37 +605,41 @@ public enum SyncPresetStore {
     private static func mutateAndPersist<T>(
         for url: URL,
         mutate: (inout [SyncPreset]) -> T?
-    ) -> (wrote: Bool, presets: [SyncPreset]?, value: T?) {
-        cacheState.withDiskIOLock {
+    ) throws -> (presets: [SyncPreset], value: T) {
+        try cacheState.withDiskIOLock {
             ensureCachePopulatedLocked(for: url)
             guard let mutated = cacheState.mutateCachedPresets(for: url, markDirty: true, mutate: mutate) else {
-                return (false, cacheState.cachedPresets(for: url), nil)
+                throw SyncPresetPersistenceError.cacheUnavailable(url: url)
             }
-            let wrote = writeDataToDisk(mutated.presets, to: url)
-            if !wrote {
+            do {
+                try writeDataToDisk(mutated.presets, to: url)
+            } catch {
                 cacheState.rollbackIfRevisionMatches(
                     mutated.revision,
                     previousEntry: mutated.previousEntry,
                     for: url
                 )
-                return (false, mutated.previousEntry.presets, nil)
+                throw error
             }
             cacheState.clearPendingWriteIfRevisionMatches(mutated.revision, for: url)
-            return (true, mutated.presets, mutated.value)
+            return (mutated.presets, mutated.value)
         }
     }
 
     @discardableResult
     public static func save(_ preset: SyncPreset, to url: URL = defaultFileURL) -> Bool {
-        saveReturningSnapshot(preset, to: url) != nil
+        (try? savePreset(preset, to: url)) != nil
     }
 
-    internal static func saveReturningSnapshot(_ preset: SyncPreset, to url: URL = defaultFileURL) -> [SyncPreset]? {
+    @discardableResult
+    public static func savePreset(_ preset: SyncPreset, to url: URL = defaultFileURL) throws -> [SyncPreset] {
         let trimmedName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return nil }
+        guard !trimmedName.isEmpty else {
+            throw SyncPresetPersistenceError.emptyPresetName
+        }
         var normalized = preset
         normalized.name = trimmedName
-        let result = mutateAndPersist(for: url) { all -> Bool? in
+        let result = try mutateAndPersist(for: url) { all -> Bool? in
             if let idx = all.firstIndex(where: { $0.id == normalized.id }) {
                 normalized.createdAt = all[idx].createdAt
                 if normalized.updatedAt == nil || normalized.updatedAt == all[idx].updatedAt {
@@ -653,19 +657,31 @@ public enum SyncPresetStore {
             }
             return true
         }
-        return result.wrote ? result.presets : nil
+        return result.presets
+    }
+
+    internal static func saveReturningSnapshot(_ preset: SyncPreset, to url: URL = defaultFileURL) -> [SyncPreset]? {
+        try? savePreset(preset, to: url)
     }
 
     public static func delete(id: UUID, from url: URL = defaultFileURL) {
-        _ = deleteReturningSnapshot(id: id, from: url)
+        _ = try? deletePreset(id: id, from: url)
     }
 
-    internal static func deleteReturningSnapshot(id: UUID, from url: URL = defaultFileURL) -> [SyncPreset] {
-        let result = mutateAndPersist(for: url) { all -> Bool? in
+    @discardableResult
+    public static func deletePreset(id: UUID, from url: URL = defaultFileURL) throws -> [SyncPreset] {
+        let result = try mutateAndPersist(for: url) { all -> Bool? in
             all.removeAll { $0.id == id }
             return true
         }
-        return result.presets ?? []
+        return result.presets
+    }
+
+    internal static func deleteReturningSnapshot(id: UUID, from url: URL = defaultFileURL) -> [SyncPreset] {
+        if let updated = try? deletePreset(id: id, from: url) {
+            return updated
+        }
+        return cacheState.cachedPresets(for: url) ?? []
     }
 
     @discardableResult
@@ -679,29 +695,32 @@ public enum SyncPresetStore {
                 guard cacheState.currentRevision(for: url) == expectedRevision else {
                     return true
                 }
-                let wrote = writeDataToDisk(presets, to: url)
-                if wrote {
+                do {
+                    try writeDataToDisk(presets, to: url)
                     cacheState.clearPendingWriteIfRevisionMatches(expectedRevision, for: url)
+                    return true
+                } catch {
+                    return false
                 }
-                return wrote
             }
             let previousEntry = cacheState.cachedEntry(for: url)
             let revision = cacheState.setCachedPresets(presets, for: url, hasPendingWrite: true)
-            let wrote = writeDataToDisk(presets, to: url)
-            if wrote {
+            do {
+                try writeDataToDisk(presets, to: url)
                 cacheState.clearPendingWriteIfRevisionMatches(revision, for: url)
-            } else {
+                return true
+            } catch {
                 cacheState.rollbackIfRevisionMatches(
                     revision,
                     previousEntry: previousEntry,
                     for: url
                 )
+                return false
             }
-            return wrote
         }
     }
 
-    private static func writeDataToDisk(_ presets: [SyncPreset], to url: URL) -> Bool {
+    private static func writeDataToDisk(_ presets: [SyncPreset], to url: URL) throws {
         cacheState.notifyWrite(url: url, isMainThread: Thread.isMainThread)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -710,9 +729,41 @@ public enum SyncPresetStore {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(presets)
             try data.write(to: url, options: .atomic)
-            return true
         } catch {
-            return false
+            throw SyncPresetPersistenceError.writeFailed(url: url, underlying: error)
+        }
+    }
+}
+
+/// Typed persistence errors thrown when saving or deleting `sync-presets.json`.
+public enum SyncPresetPersistenceError: Error, LocalizedError, Sendable {
+    case emptyPresetName
+    case cacheUnavailable(url: URL)
+    case writeFailed(url: URL, underlying: any Error)
+
+    public var underlyingError: (any Error)? {
+        switch self {
+        case .emptyPresetName, .cacheUnavailable:
+            return nil
+        case .writeFailed(_, let underlying):
+            return underlying
+        }
+    }
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyPresetName:
+            return GotooL10n.text(
+                "folderSync.preset.error.emptyName",
+                defaultValue: "Preset name cannot be empty."
+            )
+        case .cacheUnavailable:
+            return GotooL10n.text(
+                "folderSync.preset.error.cacheUnavailable",
+                defaultValue: "Sync preset cache is unavailable."
+            )
+        case .writeFailed(_, let underlying):
+            return underlying.localizedDescription
         }
     }
 }
@@ -736,6 +787,16 @@ public actor SyncPresetPersistenceActor {
         expectedRevision: UInt64? = nil
     ) -> Bool {
         SyncPresetStore.writeAll(presets, to: url, expectedRevision: expectedRevision)
+    }
+
+    @discardableResult
+    public func savePreset(_ preset: SyncPreset, to url: URL = SyncPresetStore.defaultFileURL) throws -> [SyncPreset] {
+        try SyncPresetStore.savePreset(preset, to: url)
+    }
+
+    @discardableResult
+    public func deletePreset(id: UUID, from url: URL = SyncPresetStore.defaultFileURL) throws -> [SyncPreset] {
+        try SyncPresetStore.deletePreset(id: id, from: url)
     }
 
     @discardableResult

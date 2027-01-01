@@ -1080,6 +1080,23 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         return await confirmAndExecuteSyncAndWaitForTesting(items: failedItemsForRetry)
     }
 
+    internal var presetsForTesting: [SyncPreset] { presets }
+    internal var selectedPresetIndexForTesting: Int { presetPopUp.indexOfSelectedItem }
+
+    internal func selectPresetForTesting(at index: Int) {
+        presetPopUp.selectItem(at: index)
+    }
+
+    @discardableResult
+    internal func triggerSavePresetForTesting() async -> Bool {
+        await performSavePreset()
+    }
+
+    @discardableResult
+    internal func triggerDeletePresetForTesting() async -> Bool {
+        await performDeletePreset()
+    }
+
     public func reloadPresets() {
         let loaded = SyncPresetStore.cachedPresets(for: presetFileURL) ?? SyncPresetStore.loadAll(from: presetFileURL)
         applyLoadedPresets(loaded)
@@ -1153,6 +1170,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     @objc private func savePresetClicked() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.performSavePreset()
+        }
+    }
+
+    private func performSavePreset() async -> Bool {
         guard let leftRef = SyncEndpointReference.from(endpoint: leftEndpoint),
             let rightRef = SyncEndpointReference.from(endpoint: rightEndpoint)
         else {
@@ -1163,7 +1187,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 service: announcementService,
                 element: window
             )
-            return
+            return false
         }
         let selectedIdx = presetPopUp.indexOfSelectedItem
         let existingPreset = (!presets.isEmpty && selectedIdx >= 0) ? presets[safe: selectedIdx] : nil
@@ -1173,61 +1197,106 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             schedule: existingPreset?.schedule ?? .manual,
             allowUnattendedRemoteDelete: existingPreset?.allowUnattendedRemoteDelete ?? false
         )
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let config: SaveSyncPresetConfiguration?
-            if let hook = Self.savePresetPromptHandlerForTesting {
-                config = hook(initialConfig)
-            } else {
-                config = await self.presentSavePresetSheet(initial: initialConfig)
-            }
-            guard let config else { return }
-            let trimmedName = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty else { return }
-            let patterns = self.excludeField.stringValue
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            let targetURL = self.presetFileURL
-            let latestPresets = SyncPresetStore.cachedPresets(for: targetURL) ?? self.presets
-            let matchingExisting = latestPresets.first(where: { $0.name == trimmedName })
-            let preset = SyncPreset(
-                id: matchingExisting?.id ?? UUID(),
-                name: trimmedName,
-                leftEndpoint: leftRef,
-                rightEndpoint: rightRef,
-                mode: self.mode,
-                includeHidden: self.includeHidden,
-                deleteExtraneous: (self.mode == .twoWay) ? false : self.deleteExtraneous,
-                compareContentByHash: self.compareContentByHash,
-                excludePatterns: patterns,
-                useGlobalSkipRules: self.useGlobalSkipRules,
-                createdAt: matchingExisting?.createdAt ?? Date(),
-                showInSidebar: config.showInSidebar,
-                schedule: config.schedule,
-                isSchedulePaused: matchingExisting?.isSchedulePaused ?? false,
-                allowUnattendedRemoteDelete: config.allowUnattendedRemoteDelete,
-                lastRunOutcome: matchingExisting?.lastRunOutcome
-            )
-            if let updatedPresets = await SyncPresetPersistenceActor.shared.save(preset, to: targetURL) {
-                self.applyLoadedPresets(updatedPresets)
-                self.presetPopUp.selectItem(withTitle: trimmedName)
-                self.onPresetsChanged?()
-                if targetURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
-                    ProfileSyncCoordinator.shared.clearSyncPresetTombstone(id: preset.id)
-                    ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
-                }
-                self.summaryLabel.setAccessibleStatus(
-                    String(
-                        format: GotooL10n.text("folderSync.preset.savedStatus", defaultValue: "Saved Synclet \"%@\""),
-                        trimmedName
+        let config: SaveSyncPresetConfiguration?
+        if let hook = Self.savePresetPromptHandlerForTesting {
+            config = hook(initialConfig)
+        } else {
+            config = await presentSavePresetSheet(initial: initialConfig)
+        }
+        guard let config else { return false }
+        let trimmedName = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return false }
+        let patterns = excludeField.stringValue
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let targetURL = presetFileURL
+        let latestPresets = SyncPresetStore.cachedPresets(for: targetURL) ?? presets
+        let matchingExisting = latestPresets.first(where: { $0.name == trimmedName })
+        if let matchingExisting {
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: window,
+                title: String(
+                    format: GotooL10n.text(
+                        "folderSync.preset.confirmOverwrite.title",
+                        defaultValue: "Replace Synclet \"%@\"?"
                     ),
-                    priority: .medium,
-                    channel: .folderSync,
-                    service: self.announcementService,
-                    element: self.window
-                )
+                    matchingExisting.name
+                ),
+                message: GotooL10n.text(
+                    "folderSync.preset.confirmOverwrite.message",
+                    defaultValue: "A Synclet preset with this name already exists. Replacing it will overwrite its saved folders, sync options, and schedule."
+                ),
+                confirmTitle: GotooL10n.text(
+                    "folderSync.preset.confirmOverwrite.confirmButton",
+                    defaultValue: "Replace Preset"
+                ),
+                cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+                style: .warning,
+                isDestructive: false
+            )
+            guard confirmed else { return false }
+        }
+        let preset = SyncPreset(
+            id: matchingExisting?.id ?? UUID(),
+            name: trimmedName,
+            leftEndpoint: leftRef,
+            rightEndpoint: rightRef,
+            mode: mode,
+            includeHidden: includeHidden,
+            deleteExtraneous: (mode == .twoWay) ? false : deleteExtraneous,
+            compareContentByHash: compareContentByHash,
+            excludePatterns: patterns,
+            useGlobalSkipRules: useGlobalSkipRules,
+            createdAt: matchingExisting?.createdAt ?? Date(),
+            showInSidebar: config.showInSidebar,
+            schedule: config.schedule,
+            isSchedulePaused: matchingExisting?.isSchedulePaused ?? false,
+            allowUnattendedRemoteDelete: config.allowUnattendedRemoteDelete,
+            lastRunOutcome: matchingExisting?.lastRunOutcome
+        )
+        do {
+            let updatedPresets = try await SyncPresetPersistenceActor.shared.savePreset(preset, to: targetURL)
+            applyLoadedPresets(updatedPresets)
+            presetPopUp.selectItem(withTitle: trimmedName)
+            onPresetsChanged?()
+            if targetURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
+                ProfileSyncCoordinator.shared.clearSyncPresetTombstone(id: preset.id)
+                ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
             }
+            summaryLabel.setAccessibleStatus(
+                String(
+                    format: GotooL10n.text("folderSync.preset.savedStatus", defaultValue: "Saved Synclet \"%@\""),
+                    trimmedName
+                ),
+                priority: .medium,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return true
+        } catch {
+            let action = String(
+                format: GotooL10n.text("folderSync.preset.saveFailedAction", defaultValue: "Save Synclet \"%@\""),
+                trimmedName
+            )
+            let title = GotooL10n.text("folderSync.preset.saveFailedTitle", defaultValue: "Could Not Save Preset")
+            let mapped = UserFacingErrorMapper.map(error, action: action)
+            UserFacingErrorMapper.presentAlert(
+                title: title,
+                error: error,
+                action: action,
+                style: .warning,
+                for: window
+            )
+            summaryLabel.setAccessibleStatus(
+                mapped.inlineSummary,
+                priority: .high,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return false
         }
     }
 
@@ -1240,29 +1309,80 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     @objc private func deletePresetClicked() {
-        guard !presets.isEmpty else { return }
-        let idx = presetPopUp.indexOfSelectedItem
-        guard idx >= 0, let preset = presets[safe: idx] else { return }
-        let targetURL = presetFileURL
         Task { @MainActor [weak self] in
-            let updatedPresets = await SyncPresetPersistenceActor.shared.delete(id: preset.id, from: targetURL)
             guard let self else { return }
-            self.applyLoadedPresets(updatedPresets)
-            self.onPresetsChanged?()
+            _ = await self.performDeletePreset()
+        }
+    }
+
+    private func performDeletePreset() async -> Bool {
+        guard !presets.isEmpty else { return false }
+        let idx = presetPopUp.indexOfSelectedItem
+        guard idx >= 0, let preset = presets[safe: idx] else { return false }
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: String(
+                format: GotooL10n.text(
+                    "folderSync.preset.confirmDelete.title",
+                    defaultValue: "Delete Synclet \"%@\"?"
+                ),
+                preset.name
+            ),
+            message: GotooL10n.text(
+                "folderSync.preset.confirmDelete.message",
+                defaultValue: "This will remove the saved Synclet preset and its schedule. Your local and remote files will not be affected."
+            ),
+            confirmTitle: GotooL10n.text(
+                "folderSync.preset.confirmDelete.confirmButton",
+                defaultValue: "Delete Preset"
+            ),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        guard confirmed else { return false }
+        let targetURL = presetFileURL
+        do {
+            let updatedPresets = try await SyncPresetPersistenceActor.shared.deletePreset(id: preset.id, from: targetURL)
+            applyLoadedPresets(updatedPresets)
+            onPresetsChanged?()
             if targetURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
                 ProfileSyncCoordinator.shared.recordSyncPresetDeletion(id: preset.id)
                 ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
             }
-            self.summaryLabel.setAccessibleStatus(
+            summaryLabel.setAccessibleStatus(
                 String(
                     format: GotooL10n.text("folderSync.preset.deleted", defaultValue: "Deleted sync preset \"%@\""),
                     preset.name
                 ),
                 priority: .medium,
                 channel: .folderSync,
-                service: self.announcementService,
-                element: self.window
+                service: announcementService,
+                element: window
             )
+            return true
+        } catch {
+            let action = String(
+                format: GotooL10n.text("folderSync.preset.deleteFailedAction", defaultValue: "Delete Synclet \"%@\""),
+                preset.name
+            )
+            let title = GotooL10n.text("folderSync.preset.deleteFailedTitle", defaultValue: "Could Not Delete Preset")
+            let mapped = UserFacingErrorMapper.map(error, action: action)
+            UserFacingErrorMapper.presentAlert(
+                title: title,
+                error: error,
+                action: action,
+                style: .warning,
+                for: window
+            )
+            summaryLabel.setAccessibleStatus(
+                mapped.inlineSummary,
+                priority: .high,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
+            return false
         }
     }
 
@@ -2289,6 +2409,7 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
     public let pinSidebarLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(12))
     public let allowRemoteDeleteSwitch = GotooToggleSwitch(isOn: false)
     public let allowRemoteDeleteLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(12))
+    public let allowRemoteDeleteWarningLabel = NSTextField(wrappingLabelWithString: "")
     public let cancelButton: GotooPillButton
     public let saveButton: GotooPillButton
 
@@ -2378,6 +2499,9 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         content.addSubview(pinSidebarLabel)
 
         allowRemoteDeleteSwitch.isOn = initial.allowUnattendedRemoteDelete
+        allowRemoteDeleteSwitch.onToggle = { [weak self] _ in
+            self?.updateRemoteDeleteWarningAppearance()
+        }
         content.addSubview(allowRemoteDeleteSwitch)
 
         allowRemoteDeleteLabel.stringValue = GotooL10n.text(
@@ -2386,6 +2510,13 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         )
         GotooAccessibilityHelpers.associateLabel(allowRemoteDeleteLabel, with: allowRemoteDeleteSwitch)
         content.addSubview(allowRemoteDeleteLabel)
+
+        allowRemoteDeleteWarningLabel.stringValue = GotooL10n.text(
+            "folderSync.saveSheet.allowUnattendedRemoteDeleteWarning",
+            defaultValue: "Warning: Scheduled runs will permanently delete remote files without confirmation or Trash recovery."
+        )
+        allowRemoteDeleteSwitch.setAccessibilityHelp(allowRemoteDeleteWarningLabel.stringValue)
+        content.addSubview(allowRemoteDeleteWarningLabel)
 
         saveButton.target = self
         saveButton.action = #selector(saveAction)
@@ -2421,10 +2552,21 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         pinSidebarSwitch.applyTheme()
         pinSidebarLabel.textColor = theme.inkPrimary
         allowRemoteDeleteSwitch.applyTheme()
-        allowRemoteDeleteLabel.textColor = theme.inkSecondary
+        updateRemoteDeleteWarningAppearance()
         cancelButton.needsDisplay = true
         saveButton.needsDisplay = true
         applyTextScale()
+    }
+
+    private func updateRemoteDeleteWarningAppearance() {
+        let theme = AppState.shared.resolvedTheme
+        if allowRemoteDeleteSwitch.isOn {
+            allowRemoteDeleteLabel.textColor = theme.inkPrimary
+            allowRemoteDeleteWarningLabel.textColor = theme.warning
+        } else {
+            allowRemoteDeleteLabel.textColor = theme.inkSecondary
+            allowRemoteDeleteWarningLabel.textColor = theme.inkSecondary
+        }
     }
 
     public func applyTextScale() {
@@ -2445,6 +2587,7 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         schedulePopUp.applyTextScale()
         pinSidebarLabel.font = labelFont
         allowRemoteDeleteLabel.font = labelFont
+        allowRemoteDeleteWarningLabel.font = subtitleFont
         cancelButton.font = buttonFont
         saveButton.font = buttonFont
 
@@ -2456,6 +2599,7 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         let fieldScheduleGap = GotooScaledSheetLayout.rowSpacing(14)
         let schedulePinGap = GotooScaledSheetLayout.rowSpacing(12)
         let toggleGap = GotooScaledSheetLayout.rowSpacing(8)
+        let warningGap = GotooScaledSheetLayout.rowSpacing(4)
         let toggleFooterGap = GotooScaledSheetLayout.rowSpacing(14)
         let footerBottom = GotooScaledSheetLayout.rowSpacing(16)
         let scheduleGap = GotooScaledSheetLayout.rowSpacing(6)
@@ -2521,10 +2665,17 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
             for: win
         )
         let previewContentW = max(180, widthBounded.width - pad * 2)
+        let previewWarningW = max(120, widthBounded.width - pad - (pad + switchW + switchGap))
         let subtitleH = GotooScaledSheetLayout.wrappingTextHeight(
             for: subtitleLabel.stringValue,
             font: subtitleFont,
             width: previewContentW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: subtitleFont)
+        )
+        let warningH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: allowRemoteDeleteWarningLabel.stringValue,
+            font: subtitleFont,
+            width: previewWarningW,
             minimum: GotooScaledSheetLayout.singleLineHeight(for: subtitleFont)
         )
 
@@ -2544,6 +2695,8 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
                 + toggleRowH
                 + toggleGap
                 + toggleRowH
+                + warningGap
+                + warningH
                 + toggleFooterGap
                 + btnH
                 + footerBottom
@@ -2588,6 +2741,9 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         let allowDeleteY = pinY - toggleGap - toggleRowH
         allowRemoteDeleteSwitch.frame = NSRect(x: pad, y: allowDeleteY, width: switchW, height: toggleRowH)
         allowRemoteDeleteLabel.frame = NSRect(x: toggleLabelX, y: allowDeleteY, width: toggleLabelW, height: toggleRowH)
+
+        let warningY = allowDeleteY - warningGap - warningH
+        allowRemoteDeleteWarningLabel.frame = NSRect(x: toggleLabelX, y: warningY, width: toggleLabelW, height: warningH)
 
         saveButton.frame = NSRect(x: width - pad - saveW, y: footerBottom, width: saveW, height: btnH)
         cancelButton.frame = NSRect(

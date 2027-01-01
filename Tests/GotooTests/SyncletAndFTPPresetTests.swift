@@ -1260,4 +1260,378 @@ struct SyncletAndFTPPresetTests {
         #expect(stackedCell.toolTip == nil)
         #expect(stackedCell.accessibilityValue() == nil)
     }
+
+    // MARK: - 7. Preset Confirmations, Typed Persistence Errors, and Unattended Remote Delete Warning
+
+    @MainActor
+    private final class PresetTestAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class PresetTestImmediateScheduler: AccessibilityAnnouncementScheduling {
+        private final class NoopWork: AccessibilityScheduledWork {
+            func cancel() {}
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            action()
+            return NoopWork()
+        }
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController requires confirmation before overwriting a duplicate preset name")
+    func folderSyncPresetOverwriteRequiresConfirmation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-preset-overwrite-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let leftDir = tempDir.appendingPathComponent("left", isDirectory: true)
+        let rightDir = tempDir.appendingPathComponent("right", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let existing = SyncPreset(
+            name: "Nightly Deploy",
+            leftEndpoint: .local(path: leftDir.path),
+            rightEndpoint: .local(path: rightDir.path),
+            mode: .updateRight,
+            schedule: .manual
+        )
+        #expect(SyncPresetStore.save(existing, to: fileURL))
+
+        let prevPrompt = FolderSyncWindowController.savePresetPromptHandlerForTesting
+        let prevConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        defer {
+            FolderSyncWindowController.savePresetPromptHandlerForTesting = prevPrompt
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirm
+        }
+
+        let controller = FolderSyncWindowController(leftURL: leftDir, rightURL: rightDir)
+        defer {
+            controller.cancelActiveOperation()
+            controller.close()
+        }
+        controller.presetFileURL = fileURL
+        var presetsChangedCount = 0
+        controller.onPresetsChanged = { presetsChangedCount += 1 }
+
+        FolderSyncWindowController.savePresetPromptHandlerForTesting = { _ in
+            FolderSyncWindowController.SaveSyncPresetConfiguration(
+                name: "Nightly Deploy",
+                showInSidebar: true,
+                schedule: .interval(minutes: 15),
+                allowUnattendedRemoteDelete: false
+            )
+        }
+
+        var capturedConfirm: (title: String, style: NSAlert.Style, isDestructive: Bool)?
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, _, _, style, isDestructive in
+            capturedConfirm = (title, style, isDestructive)
+            return false
+        }
+
+        let cancelledResult = await controller.triggerSavePresetForTesting()
+        #expect(cancelledResult == false)
+        #expect(capturedConfirm?.title.contains("Nightly Deploy") == true)
+        #expect(capturedConfirm?.style == .warning)
+        #expect(presetsChangedCount == 0)
+        #expect(SyncPresetStore.loadAll(from: fileURL).first?.schedule == .manual)
+
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        let confirmedResult = await controller.triggerSavePresetForTesting()
+        #expect(confirmedResult == true)
+        #expect(presetsChangedCount == 1)
+        let saved = SyncPresetStore.loadAll(from: fileURL)
+        #expect(saved.count == 1)
+        #expect(saved[0].id == existing.id)
+        #expect(saved[0].schedule == .interval(minutes: 15))
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController requires destructive confirmation before deleting a preset")
+    func folderSyncPresetDeleteRequiresDestructiveConfirmation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-preset-delete-confirm-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let leftDir = tempDir.appendingPathComponent("left", isDirectory: true)
+        let rightDir = tempDir.appendingPathComponent("right", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let existing = SyncPreset(
+            name: "Staging Sync",
+            leftEndpoint: .local(path: leftDir.path),
+            rightEndpoint: .local(path: rightDir.path)
+        )
+        #expect(SyncPresetStore.save(existing, to: fileURL))
+
+        let prevConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = prevConfirm }
+
+        let poster = PresetTestAnnouncementPoster()
+        let announcementService = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: PresetTestImmediateScheduler(),
+            isLowPriorityEnabled: { true }
+        )
+        let controller = FolderSyncWindowController(leftURL: leftDir, rightURL: rightDir)
+        defer {
+            controller.cancelActiveOperation()
+            controller.close()
+        }
+        controller.announcementService = announcementService
+        controller.presetFileURL = fileURL
+        var presetsChangedCount = 0
+        controller.onPresetsChanged = { presetsChangedCount += 1 }
+        poster.posted.removeAll()
+
+        var capturedConfirm: (title: String, style: NSAlert.Style, isDestructive: Bool)?
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, _, _, style, isDestructive in
+            capturedConfirm = (title, style, isDestructive)
+            return false
+        }
+
+        let cancelledResult = await controller.triggerDeletePresetForTesting()
+        #expect(cancelledResult == false)
+        #expect(capturedConfirm?.title.contains("Staging Sync") == true)
+        #expect(capturedConfirm?.style == .warning)
+        #expect(capturedConfirm?.isDestructive == true)
+        #expect(controller.presetsForTesting.map(\.id) == [existing.id])
+        #expect(presetsChangedCount == 0)
+        #expect(poster.posted.isEmpty)
+
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        let confirmedResult = await controller.triggerDeletePresetForTesting()
+        #expect(confirmedResult == true)
+        #expect(controller.presetsForTesting.isEmpty)
+        #expect(SyncPresetStore.loadAll(from: fileURL).isEmpty)
+        #expect(presetsChangedCount == 1)
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message.contains("Staging Sync") == true)
+    }
+
+    @MainActor
+    @Test("Failed preset save rolls back cache, presents UserFacingErrorMapper alert, and announces high-priority failure")
+    func folderSyncPresetSaveFailurePropagatesTypedError() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-preset-save-fail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let leftDir = tempDir.appendingPathComponent("left", isDirectory: true)
+        let rightDir = tempDir.appendingPathComponent("right", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+
+        // Regular file blocking directory creation makes sync-presets.json deterministically unwritable
+        let blockerFile = tempDir.appendingPathComponent("blocker")
+        try Data("occupied".utf8).write(to: blockerFile)
+        let unwritableURL = blockerFile.appendingPathComponent("sync-presets.json")
+        defer { SyncPresetStore.clearCacheForTesting(for: unwritableURL) }
+
+        // Direct actor call throws typed SyncPresetPersistenceError.writeFailed
+        let probePreset = SyncPreset(
+            name: "Unwritable Sync",
+            leftEndpoint: .local(path: leftDir.path),
+            rightEndpoint: .local(path: rightDir.path)
+        )
+        do {
+            _ = try await SyncPresetPersistenceActor.shared.savePreset(probePreset, to: unwritableURL)
+            Issue.record("Expected savePreset to throw SyncPresetPersistenceError.writeFailed")
+        } catch let error as SyncPresetPersistenceError {
+            if case .writeFailed = error {
+                #expect(error.underlyingError != nil)
+            } else {
+                Issue.record("Unexpected SyncPresetPersistenceError case: \(error)")
+            }
+        }
+        #expect(SyncPresetStore.cachedPresets(for: unwritableURL)?.isEmpty == true)
+
+        let prevPrompt = FolderSyncWindowController.savePresetPromptHandlerForTesting
+        let prevAlert = WindowSheetCoordinator.alertHandlerForTesting
+        defer {
+            FolderSyncWindowController.savePresetPromptHandlerForTesting = prevPrompt
+            WindowSheetCoordinator.alertHandlerForTesting = prevAlert
+        }
+
+        let poster = PresetTestAnnouncementPoster()
+        let announcementService = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: PresetTestImmediateScheduler(),
+            isLowPriorityEnabled: { true }
+        )
+        let controller = FolderSyncWindowController(leftURL: leftDir, rightURL: rightDir)
+        defer {
+            controller.cancelActiveOperation()
+            controller.close()
+        }
+        controller.announcementService = announcementService
+        controller.presetFileURL = unwritableURL
+        var presetsChangedCount = 0
+        controller.onPresetsChanged = { presetsChangedCount += 1 }
+        poster.posted.removeAll()
+
+        FolderSyncWindowController.savePresetPromptHandlerForTesting = { _ in
+            FolderSyncWindowController.SaveSyncPresetConfiguration(name: "Broken Save")
+        }
+        var capturedAlert: (title: String, style: NSAlert.Style)?
+        WindowSheetCoordinator.alertHandlerForTesting = { title, _, _, style in
+            capturedAlert = (title, style)
+            return .alertFirstButtonReturn
+        }
+
+        let saved = await controller.triggerSavePresetForTesting()
+        for _ in 0..<20 where capturedAlert == nil {
+            await Task.yield()
+        }
+
+        #expect(saved == false)
+        #expect(presetsChangedCount == 0)
+        #expect(controller.presetsForTesting.isEmpty)
+        #expect(SyncPresetStore.cachedPresets(for: unwritableURL)?.isEmpty == true)
+        #expect(capturedAlert?.style == .warning)
+        #expect(capturedAlert?.title == GotooL10n.text("folderSync.preset.saveFailedTitle", defaultValue: "Could Not Save Preset"))
+        #expect(poster.posted.last?.priority == .high)
+        let savedSuccessText = String(
+            format: GotooL10n.text("folderSync.preset.savedStatus", defaultValue: "Saved Synclet \"%@\""),
+            "Broken Save"
+        )
+        #expect(!poster.posted.contains(where: { $0.message == savedSuccessText }))
+    }
+
+    @MainActor
+    @Test("Failed preset delete rolls back cache without announcing success or calling onPresetsChanged")
+    func folderSyncPresetDeleteFailureRollsBackWithoutFalseSuccess() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-preset-delete-fail-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempDir.path)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let leftDir = tempDir.appendingPathComponent("left", isDirectory: true)
+        let rightDir = tempDir.appendingPathComponent("right", isDirectory: true)
+        let readonlyDir = tempDir.appendingPathComponent("readonly", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: readonlyDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readonlyDir.path)
+        }
+
+        let fileURL = readonlyDir.appendingPathComponent("sync-presets.json")
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let existing = SyncPreset(
+            name: "Protected Sync",
+            leftEndpoint: .local(path: leftDir.path),
+            rightEndpoint: .local(path: rightDir.path)
+        )
+        #expect(SyncPresetStore.save(existing, to: fileURL))
+
+        let prevConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        let prevAlert = WindowSheetCoordinator.alertHandlerForTesting
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirm
+            WindowSheetCoordinator.alertHandlerForTesting = prevAlert
+        }
+
+        let poster = PresetTestAnnouncementPoster()
+        let announcementService = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: PresetTestImmediateScheduler(),
+            isLowPriorityEnabled: { true }
+        )
+        let controller = FolderSyncWindowController(leftURL: leftDir, rightURL: rightDir)
+        defer {
+            controller.cancelActiveOperation()
+            controller.close()
+        }
+        controller.announcementService = announcementService
+        controller.presetFileURL = fileURL
+        var presetsChangedCount = 0
+        controller.onPresetsChanged = { presetsChangedCount += 1 }
+        poster.posted.removeAll()
+
+        // Make parent directory read-only so atomic write to sync-presets.json fails
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readonlyDir.path)
+
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        var capturedAlert: (title: String, style: NSAlert.Style)?
+        WindowSheetCoordinator.alertHandlerForTesting = { title, _, _, style in
+            capturedAlert = (title, style)
+            return .alertFirstButtonReturn
+        }
+
+        let deleted = await controller.triggerDeletePresetForTesting()
+        for _ in 0..<20 where capturedAlert == nil {
+            await Task.yield()
+        }
+
+        #expect(deleted == false)
+        #expect(presetsChangedCount == 0)
+        #expect(controller.presetsForTesting.map(\.id) == [existing.id])
+        #expect(SyncPresetStore.cachedPresets(for: fileURL)?.map(\.id) == [existing.id])
+        #expect(capturedAlert?.style == .warning)
+        #expect(capturedAlert?.title == GotooL10n.text("folderSync.preset.deleteFailedTitle", defaultValue: "Could Not Delete Preset"))
+        #expect(poster.posted.last?.priority == .high)
+        let deletedSuccessText = String(
+            format: GotooL10n.text("folderSync.preset.deleted", defaultValue: "Deleted sync preset \"%@\""),
+            existing.name
+        )
+        #expect(!poster.posted.contains(where: { $0.message == deletedSuccessText }))
+    }
+
+    @MainActor
+    @Test("SaveSyncPresetSheetController displays inline remote-delete warning while preserving OpticallyCenteredTextFieldCell invariants")
+    func saveSyncPresetSheetDisplaysRemoteDeleteInlineWarning() throws {
+        let initial = FolderSyncWindowController.SaveSyncPresetConfiguration(
+            name: "Scheduled Deploy",
+            showInSidebar: true,
+            schedule: .interval(minutes: 15),
+            allowUnattendedRemoteDelete: false
+        )
+        let sheet = SaveSyncPresetSheetController(initial: initial)
+        defer {
+            sheet.close()
+            sheet.window?.orderOut(nil)
+        }
+        let content = try #require(sheet.window?.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        #expect(!sheet.allowRemoteDeleteWarningLabel.isHidden)
+        #expect(!sheet.allowRemoteDeleteWarningLabel.stringValue.isEmpty)
+        #expect(sheet.allowRemoteDeleteWarningLabel.maximumNumberOfLines == 0)
+        #expect(sheet.allowRemoteDeleteSwitch.accessibilityHelp() == sheet.allowRemoteDeleteWarningLabel.stringValue)
+
+        // Positioned cleanly between allowRemoteDeleteSwitch and footer buttons without clipping
+        #expect(sheet.allowRemoteDeleteSwitch.frame.minY >= sheet.allowRemoteDeleteWarningLabel.frame.maxY)
+        #expect(sheet.allowRemoteDeleteWarningLabel.frame.minY >= sheet.saveButton.frame.maxY)
+        #expect(sheet.allowRemoteDeleteWarningLabel.frame.maxX <= content.bounds.width + 0.5)
+
+        // Preserves OpticallyCenteredTextFieldCell row alignment
+        #expect(sheet.scheduleLabel.cell is OpticallyCenteredTextFieldCell)
+        #expect(sheet.pinSidebarLabel.cell is OpticallyCenteredTextFieldCell)
+        #expect(sheet.allowRemoteDeleteLabel.cell is OpticallyCenteredTextFieldCell)
+        #expect(sheet.allowRemoteDeleteLabel.frame.minY == sheet.allowRemoteDeleteSwitch.frame.minY)
+        #expect(sheet.allowRemoteDeleteLabel.frame.height == sheet.allowRemoteDeleteSwitch.frame.height)
+
+        // Toggling switch on emphasizes the warning in theme.warning
+        sheet.allowRemoteDeleteSwitch.isOn = true
+        sheet.allowRemoteDeleteSwitch.onToggle?(true)
+        #expect(sheet.allowRemoteDeleteWarningLabel.textColor == AppState.shared.resolvedTheme.warning)
+    }
 }
