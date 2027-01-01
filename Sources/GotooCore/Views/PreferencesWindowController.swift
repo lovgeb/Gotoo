@@ -2427,12 +2427,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ) { _ in
                     AppState.shared.updateSettings { $0.openArchivesInline.toggle() }
                 },
-                .segmented(
+                .popup(
                     title: GotooL10n.text("prefs.general.ops.conflictTitle", defaultValue: "File Name Conflict Policy"),
                     subtitle: GotooL10n.text("prefs.general.ops.conflictSub", defaultValue: "Default behavior when copying or moving onto an existing item"),
-                    titles: ConflictPolicyOption.allCases.map(\.localizedTitle),
+                    items: ConflictPolicyOption.allCases.map(\.localizedTitle),
                     selectedIndex: ConflictPolicyOption.allCases.firstIndex(of: settings.defaultConflictPolicy) ?? 0
-                ) { idx in
+                ) { idx, _ in
                     guard let c = ConflictPolicyOption.allCases[safe: idx] else { return }
                     AppState.shared.updateSettings { $0.defaultConflictPolicy = c }
                 },

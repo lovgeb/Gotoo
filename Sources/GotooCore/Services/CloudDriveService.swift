@@ -2373,6 +2373,9 @@ public enum RemoteTransferConflictPlanner {
         case .keepBoth: return .keepBoth
         case .skip: return .skip
         case .merge: return .merge
+        case .overwriteIfNewer: return .overwriteIfNewer
+        case .overwriteIfDifferentSize: return .overwriteIfDifferentSize
+        case .overwriteIfLarger: return .overwriteIfLarger
         }
     }
 
@@ -2389,8 +2392,13 @@ public enum RemoteTransferConflictPlanner {
         reservedNames: inout Set<String>,
         planned: inout [PlannedItem<Item>]
     ) async {
-        switch policy {
-        case .skip:
+        let resolvedPolicy = ConditionalConflictEvaluator.resolve(
+            policy: policy,
+            source: srcEntry,
+            existing: existing
+        )
+        switch resolvedPolicy {
+        case .skip, .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
             return
         case .overwrite:
             reservedNames.insert(normalizedReservedName(rawName, caseInsensitive: caseInsensitiveNames))
@@ -2436,8 +2444,13 @@ public enum RemoteTransferConflictPlanner {
         reservedNames: inout Set<String>,
         planned: inout [PlannedItem<Item>]
     ) {
-        switch policy {
-        case .skip:
+        let resolvedPolicy = ConditionalConflictEvaluator.resolve(
+            policy: policy,
+            source: srcEntry,
+            existing: existing
+        )
+        switch resolvedPolicy {
+        case .skip, .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
             return
         case .overwrite:
             reservedNames.insert(rawName)

@@ -10149,7 +10149,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 password: pwd,
                 tailscaleRoute: tailscaleRoute,
                 paneID: paneID,
-                policyOption: state.settings.defaultConflictPolicy,
+                policyOption: cfg.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy),
                 deleteSourceOnSuccess: deleteSourceOnSuccess,
                 expectedCutPaths: expectedCutPaths
             )
@@ -10413,7 +10413,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     password: pwd,
                     tailscaleRoute: tailscaleRoute,
                     paneID: paneID,
-                    policyOption: state.settings.defaultConflictPolicy,
+                    policyOption: cfg.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy),
                     cleanupStagingDir: stagingDir
                 )
             case .failure(let err):
@@ -10539,7 +10539,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let targetNames = resolvedItems.map(\.targetName)
-        let policyOption = state.settings.defaultConflictPolicy
+        let policyOption =
+            resolvedItems.first?.config.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
+            ?? state.settings.defaultConflictPolicy
         Task { @MainActor [weak self] in
             guard let self else { return }
             let probe = await self.localExistingEntriesByName(in: destination, forNames: targetNames)
@@ -10841,7 +10843,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
-        let policyOption = state.settings.defaultConflictPolicy
+        let policyOption = cfg.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
         let entriesBySource = sources.map { MoveCandidate(source: $0, entry: resolveRemoteEntry(for: $0)) }
         state.setStatus(
             GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
@@ -10982,7 +10984,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !sources.isEmpty else { return }
         let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
-        let policyOption = state.settings.defaultConflictPolicy
+        let policyOption = cfg.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
         let entriesBySource = sources.map { CopyCandidate(source: $0, entry: resolveRemoteEntry(for: $0)) }
         state.setStatus(
             GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
@@ -11251,7 +11253,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         tailscaleRoute: TailscaleDialRoute?,
         onPlanned: @escaping @MainActor ([PlannedRemoteStagedTarget<Item>]) -> Void
     ) {
-        let policyOption = state.settings.defaultConflictPolicy
+        let policyOption = destinationConfig.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
         state.setStatus(
             GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
             severity: .info
@@ -12266,9 +12268,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var remaining = conflicts.count - 1
         var cachedApplyAllPolicy: ConflictPolicy?
         for (src, existing) in conflicts {
-            let policy: ConflictPolicy
+            let rawPolicy: ConflictPolicy
             if let cached = cachedApplyAllPolicy {
-                policy = cached
+                rawPolicy = cached
             } else {
                 let res = await ConflictResolutionWindowController.presentSheet(
                     in: window,
@@ -12285,12 +12287,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 case .keepBoth: chosen = .keepBoth
                 case .skip: chosen = .skip
                 case .merge: chosen = .merge
+                case .overwriteIfNewer: chosen = .overwriteIfNewer
+                case .overwriteIfDifferentSize: chosen = .overwriteIfDifferentSize
+                case .overwriteIfLarger: chosen = .overwriteIfLarger
                 }
                 if res.applyToAll {
                     cachedApplyAllPolicy = chosen
                 }
-                policy = chosen
+                rawPolicy = chosen
             }
+            let policy = ConditionalConflictEvaluator.resolve(
+                policy: rawPolicy,
+                sourceURL: src,
+                existingURL: existing
+            )
             if policy != .skip {
                 buckets.append((policy, [src]))
             }
@@ -12882,9 +12892,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self else { return }
                 var cachedApplyAllPolicy: ConflictPolicy?
                 for item in conflictItems {
-                    let policy: ConflictPolicy
+                    let rawPolicy: ConflictPolicy
                     if let cached = cachedApplyAllPolicy {
-                        policy = cached
+                        rawPolicy = cached
                     } else {
                         let res = await ConflictResolutionWindowController.presentSheet(
                             in: self.window,
@@ -12901,12 +12911,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         case .keepBoth: chosen = .keepBoth
                         case .skip: chosen = .skip
                         case .merge: chosen = .merge
+                        case .overwriteIfNewer: chosen = .overwriteIfNewer
+                        case .overwriteIfDifferentSize: chosen = .overwriteIfDifferentSize
+                        case .overwriteIfLarger: chosen = .overwriteIfLarger
                         }
                         if res.applyToAll {
                             cachedApplyAllPolicy = chosen
                         }
-                        policy = chosen
+                        rawPolicy = chosen
                     }
+                    let policy = ConditionalConflictEvaluator.resolve(
+                        policy: rawPolicy,
+                        sourceURL: item.trashed,
+                        existingURL: item.existing
+                    )
                     if policy == .skip {
                         skippedURLs.append(item.trashed)
                     } else {
@@ -17082,7 +17100,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if targets.count == 1, let entry = targets.first, !entry.isDirectory {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = entry.name
-            let policyOption = state.settings.defaultConflictPolicy
+            let policyOption = cfg.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
             let hostWindow = window
             Task { @MainActor [weak self] in
                 guard let rawDestURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
@@ -17429,7 +17447,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
             guard let self else { return }
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: self.state.tailscaleStatus)
-            let policyOption = self.state.settings.defaultConflictPolicy
+            let policyOption = cfg.effectiveConflictPolicy(globalDefault: self.state.settings.defaultConflictPolicy)
             self.state.setStatus("正在检查远程目录冲突…", severity: .info)
             self.startRemoteUploadWithConflictCheck(
                 urls: urls,
@@ -21031,7 +21049,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let accessory = DropletSaveAccessoryView(
             defaultRemotePath: server.basePath,
-            defaultConflictPolicy: state.settings.defaultConflictPolicy
+            defaultConflictPolicy: server.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
         )
         panel.accessoryView = accessory
 

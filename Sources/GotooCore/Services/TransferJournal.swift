@@ -54,6 +54,9 @@ public enum PersistedConflictPolicy: String, Codable, Equatable, Hashable, Senda
     case resume
     case skip
     case merge
+    case overwriteIfNewer
+    case overwriteIfDifferentSize
+    case overwriteIfLarger
 
     public init(policy: ConflictPolicy) {
         switch policy {
@@ -62,6 +65,9 @@ public enum PersistedConflictPolicy: String, Codable, Equatable, Hashable, Senda
         case .resume: self = .resume
         case .skip: self = .skip
         case .merge: self = .merge
+        case .overwriteIfNewer: self = .overwriteIfNewer
+        case .overwriteIfDifferentSize: self = .overwriteIfDifferentSize
+        case .overwriteIfLarger: self = .overwriteIfLarger
         }
     }
 
@@ -72,6 +78,9 @@ public enum PersistedConflictPolicy: String, Codable, Equatable, Hashable, Senda
         case .resume: return .resume
         case .skip: return .skip
         case .merge: return .merge
+        case .overwriteIfNewer: return .overwriteIfNewer
+        case .overwriteIfDifferentSize: return .overwriteIfDifferentSize
+        case .overwriteIfLarger: return .overwriteIfLarger
         }
     }
 }

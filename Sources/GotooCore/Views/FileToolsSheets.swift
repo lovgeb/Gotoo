@@ -4730,6 +4730,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let skipCustomField = GotooCapsuleTextField(frame: .zero)
+    private let conflictPolicyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.conflictPolicyLabel", defaultValue: "Conflict Policy"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let conflictPolicyPopUp = GotooPopUpButton(frame: .zero)
     internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
@@ -4854,6 +4860,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         proxyJumpLabel.textColor = theme.inkSecondary
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
+        conflictPolicyLabel.textColor = theme.inkSecondary
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
@@ -4895,6 +4902,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         proxyJumpLabel.font = labelFont
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
+        conflictPolicyLabel.font = labelFont
         sshPermLabel.font = permFont
         statusLabel.font = statusFont
 
@@ -4915,7 +4923,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         ] {
             field.applyTextScale()
         }
-        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, skipModePopUp] {
+        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, skipModePopUp, conflictPolicyPopUp] {
             popUp.applyTextScale()
         }
         for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, saveServerCheck] {
@@ -4958,7 +4966,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let footerBottom = GotooScaledSheetLayout.rowSpacing(11)
         let footerTop = GotooScaledSheetLayout.rowSpacing(11)
 
-        let leftLabels = primaryRowLabels + [sshKeyLabel, proxyJumpLabel, skipModeLabel, skipCustomLabel]
+        let leftLabels = primaryRowLabels + [sshKeyLabel, proxyJumpLabel, skipModeLabel, skipCustomLabel, conflictPolicyLabel]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
         let docPadL: CGFloat = 12
         let docPadR: CGFloat = 14
@@ -5033,7 +5041,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + permRowH + rowGap  // sshPerm + fixBtn
             + fieldH + rowGap  // proxyJump
             + fieldH + rowGap  // skipMode
-            + fieldH + smallGap  // skipCustom
+            + fieldH + rowGap  // skipCustom
+            + fieldH + smallGap  // conflictPolicy
             + checkH + smallGap  // saveServer
             + statusRowH  // status + transcriptBtn
             + docPadV
@@ -5266,6 +5275,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         // 13. Extra skip
         skipCustomLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
         skipCustomField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 14. Conflict policy override
+        conflictPolicyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        conflictPolicyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
 
         // 14. Save to Saved Servers
@@ -5381,6 +5395,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             "connectServer.customSkipPlaceholder",
             defaultValue: "Optional server glob patterns, e.g. *.log, .env"
         )
+        let conflictTitles =
+            [GotooL10n.text("connectServer.conflictPolicy.useGlobalDefault", defaultValue: "Use Global Default")]
+            + ConflictPolicyOption.allCases.map(\.localizedTitle)
+        conflictPolicyPopUp.setItems(conflictTitles, selectedIndex: 0)
 
         hostField.onTextChanged = { [weak self] text in
             guard let self else { return }
@@ -5462,6 +5480,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         formDocumentView.addSubview(skipCustomLabel)
         GotooAccessibilityHelpers.associateLabel(skipCustomLabel, with: skipCustomField)
         formDocumentView.addSubview(skipCustomField)
+
+        conflictPolicyLabel.textColor = theme.inkSecondary
+        formDocumentView.addSubview(conflictPolicyLabel)
+        GotooAccessibilityHelpers.associateLabel(conflictPolicyLabel, with: conflictPolicyPopUp)
+        formDocumentView.addSubview(conflictPolicyPopUp)
 
         formDocumentView.addSubview(saveServerCheck)
 
@@ -5562,6 +5585,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         pathField.stringValue = parsed.remotePath
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
+        selectConflictPolicyOverride(nil)
         updateProtocolControls(announce: false)
         refreshLocalityStatusHint(announce: false)
     }
@@ -5607,6 +5631,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
+    internal var currentConflictPolicyOverrideForTesting: ConflictPolicyOption? { selectedConflictPolicyOverride }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
 
@@ -5638,6 +5663,24 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectCase(mode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = custom
         updateSkipOverrideControls()
+    }
+
+    internal func setConflictPolicyOverrideForTesting(_ override: ConflictPolicyOption?) {
+        selectConflictPolicyOverride(override)
+    }
+
+    private var selectedConflictPolicyOverride: ConflictPolicyOption? {
+        let idx = conflictPolicyPopUp.indexOfSelectedItem
+        guard idx > 0 else { return nil }
+        return ConflictPolicyOption.allCases[safe: idx - 1]
+    }
+
+    private func selectConflictPolicyOverride(_ override: ConflictPolicyOption?) {
+        if let override, let idx = ConflictPolicyOption.allCases.firstIndex(of: override) {
+            conflictPolicyPopUp.selectItem(at: idx + 1)
+        } else {
+            conflictPolicyPopUp.selectItem(at: 0)
+        }
     }
 
     internal func selectSavedIndexForTesting(_ index: Int) {
@@ -5694,6 +5737,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         pathField.stringValue = ""
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
+        selectConflictPolicyOverride(nil)
         tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
         updateProtocolControls()
         refreshLocalityStatusHint()
@@ -6093,7 +6137,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             disabledSkipPresetKeys: editingDisabledSkipPresetKeys,
             customSkipRules: resolvedCustomRules,
             webURL: validatedWebURL,
-            webRootPath: normalizedWebRootPath
+            webRootPath: normalizedWebRootPath,
+            conflictPolicyOverride: selectedConflictPolicyOverride
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -6137,6 +6182,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectCase(.inherit, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = ""
         updateSkipOverrideControls()
+        selectConflictPolicyOverride(nil)
         lastValidationError = nil
         statusLabel.stringValue = ""
         statusLabel.toolTip = nil
@@ -6252,6 +6298,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectCase(cfg.skipRuleOverrideMode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
+        selectConflictPolicyOverride(cfg.conflictPolicyOverride)
         tlsCheck.isChecked = cfg.useTLS
         allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
         tsSSHCheck.isChecked = cfg.useTailscaleSSH

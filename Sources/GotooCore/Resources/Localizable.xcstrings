@@ -13797,6 +13797,38 @@
         }
       }
     },
+    "conflict.conditional.applyButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用规则"
+          }
+        }
+      }
+    },
+    "conflict.conditional.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conditional Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条件规则"
+          }
+        }
+      }
+    },
     "connectServer.button.viewTranscript": {
       "localizations": {
         "en": {
@@ -13825,6 +13857,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开实时协议通信记录窗口"
+          }
+        }
+      }
+    },
+    "connectServer.conflictPolicy.useGlobalDefault": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Global Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用全局默认"
+          }
+        }
+      }
+    },
+    "connectServer.conflictPolicyLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict Policy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突策略"
           }
         }
       }
@@ -21387,6 +21451,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "覆盖已有"
+          }
+        }
+      }
+    },
+    "enum.conflictPolicy.overwriteIfDifferentSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwrite if Different Size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小不同时覆盖"
+          }
+        }
+      }
+    },
+    "enum.conflictPolicy.overwriteIfLarger": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwrite if Larger"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更大时覆盖"
+          }
+        }
+      }
+    },
+    "enum.conflictPolicy.overwriteIfNewer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwrite if Newer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较新时覆盖"
+          }
+        }
+      }
+    },
+    "enum.conflictPolicy.resume": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "续传"
           }
         }
       }

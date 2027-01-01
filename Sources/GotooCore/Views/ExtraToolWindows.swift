@@ -4809,6 +4809,9 @@ public enum ConflictDecision: Sendable {
     case keepBoth
     case skip
     case merge
+    case overwriteIfNewer
+    case overwriteIfDifferentSize
+    case overwriteIfLarger
     case cancel
 }
 
@@ -4829,10 +4832,26 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         let baseWidth: CGFloat
     }
 
+    private static let conditionalChoices: [(decision: ConflictDecision, option: ConflictPolicyOption)] = [
+        (.overwriteIfNewer, .overwriteIfNewer),
+        (.overwriteIfDifferentSize, .overwriteIfDifferentSize),
+        (.overwriteIfLarger, .overwriteIfLarger),
+    ]
+
     private var decision: ConflictDecision = .skip
     private var didFinish = false
     private let hasWideButtonSet: Bool
     private let hasRemainingConflicts: Bool
+    private let conditionalRuleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("conflict.conditional.label", defaultValue: "Conditional Rule"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
+    private let conditionalRulePopUp = GotooPopUpButton(frame: .zero)
+    private let applyConditionalButton = GotooPillButton(
+        title: GotooL10n.text("conflict.conditional.applyButton", defaultValue: "Apply Rule"),
+        style: .neutral
+    )
     private let applyAllCheck = GotooCheckBox(title: "应用于其余冲突项目", isChecked: false)
     private var headerLabel: NSTextField?
     private var conflictCardViews: [ConflictCardViews] = []
@@ -4842,6 +4861,9 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     internal var conflictCardsForTesting: [BackgroundView] { conflictCardViews.map(\.card) }
     internal var actionButtonsForTesting: [GotooPillButton] { actionButtonSpecs.map(\.button) }
     internal var headerLabelForTesting: NSTextField? { headerLabel }
+    internal var conditionalRulePopUpForTesting: GotooPopUpButton { conditionalRulePopUp }
+    internal var applyConditionalButtonForTesting: GotooPillButton { applyConditionalButton }
+    internal var selectedDecisionForTesting: ConflictDecision { decision }
 
     public static func presentSheet(
         in hostWindow: NSWindow?,
@@ -4911,7 +4933,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         let layout = UtilityWindowScaledLayout()
         let baseWidth: CGFloat = hasWideButtonSet ? 560 : 500
         let initialSize = layout.clampedWindowContentSize(
-            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(274)),
+            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(312)),
             visibleFrame: NSScreen.main?.visibleFrame
         ).contentSize
         let win = NSWindow(
@@ -4951,6 +4973,9 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             item.nameLabel.textColor = theme.inkPrimary
             item.metaLabel.textColor = theme.inkSecondary
         }
+        conditionalRuleLabel.textColor = theme.inkSecondary
+        conditionalRulePopUp.applyTheme()
+        applyConditionalButton.needsDisplay = true
         applyAllCheck.needsDisplay = true
         for spec in actionButtonSpecs {
             spec.button.needsDisplay = true
@@ -4964,6 +4989,10 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             item.nameLabel.font = DesignTokens.fontMedium(12)
             item.metaLabel.font = DesignTokens.fontMonoDigits(10.5)
         }
+        conditionalRuleLabel.font = DesignTokens.fontSmall(11.5)
+        conditionalRulePopUp.applyTextScale()
+        applyConditionalButton.font = DesignTokens.fontSmall(12)
+        applyConditionalButton.invalidateIntrinsicContentSize()
         applyAllCheck.applyTextScale()
         for spec in actionButtonSpecs {
             spec.button.font = DesignTokens.fontSmall(12)
@@ -5036,6 +5065,15 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         makeCard(title: "源文件", entry: sourceEntry, highlightNewer: srcNewer)
         makeCard(title: "已有目标", entry: existingEntry, highlightNewer: !srcNewer)
 
+        conditionalRuleLabel.textColor = theme.inkSecondary
+        content.addSubview(conditionalRuleLabel)
+        conditionalRulePopUp.setItems(Self.conditionalChoices.map { $0.option.localizedTitle }, selectedIndex: 0)
+        GotooAccessibilityHelpers.associateLabel(conditionalRuleLabel, with: conditionalRulePopUp)
+        content.addSubview(conditionalRulePopUp)
+        applyConditionalButton.target = self
+        applyConditionalButton.action = #selector(actApplyConditional)
+        content.addSubview(applyConditionalButton)
+
         applyAllCheck.title = remainingCount > 0 ? "对全部 \(remainingCount + 1) 个冲突应用相同操作" : "全部应用相同操作"
         applyAllCheck.isHidden = remainingCount <= 0
         content.addSubview(applyAllCheck)
@@ -5092,8 +5130,18 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             + buttonWidths.reduce(0, +)
             + CGFloat(max(0, buttonWidths.count - 1)) * btnGap
             + layout.dimension(16)
+        let condH = max(
+            layout.targetHeight(26),
+            max(
+                ceil(conditionalRulePopUp.intrinsicContentSize.height),
+                ceil(applyConditionalButton.intrinsicContentSize.height)
+            )
+        )
+        let condLabelW = ceil(conditionalRuleLabel.intrinsicContentSize.width) + layout.dimension(6)
+        let condApplyW = max(layout.targetWidth(84), ceil(applyConditionalButton.intrinsicContentSize.width))
+        let condMinRowW = outerPad * 2 + condLabelW + btnGap + layout.dimension(160) + btnGap + condApplyW
         let baseWinW: CGFloat = hasWideButtonSet ? 560 : 500
-        let desiredW = max(layout.dimension(baseWinW), buttonsRowMinW)
+        let desiredW = max(max(layout.dimension(baseWinW), buttonsRowMinW), condMinRowW)
 
         let headerH = layout.labelHeight(20)
         let badgeH = layout.labelHeight(14)
@@ -5114,8 +5162,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         let topPad = layout.dimension(18)
         let bottomPad = layout.dimension(14)
         let sectionGap = layout.rowSpacing(12)
-        let checkSectionH: CGFloat = hasRemainingConflicts ? (checkH + sectionGap) : sectionGap
-        let desiredH = ceil(bottomPad + btnH + sectionGap + checkSectionH + cardH + sectionGap + headerH + topPad)
+        let checkSectionH: CGFloat = hasRemainingConflicts ? (checkH + sectionGap) : 0
+        let desiredH = ceil(bottomPad + btnH + sectionGap + checkSectionH + condH + sectionGap + cardH + sectionGap + headerH + topPad)
 
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
         let clamped = layout.clampedWindowContentSize(
@@ -5170,6 +5218,19 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         let checkY = bottomPad + btnH + sectionGap
         applyAllCheck.frame = NSRect(x: outerPad, y: checkY, width: max(120, W - outerPad * 2), height: checkH)
 
+        // Compact conditional rule selector row
+        let condY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : (bottomPad + btnH + sectionGap)
+        let condRowW = max(160, W - outerPad * 2)
+        let condPopW = max(120, condRowW - condLabelW - condApplyW - btnGap * 2)
+        conditionalRuleLabel.frame = NSRect(x: outerPad, y: condY, width: condLabelW, height: condH)
+        conditionalRulePopUp.frame = NSRect(x: outerPad + condLabelW + btnGap, y: condY, width: condPopW, height: condH)
+        applyConditionalButton.frame = NSRect(
+            x: W - outerPad - condApplyW,
+            y: condY + floor((condH - btnH) / 2),
+            width: condApplyW,
+            height: btnH
+        )
+
         // Action button row (Cancel left-aligned, remaining actions right-aligned)
         if let firstSpec = actionButtonSpecs.first, let firstW = buttonWidths.first {
             firstSpec.button.frame = NSRect(x: outerPad, y: bottomPad, width: firstW, height: btnH)
@@ -5200,6 +5261,14 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     @objc private func actMerge() { finish(with: .merge, returnCode: .OK) }
     @objc private func actResume() { finish(with: .resume, returnCode: .OK) }
     @objc private func actOverwrite() { finish(with: .overwrite, returnCode: .OK) }
+    @objc private func actApplyConditional() {
+        let selected = Self.conditionalChoices[safe: conditionalRulePopUp.indexOfSelectedItem]?.decision ?? .overwriteIfNewer
+        finish(with: selected, returnCode: .OK)
+    }
+
+    internal func triggerApplyConditionalForTesting() {
+        actApplyConditional()
+    }
 }
 
 // MARK: - 3. 统一媒体转换与压缩窗口

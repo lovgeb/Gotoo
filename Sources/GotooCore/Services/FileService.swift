@@ -333,6 +333,73 @@ public enum ConflictPolicy: Sendable {
     case resume
     case skip
     case merge
+    case overwriteIfNewer
+    case overwriteIfDifferentSize
+    case overwriteIfLarger
+
+    public var isConditional: Bool {
+        switch self {
+        case .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
+            return true
+        case .keepBoth, .overwrite, .resume, .skip, .merge:
+            return false
+        }
+    }
+}
+
+public enum ConditionalConflictEvaluator: Sendable {
+    /// Evaluates conditional conflict policies using source and existing `FileEntry` metadata.
+    /// Deterministic fallbacks:
+    /// - Non-conditional policies are returned unchanged.
+    /// - Directory conflicts under conditional file rules resolve to `.skip`.
+    /// - Missing required timestamp or size metadata resolves to `.skip`.
+    public static func resolve(
+        policy: ConflictPolicy,
+        source: FileEntry,
+        existing: FileEntry
+    ) -> ConflictPolicy {
+        guard policy.isConditional else {
+            return policy
+        }
+        guard !source.isDirectory, !existing.isDirectory else {
+            return .skip
+        }
+        switch policy {
+        case .overwriteIfNewer:
+            guard let srcDate = source.modificationDate, let dstDate = existing.modificationDate else {
+                return .skip
+            }
+            return srcDate > dstDate ? .overwrite : .skip
+        case .overwriteIfDifferentSize:
+            guard let srcSize = source.fileSize, let dstSize = existing.fileSize else {
+                return .skip
+            }
+            return srcSize != dstSize ? .overwrite : .skip
+        case .overwriteIfLarger:
+            guard let srcSize = source.fileSize, let dstSize = existing.fileSize else {
+                return .skip
+            }
+            return srcSize > dstSize ? .overwrite : .skip
+        case .keepBoth, .overwrite, .resume, .skip, .merge:
+            return policy
+        }
+    }
+
+    /// Evaluates conditional conflict policies for local file URLs via `FileService.makeEntry(for:)`.
+    public static func resolve(
+        policy: ConflictPolicy,
+        sourceURL: URL,
+        existingURL: URL
+    ) -> ConflictPolicy {
+        guard policy.isConditional else {
+            return policy
+        }
+        return resolve(
+            policy: policy,
+            source: FileService.makeEntry(for: sourceURL),
+            existing: FileService.makeEntry(for: existingURL)
+        )
+    }
 }
 
 public enum PathCopyStyle: Sendable {
@@ -2516,14 +2583,27 @@ public enum FileService {
                 )
                 continue
             }
-            guard let target = resolveTarget(destination: destination, name: src.lastPathComponent, policy: conflict, fm: fm) else {
+            let candidate = destination.appendingPathComponent(src.lastPathComponent)
+            let effectiveConflict: ConflictPolicy =
+                itemExistsAtPath(candidate.path, fm: fm)
+                ? ConditionalConflictEvaluator.resolve(policy: conflict, sourceURL: src, existingURL: candidate)
+                : conflict
+            guard
+                let target = resolveTarget(
+                    destination: destination,
+                    name: src.lastPathComponent,
+                    policy: effectiveConflict,
+                    source: src,
+                    fm: fm
+                )
+            else {
                 continue
             }
             do {
                 if isSameFile(src, target) {
                     continue
                 }
-                if conflict == .merge && itemExistsAtPath(target.path, fm: fm) {
+                if effectiveConflict == .merge && itemExistsAtPath(target.path, fm: fm) {
                     if isRealDirectory(src) && isRealDirectory(target) {
                         if case .failure(let err) = mergeDirectoryStreaming(
                             from: src,
@@ -2543,7 +2623,7 @@ public enum FileService {
                     copied.append((src, fallbackTarget))
                     continue
                 }
-                if conflict == .overwrite && itemExistsAtPath(target.path, fm: fm) {
+                if (effectiveConflict == .overwrite || effectiveConflict == .resume) && itemExistsAtPath(target.path, fm: fm) {
                     try performAtomicOverwrite(at: target, fm: fm) { tempURL in
                         try fm.copyItem(at: src, to: tempURL)
                     }
@@ -2600,7 +2680,20 @@ public enum FileService {
             if src.deletingLastPathComponent().standardizedFileURL.path.lowercased() == destination.standardizedFileURL.path.lowercased() {
                 continue
             }
-            guard let target = resolveTarget(destination: destination, name: src.lastPathComponent, policy: conflict, fm: fm) else {
+            let candidate = destination.appendingPathComponent(src.lastPathComponent)
+            let effectiveConflict: ConflictPolicy =
+                itemExistsAtPath(candidate.path, fm: fm)
+                ? ConditionalConflictEvaluator.resolve(policy: conflict, sourceURL: src, existingURL: candidate)
+                : conflict
+            guard
+                let target = resolveTarget(
+                    destination: destination,
+                    name: src.lastPathComponent,
+                    policy: effectiveConflict,
+                    source: src,
+                    fm: fm
+                )
+            else {
                 continue
             }
             do {
@@ -2610,7 +2703,7 @@ public enum FileService {
                         try fm.moveItem(at: src, to: tmp)
                         try fm.moveItem(at: tmp, to: target)
                     }
-                } else if conflict == .merge && itemExistsAtPath(target.path, fm: fm) {
+                } else if effectiveConflict == .merge && itemExistsAtPath(target.path, fm: fm) {
                     if isRealDirectory(src) && isRealDirectory(target) {
                         if case .failure(let err) = mergeDirectoryStreaming(
                             from: src,
@@ -2630,7 +2723,7 @@ public enum FileService {
                     try fm.moveItem(at: src, to: fallbackTarget)
                     moved.append((src, fallbackTarget))
                     continue
-                } else if conflict == .overwrite && itemExistsAtPath(target.path, fm: fm) {
+                } else if (effectiveConflict == .overwrite || effectiveConflict == .resume) && itemExistsAtPath(target.path, fm: fm) {
                     try performAtomicOverwrite(at: target, fm: fm) { tempURL in
                         try fm.moveItem(at: src, to: tempURL)
                     }
@@ -3400,7 +3493,7 @@ public enum FileService {
                         if case .failure(let err) = sub { return .failure(err) }
                     } else {
                         switch effectiveFilePolicy {
-                        case .skip:
+                        case .skip, .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
                             continue
                         case .overwrite, .resume:
                             try fm.removeItem(at: candidate)
@@ -3433,7 +3526,15 @@ public enum FileService {
                 } else {
                     let target: URL
                     if exists {
-                        guard let resolved = resolveTarget(destination: destination, name: name, policy: effectiveFilePolicy, fm: fm) else {
+                        guard
+                            let resolved = resolveTarget(
+                                destination: destination,
+                                name: name,
+                                policy: effectiveFilePolicy,
+                                source: child,
+                                fm: fm
+                            )
+                        else {
                             continue
                         }
                         target = resolved
@@ -6520,11 +6621,23 @@ public enum FileService {
                 let parentDir = originalURL.deletingLastPathComponent()
                 do {
                     try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                    guard let target = resolveTarget(destination: parentDir, name: originalURL.lastPathComponent, policy: conflictPolicy, fm: fm) else {
+                    let effectivePolicy: ConflictPolicy =
+                        itemExistsAtPath(originalURL.path, fm: fm)
+                        ? ConditionalConflictEvaluator.resolve(policy: conflictPolicy, sourceURL: trashedURL, existingURL: originalURL)
+                        : conflictPolicy
+                    guard
+                        let target = resolveTarget(
+                            destination: parentDir,
+                            name: originalURL.lastPathComponent,
+                            policy: effectivePolicy,
+                            source: trashedURL,
+                            fm: fm
+                        )
+                    else {
                         skippedURLs.append(trashedURL)
                         continue
                     }
-                    if conflictPolicy == .overwrite && itemExistsAtPath(target.path, fm: fm) {
+                    if (effectivePolicy == .overwrite || effectivePolicy == .resume) && itemExistsAtPath(target.path, fm: fm) {
                         let backup = atomicTempURL(nextTo: target)
                         try fm.moveItem(at: target, to: backup)
                         do {
@@ -6739,12 +6852,32 @@ public enum FileService {
 
     // MARK: - 冲突与命名辅助
 
-    public static func resolveTarget(destination: URL, name: String, policy: ConflictPolicy, fm: FileManager = .default) -> URL? {
+    public static func resolveTarget(
+        destination: URL,
+        name: String,
+        policy: ConflictPolicy,
+        source: URL? = nil,
+        fm: FileManager = .default
+    ) -> URL? {
         let candidate = destination.appendingPathComponent(name)
         if !itemExistsAtPath(candidate.path, fm: fm) {
             return candidate
         }
-        switch policy {
+        let effectivePolicy: ConflictPolicy
+        if policy.isConditional {
+            if let source {
+                effectivePolicy = ConditionalConflictEvaluator.resolve(
+                    policy: policy,
+                    sourceURL: source,
+                    existingURL: candidate
+                )
+            } else {
+                effectivePolicy = .skip
+            }
+        } else {
+            effectivePolicy = policy
+        }
+        switch effectivePolicy {
         case .keepBoth:
             return uniqueTarget(destination, name, fm)
         case .overwrite, .resume:
@@ -6753,6 +6886,8 @@ public enum FileService {
             return nil
         case .merge:
             return candidate
+        case .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
+            return nil
         }
     }
 

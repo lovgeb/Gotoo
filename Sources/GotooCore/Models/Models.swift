@@ -3165,6 +3165,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var updatedAt: Date?
     public var webURL: String?
     public var webRootPath: String?
+    public var conflictPolicyOverride: ConflictPolicyOption?
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3310,7 +3311,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         customSkipRules: [TransferSkipRule] = [],
         updatedAt: Date? = nil,
         webURL: String? = nil,
-        webRootPath: String? = nil
+        webRootPath: String? = nil,
+        conflictPolicyOverride: ConflictPolicyOption? = nil
     ) {
         self.id = id
         self.name = name
@@ -3331,6 +3333,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.updatedAt = updatedAt
         self.webURL = Self.normalizedWebURL(webURL)
         self.webRootPath = Self.normalizedWebRootPath(webRootPath)
+        self.conflictPolicyOverride = conflictPolicyOverride
+    }
+
+    public func effectiveConflictPolicy(globalDefault: ConflictPolicyOption) -> ConflictPolicyOption {
+        conflictPolicyOverride ?? globalDefault
     }
 
     public init(from decoder: Decoder) throws {
@@ -3355,6 +3362,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
         webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
         webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
+        conflictPolicyOverride = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .conflictPolicyOverride)
     }
 
     public var displayURL: String {

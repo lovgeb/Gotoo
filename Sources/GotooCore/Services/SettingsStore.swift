@@ -6,8 +6,12 @@ public enum ConflictPolicyOption: String, CaseIterable, LegacyRawValueDecodable 
     case ask
     case keepBoth
     case overwrite
+    case resume
     case skip
     case merge
+    case overwriteIfNewer
+    case overwriteIfDifferentSize
+    case overwriteIfLarger
 
     public static let legacyRawValues: [String: Self] = [
         "每次询问": .ask,
@@ -22,8 +26,13 @@ public enum ConflictPolicyOption: String, CaseIterable, LegacyRawValueDecodable 
         case .ask: return GotooL10n.text("enum.conflictPolicy.ask", defaultValue: "Ask Every Time")
         case .keepBoth: return GotooL10n.text("enum.conflictPolicy.keepBoth", defaultValue: "Keep Both")
         case .overwrite: return GotooL10n.text("enum.conflictPolicy.overwrite", defaultValue: "Overwrite Existing")
+        case .resume: return GotooL10n.text("enum.conflictPolicy.resume", defaultValue: "Resume")
         case .skip: return GotooL10n.text("enum.conflictPolicy.skip", defaultValue: "Skip Conflicts")
         case .merge: return GotooL10n.text("enum.conflictPolicy.merge", defaultValue: "Merge Folders")
+        case .overwriteIfNewer: return GotooL10n.text("enum.conflictPolicy.overwriteIfNewer", defaultValue: "Overwrite if Newer")
+        case .overwriteIfDifferentSize:
+            return GotooL10n.text("enum.conflictPolicy.overwriteIfDifferentSize", defaultValue: "Overwrite if Different Size")
+        case .overwriteIfLarger: return GotooL10n.text("enum.conflictPolicy.overwriteIfLarger", defaultValue: "Overwrite if Larger")
         }
     }
 
@@ -32,8 +41,12 @@ public enum ConflictPolicyOption: String, CaseIterable, LegacyRawValueDecodable 
         case .ask: return nil
         case .keepBoth: return .keepBoth
         case .overwrite: return .overwrite
+        case .resume: return .resume
         case .skip: return .skip
         case .merge: return .merge
+        case .overwriteIfNewer: return .overwriteIfNewer
+        case .overwriteIfDifferentSize: return .overwriteIfDifferentSize
+        case .overwriteIfLarger: return .overwriteIfLarger
         }
     }
 }
