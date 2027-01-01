@@ -46,6 +46,15 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     internal var loadErrorRetryButtonForTesting: GotooPillButton { loadErrorView.retryButton }
     internal var opsHeaderMetaTextForTesting: String { opsHeaderMeta.stringValue }
     internal var inlineStatusTextForTesting: String { inlineStatusLabel.stringValue }
+    internal var txTableForTesting: GotooAccessibleTableView { txTable }
+    internal var opsTableForTesting: GotooAccessibleTableView { opsTable }
+    internal var opsHeaderTitleForTesting: NSTextField { opsHeaderTitle }
+    internal var opsHeaderMetaForTesting: NSTextField { opsHeaderMeta }
+    internal var opsHeaderDividerForTesting: NSView { opsHeaderDivider }
+    internal var summaryCountLabelForTesting: NSTextField { summaryCountLabel }
+    internal var inlineStatusLabelForTesting: NSTextField { inlineStatusLabel }
+    internal var rollbackButtonForTesting: GotooPillButton { rollbackBtn }
+    internal var rollbackErrorBannerScrollHeightForTesting: CGFloat { rollbackErrorBanner.scrollHeightForTesting }
 
     internal func opRowStateForTesting(at row: Int) -> (badgeText: String, badgeHidden: Bool, titleColor: NSColor?)? {
         guard let cell = opsTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineOpCell else {
@@ -56,6 +65,27 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
             badgeHidden: cell.isStateBadgeHiddenForTesting,
             titleColor: cell.titleColorForTesting
         )
+    }
+
+    internal func opRowPathColorForTesting(at row: Int) -> NSColor? {
+        guard let cell = opsTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineOpCell else {
+            return nil
+        }
+        return cell.pathColorForTesting
+    }
+
+    internal func txRowTitleFontSizeForTesting(at row: Int) -> CGFloat? {
+        guard let cell = txTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineTxCell else {
+            return nil
+        }
+        return cell.titleFontSizeForTesting
+    }
+
+    internal func opRowTitleFontSizeForTesting(at row: Int) -> CGFloat? {
+        guard let cell = opsTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineOpCell else {
+            return nil
+        }
+        return cell.titleFontSizeForTesting
     }
 
     private let splitView: GotooCanvasSplitView
@@ -171,12 +201,14 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsHeaderTitle.textColor = theme.inkPrimary
         opsHeaderTitle.lineBreakMode = .byTruncatingTail
         opsHeaderTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        opsHeaderTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
         opsHeaderTitle.translatesAutoresizingMaskIntoConstraints = false
 
         opsHeaderMeta.font = DesignTokens.fontSmall(10.5)
         opsHeaderMeta.textColor = theme.inkTertiary
         opsHeaderMeta.lineBreakMode = .byTruncatingTail
-        opsHeaderMeta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        opsHeaderMeta.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(260), for: .horizontal)
+        opsHeaderMeta.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         opsHeaderMeta.translatesAutoresizingMaskIntoConstraints = false
 
         opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
@@ -205,7 +237,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         inlineStatusLabel.isHidden = true
         inlineStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         inlineStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        inlineStatusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
 
         let btnSize = DesignTokens.minPointerTargetSize
 
@@ -245,7 +277,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         rollbackBtn.symbolPointSize = 9.5
         rollbackBtn.isHidden = true
         rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
-        rollbackBtn.heightAnchor.constraint(equalToConstant: btnSize).isActive = true
+        rollbackBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: btnSize).isActive = true
 
         let rightStack = NSStackView(views: [inlineStatusLabel, splitLayoutBtn, refreshIconBtn, rollbackBtn])
         rightStack.orientation = .horizontal
@@ -258,7 +290,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         NSLayoutConstraint.activate([
             summaryCountLabel.leadingAnchor.constraint(equalTo: embeddedHeaderAccessoryView.leadingAnchor),
             summaryCountLabel.centerYAnchor.constraint(equalTo: embeddedHeaderAccessoryView.centerYAnchor),
-            summaryCountLabel.heightAnchor.constraint(equalToConstant: 22),
+            summaryCountLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
 
             rightStack.trailingAnchor.constraint(equalTo: embeddedHeaderAccessoryView.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: embeddedHeaderAccessoryView.centerYAnchor),
@@ -313,6 +345,9 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         rightScrollTopToDividerConstraint = topToDivider
         rightScrollTopToBannerConstraint = topToBanner
 
+        let opsDividerPreferredTop = opsHeaderDivider.topAnchor.constraint(equalTo: opsHeaderTitle.bottomAnchor, constant: 5)
+        opsDividerPreferredTop.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
             splitHairline.topAnchor.constraint(equalTo: opsPane.topAnchor),
             splitHairline.bottomAnchor.constraint(equalTo: opsPane.bottomAnchor),
@@ -321,13 +356,16 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
 
             opsHeaderTitle.topAnchor.constraint(equalTo: opsPane.topAnchor, constant: 5),
             opsHeaderTitle.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor, constant: 10),
-            opsHeaderTitle.heightAnchor.constraint(equalToConstant: 16),
 
             opsHeaderMeta.centerYAnchor.constraint(equalTo: opsHeaderTitle.centerYAnchor),
+            opsHeaderMeta.topAnchor.constraint(greaterThanOrEqualTo: opsPane.topAnchor, constant: 5),
             opsHeaderMeta.leadingAnchor.constraint(greaterThanOrEqualTo: opsHeaderTitle.trailingAnchor, constant: 8),
             opsHeaderMeta.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor, constant: -10),
 
-            opsHeaderDivider.topAnchor.constraint(equalTo: opsPane.topAnchor, constant: 26),
+            opsHeaderDivider.topAnchor.constraint(greaterThanOrEqualTo: opsHeaderTitle.bottomAnchor, constant: 5),
+            opsHeaderDivider.topAnchor.constraint(greaterThanOrEqualTo: opsHeaderMeta.bottomAnchor, constant: 5),
+            opsHeaderDivider.topAnchor.constraint(greaterThanOrEqualTo: opsPane.topAnchor, constant: 26),
+            opsDividerPreferredTop,
             opsHeaderDivider.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor),
             opsHeaderDivider.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor),
             opsHeaderDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
@@ -368,17 +406,53 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     }
 
     public func applyTextScale() {
-        emptyTxBox.applyTextScale()
+        DesignTokens.refreshFonts(in: timelineRoot)
+        DesignTokens.refreshFonts(in: embeddedHeaderAccessoryView)
+        if inlineStatusLabel.superview == nil {
+            DesignTokens.refreshFonts(in: inlineStatusLabel)
+        }
+        if rollbackBtn.superview == nil {
+            DesignTokens.refreshFonts(in: rollbackBtn)
+        }
         txTable.rowHeight = DesignTokens.scaledRowHeight(38)
         opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        reloadTablesPreservingSelection()
         if txTable.numberOfRows > 0 {
             txTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<txTable.numberOfRows))
         }
         if opsTable.numberOfRows > 0 {
             opsTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<opsTable.numberOfRows))
         }
+        timelineRoot.needsLayout = true
+        embeddedHeaderAccessoryView.needsUpdateConstraints = true
+        embeddedHeaderAccessoryView.needsLayout = true
+    }
+
+    private func reloadTablesPreservingSelection() {
+        let selectedTxID = selectedRecord?.id
+        let selectedTxRow = txTable.selectedRow
+        let selectedOpsRow = opsTable.selectedRow
+
         txTable.reloadData()
-        opsTable.reloadData()
+
+        let restoredTxRow: Int?
+        if let selectedTxID, let idx = records.firstIndex(where: { $0.id == selectedTxID }) {
+            restoredTxRow = idx
+        } else if selectedTxRow >= 0 && selectedTxRow < records.count {
+            restoredTxRow = selectedTxRow
+        } else {
+            restoredTxRow = nil
+        }
+
+        if let restoredTxRow {
+            txTable.selectRowIndexes(IndexSet(integer: restoredTxRow), byExtendingSelection: false)
+        }
+
+        updateDetail()
+
+        if selectedOpsRow >= 0 && selectedOpsRow < opsTable.numberOfRows {
+            opsTable.selectRowIndexes(IndexSet(integer: selectedOpsRow), byExtendingSelection: false)
+        }
     }
 
     public func applyTheme() {
@@ -446,6 +520,15 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
             loadErrorView.isHidden = false
             summaryCountLabel.stringValue = GotooL10n.text("timeline.loadError.summary", defaultValue: "Load failed")
             rollbackBtn.isHidden = true
+            let loadErrorTitle = GotooL10n.text("timeline.loadError.title", defaultValue: "Unable to load history")
+            let detail = loadError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let announcementMessage = detail.isEmpty ? loadErrorTitle : "\(loadErrorTitle)：\(detail)"
+            announcementService.announce(
+                announcementMessage,
+                priority: .high,
+                channel: .transactionTimeline,
+                element: announcementElement
+            )
         } else {
             loadErrorView.isHidden = true
             emptyTxBox.isHidden = !records.isEmpty
@@ -596,6 +679,14 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
+        inlineStatusLabel.setAccessibleStatus(
+            GotooL10n.text("timeline.rollback.copied", defaultValue: "Copied rollback error details"),
+            priority: .medium,
+            channel: .transactionTimeline,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
     }
 
     internal func applyRollbackSuccessForTesting(_ message: String) {
@@ -613,7 +704,10 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        Reuse.row(tableView, TimelineRowView.self)
+        let rowView = Reuse.row(tableView, GotooAccessibleTableRowView.self)
+        rowView.drawsSelectionBackground = (tableView === txTable)
+        rowView.focusRingInset = NSSize(width: 4, height: 2)
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -663,11 +757,13 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
 }
 
 @MainActor
-private final class TimelineTxCell: NSTableCellView {
+private final class TimelineTxCell: NSTableCellView, TextScaleResponsive {
     private let titleLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
     private let statusBadge = GotooStatusBadge(frame: .zero)
     private let divider = HairlineView(frame: .zero)
+
+    var titleFontSizeForTesting: CGFloat? { titleLbl.font?.pointSize }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -679,6 +775,13 @@ private final class TimelineTxCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTextScale() {
+        titleLbl.font = DesignTokens.fontMedium(11.5)
+        subLbl.font = DesignTokens.fontSmall(10)
+        statusBadge.applyTextScale()
+        needsLayout = true
+    }
 
     override func layout() {
         super.layout()
@@ -700,6 +803,7 @@ private final class TimelineTxCell: NSTableCellView {
     }
 
     func configure(record: TransactionRecord, dateText: String, isSelected: Bool, isLastRow: Bool, theme: ResolvedTheme) {
+        applyTextScale()
         titleLbl.stringValue = record.title
         titleLbl.textColor = record.status == .rolledBack ? (isSelected ? theme.inkSecondary : theme.inkTertiary) : theme.inkPrimary
         subLbl.stringValue = "\(record.origin) · \(dateText)"
@@ -718,7 +822,7 @@ private final class TimelineTxCell: NSTableCellView {
 }
 
 @MainActor
-private final class TimelineOpCell: NSTableCellView {
+private final class TimelineOpCell: NSTableCellView, TextScaleResponsive {
     private let kindBadge = GotooStatusBadge(frame: .zero)
     private let stateBadge = GotooStatusBadge(frame: .zero)
     private let titleLbl = NSTextField(labelWithString: "")
@@ -728,6 +832,8 @@ private final class TimelineOpCell: NSTableCellView {
     var stateBadgeTextForTesting: String { stateBadge.text }
     var isStateBadgeHiddenForTesting: Bool { stateBadge.isHidden }
     var titleColorForTesting: NSColor? { titleLbl.textColor }
+    var pathColorForTesting: NSColor? { pathLbl.textColor }
+    var titleFontSizeForTesting: CGFloat? { titleLbl.font?.pointSize }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -740,6 +846,14 @@ private final class TimelineOpCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTextScale() {
+        titleLbl.font = DesignTokens.fontMedium(11.5)
+        pathLbl.font = DesignTokens.fontSmall(10)
+        kindBadge.applyTextScale()
+        stateBadge.applyTextScale()
+        needsLayout = true
+    }
 
     override func layout() {
         super.layout()
@@ -777,6 +891,7 @@ private final class TimelineOpCell: NSTableCellView {
     }
 
     func configure(op: TransactionOpRecord, transactionStatus: TransactionStatus, isLastRow: Bool, theme: ResolvedTheme) {
+        applyTextScale()
         let srcURL = op.srcPath.map { URL(fileURLWithPath: $0) }
         let dstURL = op.dstPath.map { URL(fileURLWithPath: $0) }
         let src = srcURL?.lastPathComponent ?? ""
@@ -808,7 +923,11 @@ private final class TimelineOpCell: NSTableCellView {
                 tint: theme.inkSecondary
             )
             titleLbl.textColor = theme.inkTertiary
-            pathLbl.textColor = theme.inkTertiary.scalingAlpha(by: 0.85)
+            pathLbl.textColor = theme.inkTertiary.blendedToEnsureContrast(
+                over: theme.surfaceBackground,
+                minimumRatio: 4.5,
+                target: theme.inkPrimary
+            )
         } else if transactionStatus == .partial {
             stateBadge.configure(
                 text: GotooL10n.text("timeline.op.pendingRollback", defaultValue: "Pending"),
@@ -829,10 +948,11 @@ private final class TimelineOpCell: NSTableCellView {
 }
 
 @MainActor
-private final class TimelineErrorBannerView: NSView {
+private final class TimelineErrorBannerView: NSView, TextScaleResponsive {
     var onCopy: ((String) -> Void)?
     var onDismiss: (() -> Void)?
     private(set) var errorText: String = ""
+    var scrollHeightForTesting: CGFloat { scrollHeightConstraint?.constant ?? 0 }
 
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
@@ -922,6 +1042,10 @@ private final class TimelineErrorBannerView: NSView {
 
         let heightConstraint = textScrollView.heightAnchor.constraint(equalToConstant: 28)
         scrollHeightConstraint = heightConstraint
+        let copyButtonPreferredTop = copyButton.topAnchor.constraint(equalTo: topAnchor, constant: 2)
+        copyButtonPreferredTop.priority = .defaultHigh
+        let headerDividerPreferredTop = headerDivider.topAnchor.constraint(equalTo: dismissButton.bottomAnchor, constant: 2)
+        headerDividerPreferredTop.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -931,19 +1055,24 @@ private final class TimelineErrorBannerView: NSView {
 
             titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
             titleLabel.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
+            titleLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 3),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -6),
 
-            copyButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            copyButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
+            copyButtonPreferredTop,
             copyButton.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -2),
             copyButton.widthAnchor.constraint(equalToConstant: btnSize),
             copyButton.heightAnchor.constraint(equalToConstant: btnSize),
 
-            dismissButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            dismissButton.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
+            dismissButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
             dismissButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             dismissButton.widthAnchor.constraint(equalToConstant: btnSize),
             dismissButton.heightAnchor.constraint(equalToConstant: btnSize),
 
-            headerDivider.topAnchor.constraint(equalTo: dismissButton.bottomAnchor, constant: 2),
+            headerDivider.topAnchor.constraint(greaterThanOrEqualTo: dismissButton.bottomAnchor, constant: 2),
+            headerDivider.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 3),
+            headerDividerPreferredTop,
             headerDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
             headerDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
             headerDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
@@ -954,6 +1083,24 @@ private final class TimelineErrorBannerView: NSView {
             textScrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
             heightConstraint,
         ])
+    }
+
+    func applyTextScale() {
+        titleLabel.font = DesignTokens.fontMedium(11)
+        errorTextView.font = DesignTokens.fontMonoDigits(10.5)
+        updateScrollHeight()
+        needsLayout = true
+    }
+
+    private func updateScrollHeight() {
+        let font = errorTextView.font ?? DesignTokens.fontMonoDigits(10.5)
+        let lineHeight = GotooScaledSheetLayout.singleLineHeight(for: font, minimum: 16, extraPadding: 2)
+        let minHeight = DesignTokens.scaledDimension(24)
+        let maxHeight = DesignTokens.scaledDimension(68)
+        let verticalPadding = DesignTokens.scaledDimension(8)
+        let lineCount = max(1, errorText.components(separatedBy: .newlines).count)
+        let targetHeight = min(maxHeight, max(minHeight, CGFloat(lineCount) * lineHeight + verticalPadding))
+        scrollHeightConstraint?.constant = targetHeight
     }
 
     func configure(errorMessage: String, errorCount: Int, theme: ResolvedTheme) {
@@ -967,9 +1114,7 @@ private final class TimelineErrorBannerView: NSView {
             titleLabel.stringValue = GotooL10n.text("timeline.rollback.bannerTitle", defaultValue: "Rollback failed")
         }
         errorTextView.string = errorMessage
-        let lineCount = max(1, errorMessage.components(separatedBy: .newlines).count)
-        let targetHeight = min(68, max(24, CGFloat(lineCount) * 16 + 8))
-        scrollHeightConstraint?.constant = targetHeight
+        applyTextScale()
         applyTheme(theme)
         needsLayout = true
     }
@@ -999,7 +1144,7 @@ private final class TimelineErrorBannerView: NSView {
 }
 
 @MainActor
-private final class TimelineLoadErrorView: NSView {
+private final class TimelineLoadErrorView: NSView, TextScaleResponsive {
     var onRetry: (() -> Void)?
     private(set) var detailText: String = ""
 
@@ -1083,10 +1228,19 @@ private final class TimelineLoadErrorView: NSView {
         ])
     }
 
+    func applyTextScale() {
+        titleLabel.font = DesignTokens.fontMedium(11.5)
+        detailLabel.font = DesignTokens.fontSmall(10.5)
+        retryButton.font = DesignTokens.fontMicro(10.5)
+        retryButton.invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
     func configure(error: UserFacingError, theme: ResolvedTheme) {
         titleLabel.stringValue = GotooL10n.text("timeline.loadError.title", defaultValue: "Unable to load history")
         detailText = error.message
         detailLabel.stringValue = error.message
+        applyTextScale()
         applyTheme(theme)
         needsLayout = true
     }
@@ -1100,21 +1254,6 @@ private final class TimelineLoadErrorView: NSView {
 
     @objc private func handleRetry() {
         onRetry?()
-    }
-}
-
-@MainActor
-private final class TimelineRowView: GotooAccessibleTableRowView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        focusRingInset = NSSize(width: 4, height: 2)
-        drawsSelectionBackground = true
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        focusRingInset = NSSize(width: 4, height: 2)
-        drawsSelectionBackground = true
     }
 }
 

@@ -4,6 +4,12 @@ import Testing
 @testable import GotooAI
 @testable import GotooCore
 
+@MainActor
+private final class TimelineKeyableTestWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var isKeyWindow: Bool { true }
+}
+
 @Suite("Transaction Timeline Feedback Tests", .serialized)
 struct TransactionTimelineFeedbackTests {
 
@@ -199,5 +205,275 @@ struct TransactionTimelineFeedbackTests {
 
         #expect(ctrl.isLoadErrorVisibleForTesting == false)
         #expect(emptyOverlay.isHidden == false)
+    }
+
+    @MainActor
+    @Test("Timeline tables use GotooAccessibleTableView and GotooAccessibleTableRowView with keyboard focus rings")
+    func timelineTablesKeyboardFocusRingsAndSelectionBackground() throws {
+        _ = NSApplication.shared
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
+
+        let dir = try makeTempDir("gotoo-timeline-focus")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let src = dir.appendingPathComponent("a.txt")
+        let dst = dir.appendingPathComponent("b.txt")
+        _ = try journal.recordTransaction(
+            origin: "AI",
+            title: "Focus Ring Batch",
+            ops: [TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: src.path, dstPath: dst.path)]
+        )
+
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        let win = TimelineKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 260),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 680, height: 260)
+        win.contentView = ctrl.rootView
+        defer { win.orderOut(nil) }
+        ctrl.rootView.layoutSubtreeIfNeeded()
+
+        let txTable = ctrl.txTableForTesting
+        let opsTable = ctrl.opsTableForTesting
+        #expect(txTable.numberOfRows == 1)
+        #expect(opsTable.numberOfRows == 1)
+
+        let tabEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "\t",
+                charactersIgnoringModifiers: "\t",
+                isARepeat: false,
+                keyCode: 48
+            )
+        )
+
+        // txTable draws both selection background and keyboard focus ring
+        txTable.deselectAll(nil)
+        GotooKeyboardNavigation.currentEventOverrideForTesting = tabEvent
+        #expect(win.makeFirstResponder(txTable))
+        #expect(txTable.selectedRow == 0)
+        #expect(txTable.showsKeyboardFocusRing)
+        #expect(txTable.isKeyboardFocused)
+        let txRow = try #require(txTable.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
+        #expect(txRow.drawsSelectionBackground == true)
+        #expect(txRow.focusRingInset == NSSize(width: 4, height: 2))
+        #expect(txRow.shouldDrawKeyboardFocusRing == true)
+
+        // Ensure opsTable reflects txTable selection before focusing it
+        ctrl.rootView.layoutSubtreeIfNeeded()
+        #expect(opsTable.numberOfRows == 1)
+
+        // opsTable omits selection background pill while drawing keyboard focus ring on keyboard navigation
+        opsTable.deselectAll(nil)
+        GotooKeyboardNavigation.currentEventOverrideForTesting = tabEvent
+        #expect(win.makeFirstResponder(opsTable))
+        #expect(opsTable.selectedRow == 0)
+        #expect(opsTable.showsKeyboardFocusRing)
+        #expect(opsTable.isKeyboardFocused)
+        let opsRow = try #require(opsTable.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
+        #expect(opsRow.drawsSelectionBackground == false)
+        #expect(opsRow.focusRingInset == NSSize(width: 4, height: 2))
+        #expect(opsRow.shouldDrawKeyboardFocusRing == true)
+
+        // Mouse focus clears keyboard focus ring
+        let mouseEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        #expect(win.makeFirstResponder(nil))
+        #expect(win.makeFirstResponder(opsTable))
+        #expect(opsTable.showsKeyboardFocusRing == false)
+        #expect(opsTable.isKeyboardFocused == false)
+        #expect(opsRow.shouldDrawKeyboardFocusRing == false)
+
+        // Keyboard navigation while first responder restores focus ring
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        let downArrowEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: 125
+            )
+        )
+        opsTable.keyDown(with: downArrowEvent)
+        #expect(opsTable.showsKeyboardFocusRing == true)
+        #expect(opsTable.isKeyboardFocused == true)
+        #expect(opsRow.shouldDrawKeyboardFocusRing == true)
+
+        // Resigning first responder clears keyboard focus ring
+        #expect(win.makeFirstResponder(nil))
+        #expect(opsTable.showsKeyboardFocusRing == false)
+        #expect(opsTable.isKeyboardFocused == false)
+        #expect(opsRow.shouldDrawKeyboardFocusRing == false)
+    }
+
+    @MainActor
+    @Test("Timeline scales fonts, headers, table rows, and error banner cleanly at 200% text scale without clipping")
+    func timelineScalesTo200PercentWithoutClipping() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let dir = try makeTempDir("gotoo-timeline-scale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let src = dir.appendingPathComponent("document-a.pdf")
+        let dst = dir.appendingPathComponent("document-b.pdf")
+        _ = try journal.recordTransaction(
+            origin: "AI",
+            title: "A Very Long Batch Title That Should Truncate Cleanly Beside Dates At Two Hundred Percent Scale",
+            ops: [TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: src.path, dstPath: dst.path)]
+        )
+
+        DesignTokens.configureTextScale(1.0)
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 680, height: 320)
+        ctrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 520, height: 48)
+        ctrl.applyRollbackFailureForTesting("Error line 1\nError line 2\nError line 3")
+        ctrl.rootView.updateConstraintsForSubtreeIfNeeded()
+        ctrl.rootView.layoutSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.updateConstraintsForSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+
+        #expect(ctrl.inlineStatusLabelForTesting.isHidden == false)
+        #expect(!ctrl.inlineStatusTextForTesting.isEmpty)
+        #expect(ctrl.txTableForTesting.selectedRow == 0)
+        #expect(ctrl.opsTableForTesting.numberOfRows == 1)
+        ctrl.opsTableForTesting.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        #expect(ctrl.opsTableForTesting.selectedRow == 0)
+
+        let baseOpsHeaderTitlePt = ctrl.opsHeaderTitleForTesting.font?.pointSize ?? 0
+        let baseSummaryPt = ctrl.summaryCountLabelForTesting.font?.pointSize ?? 0
+        let baseInlineStatusPt = ctrl.inlineStatusLabelForTesting.font?.pointSize ?? 0
+        let baseRollbackBtnPt = ctrl.rollbackButtonForTesting.font?.pointSize ?? 0
+        let baseTxCellPt = try #require(ctrl.txRowTitleFontSizeForTesting(at: 0))
+        let baseOpCellPt = try #require(ctrl.opRowTitleFontSizeForTesting(at: 0))
+        let baseBannerScrollH = ctrl.rollbackErrorBannerScrollHeightForTesting
+
+        DesignTokens.configureTextScale(2.0)
+        ctrl.applyTextScale()
+        ctrl.rootView.updateConstraintsForSubtreeIfNeeded()
+        ctrl.rootView.layoutSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.updateConstraintsForSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+
+        // Preserves table selections and populated operations across text scale reload
+        #expect(ctrl.txTableForTesting.selectedRow == 0)
+        #expect(ctrl.opsTableForTesting.numberOfRows == 1)
+        #expect(ctrl.opsTableForTesting.selectedRow == 0)
+
+        // Fonts refresh in both timelineRoot and embeddedHeaderAccessoryView (including cells)
+        #expect((ctrl.opsHeaderTitleForTesting.font?.pointSize ?? 0) > baseOpsHeaderTitlePt)
+        #expect((ctrl.summaryCountLabelForTesting.font?.pointSize ?? 0) > baseSummaryPt)
+        #expect((ctrl.inlineStatusLabelForTesting.font?.pointSize ?? 0) > baseInlineStatusPt)
+        #expect((ctrl.rollbackButtonForTesting.font?.pointSize ?? 0) > baseRollbackBtnPt)
+        #expect((ctrl.txRowTitleFontSizeForTesting(at: 0) ?? 0) > baseTxCellPt)
+        #expect((ctrl.opRowTitleFontSizeForTesting(at: 0) ?? 0) > baseOpCellPt)
+
+        // Row heights and error banner scroll height scale cleanly
+        #expect(ctrl.txTableForTesting.rowHeight == DesignTokens.scaledRowHeight(38))
+        #expect(ctrl.opsTableForTesting.rowHeight == DesignTokens.scaledRowHeight(38))
+        #expect(ctrl.rollbackErrorBannerScrollHeightForTesting > baseBannerScrollH)
+
+        // Header controls grow beyond fixed 16pt/22pt/24pt bounds without clipping
+        let opsPane = try #require(ctrl.opsHeaderTitleForTesting.superview)
+        #expect(opsPane.isFlipped == false)
+        let opsTitleFrame = ctrl.opsHeaderTitleForTesting.frame
+        let opsMetaFrame = ctrl.opsHeaderMetaForTesting.frame
+        let opsDividerFrame = ctrl.opsHeaderDividerForTesting.frame
+        #expect(opsTitleFrame.height >= ceil(ctrl.opsHeaderTitleForTesting.intrinsicContentSize.height) - 1)
+        #expect(opsDividerFrame.maxY <= opsTitleFrame.minY + 0.5)
+        #expect(opsDividerFrame.maxY <= opsMetaFrame.minY + 0.5)
+
+        #expect(ctrl.inlineStatusLabelForTesting.isHidden == false)
+        #expect(ctrl.summaryCountLabelForTesting.frame.height >= ceil(ctrl.summaryCountLabelForTesting.intrinsicContentSize.height) - 1)
+        #expect(ctrl.inlineStatusLabelForTesting.frame.height >= ceil(ctrl.inlineStatusLabelForTesting.intrinsicContentSize.height) - 1)
+        #expect(ctrl.rollbackButtonForTesting.frame.height >= DesignTokens.minPointerTargetSize)
+        #expect(ctrl.rollbackButtonForTesting.frame.height >= ceil(ctrl.rollbackButtonForTesting.intrinsicContentSize.height) - 1)
+    }
+
+    @MainActor
+    @Test("TimelineOpCell rolled-back path meets WCAG 4.5:1 contrast across all five themes in light and dark modes")
+    func rolledBackPathMeetsContrastAcrossAllThemes() throws {
+        let state = AppState.shared
+        let origPreset = state.settings.themePreset
+        let origAppearance = state.settings.appearanceMode
+        defer {
+            state.applyTheme(preset: origPreset, appearance: origAppearance)
+        }
+
+        let dir = try makeTempDir("gotoo-timeline-contrast")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src = dir.appendingPathComponent("alpha.txt")
+        let dst = dir.appendingPathComponent("alpha_moved.txt")
+        try Data("alpha".utf8).write(to: dst)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let tx = try journal.recordTransaction(
+            origin: "AI",
+            title: "Contrast batch",
+            ops: [TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: src.path, dstPath: dst.path)]
+        )
+        if case .failure(let err) = journal.rollback(transactionID: tx.id) {
+            Issue.record("Expected rollback success, got: \(err.message)")
+        }
+
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 680, height: 260)
+
+        let expectedBadge = GotooL10n.text("timeline.op.rolledBack", defaultValue: "Rolled Back")
+        for preset in ThemePreset.allCases {
+            for mode: AppearanceMode in [.light, .dark] {
+                state.applyTheme(preset: preset, appearance: mode)
+                ctrl.applyTheme()
+                ctrl.rootView.layoutSubtreeIfNeeded()
+
+                let theme = state.resolvedTheme
+                #expect(ctrl.txTableForTesting.selectedRow == 0)
+                #expect(ctrl.opsTableForTesting.numberOfRows == 1)
+                let rowState = try #require(ctrl.opRowStateForTesting(at: 0))
+                #expect(rowState.badgeHidden == false)
+                #expect(rowState.badgeText == expectedBadge)
+
+                let pathColor = try #require(ctrl.opRowPathColorForTesting(at: 0))
+                let ratio = pathColor.wcagContrastRatio(over: theme.surfaceBackground)
+                #expect(
+                    ratio >= 4.5,
+                    "Expected rolled-back path contrast >= 4.5 for \(preset.rawValue)/\(mode.rawValue), got \(ratio)"
+                )
+            }
+        }
     }
 }

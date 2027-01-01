@@ -769,6 +769,79 @@ struct AccessibilityAnnouncementTests {
         #expect(h.poster.posted.count == 2)
     }
 
+    @MainActor
+    @Test("TransactionTimelineWindowController announces journal load failures at high priority and copy confirmations at medium priority")
+    func transactionTimelineLoadFailureAndCopyAnnouncements() throws {
+        let h = makeHarness(lowPriorityEnabled: false)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-a11y-timeline-err-copy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("test.sqlite"))
+        let controller = TransactionTimelineWindowController(journal: TransactionJournal(database: db), embedded: true)
+        controller.announcementService = h.service
+
+        // Normal reload without error stays silent
+        controller.reload()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.isEmpty)
+
+        // Journal read failure announces immediately at .high priority
+        _ = try db.execute("DROP TABLE transactions;")
+        controller.reload()
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .high)
+        let expectedLoadTitle = GotooL10n.text("timeline.loadError.title", defaultValue: "Unable to load history")
+        #expect(h.poster.posted[0].message.contains(expectedLoadTitle))
+        #expect(h.poster.posted[0].message.contains(controller.loadErrorMessageForTesting))
+
+        // Restore schema so subsequent reloads succeed silently
+        _ = try db.execute(
+            """
+            CREATE TABLE transactions (
+                tx_id TEXT PRIMARY KEY,
+                origin TEXT NOT NULL,
+                title TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                status TEXT NOT NULL
+            );
+            """
+        )
+        controller.reload()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 1)
+
+        // Rollback failure banner copy button updates inlineStatusLabel and announces at .medium priority
+        controller.applyRollbackFailureForTesting("目标文件不存在")
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .high)
+
+        let expectedCopied = GotooL10n.text("timeline.rollback.copied", defaultValue: "Copied rollback error details")
+        NSPasteboard.general.clearContents()
+        _ = controller.rollbackErrorCopyButtonForTesting.accessibilityPerformPress()
+        #expect(controller.inlineStatusTextForTesting == expectedCopied)
+        #expect(controller.inlineStatusLabelForTesting.isHidden == false)
+        h.scheduler.advance(by: 0.16)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .medium)
+        #expect(h.poster.posted[2].message == expectedCopied)
+
+        // Dismissing the banner clears the copy confirmation
+        _ = controller.rollbackErrorDismissButtonForTesting.accessibilityPerformPress()
+        #expect(controller.inlineStatusTextForTesting.isEmpty)
+        #expect(controller.inlineStatusLabelForTesting.isHidden == true)
+
+        // Subsequent reload also clears the copy confirmation
+        h.clock.advance(by: 3.0)
+        controller.applyRollbackFailureForTesting("权限不足")
+        _ = controller.rollbackErrorCopyButtonForTesting.accessibilityPerformPress()
+        #expect(controller.inlineStatusTextForTesting == expectedCopied)
+        controller.reload()
+        #expect(controller.inlineStatusTextForTesting.isEmpty)
+        #expect(controller.inlineStatusLabelForTesting.isHidden == true)
+    }
+
     // MARK: - 12. BatchRenameWindowController
 
     @MainActor
