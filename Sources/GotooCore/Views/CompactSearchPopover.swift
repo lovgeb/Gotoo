@@ -733,6 +733,15 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
             remoteScopeBtn.setAccessibilityLabel(GotooL10n.text("search.scope.cloud.accessibility", defaultValue: "Search scope Cloud"))
             remoteScopeBtn.isHidden = false
             remoteScopeBtn.isToggledOn = true
+        case .archive:
+            folderScopeBtn.isHidden = true
+            spotlightScopeBtn.isHidden = true
+            contentToggleBtn.isHidden = true
+            remoteScopeBtn.title = GotooL10n.text("search.scope.archive.title", defaultValue: "Archive")
+            remoteScopeBtn.toolTip = GotooL10n.text("search.scope.archive.tooltip", defaultValue: "Search current archive")
+            remoteScopeBtn.setAccessibilityLabel(GotooL10n.text("search.scope.archive.accessibility", defaultValue: "Search scope Archive"))
+            remoteScopeBtn.isHidden = false
+            remoteScopeBtn.isToggledOn = true
         case .local:
             remoteScopeBtn.isHidden = true
             folderScopeBtn.isHidden = false

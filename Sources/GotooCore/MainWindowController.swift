@@ -81,10 +81,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let limit: Int
     }
 
+    internal struct RemoteSearchPageRequest: Sendable {
+        let config: ServerConnectionConfig
+        let rootPath: String
+        let query: SearchQuery
+        let maxDepth: Int
+        let limit: Int
+        let matchContent: Bool
+    }
+
     private let spotlightSession = SpotlightSearchSession()
     private var contentSearchSnippetContextByPane: [UUID: ContentSearchSnippetContext] = [:]
     private var activeSnippetPaneID: UUID?
     internal var spotlightSearchPageHandlerForTesting: ((SpotlightSearchPageRequest, @escaping @MainActor (SearchResultPage) -> Void) -> Void)?
+    internal var remoteSearchPageHandlerForTesting: (@Sendable (RemoteSearchPageRequest) async -> Result<SearchResultPage, FileOpError>)?
     internal var spotlightSessionForTesting: SpotlightSearchSession { spotlightSession }
     private let homeStartDataService = HomeStartDataService()
     private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
@@ -4659,6 +4669,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 case .cloudSearch(_, let query):
                     performSearch(query: query, scope: pane.searchScope, paneID: paneID)
                     return
+                case .remoteSearch(_, _, let query):
+                    performSearch(query: query, scope: pane.searchScope, paneID: paneID)
+                    return
                 case .archiveSearch(_, _, let query):
                     performSearch(query: query, scope: pane.searchScope, paneID: paneID)
                     return
@@ -7502,7 +7515,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ?? (shouldPreserveSmartFolderPredicate ? pane.activeRawSpotlightScopes : nil)
 
         let isPagination =
-            limitOverride != nil
+            (limitOverride != nil || maxDepthOverride != nil)
             && pane.isSearching
             && pane.searchQuery == trimmed
             && pane.searchMatchContent == effectiveMatchContent
@@ -7655,19 +7668,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let rootRemotePath = pane.remotePath ?? cfg.basePath
             let showHidden = state.settings.showHiddenFiles
-            state.setStatus("正在远程搜索「\(trimmed)」…", severity: .info)
+            let searchSource = PaneLoadSource.remoteSearch(serverID: cfg.id, path: rootRemotePath, query: trimmed)
+            let loadingMessage = String(
+                format: GotooL10n.text("remote.search.status.loadingFormat", defaultValue: "Searching remote folder for \"%@\"…"),
+                trimmed
+            )
+            let customRemoteSearchHandler = remoteSearchPageHandlerForTesting
+            state.updatePane(id: pid) { p in
+                if !isPagination {
+                    p.entries = []
+                    p.selection = []
+                    p.resolvedSelectedEntries = []
+                }
+                p.loadState = .loading(source: searchSource, message: loadingMessage)
+            }
+            syncWorkspace()
+            syncToolbarAndStatus()
+            state.setStatus(loadingMessage, severity: .info)
             Task { [weak self] in
-                let res = await SearchService.searchRemoteDirectoryPage(
-                    config: cfg,
-                    rootPath: rootRemotePath,
-                    query: parsed,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute,
-                    maxDepth: activeDepth,
-                    limit: activeLimit,
-                    matchContent: effectiveMatchContent,
-                    isCancelled: { cancelToken.isCancelled }
-                )
+                let res: Result<SearchResultPage, FileOpError>
+                if let customRemoteSearchHandler {
+                    let request = RemoteSearchPageRequest(
+                        config: cfg,
+                        rootPath: rootRemotePath,
+                        query: parsed,
+                        maxDepth: activeDepth,
+                        limit: activeLimit,
+                        matchContent: effectiveMatchContent
+                    )
+                    res = await customRemoteSearchHandler(request)
+                } else {
+                    res = await SearchService.searchRemoteDirectoryPage(
+                        config: cfg,
+                        rootPath: rootRemotePath,
+                        query: parsed,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
+                        maxDepth: activeDepth,
+                        limit: activeLimit,
+                        matchContent: effectiveMatchContent,
+                        isCancelled: { cancelToken.isCancelled }
+                    )
+                }
                 await MainActor.run { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
                     switch res {
@@ -7683,6 +7725,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.updatePane(id: pid) { p in
                             p.entries = sorted
                             p.searchSnippets = page.contentSnippets
+                            p.loadState = .idle
                         }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
@@ -7706,15 +7749,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             )
                         }
                     case .failure(let err):
+                        self.state.updatePane(id: pid) { p in
+                            p.loadState = .failed(
+                                source: searchSource,
+                                title: GotooL10n.text("remote.search.error.title", defaultValue: "Remote search failed"),
+                                message: err.message,
+                                actions: [.retry, .clearSearch, .editServer(serverID: cfg.id), .viewProtocolTranscript]
+                            )
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
                         self.statusBar.clearInlineAction()
-                        self.state.setStatus("远程搜索失败：\(err.message)", severity: .error)
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("remote.search.status.failedFormat", defaultValue: "Remote search failed: %@"),
+                                err.message
+                            ),
+                            severity: .error
+                        )
                     }
                 }
             }
             return
         }
 
-        if let archiveURL = pane.activeArchiveURL {
+        if pane.searchBackend == .archive,
+            let archiveURL = pane.activeArchiveURL ?? ArchiveLocationURL.parse(pane.currentURL)?.archiveURL
+        {
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -7725,17 +7786,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let internalPath = pane.archiveInternalPath
             let showHidden = state.settings.showHiddenFiles
             let fallbackNotice: String?
-            if effectiveMatchContent && effectiveScope == .semantic {
+            if requestedMatchContent && scope == .semantic {
                 fallbackNotice = GotooL10n.text(
                     "archive.search.fallback.semanticAndContent",
                     defaultValue: "Semantic and full-text content search are not supported inside archives yet; matched by path and metadata"
                 )
-            } else if effectiveMatchContent {
+            } else if requestedMatchContent {
                 fallbackNotice = GotooL10n.text(
                     "archive.search.fallback.content",
                     defaultValue: "Full-text content search is not supported inside archives yet; matched by path and metadata"
                 )
-            } else if effectiveScope == .semantic {
+            } else if scope == .semantic {
                 fallbackNotice = GotooL10n.text(
                     "archive.search.fallback.semantic",
                     defaultValue: "Semantic search is not supported inside archives yet; matched by path and metadata"

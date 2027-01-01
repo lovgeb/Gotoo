@@ -67431,6 +67431,54 @@
         }
       }
     },
+    "remote.search.error.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索失败"
+          }
+        }
+      }
+    },
+    "remote.search.status.failedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索失败：%@"
+          }
+        }
+      }
+    },
+    "remote.search.status.loadingFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching remote folder for \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在远程搜索「%@」…"
+          }
+        }
+      }
+    },
     "remoteArchive.action.compress": {
       "localizations": {
         "en": {
@@ -68963,6 +69011,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑搜索条件…"
+          }
+        }
+      }
+    },
+    "search.scope.archive.accessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search scope Archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索范围 压缩包"
+          }
+        }
+      }
+    },
+    "search.scope.archive.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包"
+          }
+        }
+      }
+    },
+    "search.scope.archive.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search current archive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索当前压缩包"
           }
         }
       }

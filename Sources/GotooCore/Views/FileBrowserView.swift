@@ -136,7 +136,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
-        case .webdav, .sftp, .ftp:
+        case .webdav, .sftp, .ftp, .remoteSearch:
             return "重新连接"
         }
     }
