@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 /// Launchable CLI agent metadata surfaced to the AI Agents plugin toolbar.
 public struct AgentLaunchOption: Codable, Equatable, Hashable, Sendable {
@@ -193,30 +194,25 @@ private struct MCPShareSnapshot: Sendable {
     let allowedRootPath: String
 }
 
-private final class MCPShareSnapshotStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var snapshots: [String: MCPShareSnapshot] = [:]
+private final class MCPShareSnapshotStore: Sendable {
+    private let snapshots = OSAllocatedUnfairLock(initialState: [String: MCPShareSnapshot]())
     private let maxSnapshots = 32
 
     func save(_ snapshot: MCPShareSnapshot) {
-        lock.lock()
-        defer { lock.unlock() }
-        if snapshots.count >= maxSnapshots, let firstKey = snapshots.keys.first {
-            snapshots.removeValue(forKey: firstKey)
+        snapshots.withLock { snapshots in
+            if snapshots.count >= maxSnapshots, let firstKey = snapshots.keys.first {
+                snapshots.removeValue(forKey: firstKey)
+            }
+            snapshots[snapshot.shareId] = snapshot
         }
-        snapshots[snapshot.shareId] = snapshot
     }
 
     func take(shareId: String) -> MCPShareSnapshot? {
-        lock.lock()
-        defer { lock.unlock() }
-        return snapshots.removeValue(forKey: shareId)
+        snapshots.withLock { $0.removeValue(forKey: shareId) }
     }
 
     func clear() {
-        lock.lock()
-        defer { lock.unlock() }
-        snapshots.removeAll()
+        snapshots.withLock { $0.removeAll() }
     }
 }
 
