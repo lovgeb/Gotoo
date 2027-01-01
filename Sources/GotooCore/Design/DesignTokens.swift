@@ -1965,6 +1965,29 @@ public struct ResolvedTheme: Sendable {
         )
     }
 
+    /// Returns `color` blended toward `inkPrimary` (and pure white/black if needed) so text
+    /// achieves at least 4.5:1 WCAG contrast (or 7.0:1 in increased-contrast mode) over `background`.
+    public func accessibleTextColor(_ color: NSColor, over background: NSColor) -> NSColor {
+        let minimumRatio: Double = isIncreasedContrast ? 7.0 : 4.5
+        var resolved = color.blendedToEnsureContrast(
+            over: background,
+            minimumRatio: minimumRatio,
+            target: inkPrimary
+        )
+        if resolved.wcagContrastRatio(over: background) < minimumRatio {
+            let extremeTarget =
+                isDark
+                ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+                : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            resolved = resolved.blendedToEnsureContrast(
+                over: background,
+                minimumRatio: minimumRatio,
+                target: extremeTarget
+            )
+        }
+        return resolved
+    }
+
     /// Semantic diff palette guaranteeing WCAG 2.2 >= 4.5:1 contrast (7.0:1 in increased contrast mode)
     /// for line numbers and diff markers over base and tinted diff row surfaces across all themes.
     public var diffColors: DiffThemeColors {
