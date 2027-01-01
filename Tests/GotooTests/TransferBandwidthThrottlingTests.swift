@@ -724,6 +724,245 @@ struct TransferBandwidthThrottlingTests {
         }
         #expect(limiter.activeWaiterCountForTesting == 0)
     }
+
+    private final class SpyAnnouncementPoster: AccessibilityAnnouncementPosting {
+        struct Entry {
+            let message: String
+            let priority: NSAccessibilityPriorityLevel
+        }
+
+        var entries: [Entry] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            entries.append(Entry(message: message, priority: priority))
+        }
+    }
+
+    @Test("TransferSpeedLimitFormatter.validateLimitKBps rejects invalid or negative strings while accepting empty and non-negative integers")
+    func formatterStrictValidationPreservesEmptyAsUnlimited() {
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "") == .valid(0))
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "   ") == .valid(0))
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "0") == .valid(0))
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: " 1024 ") == .valid(1024))
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "-1") == .invalid)
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "-256") == .invalid)
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "abc") == .invalid)
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "12.5") == .invalid)
+        #expect(TransferSpeedLimitFormatter.validateLimitKBps(from: "512 KB/s") == .invalid)
+    }
+
+    @MainActor
+    @Test("TransferSpeedLimitPopoverController exposes toggleable preset state, validates custom input with inline errors, and posts announcements")
+    func popoverPresetToggleValidationAndAnnouncements() throws {
+        let spyPoster = SpyAnnouncementPoster()
+        let service = AccessibilityAnnouncementService(poster: spyPoster, deduplicationWindow: 0)
+        let controller = TransferSpeedLimitPopoverController(
+            uploadKBps: 1024,
+            downloadKBps: 1024,
+            hasActiveSubprocessTransfers: false,
+            announcementService: service
+        )
+        _ = controller.view
+
+        var appliedCallbacks: [(Int, Int)] = []
+        controller.onLimitsChanged = { up, down in
+            appliedCallbacks.append((up, down))
+        }
+
+        // 1. All preset buttons are toggleable and reflect the active matching preset.
+        let presets = controller.presetButtonsForTesting
+        #expect(presets.count == TransferSpeedLimitPreset.allCases.count)
+        for preset in TransferSpeedLimitPreset.allCases {
+            let button = try #require(presets[preset])
+            #expect(button.isToggleable == true)
+            #expect(button.accessibilitySubrole() == .toggle)
+            let expectedOn = (preset == .mbps1)
+            #expect(button.isToggledOn == expectedOn)
+            #expect((button.accessibilityValue() as? Int) == (expectedOn ? 1 : 0))
+        }
+        #expect(controller.isValidationErrorVisibleForTesting == false)
+
+        // 2. Invalid non-numeric upload input shows inline error, preserves last valid cap, skips callback, and announces at .high priority.
+        controller.commitCustomLimitsForTesting(uploadText: "fast", downloadText: "1024")
+        #expect(controller.uploadKBps == 1024)
+        #expect(controller.downloadKBps == 1024)
+        #expect(appliedCallbacks.isEmpty)
+        #expect(controller.isValidationErrorVisibleForTesting == true)
+        #expect(!controller.validationErrorTextForTesting.isEmpty)
+        #expect(spyPoster.entries.count == 1)
+        #expect(spyPoster.entries[0].priority == .high)
+        #expect(spyPoster.entries[0].message == controller.validationErrorTextForTesting)
+
+        // 3. Negative download input also rejects and preserves previous valid limits.
+        controller.commitCustomLimitsForTesting(uploadText: "512", downloadText: "-50")
+        #expect(controller.uploadKBps == 1024)
+        #expect(controller.downloadKBps == 1024)
+        #expect(appliedCallbacks.isEmpty)
+        #expect(controller.isValidationErrorVisibleForTesting == true)
+        #expect(spyPoster.entries.count == 2)
+        #expect(spyPoster.entries[1].priority == .high)
+
+        // 4. Selecting a preset clears the inline error, updates toggle state, and announces the applied cap.
+        controller.selectPresetForTesting(.mbps5)
+        #expect(controller.uploadKBps == 5120)
+        #expect(controller.downloadKBps == 5120)
+        #expect(controller.isValidationErrorVisibleForTesting == false)
+        #expect(controller.validationErrorTextForTesting.isEmpty)
+        #expect(appliedCallbacks.count == 1)
+        #expect(appliedCallbacks[0] == (5120, 5120))
+        #expect(presets[.mbps5]?.isToggledOn == true)
+        #expect(presets[.mbps1]?.isToggledOn == false)
+        #expect(spyPoster.entries.count == 3)
+        #expect(spyPoster.entries[2].priority == .medium)
+        #expect(spyPoster.entries[2].message == TransferSpeedLimitFormatter.tooltipText(uploadKBps: 5120, downloadKBps: 5120))
+
+        // 5. Asymmetric valid custom input clears all preset toggles and announces applied caps.
+        controller.commitCustomLimitsForTesting(uploadText: "256", downloadText: "2048")
+        #expect(controller.uploadKBps == 256)
+        #expect(controller.downloadKBps == 2048)
+        #expect(controller.isValidationErrorVisibleForTesting == false)
+        for preset in TransferSpeedLimitPreset.allCases {
+            #expect(presets[preset]?.isToggledOn == false)
+        }
+        #expect(spyPoster.entries.count == 4)
+        #expect(spyPoster.entries[3].priority == .medium)
+        #expect(spyPoster.entries[3].message == TransferSpeedLimitFormatter.tooltipText(uploadKBps: 256, downloadKBps: 2048))
+
+        // 6. Empty strings remain valid 0 (Unlimited) without triggering an error.
+        controller.commitCustomLimitsForTesting(uploadText: "", downloadText: "   ")
+        #expect(controller.uploadKBps == 0)
+        #expect(controller.downloadKBps == 0)
+        #expect(controller.isValidationErrorVisibleForTesting == false)
+        #expect(presets[.unlimited]?.isToggledOn == true)
+        #expect(spyPoster.entries.count == 5)
+        #expect(spyPoster.entries[4].priority == .medium)
+    }
+
+    @MainActor
+    @Test("TransferSpeedLimitPopoverPresenter wires nextKeyView focus order and focuses the active preset button")
+    func popoverFocusOrderAndInitialFirstResponder() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 260),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let anchorButton = GotooPillButton(title: "Speed", style: .neutral)
+        anchorButton.frame = NSRect(x: 160, y: 20, width: 90, height: 26)
+        hostWindow.contentView?.addSubview(anchorButton)
+        defer { hostWindow.orderOut(nil) }
+
+        let presenter = TransferSpeedLimitPopoverPresenter()
+        presenter.animatesForTesting = false
+        defer { presenter.close() }
+
+        presenter.present(
+            uploadKBps: 1024,
+            downloadKBps: 1024,
+            hasActiveSubprocessTransfers: false,
+            relativeTo: anchorButton,
+            onLimitsChanged: { _, _ in }
+        )
+
+        let controller = try #require(presenter.activeController)
+        let presets = controller.presetButtonsForTesting
+        let orderedExpected: [NSView] = try TransferSpeedLimitPreset.allCases.map { preset in
+            try #require(presets[preset])
+        } + [controller.uploadTextFieldForTesting, controller.downloadTextFieldForTesting]
+
+        for idx in orderedExpected.indices {
+            let nextIdx = (idx + 1) % orderedExpected.count
+            #expect(orderedExpected[idx].nextKeyView === orderedExpected[nextIdx])
+        }
+
+        let activePresetButton = try #require(presets[.mbps1])
+        #expect(controller.preferredInitialFirstResponderView === activePresetButton)
+        if let popoverWindow = controller.view.window {
+            #expect(popoverWindow.autorecalculatesKeyViewLoop == false)
+            #expect(popoverWindow.initialFirstResponder === activePresetButton)
+            #expect(popoverWindow.firstResponder === activePresetButton)
+        }
+    }
+
+    @MainActor
+    @Test("TransferSpeedLimitPopoverController removes subprocessNoteLabel truncation at 200% text scale")
+    func popoverNoteExpandsCleanlyAt200PercentScale() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let controller = TransferSpeedLimitPopoverController(
+            uploadKBps: 0,
+            downloadKBps: 0,
+            hasActiveSubprocessTransfers: true
+        )
+        _ = controller.view
+        let noteAt100 = controller.subprocessNoteLabelForTesting
+        #expect(noteAt100.maximumNumberOfLines == 0)
+        let heightAt100 = noteAt100.frame.height
+
+        DesignTokens.configureTextScale(2.0)
+        controller.applyTextScale()
+        let noteAt200 = controller.subprocessNoteLabelForTesting
+        let requiredSize = noteAt200.sizeThatFits(
+            NSSize(width: noteAt200.frame.width, height: .greatestFiniteMagnitude)
+        )
+        #expect(noteAt200.maximumNumberOfLines == 0)
+        #expect(noteAt200.frame.height >= ceil(requiredSize.height))
+        #expect(noteAt200.frame.height > heightAt100)
+        #expect(noteAt200.frame.maxY <= controller.view.bounds.maxY)
+    }
+
+    @MainActor
+    @Test("TaskListWindowController footer reflows all six buttons without clipping at 740pt and 840pt widths under 200% text scale")
+    func transferQueueFooterReflowsWithoutClippingAt200PercentScale() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(2.0)
+        let queueWC = TaskListWindowController()
+        defer { queueWC.close() }
+
+        let win = try #require(queueWC.window)
+        let content = try #require(win.contentView)
+
+        for targetWidth in [CGFloat(740), CGFloat(840)] {
+            win.setContentSize(NSSize(width: targetWidth, height: 480))
+            queueWC.applyTextScale()
+            queueWC.layoutPanelsForTesting()
+            content.layoutSubtreeIfNeeded()
+
+            let contentBounds = content.bounds
+            let buttons = queueWC.footerButtonsForTesting
+            #expect(buttons.count == 6)
+
+            var buttonFramesInContent: [NSRect] = []
+            for button in buttons {
+                let frameInContent = button.convert(button.bounds, to: content)
+                #expect(frameInContent.width > 0)
+                #expect(frameInContent.height >= DesignTokens.minPointerTarget)
+                #expect(frameInContent.minX >= 14 - 0.5)
+                #expect(frameInContent.maxX <= contentBounds.width - 14 + 0.5)
+                #expect(frameInContent.minY >= 0)
+                #expect(frameInContent.maxY <= queueWC.completionActionPopUpForTesting.frame.minY + 0.5)
+                buttonFramesInContent.append(frameInContent)
+            }
+
+            // Verify zero overlap between any pair of footer buttons.
+            for i in buttonFramesInContent.indices {
+                for j in (i + 1)..<buttonFramesInContent.count {
+                    #expect(!buttonFramesInContent[i].intersects(buttonFramesInContent[j]))
+                }
+            }
+
+            // Verify the completion action row stays below listCard without overlapping.
+            #expect(queueWC.completionActionPopUpForTesting.frame.maxY <= queueWC.listCardFrameForTesting.minY + 0.5)
+        }
+    }
 }
 
 private final class UploadBypassMockURLProtocol: URLProtocol, @unchecked Sendable {

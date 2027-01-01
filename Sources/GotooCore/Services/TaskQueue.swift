@@ -2735,7 +2735,11 @@ public final class TaskQueue {
 @MainActor
 public final class TaskListWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            speedLimitPopoverPresenter.announcementService = announcementService
+        }
+    }
 
     private let queue = TaskQueue.shared
     private let listCard = GotooCardView(frame: .zero)
@@ -2761,7 +2765,9 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     private let summaryLabel = NSTextField(labelWithString: "")
     private let completionActionLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let completionActionPopUp = GotooPopUpButton(frame: .zero)
-    private let footerButtonStack = NSStackView()
+    private lazy var footerButtonsContainer = FooterButtonWrapContainerView(
+        buttons: [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
+    )
     private let speedLimitButton = GotooPillButton(
         title: GotooL10n.text("taskQueue.speedLimit.buttonUnlimited", defaultValue: "Speed"),
         symbol: "speedometer",
@@ -2881,6 +2887,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     private var lastRefreshTime: ContinuousClock.Instant?
     private var copyFeedbackResetWork: AccessibilityScheduledWork?
     private var footerButtonHeightConstraints: [NSLayoutConstraint] = []
+    private var footerButtonsHeightConstraint: NSLayoutConstraint?
     private var completionActionPopUpWidthConstraint: NSLayoutConstraint?
     private var drawerButtonHeightConstraints: [NSLayoutConstraint] = []
 
@@ -2943,6 +2950,10 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     public func windowWillClose(_ notification: Notification) {
         cancelPendingRefresh()
         lastRefreshTime = nil
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        layoutPanels()
     }
 
     private func cancelPendingRefresh() {
@@ -3035,6 +3046,14 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         return speedLimitButton.title
     }
     public var speedLimitPopoverPresenterForTesting: TransferSpeedLimitPopoverPresenter { speedLimitPopoverPresenter }
+    internal var footerButtonsForTesting: [GotooPillButton] {
+        [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
+    }
+    internal var listCardFrameForTesting: NSRect { listCard.frame }
+
+    internal func layoutPanelsForTesting() {
+        layoutPanels()
+    }
 
     public func openSpeedLimitPopoverForTesting() {
         speedLimitPopoverPresenter.animatesForTesting = false
@@ -3316,8 +3335,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         clearButton.target = self
         clearButton.action = #selector(clear)
 
-        let footerButtons = [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
-        let footerBtnHeight = DesignTokens.scaledDimension(26)
+        let footerBtnHeight = max(DesignTokens.minPointerTarget, ceil(DesignTokens.scaledDimension(26)))
         footerButtonHeightConstraints = []
 
         let popUpHeightConstraint = completionActionPopUp.heightAnchor.constraint(greaterThanOrEqualToConstant: footerBtnHeight)
@@ -3325,28 +3343,20 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         let popUpWidthConstraint = completionActionPopUp.widthAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(180))
         completionActionPopUpWidthConstraint = popUpWidthConstraint
 
-        footerButtonStack.orientation = .horizontal
-        footerButtonStack.alignment = .centerY
-        footerButtonStack.spacing = 8
-        footerButtonStack.translatesAutoresizingMaskIntoConstraints = false
-
-        for button in footerButtons {
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let heightConstraint = button.heightAnchor.constraint(greaterThanOrEqualToConstant: footerBtnHeight)
-            footerButtonHeightConstraints.append(heightConstraint)
-            footerButtonStack.addArrangedSubview(button)
-        }
-        content.addSubview(footerButtonStack)
+        footerButtonsContainer.translatesAutoresizingMaskIntoConstraints = false
+        let buttonsHeightConstraint = footerButtonsContainer.heightAnchor.constraint(equalToConstant: footerBtnHeight)
+        footerButtonsHeightConstraint = buttonsHeightConstraint
+        content.addSubview(footerButtonsContainer)
 
         NSLayoutConstraint.activate(
             footerButtonHeightConstraints + [
                 popUpWidthConstraint,
-                footerButtonStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-                footerButtonStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -11),
+                buttonsHeightConstraint,
+                footerButtonsContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+                footerButtonsContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+                footerButtonsContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -11),
                 completionActionPopUp.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-                completionActionPopUp.bottomAnchor.constraint(equalTo: footerButtonStack.topAnchor, constant: -8),
+                completionActionPopUp.bottomAnchor.constraint(equalTo: footerButtonsContainer.topAnchor, constant: -8),
                 completionActionLabel.trailingAnchor.constraint(equalTo: completionActionPopUp.leadingAnchor, constant: -6),
                 completionActionLabel.centerYAnchor.constraint(equalTo: completionActionPopUp.centerYAnchor),
                 completionActionLabel.heightAnchor.constraint(equalTo: completionActionPopUp.heightAnchor),
@@ -3416,7 +3426,11 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         guard let content = window?.contentView else { return }
         let w = content.bounds.width
         let h = content.bounds.height
-        let footerH = max(84, ceil(DesignTokens.scaledDimension(26) * 2 + 32))
+        let availableFooterWidth = max(120, w - 28)
+        let wrappedButtonsH = footerButtonsContainer.layoutButtons(forWidth: availableFooterWidth)
+        footerButtonsHeightConstraint?.constant = wrappedButtonsH
+        let popUpH = max(DesignTokens.minPointerTarget, ceil(DesignTokens.scaledDimension(26)))
+        let footerH = max(84, ceil(11 + wrappedButtonsH + 8 + popUpH + 13))
         let drawerH: CGFloat = isErrorDrawerVisible ? max(128, DesignTokens.scaledDimension(128)) : 0
         let drawerGap: CGFloat = isErrorDrawerVisible ? 8 : 0
 
@@ -3430,6 +3444,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         if isErrorDrawerVisible {
             errorDrawerCard.frame = NSRect(x: 14, y: footerH, width: w - 28, height: drawerH)
         }
+        content.layoutSubtreeIfNeeded()
     }
 
     private func updateErrorDrawer(for task: TaskQueue.TaskItem?) {
@@ -3648,7 +3663,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         let iconPointSize = max(24, ceil(DesignTokens.scaledDimension(26)))
         emptyIconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .light)
 
-        let footerBtnHeight = DesignTokens.scaledDimension(26)
+        let footerBtnHeight = max(DesignTokens.minPointerTarget, ceil(DesignTokens.scaledDimension(26)))
         for constraint in footerButtonHeightConstraints {
             constraint.constant = footerBtnHeight
         }
@@ -3719,9 +3734,11 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             downloadKBps: download,
             hasActiveSubprocessTransfers: queue.hasActiveSubprocessTransfer
         )
+        layoutPanels()
     }
 
     @objc private func speedLimitClicked() {
+        speedLimitPopoverPresenter.announcementService = announcementService
         speedLimitPopoverPresenter.toggle(
             uploadKBps: queue.uploadBandwidthLimitKBps,
             downloadKBps: queue.downloadBandwidthLimitKBps,
@@ -4098,6 +4115,80 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
         default: cell.textField?.textColor = theme.inkPrimary
         }
         return cell
+    }
+}
+
+private final class FooterButtonWrapContainerView: NSView {
+    private let buttons: [GotooPillButton]
+    private let horizontalSpacing: CGFloat = 8
+    private let verticalSpacing: CGFloat = 8
+
+    init(buttons: [GotooPillButton]) {
+        self.buttons = buttons
+        super.init(frame: .zero)
+        for button in buttons {
+            button.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(button)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        if bounds.width > 0 {
+            _ = layoutButtons(forWidth: bounds.width)
+        }
+    }
+
+    @discardableResult
+    func layoutButtons(forWidth availableWidth: CGFloat) -> CGFloat {
+        let maxRowWidth = max(1, floor(availableWidth))
+        let minButtonHeight = max(DesignTokens.minPointerTarget, ceil(DesignTokens.scaledDimension(26)))
+
+        var rows: [[(button: GotooPillButton, width: CGFloat, height: CGFloat)]] = []
+        var currentRow: [(button: GotooPillButton, width: CGFloat, height: CGFloat)] = []
+        var currentRowWidth: CGFloat = 0
+
+        for button in buttons {
+            let intrinsic = button.intrinsicContentSize
+            let buttonWidth = min(maxRowWidth, max(DesignTokens.minPointerTarget, ceil(intrinsic.width)))
+            let buttonHeight = max(minButtonHeight, ceil(intrinsic.height))
+            let neededWidth = currentRow.isEmpty ? buttonWidth : currentRowWidth + horizontalSpacing + buttonWidth
+
+            if !currentRow.isEmpty && neededWidth > maxRowWidth {
+                rows.append(currentRow)
+                currentRow = [(button, buttonWidth, buttonHeight)]
+                currentRowWidth = buttonWidth
+            } else {
+                currentRow.append((button, buttonWidth, buttonHeight))
+                currentRowWidth = neededWidth
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        var y: CGFloat = 0
+        for (rowIndex, row) in rows.enumerated() {
+            let rowHeight = row.map(\.height).max() ?? minButtonHeight
+            let totalRowWidth =
+                row.reduce(CGFloat(0)) { $0 + $1.width }
+                + horizontalSpacing * CGFloat(max(0, row.count - 1))
+            var x = max(0, floor(maxRowWidth - totalRowWidth))
+            for item in row {
+                let itemY = y + floor((rowHeight - item.height) / 2)
+                item.button.frame = NSRect(x: x, y: itemY, width: item.width, height: item.height)
+                x += item.width + horizontalSpacing
+            }
+            y += rowHeight
+            if rowIndex + 1 < rows.count {
+                y += verticalSpacing
+            }
+        }
+        return max(minButtonHeight, y)
     }
 }
 
