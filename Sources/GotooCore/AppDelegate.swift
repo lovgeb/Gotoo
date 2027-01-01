@@ -34,10 +34,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private var mainController: MainWindowController?
     private var welcomeController: WelcomeWindowController?
+    private var bookmarkImportController: BookmarkImportWindowController?
     private var protocolTranscriptController: ProtocolTranscriptWindowController?
     private var protocolTranscriptOpenObserver: NSObjectProtocol?
     private var activeController: MainWindowController? {
-        GotooWindowManager.shared.activeController ?? mainController
+        if let keyWin = NSApp?.keyWindow {
+            if let peekOwner = GotooWindowManager.shared.allControllers.first(where: { $0.isPeekWindow(keyWin) }) {
+                return peekOwner
+            }
+            if let main = mainController, main.isPeekWindow(keyWin) {
+                return main
+            }
+        }
+        return GotooWindowManager.shared.activeController ?? mainController
     }
     private var activeState: AppState {
         activeController?.state ?? AppState.activeWindowState
@@ -243,6 +252,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         service.startScheduler()
         ProfileSyncCoordinator.shared.configureFromSettings()
+        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: state.settings.enableGlobalBookmarkCapture)
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -302,6 +312,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         NetworkService.disconnectAllSFTP()
         LocalRuntimeActionService.shared.stopAllManagedRuntimes()
         TailscaleEmbeddedManager.shared.shutdownSync()
+        GlobalBookmarkCaptureService.shared.unregister()
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -773,7 +784,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         editMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b",
-                mods: [.command, .option], actionID: .duplicate))
+                mods: [.command, .shift], actionID: .duplicate))
         editMenu.addItem(.separator())
         editMenu.addItem(
             makeItem(
@@ -837,6 +848,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             item.tag = idx
             viewMenu.addItem(item)
         }
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.flatView", defaultValue: "Flat View", comment: "Toggle flat view menu item"),
+                #selector(toggleFlatView), key: "b", mods: [.control], actionID: .toggleFlatView))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.view.flatViewSelectedFolders",
+                    defaultValue: "Flat View for Selected Folders",
+                    comment: "Flat view for selected folders menu item"
+                ),
+                #selector(toggleFlatViewSelectedFolders), key: "b", mods: [.control, .shift], actionID: .toggleFlatViewSelected))
         viewMenu.addItem(.separator())
         viewMenu.addItem(
             makeItem(
@@ -1254,6 +1278,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.go.home", defaultValue: "Home", comment: "Home menu item"), #selector(goHome), key: "h", mods: [.command, .shift],
                 actionID: .goHome))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.bookmarks", defaultValue: "Bookmarks", comment: "Bookmarks workspace menu item"), #selector(openBookmarks), key: "b",
+                mods: [.command, .option], actionID: .openBookmarks))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.go.globalBookmarkCapture",
+                    defaultValue: "Enable Global Bookmark Capture (⌃⌥⌘B)",
+                    comment: "Toggle opt-in global bookmark capture hotkey"
+                ),
+                #selector(toggleGlobalBookmarkCapture)
+            ))
         goMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d",
@@ -1676,6 +1713,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 : GotooL10n.text("menu.view.switchToDarkMode", defaultValue: "Switch to Dark Mode", comment: "Switch to dark mode menu item")
             return true
         }
+        if action == #selector(toggleGlobalBookmarkCapture) {
+            menuItem.state = state.settings.enableGlobalBookmarkCapture ? .on : .off
+            return true
+        }
 
         let editing = isEditingText
         let currentState = activeState
@@ -1798,8 +1839,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
 
         if action == #selector(quickLook) || action == #selector(openQuickFilter) {
-            if action == #selector(quickLook), activeController?.isInWindowPeekVisible == true {
-                return true
+            if action == #selector(quickLook) {
+                if activeController?.isInWindowPeekVisible == true {
+                    return true
+                }
+                if let keyWin = NSApp.keyWindow,
+                    GotooWindowManager.shared.allControllers.contains(where: { $0.isPeekWindow(keyWin) })
+                        || mainController?.isPeekWindow(keyWin) == true
+                {
+                    return true
+                }
             }
             if editing { return false }
             if let keyWin = NSApp.keyWindow {
@@ -1856,6 +1905,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return hasSel
         case #selector(renameSelected):
             return sel.count == 1
+        case #selector(toggleFlatView):
+            guard let pane else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = pane.isFlatViewActive ? .on : .off
+            return pane.isLocalDirectoryPane
+        case #selector(toggleFlatViewSelectedFolders):
+            guard let pane, pane.isLocalDirectoryPane else {
+                menuItem.state = .off
+                return false
+            }
+            let isSelectedFlat = pane.isFlatViewActive && (pane.flatViewState?.scope.isSelectedFolders == true)
+            menuItem.state = isSelectedFlat ? .on : .off
+            if isSelectedFlat { return true }
+            return sel.contains { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }
         case #selector(stepInspectorWidthMenuItem(_:)),
             #selector(setInspectorRatioMenuItem(_:)),
             #selector(equalizeContentSplitMenuItem):
@@ -2092,6 +2157,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func switchView(_ sender: NSMenuItem) {
         if let m = ViewMode.allCases[safe: sender.tag] { activeController?.setViewMode(m) }
     }
+    @objc private func toggleFlatView() { activeController?.toggleFlatView() }
+    @objc private func toggleFlatViewSelectedFolders() { activeController?.toggleFlatViewForSelectedFolders() }
     @objc private func zoomInIcons() { activeController?.zoomInIcons() }
     @objc private func zoomOutIcons() { activeController?.zoomOutIcons() }
     @objc private func resetIconZoom() { activeController?.resetIconZoom() }
@@ -2205,6 +2272,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func goForward() { activeController?.goForward() }
     @objc private func goUp() { activeController?.goUp() }
     @objc private func goHome() { activeController?.goHome() }
+    @objc private func openBookmarks() { activeController?.openBookmarks() }
+    @objc private func toggleGlobalBookmarkCapture() {
+        let next = !activeState.settings.enableGlobalBookmarkCapture
+        activeState.setGlobalBookmarkCaptureEnabled(next)
+        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: next)
+    }
     @objc private func goDesktop() { activeController?.goDesktop() }
     @objc private func goDocuments() { activeController?.goDocuments() }
     @objc private func goDownloads() { activeController?.goDownloads() }
@@ -2359,11 +2432,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             },
             onDismissed: { [weak self] in
                 self?.welcomeController = nil
+            },
+            onOpenBookmarkImport: { [weak self] url, onCompleted in
+                self?.showBookmarkImportWindow(preloadingURL: url, onImportCompleted: onCompleted)
             }
         )
         welcomeController = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showBookmarkImportWindow(
+        preloadingURL: URL? = nil,
+        onImportCompleted: (@MainActor (BookmarkImportPlanResult) -> Void)? = nil
+    ) {
+        bookmarkImportController?.close()
+        let controller = BookmarkImportWindowController()
+        controller.onImportCompleted = { plan in
+            onImportCompleted?(plan)
+        }
+        bookmarkImportController = controller
+        if let preloadingURL {
+            controller.loadFromURL(preloadingURL)
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 
     @objc private func openWelcomeWindow() {

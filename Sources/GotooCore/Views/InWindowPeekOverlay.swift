@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Resolved content presentation mode for an item inside `InWindowPeekOverlayView`.
@@ -33,6 +34,158 @@ public enum InWindowPeekRemoteDownloadState: Equatable, Sendable {
 public enum InWindowPeekPolicy {
     /// Card width threshold below which top action bar buttons collapse to icon-only controls.
     public static let narrowActionBarThreshold: CGFloat = 700
+    /// Default dimensions for the standalone Peek window.
+    public static let defaultWindowSize = NSSize(width: 840, height: 620)
+    /// Minimum resizable dimensions for the standalone Peek window.
+    public static let minWindowSize = NSSize(width: 480, height: 360)
+
+    /// Returns the localized label for a `PeekSizingMode`.
+    public static func sizingModeTitle(for mode: PeekSizingMode) -> String {
+        switch mode {
+        case .fixed:
+            return GotooL10n.text("peek.sizingMode.fixed", defaultValue: "Stays as you set it")
+        case .perFile:
+            return GotooL10n.text("peek.sizingMode.perFile", defaultValue: "Each file's own size")
+        }
+    }
+
+    /// Clamps a candidate Peek window frame to the visible screen bounds while honoring minimum dimensions.
+    public static func clampWindowFrame(
+        _ frame: NSRect,
+        to visibleFrame: NSRect,
+        minSize: NSSize = minWindowSize
+    ) -> NSRect {
+        guard visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return frame
+        }
+        let effectiveMinW = min(minSize.width, visibleFrame.width)
+        let effectiveMinH = min(minSize.height, visibleFrame.height)
+        let clampedW = min(visibleFrame.width, max(effectiveMinW, frame.width))
+        let clampedH = min(visibleFrame.height, max(effectiveMinH, frame.height))
+        let maxX = visibleFrame.maxX - clampedW
+        let maxY = visibleFrame.maxY - clampedH
+        let clampedX = min(max(frame.origin.x, visibleFrame.minX), max(visibleFrame.minX, maxX))
+        let clampedY = min(max(frame.origin.y, visibleFrame.minY), max(visibleFrame.minY, maxY))
+        return NSRect(x: round(clampedX), y: round(clampedY), width: round(clampedW), height: round(clampedH))
+    }
+
+    /// Returns whether a sibling entry can safely request an asynchronous QuickLook thumbnail in the filmstrip
+    /// without triggering iCloud, remote, or archive downloads.
+    public static func isEligibleForFilmstripThumbnail(_ entry: FileEntry) -> Bool {
+        guard !entry.isRemote,
+            !entry.isEffectiveFolder,
+            entry.url.isFileURL,
+            !ArchiveLocationURL.isArchiveURL(entry.url)
+        else {
+            return false
+        }
+        let ext = (entry.fileExtension.isEmpty ? entry.url.pathExtension : entry.fileExtension).lowercased()
+        if !ext.isEmpty && AutoStashService.transientExtensions.contains(ext) {
+            return false
+        }
+        if let state = entry.cloudSyncState {
+            switch state {
+            case .cloudOnly, .downloading:
+                return false
+            case .local, .materialized, .uploading, .conflict, .error:
+                break
+            }
+        } else if isCloudManagedPath(entry.url) {
+            return false
+        }
+        return true
+    }
+
+    /// Reads natural content dimensions for local materialized files without triggering downloads.
+    public static func naturalMediaSizeWithoutDownloading(
+        for entry: FileEntry,
+        contentKind: InWindowPeekContentKind
+    ) -> NSSize? {
+        switch contentKind {
+        case .activeDownload, .cloudOnly, .unmaterializedRemote, .unmaterializedArchive:
+            return NSSize(width: 560, height: 420)
+        case .folder:
+            return NSSize(width: 560, height: 420)
+        case .markdown:
+            return NSSize(width: 760, height: 680)
+        case .quickLook(let url):
+            guard !entry.isRemote,
+                entry.cloudSyncState != .cloudOnly,
+                url.isFileURL,
+                !ArchiveLocationURL.isArchiveURL(url)
+            else {
+                return nil
+            }
+            let ext = url.pathExtension.lowercased()
+            let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp"]
+            guard imageExts.contains(ext),
+                let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                let pixelW = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                let pixelH = props[kCGImagePropertyPixelHeight] as? CGFloat,
+                pixelW > 0,
+                pixelH > 0
+            else {
+                return nil
+            }
+            let orientation = (props[kCGImagePropertyOrientation] as? Int) ?? 1
+            if (5...8).contains(orientation) {
+                return NSSize(width: pixelH, height: pixelW)
+            }
+            return NSSize(width: pixelW, height: pixelH)
+        }
+    }
+
+    /// Computes the target standalone Peek window frame for the active entry and sizing mode.
+    public static func preferredWindowFrame(
+        for entry: FileEntry,
+        contentKind: InWindowPeekContentKind,
+        sizingMode: PeekSizingMode,
+        savedFrame: SavedWindowFrame?,
+        currentFrame: NSRect?,
+        anchorFrame: NSRect?,
+        visibleFrame: NSRect,
+        chromeHeight: CGFloat,
+        naturalContentSize: NSSize? = nil
+    ) -> NSRect {
+        let referenceRect = currentFrame ?? anchorFrame ?? visibleFrame
+        switch sizingMode {
+        case .fixed:
+            if let currentFrame {
+                return clampWindowFrame(currentFrame, to: visibleFrame)
+            }
+            if let savedFrame {
+                return clampWindowFrame(savedFrame.nsRect, to: visibleFrame)
+            }
+            let size = defaultWindowSize
+            let origin = NSPoint(
+                x: referenceRect.midX - size.width / 2,
+                y: referenceRect.midY - size.height / 2
+            )
+            return clampWindowFrame(NSRect(origin: origin, size: size), to: visibleFrame)
+        case .perFile:
+            let maxW = max(minWindowSize.width, floor(visibleFrame.width * 0.84))
+            let maxH = max(minWindowSize.height, floor(visibleFrame.height * 0.84))
+            let targetSize: NSSize
+            if let natural = naturalContentSize ?? naturalMediaSizeWithoutDownloading(for: entry, contentKind: contentKind),
+                natural.width > 0,
+                natural.height > 0
+            {
+                let maxContentH = max(160, maxH - chromeHeight)
+                let scale = min(1.0, min(maxW / natural.width, maxContentH / natural.height))
+                let fittedW = max(minWindowSize.width, round(natural.width * scale))
+                let fittedH = max(minWindowSize.height, round(natural.height * scale) + chromeHeight)
+                targetSize = NSSize(width: min(maxW, fittedW), height: min(maxH, fittedH))
+            } else {
+                targetSize = NSSize(width: min(maxW, defaultWindowSize.width), height: min(maxH, defaultWindowSize.height))
+            }
+            let origin = NSPoint(
+                x: referenceRect.midX - targetSize.width / 2,
+                y: referenceRect.midY - targetSize.height / 2
+            )
+            return clampWindowFrame(NSRect(origin: origin, size: targetSize), to: visibleFrame)
+        }
+    }
 
     /// Returns true if `url` resides inside a macOS iCloud Drive or FileProvider CloudStorage container.
     public static func isCloudManagedPath(_ url: URL) -> Bool {
@@ -230,6 +383,8 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     public var onDismiss: (() -> Void)?
     public var onStepPrevious: (() -> Void)?
     public var onStepNext: (() -> Void)?
+    public var onJumpToIndex: ((Int) -> Void)?
+    public var onSizingModeChanged: ((PeekSizingMode) -> Void)?
     public var onOpen: ((FileEntry) -> Void)?
     public var onOpenWithApplication: ((FileEntry, URL) -> Void)?
     public var onOpenInMarkdownEditor: ((URL) -> Void)?
@@ -239,13 +394,33 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     public var onRevealInFinder: ((FileEntry) -> Void)?
     public var onRequestSystemQuickLook: (() -> Void)?
 
+    public var isStandaloneWindowMode: Bool = false {
+        didSet {
+            if isStandaloneWindowMode != oldValue {
+                mainCard.cornerRadius = isStandaloneWindowMode ? 0 : DesignTokens.radiusCard
+                mainCard.showsShadow = !isStandaloneWindowMode
+                if !isStandaloneWindowMode {
+                    cancelTopBarFadeTask()
+                    revealTopBar(animated: false)
+                }
+                applyTheme()
+                needsLayout = true
+            }
+        }
+    }
+
     public private(set) var currentEntry: FileEntry?
     public private(set) var currentContentKind: InWindowPeekContentKind?
     public private(set) var currentIndex: Int = 0
     public private(set) var totalCount: Int = 0
+    public private(set) var currentSizingMode: PeekSizingMode = .fixed
     public private(set) var isInfoDrawerVisible: Bool = false
     public private(set) var isShowingMarkdownSource: Bool = false
     public private(set) var isActionBarCompactIconOnly: Bool = false
+    public private(set) var isTopBarFaded: Bool = false
+    public private(set) var filmstripEntries: [FileEntry] = []
+
+    public var topBarIdleFadeDelay: Duration = .seconds(2.5)
 
     private var markdownRawText: String = ""
     private var markdownIsTruncatedLargeFile: Bool = false
@@ -262,6 +437,11 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     nonisolated(unsafe) private var permissionsTask: Task<Void, Never>?
     nonisolated(unsafe) private var markdownLoadTask: Task<Void, Never>?
     nonisolated(unsafe) private var markdownRenderTask: Task<Void, Never>?
+    nonisolated(unsafe) private var topBarFadeTask: Task<Void, Never>?
+    private var pointerTrackingArea: NSTrackingArea?
+    private var isPointerInsideTopBar: Bool = false
+    private var isMenuOpen: Bool = false
+    private var isSyncingFilmstripSelection: Bool = false
     private var activeMenuTargetEntry: FileEntry?
 
     // MARK: - Subviews
@@ -269,11 +449,16 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     private let mainCard = GotooCardView(frame: .zero)
 
     // Top bar
-    private let topBar = NSView(frame: .zero)
+    private let topBar = BackgroundView(frame: .zero)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
         font: DesignTokens.fontTitle(13.0),
         lineBreakMode: .byTruncatingMiddle
+    )
+    private let sizingModeBtn = GotooPillButton(
+        title: GotooL10n.text("peek.sizingMode.label", defaultValue: "Window Size"),
+        symbol: "aspectratio",
+        style: .neutral
     )
     private let markdownSourceBtn = GotooPillButton(
         title: "</>",
@@ -401,6 +586,12 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     private let tagsRow = PeekInfoRowView(key: GotooL10n.text("peek.info.tags", defaultValue: "Finder Tags"))
     private let permissionsRow = PeekInfoRowView(key: GotooL10n.text("peek.info.permissions", defaultValue: "Permissions"))
 
+    // Bottom sibling filmstrip
+    private let filmstripDivider = HairlineView(frame: .zero)
+    private let filmstripContainer = NSView(frame: .zero)
+    private let filmstripScrollView = NSScrollView(frame: .zero)
+    private let filmstripCollectionView = NSCollectionView(frame: .zero)
+
     // Bottom stepping bar
     private let bottomDivider = HairlineView(frame: .zero)
     private let bottomBar = NSView(frame: .zero)
@@ -440,6 +631,10 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     internal var topBarActionButtonsForTesting: [GotooPillButton] {
         [openBtn, openWithBtn, shareBtn, addToHubBtn, revealBtn, infoBtn]
     }
+    internal var sizingModeButtonForTesting: GotooPillButton { sizingModeBtn }
+    internal var filmstripContainerForTesting: NSView { filmstripContainer }
+    internal var filmstripCollectionViewForTesting: NSCollectionView { filmstripCollectionView }
+    internal var filmstripEntriesForTesting: [FileEntry] { filmstripEntries }
     internal var stepPreviousButtonForTesting: GotooPillButton { stepPrevBtn }
     internal var stepNextButtonForTesting: GotooPillButton { stepNextBtn }
     internal var counterLabelForTesting: NSTextField { counterLabel }
@@ -489,6 +684,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         permissionsTask?.cancel()
         markdownLoadTask?.cancel()
         markdownRenderTask?.cancel()
+        topBarFadeTask?.cancel()
     }
 
     // MARK: - Setup
@@ -509,6 +705,8 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         let card = mainCard.contentContainer
 
         // Top bar
+        topBar.wantsLayer = true
+        configureActionButton(sizingModeBtn, action: #selector(actShowSizingModeMenu), horizontalPadding: 8)
         configureActionButton(markdownSourceBtn, action: #selector(actToggleMarkdownSource), horizontalPadding: 8)
         markdownSourceBtn.setAccessibilityLabel(
             GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source")
@@ -526,6 +724,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         markdownEditBtn.isHidden = true
 
         topBar.addSubview(titleLabel)
+        topBar.addSubview(sizingModeBtn)
         topBar.addSubview(markdownSourceBtn)
         topBar.addSubview(markdownEditBtn)
         topBar.addSubview(openBtn)
@@ -594,6 +793,40 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             infoDrawerDoc.addSubview(row)
         }
 
+        // Bottom sibling filmstrip
+        let filmstripFlow = NSCollectionViewFlowLayout()
+        filmstripFlow.scrollDirection = .horizontal
+        filmstripFlow.itemSize = resolvedFilmstripItemSize()
+        filmstripFlow.minimumLineSpacing = 6
+        filmstripFlow.minimumInteritemSpacing = 6
+        filmstripFlow.sectionInset = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+
+        filmstripCollectionView.collectionViewLayout = filmstripFlow
+        filmstripCollectionView.dataSource = self
+        filmstripCollectionView.delegate = self
+        filmstripCollectionView.isSelectable = true
+        filmstripCollectionView.allowsEmptySelection = false
+        filmstripCollectionView.allowsMultipleSelection = false
+        filmstripCollectionView.backgroundColors = [.clear]
+        filmstripCollectionView.setAccessibilityRole(.list)
+        filmstripCollectionView.setAccessibilityLabel(
+            GotooL10n.text("peek.filmstrip.a11y.label", defaultValue: "Sibling Files Filmstrip")
+        )
+        filmstripCollectionView.register(
+            PeekFilmstripItem.self,
+            forItemWithIdentifier: PeekFilmstripItem.reuseIdentifier
+        )
+
+        filmstripScrollView.documentView = filmstripCollectionView
+        filmstripScrollView.hasHorizontalScroller = true
+        filmstripScrollView.hasVerticalScroller = false
+        filmstripScrollView.autohidesScrollers = true
+        filmstripScrollView.drawsBackground = false
+        filmstripScrollView.borderType = .noBorder
+        filmstripContainer.addSubview(filmstripScrollView)
+        filmstripContainer.isHidden = true
+        filmstripDivider.isHidden = true
+
         // Bottom bar
         configureActionButton(stepPrevBtn, action: #selector(actStepPrevious), horizontalPadding: 6)
         configureActionButton(stepNextBtn, action: #selector(actStepNext), horizontalPadding: 6)
@@ -601,13 +834,15 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         bottomBar.addSubview(counterLabel)
         bottomBar.addSubview(stepNextBtn)
 
-        card.addSubview(topBar)
-        card.addSubview(topDivider)
         card.addSubview(contentHost)
         card.addSubview(infoDivider)
         card.addSubview(infoDrawerScroll)
+        card.addSubview(filmstripDivider)
+        card.addSubview(filmstripContainer)
         card.addSubview(bottomDivider)
         card.addSubview(bottomBar)
+        card.addSubview(topBar)
+        card.addSubview(topDivider)
 
         refreshTooltips()
         applyTheme()
@@ -661,6 +896,11 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     // MARK: - Tooltips
 
     public func refreshTooltips() {
+        let modeTitle = InWindowPeekPolicy.sizingModeTitle(for: currentSizingMode)
+        sizingModeBtn.toolTip = "\(GotooL10n.text("peek.sizingMode.tooltip", defaultValue: "Window Sizing Mode")): \(modeTitle)"
+        sizingModeBtn.setAccessibilityLabel(
+            "\(GotooL10n.text("peek.sizingMode.tooltip", defaultValue: "Window Sizing Mode")), \(modeTitle)"
+        )
         openBtn.toolTip = GotooTooltipController.tooltipText(
             GotooL10n.text("peek.action.open", defaultValue: "Open"),
             action: .openSelected
@@ -676,6 +916,144 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         closeBtn.toolTip = "\(GotooL10n.text("peek.action.close", defaultValue: "Close")) (Esc)"
         stepPrevBtn.toolTip = "\(GotooL10n.text("peek.nav.previous", defaultValue: "Previous Item")) (←)"
         stepNextBtn.toolTip = "\(GotooL10n.text("peek.nav.next", defaultValue: "Next Item")) (→)"
+    }
+
+    public func setSizingMode(_ mode: PeekSizingMode) {
+        currentSizingMode = mode
+        refreshTooltips()
+    }
+
+    public func setFilmstripEntries(_ entries: [FileEntry], activeIndex: Int) {
+        filmstripEntries = entries
+        let showFilmstrip = entries.count > 1
+        filmstripContainer.isHidden = !showFilmstrip
+        filmstripDivider.isHidden = !showFilmstrip
+        filmstripCollectionView.reloadData()
+        syncFilmstripSelection(to: activeIndex, scrollIntoView: true)
+        needsLayout = true
+    }
+
+    private func syncFilmstripSelection(to index: Int, scrollIntoView: Bool) {
+        guard filmstripEntries.indices.contains(index) else { return }
+        let ip = IndexPath(item: index, section: 0)
+        isSyncingFilmstripSelection = true
+        filmstripCollectionView.selectionIndexPaths = [ip]
+        isSyncingFilmstripSelection = false
+        for visibleIP in filmstripCollectionView.indexPathsForVisibleItems() {
+            if let cell = filmstripCollectionView.item(at: visibleIP) as? PeekFilmstripItem,
+                let entry = filmstripEntries[safe: visibleIP.item]
+            {
+                cell.updateSelected(visibleIP == ip, entry: entry)
+            }
+        }
+        if scrollIntoView {
+            filmstripCollectionView.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
+        }
+    }
+
+    internal func simulateFilmstripClickForTesting(index: Int) {
+        guard filmstripEntries.indices.contains(index) else { return }
+        let ip = IndexPath(item: index, section: 0)
+        collectionView(filmstripCollectionView, didSelectItemsAt: [ip])
+    }
+
+    public func revealTopBar(animated: Bool = true) {
+        isTopBarFaded = false
+        let apply = {
+            self.topBar.alphaValue = 1.0
+            self.topDivider.alphaValue = 1.0
+        }
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.allowsImplicitAnimation = true
+                self.topBar.animator().alphaValue = 1.0
+                self.topDivider.animator().alphaValue = 1.0
+            }
+        } else {
+            apply()
+        }
+        scheduleTopBarIdleFadeIfNeeded()
+    }
+
+    public func fadeTopBarForIdle(animated: Bool = true) {
+        guard isStandaloneWindowMode, !isPointerInsideTopBar, !isMenuOpen, !isTopBarKeyboardFocused else {
+            return
+        }
+        isTopBarFaded = true
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.24
+                ctx.allowsImplicitAnimation = true
+                self.topBar.animator().alphaValue = 0.0
+                self.topDivider.animator().alphaValue = 0.0
+            }
+        } else {
+            topBar.alphaValue = 0.0
+            topDivider.alphaValue = 0.0
+        }
+    }
+
+    private var isTopBarKeyboardFocused: Bool {
+        guard let fr = window?.firstResponder as? NSView else { return false }
+        return fr.isDescendant(of: topBar)
+    }
+
+    private func scheduleTopBarIdleFadeIfNeeded() {
+        cancelTopBarFadeTask()
+        guard isStandaloneWindowMode, !isPointerInsideTopBar, !isMenuOpen else { return }
+        let delay = topBarIdleFadeDelay
+        topBarFadeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.fadeTopBarForIdle(animated: true)
+        }
+    }
+
+    private func cancelTopBarFadeTask() {
+        topBarFadeTask?.cancel()
+        topBarFadeTask = nil
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = pointerTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        handlePointerActivity(atWindowPoint: event.locationInWindow)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        handlePointerActivity(atWindowPoint: event.locationInWindow)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isPointerInsideTopBar = false
+        if isStandaloneWindowMode {
+            scheduleTopBarIdleFadeIfNeeded()
+        }
+    }
+
+    private func handlePointerActivity(atWindowPoint windowPoint: NSPoint) {
+        let localPoint = topBar.superview?.convert(windowPoint, from: nil) ?? .zero
+        isPointerInsideTopBar = topBar.frame.contains(localPoint)
+        if isStandaloneWindowMode {
+            revealTopBar(animated: isTopBarFaded)
+        }
     }
 
     // MARK: - Display & State Updates
@@ -696,6 +1074,12 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         counterLabel.stringValue = InWindowPeekPolicy.formatCounter(index: index, total: total)
         stepPrevBtn.isEnabled = index > 0
         stepNextBtn.isEnabled = index + 1 < total
+        if filmstripEntries.indices.contains(index) {
+            syncFilmstripSelection(to: index, scrollIntoView: true)
+        }
+        if isStandaloneWindowMode {
+            revealTopBar(animated: false)
+        }
 
         let initialKind = InWindowPeekPolicy.resolveContentKind(
             for: entry,
@@ -1234,6 +1618,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         cancelCloudProbeTask()
         cancelPermissionsTask()
         cancelMarkdownTasks()
+        cancelTopBarFadeTask()
     }
 
     private func cancelFolderCountTask() {
@@ -1282,6 +1667,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         [
             closeBtn,
             infoBtn,
+            sizingModeBtn,
             revealBtn,
             addToHubBtn,
             shareBtn,
@@ -1290,6 +1676,22 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             markdownEditBtn,
             markdownSourceBtn,
         ]
+    }
+
+    private func resolvedFilmstripItemSize() -> NSSize {
+        let side = DesignTokens.scaledDimension(48)
+        return NSSize(width: side, height: side)
+    }
+
+    internal var currentChromeHeight: CGFloat {
+        let topBtnH = scaledTopBarButtonHeight()
+        let titleFloor = Self.lineHeightFloor(for: titleLabel, fallbackFont: DesignTokens.fontTitle(13.0), extraPadding: 8)
+        let topH = max(DesignTokens.scaledDimension(40), max(titleFloor, topBtnH + 12))
+        let bottomBtnH = scaledBottomBarButtonHeight()
+        let counterFloor = Self.lineHeightFloor(for: counterLabel, fallbackFont: DesignTokens.fontMonoDigits(12.0), extraPadding: 8)
+        let bottomH = max(DesignTokens.scaledDimension(36), max(counterFloor, bottomBtnH + 12))
+        let filmstripH: CGFloat = filmstripContainer.isHidden ? 0 : (resolvedFilmstripItemSize().height + 12 + DesignTokens.strokeHairline)
+        return (isStandaloneWindowMode ? 0 : topH + DesignTokens.strokeHairline) + bottomH + DesignTokens.strokeHairline + filmstripH
     }
 
     private func scaledTopBarButtonHeight() -> CGFloat {
@@ -1313,16 +1715,20 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         let b = bounds
         guard b.width > 40, b.height > 40 else { return }
 
-        let insetX: CGFloat = min(36, max(12, round(b.width * 0.04)))
-        let insetY: CGFloat = min(32, max(12, round(b.height * 0.04)))
-        let cardW = max(320, b.width - insetX * 2)
-        let cardH = max(240, b.height - insetY * 2)
-        mainCard.frame = NSRect(
-            x: round((b.width - cardW) / 2),
-            y: round((b.height - cardH) / 2),
-            width: cardW,
-            height: cardH
-        )
+        if isStandaloneWindowMode {
+            mainCard.frame = b
+        } else {
+            let insetX: CGFloat = min(36, max(12, round(b.width * 0.04)))
+            let insetY: CGFloat = min(32, max(12, round(b.height * 0.04)))
+            let cardW = max(320, b.width - insetX * 2)
+            let cardH = max(240, b.height - insetY * 2)
+            mainCard.frame = NSRect(
+                x: round((b.width - cardW) / 2),
+                y: round((b.height - cardH) / 2),
+                width: cardW,
+                height: cardH
+            )
+        }
 
         let cardBounds = mainCard.contentContainer.bounds
         let cw = cardBounds.width
@@ -1340,24 +1746,53 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         bottomBar.frame = NSRect(x: 0, y: 0, width: cw, height: bottomH)
         bottomDivider.frame = NSRect(x: 0, y: bottomH, width: cw, height: hairline)
 
+        let showFilmstrip = !filmstripContainer.isHidden
+        let filmstripH: CGFloat = showFilmstrip ? (resolvedFilmstripItemSize().height + 12) : 0
+        if showFilmstrip {
+            filmstripContainer.frame = NSRect(x: 0, y: bottomH + hairline, width: cw, height: filmstripH)
+            filmstripScrollView.frame = filmstripContainer.bounds
+            filmstripDivider.frame = NSRect(x: 0, y: bottomH + hairline + filmstripH, width: cw, height: hairline)
+            if let flow = filmstripCollectionView.collectionViewLayout as? NSCollectionViewFlowLayout {
+                let targetItemSize = resolvedFilmstripItemSize()
+                if flow.itemSize != targetItemSize {
+                    flow.itemSize = targetItemSize
+                    flow.invalidateLayout()
+                }
+            }
+        } else {
+            filmstripContainer.frame = .zero
+            filmstripDivider.frame = .zero
+        }
+
         layoutTopBar(width: cw, height: topH, buttonHeight: topBtnH)
         layoutBottomBar(width: cw, height: bottomH, buttonHeight: bottomBtnH)
 
-        let bodyY = bottomH + hairline
-        let bodyH = max(0, ch - topH - hairline - bottomH - hairline)
+        let bodyY = bottomH + hairline + (showFilmstrip ? filmstripH + hairline : 0)
+        let bodyTop = isStandaloneWindowMode ? ch : (ch - topH - hairline)
+        let bodyH = max(0, bodyTop - bodyY)
+        let drawerTop = ch - topH - hairline
+        let drawerH = max(0, drawerTop - bodyY)
         let drawerW: CGFloat = isInfoDrawerVisible ? min(248, max(180, floor(cw * 0.32))) : 0
 
         if isInfoDrawerVisible {
             let contentW = max(0, cw - drawerW - hairline)
             contentHost.frame = NSRect(x: 0, y: bodyY, width: contentW, height: bodyH)
-            infoDivider.frame = NSRect(x: contentW, y: bodyY, width: hairline, height: bodyH)
-            infoDrawerScroll.frame = NSRect(x: contentW + hairline, y: bodyY, width: drawerW, height: bodyH)
-            layoutInfoDrawer(width: drawerW, minHeight: bodyH)
+            infoDivider.frame = NSRect(x: contentW, y: bodyY, width: hairline, height: drawerH)
+            infoDrawerScroll.frame = NSRect(x: contentW + hairline, y: bodyY, width: drawerW, height: drawerH)
+            layoutInfoDrawer(width: drawerW, minHeight: drawerH)
         } else {
             contentHost.frame = NSRect(x: 0, y: bodyY, width: cw, height: bodyH)
             infoDivider.frame = .zero
             infoDrawerScroll.frame = .zero
         }
+
+        markdownScrollView.automaticallyAdjustsContentInsets = false
+        markdownScrollView.contentInsets = NSEdgeInsets(
+            top: isStandaloneWindowMode ? topH : 0,
+            left: 0,
+            bottom: 0,
+            right: 0
+        )
 
         layoutContentHost()
     }
@@ -1376,6 +1811,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             shareBtn,
             addToHubBtn,
             revealBtn,
+            sizingModeBtn,
             infoBtn,
         ]
         for btn in collapsibleButtons {
@@ -1532,6 +1968,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         }
 
         for btn in [
+            sizingModeBtn,
             markdownSourceBtn,
             markdownEditBtn,
             openBtn,
@@ -1549,6 +1986,15 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             btn.needsDisplay = true
         }
 
+        if let flow = filmstripCollectionView.collectionViewLayout as? NSCollectionViewFlowLayout {
+            flow.itemSize = resolvedFilmstripItemSize()
+            flow.invalidateLayout()
+        }
+        if !filmstripEntries.isEmpty {
+            filmstripCollectionView.reloadData()
+            syncFilmstripSelection(to: currentIndex, scrollIntoView: false)
+        }
+
         if !markdownScrollView.isHidden {
             renderMarkdownContent()
         }
@@ -1557,10 +2003,18 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        layer?.backgroundColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.56 : 0.36).cgColor
+        layer?.backgroundColor =
+            isStandaloneWindowMode
+            ? theme.surfaceBackground.cgColor
+            : NSColor.black.withAlphaComponent(theme.isDark ? 0.56 : 0.36).cgColor
 
         mainCard.applyTheme()
+        topBar.backgroundColor =
+            isStandaloneWindowMode
+            ? theme.surfaceBackground.withAlphaComponent(theme.isDark ? 0.84 : 0.88)
+            : .clear
         topDivider.lineColor = theme.hairline
+        filmstripDivider.lineColor = theme.hairline
         bottomDivider.lineColor = theme.hairline
         infoDivider.lineColor = theme.hairline
 
@@ -1593,6 +2047,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         quickLookSurface.applyTheme()
 
         for btn in [
+            sizingModeBtn,
             markdownSourceBtn,
             markdownEditBtn,
             openBtn,
@@ -1608,16 +2063,26 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             btn.applyTheme()
         }
 
+        for visibleIP in filmstripCollectionView.indexPathsForVisibleItems() {
+            if let cell = filmstripCollectionView.item(at: visibleIP) as? PeekFilmstripItem,
+                let entry = filmstripEntries[safe: visibleIP.item]
+            {
+                cell.updateSelected(visibleIP.item == currentIndex, entry: entry)
+            }
+        }
+
         applyTextScale()
     }
 
     // MARK: - Mouse & Keyboard Handling
 
     public override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if !mainCard.frame.contains(point) {
-            onDismiss?()
-            return
+        if !isStandaloneWindowMode {
+            let point = convert(event.locationInWindow, from: nil)
+            if !mainCard.frame.contains(point) {
+                onDismiss?()
+                return
+            }
         }
         super.mouseDown(with: event)
     }
@@ -1683,6 +2148,38 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
     @objc private func actStepNext() {
         onStepNext?()
+    }
+
+    @objc private func actShowSizingModeMenu() {
+        isMenuOpen = true
+        cancelTopBarFadeTask()
+        defer {
+            isMenuOpen = false
+            scheduleTopBarIdleFadeIfNeeded()
+        }
+        let menu = NSMenu(title: GotooL10n.text("peek.sizingMode.tooltip", defaultValue: "Window Sizing Mode"))
+        for mode in PeekSizingMode.allCases {
+            let item = NSMenuItem(
+                title: InWindowPeekPolicy.sizingModeTitle(for: mode),
+                action: #selector(actSelectSizingMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (mode == currentSizingMode) ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sizingModeBtn.bounds.minY - 4), in: sizingModeBtn)
+    }
+
+    @objc private func actSelectSizingMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+            let mode = PeekSizingMode(rawValue: raw)
+        else {
+            return
+        }
+        setSizingMode(mode)
+        onSizingModeChanged?(mode)
     }
 
     @objc private func actToggleInfoDrawer() {
@@ -1808,6 +2305,129 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     }
 }
 
+extension InWindowPeekOverlayView: NSCollectionViewDataSource, NSCollectionViewDelegate {
+    public func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+        filmstripEntries.count
+    }
+
+    public func collectionView(
+        _ collectionView: NSCollectionView,
+        itemForRepresentedObjectAt indexPath: IndexPath
+    ) -> NSCollectionViewItem {
+        let item = collectionView.makeItem(
+            withIdentifier: PeekFilmstripItem.reuseIdentifier,
+            for: indexPath
+        )
+        guard let cell = item as? PeekFilmstripItem,
+            let entry = filmstripEntries[safe: indexPath.item]
+        else {
+            return item
+        }
+        cell.configure(entry: entry, selected: indexPath.item == currentIndex)
+        return cell
+    }
+
+    public func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        guard !isSyncingFilmstripSelection,
+            let target = indexPaths.sorted().first,
+            filmstripEntries.indices.contains(target.item)
+        else {
+            return
+        }
+        syncFilmstripSelection(to: target.item, scrollIntoView: true)
+        onJumpToIndex?(target.item)
+    }
+}
+
+@MainActor
+public final class PeekFilmstripItem: NSCollectionViewItem {
+    public static let reuseIdentifier = NSUserInterfaceItemIdentifier("PeekFilmstripItem")
+
+    private let card = BackgroundView(frame: .zero)
+    private let thumb = NSImageView(frame: .zero)
+    private var currentEntryID: String = ""
+    private var currentEntry: FileEntry?
+
+    internal var thumbViewForTesting: NSImageView { thumb }
+
+    public override var isSelected: Bool {
+        didSet {
+            if isSelected != oldValue {
+                applySelectionAppearance()
+            }
+        }
+    }
+
+    public override func loadView() {
+        view = card
+        card.cornerRadius = DesignTokens.radiusControl
+        card.setAccessibilityElement(true)
+        card.setAccessibilityRole(.cell)
+        card.setAccessibilityHelp(
+            GotooL10n.text(
+                "peek.filmstrip.a11y.itemHelp",
+                defaultValue: "Click to preview this file, or use Left and Right Arrow keys to step."
+            )
+        )
+
+        thumb.imageScaling = .scaleProportionallyUpOrDown
+        thumb.setAccessibilityElement(false)
+        thumb.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(thumb)
+
+        NSLayoutConstraint.activate([
+            thumb.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            thumb.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
+            thumb.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            thumb.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+        ])
+    }
+
+    public func configure(entry: FileEntry, selected: Bool) {
+        currentEntryID = entry.id
+        currentEntry = entry
+        let targetID = entry.id
+        thumb.image = ThumbnailService.shared.immediateIcon(for: entry, size: 36)
+        if InWindowPeekPolicy.isEligibleForFilmstripThumbnail(entry) {
+            ThumbnailService.shared.thumbnail(for: entry, size: 72) { [weak self] img in
+                guard let self, self.currentEntryID == targetID else { return }
+                self.thumb.image = img
+            }
+        }
+        card.toolTip = entry.name
+        updateSelected(selected, entry: entry)
+    }
+
+    public func updateSelected(_ selected: Bool, entry: FileEntry) {
+        currentEntry = entry
+        if isSelected != selected {
+            isSelected = selected
+        } else {
+            applySelectionAppearance()
+        }
+        updateAccessibilitySemantics()
+    }
+
+    private func applySelectionAppearance() {
+        let theme = AppState.shared.resolvedTheme
+        card.backgroundColor = isSelected ? theme.rowSelected : .clear
+        card.borderWidth = isSelected ? DesignTokens.strokeHairline : 0
+        card.borderColor = isSelected ? theme.accent : .clear
+        card.setAccessibilitySelected(isSelected)
+    }
+
+    private func updateAccessibilitySemantics() {
+        guard let entry = currentEntry else {
+            card.setAccessibilityLabel(nil)
+            card.setAccessibilitySelected(isSelected)
+            return
+        }
+        let kind = entry.localizedKind.trimmingCharacters(in: .whitespacesAndNewlines)
+        card.setAccessibilityLabel(kind.isEmpty ? entry.name : "\(entry.name), \(kind)")
+        card.setAccessibilitySelected(isSelected)
+    }
+}
+
 @MainActor
 private final class PeekInfoRowView: NSView, TextScaleResponsive {
     private let keyLabel: NSTextField
@@ -1881,173 +2501,5 @@ private final class PeekInfoRowView: NSView, TextScaleResponsive {
     }
 }
 
-/// Lightweight controller managing lifecycle, stepping state, and browser selection sync
-/// for `InWindowPeekOverlayView` inside a `MainWindowController` window.
-@MainActor
-public final class InWindowPeekOverlayController {
-    public private(set) var overlayView: InWindowPeekOverlayView?
-    public private(set) var entries: [FileEntry] = []
-    public private(set) var currentIndex: Int = 0
-
-    public var announcementService: AccessibilityAnnouncementService = .shared {
-        didSet {
-            overlayView?.announcementService = announcementService
-        }
-    }
-
-    public var disableLiveQuickLookView: Bool = false {
-        didSet {
-            overlayView?.disableLiveQuickLookView = disableLiveQuickLookView
-        }
-    }
-
-    public var isVisible: Bool {
-        overlayView?.superview != nil && overlayView?.isHidden == false
-    }
-
-    public var currentEntry: FileEntry? {
-        entries[safe: currentIndex]
-    }
-
-    public var onSelectionStepped: ((FileEntry) -> Void)?
-    public var onOpen: ((FileEntry) -> Void)?
-    public var onOpenWithApplication: ((FileEntry, URL) -> Void)?
-    public var onOpenInMarkdownEditor: ((URL) -> Void)?
-    public var onShare: ((FileEntry, NSView) -> Void)?
-    public var onAddToProjectHub: ((FileEntry, UUID) -> Void)?
-    public var onCreateProjectHub: (() -> Void)?
-    public var onRevealInFinder: ((FileEntry) -> Void)?
-    public var onRequestSystemQuickLook: (() -> Void)?
-    public var onDismissed: (() -> Void)?
-    public var materializedLocalURLProvider: ((FileEntry) -> URL?)? {
-        didSet {
-            overlayView?.materializedLocalURLProvider = materializedLocalURLProvider
-        }
-    }
-
-    public init() {}
-
-    public func present(
-        in hostView: NSView,
-        selection: [FileEntry],
-        folderEntries: [FileEntry]
-    ) {
-        let resolved = InWindowPeekPolicy.steppingList(selection: selection, folderEntries: folderEntries)
-        guard !resolved.entries.isEmpty else { return }
-
-        entries = resolved.entries
-        currentIndex = resolved.initialIndex
-
-        let view = ensureOverlayView()
-        view.announcementService = announcementService
-        view.disableLiveQuickLookView = disableLiveQuickLookView
-        view.materializedLocalURLProvider = materializedLocalURLProvider
-        view.frame = hostView.bounds
-        view.autoresizingMask = [.width, .height]
-        if view.superview !== hostView {
-            view.removeFromSuperview()
-            hostView.addSubview(view)
-        }
-        view.isHidden = false
-        view.display(entry: entries[currentIndex], index: currentIndex, total: entries.count)
-        view.needsLayout = true
-        view.layoutSubtreeIfNeeded()
-        view.rebuildKeyViewLoop()
-        hostView.window?.makeFirstResponder(view)
-    }
-
-    public func dismiss() {
-        guard let view = overlayView, view.superview != nil else { return }
-        announcementService.cancelPending(for: .inWindowPeek)
-        view.cancelAllBackgroundTasks()
-        view.inlineQuickLookSurfaceForTesting.clear()
-        view.removeFromSuperview()
-        entries = []
-        currentIndex = 0
-        onDismissed?()
-    }
-
-    @discardableResult
-    public func stepPrevious() -> Bool {
-        guard currentIndex > 0, let entry = entries[safe: currentIndex - 1] else { return false }
-        currentIndex -= 1
-        overlayView?.display(entry: entry, index: currentIndex, total: entries.count)
-        onSelectionStepped?(entry)
-        return true
-    }
-
-    @discardableResult
-    public func stepNext() -> Bool {
-        guard currentIndex + 1 < entries.count, let entry = entries[safe: currentIndex + 1] else { return false }
-        currentIndex += 1
-        overlayView?.display(entry: entry, index: currentIndex, total: entries.count)
-        onSelectionStepped?(entry)
-        return true
-    }
-
-    public func syncFrame(to hostBounds: NSRect) {
-        guard let view = overlayView, view.superview != nil else { return }
-        view.frame = hostBounds
-    }
-
-    public func showRemoteDownloadState(for entry: FileEntry, state: InWindowPeekRemoteDownloadState) {
-        overlayView?.showRemoteDownloadState(for: entry, state: state)
-    }
-
-    public func refreshCurrentEntry(_ entry: FileEntry) {
-        guard isVisible, currentEntry?.id == entry.id else { return }
-        overlayView?.display(entry: entry, index: currentIndex, total: entries.count)
-        overlayView?.needsLayout = true
-        overlayView?.layoutSubtreeIfNeeded()
-    }
-
-    public func applyTheme() {
-        overlayView?.applyTheme()
-    }
-
-    public func applyTextScale() {
-        overlayView?.applyTextScale()
-    }
-
-    private func ensureOverlayView() -> InWindowPeekOverlayView {
-        if let existing = overlayView {
-            return existing
-        }
-        let view = InWindowPeekOverlayView(frame: .zero)
-        view.onDismiss = { [weak self] in
-            self?.dismiss()
-        }
-        view.onStepPrevious = { [weak self] in
-            self?.stepPrevious()
-        }
-        view.onStepNext = { [weak self] in
-            self?.stepNext()
-        }
-        view.onOpen = { [weak self] entry in
-            self?.onOpen?(entry)
-        }
-        view.onOpenWithApplication = { [weak self] entry, appURL in
-            self?.onOpenWithApplication?(entry, appURL)
-        }
-        view.onOpenInMarkdownEditor = { [weak self] url in
-            self?.onOpenInMarkdownEditor?(url)
-        }
-        view.onShare = { [weak self] entry, anchor in
-            self?.onShare?(entry, anchor)
-        }
-        view.onAddToProjectHub = { [weak self] entry, hubID in
-            self?.onAddToProjectHub?(entry, hubID)
-        }
-        view.onCreateProjectHub = { [weak self] in
-            self?.onCreateProjectHub?()
-        }
-        view.onRevealInFinder = { [weak self] entry in
-            self?.onRevealInFinder?(entry)
-        }
-        view.onRequestSystemQuickLook = { [weak self] in
-            self?.onRequestSystemQuickLook?()
-        }
-        overlayView = view
-        return view
-    }
-}
+/// Source-compatible alias for the standalone `PeekWindowController`.
+public typealias InWindowPeekOverlayController = PeekWindowController

@@ -269,6 +269,7 @@ public final class GitStatusPopoverController: NSViewController {
     public let status: GitRepositoryStatus
     public var onOpenInTerminal: ((URL) -> Void)?
     public var onCopyBranchName: ((String) -> Void)?
+    public var onSelectFile: ((URL) -> Void)?
     public var onRequestClose: (() -> Void)?
 
     private let headerIconView = GotooCenteredSymbolView(
@@ -293,10 +294,12 @@ public final class GitStatusPopoverController: NSViewController {
     private let footerDivider = NSView(frame: .zero)
     private let copyBranchButton: GotooPillButton
     private let openTerminalButton: GotooPillButton
+    private var fileRowViews: [GitChangedFileRowView] = []
 
     public var displayedModifiedCountForTesting: Int { status.modifiedFiles.count }
     public var displayedUntrackedCountForTesting: Int { status.untrackedFiles.count }
     public var displayedDeletedCountForTesting: Int { status.deletedFiles.count }
+    public var fileRowViewsForTesting: [GotooFocusableView] { fileRowViews }
 
     public init(status: GitRepositoryStatus) {
         self.status = status
@@ -399,6 +402,22 @@ public final class GitStatusPopoverController: NSViewController {
         onRequestClose?()
     }
 
+    public static func resolvedFileURL(for file: GitChangedFile, in repositoryRoot: URL) -> URL? {
+        let rawPath = file.path
+        guard !rawPath.isEmpty, !rawPath.hasPrefix("/") else { return nil }
+        let standardizedRoot = repositoryRoot.standardizedFileURL
+        let rootPrefix = standardizedRoot.path.hasSuffix("/") ? standardizedRoot.path : standardizedRoot.path + "/"
+        let candidate = URL(fileURLWithPath: rawPath, relativeTo: standardizedRoot).standardizedFileURL
+        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
+        return candidate
+    }
+
+    public func selectFile(_ file: GitChangedFile) {
+        guard let targetURL = Self.resolvedFileURL(for: file, in: status.repositoryRoot) else { return }
+        onSelectFile?(targetURL)
+        onRequestClose?()
+    }
+
     private func computePreferredHeight() -> CGFloat {
         let headerH: CGFloat = 54
         let footerH: CGFloat = 44
@@ -451,6 +470,7 @@ public final class GitStatusPopoverController: NSViewController {
 
     private func populateFileList(width: CGFloat) {
         listDocumentView.subviews.forEach { $0.removeFromSuperview() }
+        fileRowViews.removeAll()
         let theme = AppState.shared.resolvedTheme
         let pad: CGFloat = 12
         var y: CGFloat = 8
@@ -513,25 +533,16 @@ public final class GitStatusPopoverController: NSViewController {
             y += 22
 
             for file in section.files {
-                let badge = NSTextField.gotooOpticallyCenteredLabel(
-                    file.statusCode,
-                    font: DesignTokens.fontMonoDigits(10, weight: .semibold),
-                    textColor: section.tint,
-                    alignment: .center
+                let row = GitChangedFileRowView(
+                    file: file,
+                    badgeTint: section.tint,
+                    frame: NSRect(x: 6, y: y, width: max(60, width - 12), height: 22)
                 )
-                badge.frame = NSRect(x: pad, y: y, width: 22, height: 20)
-                listDocumentView.addSubview(badge)
-
-                let displayName = file.originalPath.map { "\($0) -> \(file.path)" } ?? file.path
-                let pathLabel = NSTextField.gotooOpticallyCenteredLabel(
-                    displayName,
-                    font: DesignTokens.fontMonoDigits(11),
-                    textColor: theme.inkPrimary,
-                    lineBreakMode: .byTruncatingMiddle
-                )
-                pathLabel.toolTip = displayName
-                pathLabel.frame = NSRect(x: pad + 26, y: y, width: width - pad * 2 - 26, height: 20)
-                listDocumentView.addSubview(pathLabel)
+                row.onSelect = { [weak self] in
+                    self?.selectFile(file)
+                }
+                listDocumentView.addSubview(row)
+                fileRowViews.append(row)
                 y += 22
             }
             y += 4
@@ -609,7 +620,8 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
         relativeTo anchorView: NSView,
         preferredEdge: NSRectEdge,
         onOpenInTerminal: @escaping (URL) -> Void,
-        onCopyBranchName: @escaping (String) -> Void
+        onCopyBranchName: @escaping (String) -> Void,
+        onSelectFile: ((URL) -> Void)? = nil
     ) {
         if let existing = activePopover, existing.isShown {
             close()
@@ -620,7 +632,8 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
             relativeTo: anchorView,
             preferredEdge: preferredEdge,
             onOpenInTerminal: onOpenInTerminal,
-            onCopyBranchName: onCopyBranchName
+            onCopyBranchName: onCopyBranchName,
+            onSelectFile: onSelectFile
         )
     }
 
@@ -629,12 +642,14 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
         relativeTo anchorView: NSView,
         preferredEdge: NSRectEdge,
         onOpenInTerminal: @escaping (URL) -> Void,
-        onCopyBranchName: @escaping (String) -> Void
+        onCopyBranchName: @escaping (String) -> Void,
+        onSelectFile: ((URL) -> Void)? = nil
     ) {
         close()
         let controller = GitStatusPopoverController(status: status)
         controller.onOpenInTerminal = onOpenInTerminal
         controller.onCopyBranchName = onCopyBranchName
+        controller.onSelectFile = onSelectFile
         controller.onRequestClose = { [weak self] in
             self?.close()
         }
@@ -663,6 +678,169 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
     public func popoverDidClose(_ notification: Notification) {
         activePopover = nil
         activeController = nil
+    }
+}
+
+@MainActor
+private final class GitChangedFileRowView: GotooFocusableView {
+
+    var onSelect: (() -> Void)?
+
+    private let displayName: String
+    private let statusCode: String
+    private let badgeLabel: NSTextField
+    private let pathLabel: NSTextField
+    private let accessibilityText: String
+    private var isHovered = false
+    private var isPressed = false
+
+    override var isFlipped: Bool { true }
+    override var isKeyboardFocusable: Bool { !isHidden }
+    override var focusRingCornerRadius: CGFloat { 5 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 0.5, dy: 0.5) }
+
+    init(file: GitChangedFile, badgeTint: NSColor, frame: NSRect) {
+        let resolvedDisplayName = file.originalPath.map { "\($0) -> \(file.path)" } ?? file.path
+        self.displayName = resolvedDisplayName
+        self.statusCode = file.statusCode
+        self.accessibilityText = String(
+            format: GotooL10n.text(
+                "git.popover.fileRow.a11y",
+                defaultValue: "Reveal %@ (%@)"
+            ),
+            resolvedDisplayName,
+            file.statusCode
+        )
+
+        let theme = AppState.shared.resolvedTheme
+        self.badgeLabel = NSTextField.gotooOpticallyCenteredLabel(
+            file.statusCode,
+            font: DesignTokens.fontMonoDigits(10, weight: .semibold),
+            textColor: badgeTint,
+            alignment: .center
+        )
+        self.pathLabel = NSTextField.gotooOpticallyCenteredLabel(
+            resolvedDisplayName,
+            font: DesignTokens.fontMonoDigits(11),
+            textColor: theme.inkPrimary,
+            lineBreakMode: .byTruncatingMiddle
+        )
+        super.init(frame: frame)
+        wantsLayer = true
+
+        badgeLabel.setAccessibilityElement(false)
+        pathLabel.setAccessibilityElement(false)
+        badgeLabel.frame = NSRect(x: 6, y: 0, width: 22, height: frame.height)
+        pathLabel.frame = NSRect(x: 32, y: 0, width: max(40, frame.width - 38), height: frame.height)
+        addSubview(badgeLabel)
+        addSubview(pathLabel)
+
+        toolTip = String(
+            format: GotooL10n.text(
+                "git.popover.fileRow.tooltip",
+                defaultValue: "%@ · Click to reveal in folder"
+            ),
+            resolvedDisplayName
+        )
+        setAccessibilityLabel(accessibilityText)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01, super.hitTest(point) != nil else { return nil }
+        return self
+    }
+
+    override func layout() {
+        super.layout()
+        badgeLabel.frame = NSRect(x: 6, y: 0, width: 22, height: bounds.height)
+        pathLabel.frame = NSRect(x: 32, y: 0, width: max(40, bounds.width - 38), height: bounds.height)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard !isHidden else { return false }
+        onSelect?()
+        return true
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { !isHidden }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { accessibilityText }
+    override func accessibilityPerformPress() -> Bool {
+        handleKeyboardPrimaryAction()
+    }
+
+    // MARK: - Pointer & Hover
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+        )
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !isHidden else { return }
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if isHovered || isPressed {
+            isHovered = false
+            isPressed = false
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isHidden else { return }
+        clearKeyboardFocusRing()
+        isPressed = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasPressed = isPressed
+        isPressed = false
+        needsDisplay = true
+        guard wasPressed, !isHidden else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        if bounds.contains(local) {
+            onSelect?()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isHovered = false
+            isPressed = false
+        }
+    }
+
+    // MARK: - Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        if isPressed || isHovered {
+            let fillRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: fillRect, xRadius: 5, yRadius: 5)
+            (isPressed ? theme.controlPressed : theme.controlHover).setFill()
+            path.fill()
+        }
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 

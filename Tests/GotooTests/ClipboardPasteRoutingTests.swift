@@ -186,7 +186,7 @@ struct ClipboardPasteRoutingTests {
                 ])
         )
 
-        // Same-server remote cut -> direct move; same-server copy -> staged copy
+        // Same-server remote cut -> direct move; same-server copy -> server-side copy
         #expect(
             PasteRoutingService.plan(
                 payload: .urls([remoteAFile]),
@@ -204,11 +204,10 @@ struct ClipboardPasteRoutingTests {
                 mode: .copy
             )
                 == .execute([
-                    .stagedCopyRemoteToRemote(
+                    .copySameServerRemote(
                         sources: [remoteSourceA],
-                        destinationServerID: srvA,
-                        destinationRemotePath: "/target",
-                        deleteSourceOnSuccess: false
+                        serverID: srvA,
+                        destinationRemotePath: "/target"
                     )
                 ])
         )

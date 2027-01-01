@@ -8,6 +8,8 @@ public enum PersistedTransferKind: String, Codable, Equatable, Hashable, Sendabl
     case extract
     case download
     case upload
+    case split
+    case combine
 
     public init(kind: TaskQueue.Kind) {
         switch kind {
@@ -17,6 +19,8 @@ public enum PersistedTransferKind: String, Codable, Equatable, Hashable, Sendabl
         case .extract: self = .extract
         case .download: self = .download
         case .upload: self = .upload
+        case .split: self = .split
+        case .combine: self = .combine
         }
     }
 
@@ -28,6 +32,8 @@ public enum PersistedTransferKind: String, Codable, Equatable, Hashable, Sendabl
         case .extract: return .extract
         case .download: return .download
         case .upload: return .upload
+        case .split: return .split
+        case .combine: return .combine
         }
     }
 }
