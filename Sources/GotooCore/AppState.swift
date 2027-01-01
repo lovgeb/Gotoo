@@ -135,6 +135,7 @@ public final class AppState {
         case layout
         case workspace
         case shortcuts
+        case aiSettings
         case terminalSettings
         case automationSettings
         case interactionSettings
@@ -672,6 +673,7 @@ public final class AppState {
                 .stash,
                 .workspace,
                 .shortcuts,
+                .aiSettings,
                 .terminalSettings,
                 .automationSettings,
                 .interactionSettings,
@@ -1648,6 +1650,7 @@ public final class AppState {
         let prevBookmarkCollections = settings.bookmarkCollections
         let prevWorkspaces = settings.workspaces
         let prevSavedServers = settings.savedServers
+        let prevAI = settings.ai
         mutate(&settings)
         let portableProfileChanged =
             isApplyingProfileSyncMerge
@@ -1662,6 +1665,9 @@ public final class AppState {
         settings.toolbarActionIDs = ToolbarActionID.deduplicated(settings.toolbarActionIDs)
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = settings.sshPromptOnUnknownHostKey
         scheduleDeferredSettingsSave()
+        if settings.ai != prevAI {
+            emit(.aiSettings)
+        }
         if settings.autoInstallAppPackages != prevAutoInstall
             || settings.autoEjectAfterAppInstall != prevAutoEject
             || settings.autoStashNewItems != prevAutoStash

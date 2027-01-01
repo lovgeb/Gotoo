@@ -84656,6 +84656,22 @@
         }
       }
     },
+    "welcome.a11y.bookmarksImported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %lld server bookmark(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %lld 个服务器书签。"
+          }
+        }
+      }
+    },
     "welcome.a11y.bookmarkSourcesDetected": {
       "localizations": {
         "en": {
@@ -84684,22 +84700,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "书签来源检测完成：未发现本地来源。"
-          }
-        }
-      }
-    },
-    "welcome.a11y.bookmarksImported": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Imported %lld server bookmark(s)."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已导入 %lld 个服务器书签。"
           }
         }
       }
@@ -84876,6 +84876,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "在设置中配置本地或云端 AI 服务"
+          }
+        }
+      }
+    },
+    "welcome.ai.refreshA11yLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Local AI Readiness"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新本地 AI 就绪状态"
+          }
+        }
+      }
+    },
+    "welcome.ai.refreshButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
+          }
+        }
+      }
+    },
+    "welcome.ai.refreshTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-check local AI runtimes on this Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检测本机已安装的本地 AI 运行时"
           }
         }
       }
@@ -85116,6 +85167,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "0 个已保存"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.refreshA11yLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Remote Servers & Bookmarks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新远程服务器与书签来源"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.refreshButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.refreshTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-check installed bookmark stores"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检测已安装的书签来源"
           }
         }
       }
@@ -85488,6 +85590,23 @@
         }
       }
     },
+    "welcome.fda.openSettingsFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open System Settings automatically. Open System Settings > Privacy & Security > Full Disk Access and enable Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法自动打开系统设置。请手动前往「系统设置 > 隐私与安全性 > 完全磁盘访问权限」并启用 Gotoo。"
+          }
+        }
+      }
+    },
     "welcome.fda.openSettingsGranted": {
       "localizations": {
         "en": {
@@ -85674,13 +85793,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
+            "value": "No supported MCP clients detected yet. You can configure any client later in AI Settings."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂未检测到受支持的 MCP 客户端，您可稍后在 AI 偏好设置中手动配置。"
+            "value": "暂未检测到受支持的 MCP 客户端，您可稍后在 AI 设置中手动配置。"
           }
         }
       }
@@ -85691,13 +85810,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open AI Preferences…"
+            "value": "Open AI Settings…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开 AI 偏好设置…"
+            "value": "打开 AI 设置…"
           }
         }
       }
@@ -85708,13 +85827,64 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
+            "value": "Manage all MCP clients, config snippets, and live handshake tests in AI Settings"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 AI 偏好设置中管理全部 MCP 客户端、配置片段与实时握手测试"
+            "value": "在 AI 设置中管理全部 MCP 客户端、配置片段与实时握手测试"
+          }
+        }
+      }
+    },
+    "welcome.mcp.refreshA11yLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh MCP Clients"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新 MCP 客户端状态"
+          }
+        }
+      }
+    },
+    "welcome.mcp.refreshButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
+          }
+        }
+      }
+    },
+    "welcome.mcp.refreshTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-check installed MCP clients"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检测已安装的 MCP 客户端"
           }
         }
       }

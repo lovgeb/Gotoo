@@ -246,26 +246,33 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private var fallbackBookmarkImportController: BookmarkImportWindowController?
 
     private var hasFullDiskAccess: Bool = false
+    private var fdaFeedback: String?
+    private var fdaFeedbackIsError: Bool = false
     private var defaultFileManagerStatus: DefaultFileManagerStatus
     private var defaultFileManagerFeedback: String?
     private var defaultFileManagerFeedbackIsError: Bool = false
     private var isUpdatingDefaultFileManager: Bool = false
     private var localRuntimeStatuses: [LocalModelRuntimeKind: LocalRuntimeStatus] = [:]
     private var isDetectingLocalRuntimes: Bool = false
+    private var hasCompletedLocalRuntimeDetection: Bool = false
     private var localRuntimeDetectGeneration: UInt64 = 0
+    private var lastObservedOllamaBaseURL: String
     private var mcpClientStatuses: [SystemIntegrationService.MCPClientStatus] = []
     private var isDetectingMCPClients: Bool = false
+    private var hasCompletedMCPClientDetection: Bool = false
     private var isMutatingMCPClient: Bool = false
     private var mcpClientDetectGeneration: UInt64 = 0
     private var mcpFeedback: String?
     private var mcpFeedbackIsError: Bool = false
     private var detectedBookmarkSources: [DetectedBookmarkSource] = []
     private var isDetectingBookmarkSources: Bool = false
+    private var hasCompletedBookmarkSourceDetection: Bool = false
     private var bookmarkDetectGeneration: UInt64 = 0
     private var didPersistCompletion: Bool = false
 
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var shortcutsObserverID: UUID?
+    nonisolated(unsafe) private var aiSettingsObserverID: UUID?
     nonisolated(unsafe) private var observedState: AppState?
     nonisolated(unsafe) private var localAIDetectionTask: Task<Void, Never>?
     nonisolated(unsafe) private var mcpDetectionTask: Task<Void, Never>?
@@ -289,6 +296,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let fdaTitleLabel = NSTextField.gotooOpticallyCenteredLabel()
     private let fdaBadge = GotooStatusBadge(frame: .zero)
     private let fdaDescriptionLabel = NSTextField(wrappingLabelWithString: "")
+    private let fdaFeedbackLabel = NSTextField(wrappingLabelWithString: "")
     private let fdaOpenSettingsButton: GotooPillButton
 
     // Card 2: Shortcut Preset
@@ -314,6 +322,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let aiDescriptionLabel = NSTextField(wrappingLabelWithString: "")
     private let aiRuntimeRows: [RuntimeRowView]
     private let openAIPrefsButton: GotooPillButton
+    private let refreshLocalAIButton: GotooPillButton
 
     // Card 5: MCP Clients
     private let mcpCard = SetupCardView(frame: .zero)
@@ -324,6 +333,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let mcpFeedbackLabel = NSTextField(wrappingLabelWithString: "")
     private var mcpClientRows: [MCPClientStatusRowView] = []
     private let openMCPPrefsButton: GotooPillButton
+    private let refreshMCPButton: GotooPillButton
 
     // Card 6: Remote Servers & Bookmarks
     private let bookmarkCard = SetupCardView(frame: .zero)
@@ -334,6 +344,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let bookmarkEmptyOrLoadingLabel = NSTextField(wrappingLabelWithString: "")
     private var bookmarkSourceRows: [DetectedBookmarkSourceRowView] = []
     private let importBookmarksButton: GotooPillButton
+    private let refreshBookmarksButton: GotooPillButton
 
     // Footer
     private let skipButton: GotooPillButton
@@ -344,6 +355,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var isFullDiskAccessGrantedForTesting: Bool { hasFullDiskAccess }
     internal var fullDiskAccessBadgeTextForTesting: String { fdaBadge.text }
     internal var fullDiskAccessDescriptionForTesting: String { fdaDescriptionLabel.stringValue }
+    internal var fullDiskAccessFeedbackTextForTesting: String? { fdaFeedback }
+    internal var fdaFeedbackLabelForTesting: NSTextField { fdaFeedbackLabel }
     internal var defaultFileManagerStatusTextForTesting: String { defaultFMBadge.text }
     internal var defaultFileManagerFeedbackTextForTesting: String? { defaultFileManagerFeedback }
     internal var localRuntimeStatusesForTesting: [LocalModelRuntimeKind: LocalRuntimeStatus] { localRuntimeStatuses }
@@ -355,6 +368,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var fdaOpenSettingsButtonForTesting: GotooPillButton { fdaOpenSettingsButton }
     internal var setDefaultFMButtonForTesting: GotooPillButton { setDefaultFMButton }
     internal var openAIPrefsButtonForTesting: GotooPillButton { openAIPrefsButton }
+    internal var refreshLocalAIButtonForTesting: GotooPillButton { refreshLocalAIButton }
     internal var mcpClientBadgesForTesting: [SystemIntegrationService.MCPClientKind: GotooStatusBadge] {
         Dictionary(uniqueKeysWithValues: mcpClientRows.map { ($0.client, $0.statusBadge) })
     }
@@ -368,12 +382,16 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var mcpClientRowsForTesting: [MCPClientStatusRowView] { mcpClientRows }
     internal var mcpCardForTesting: NSView { mcpCard }
     internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
+    internal var refreshMCPButtonForTesting: GotooPillButton { refreshMCPButton }
+    internal var isMutatingMCPClientForTesting: Bool { isMutatingMCPClient }
+    internal var mcpFeedbackTextForTesting: String? { mcpFeedback }
     internal var bookmarkCountBadgeForTesting: GotooStatusBadge { bookmarkCountBadge }
     internal var detectedBookmarkSourcesForTesting: [DetectedBookmarkSource] { detectedBookmarkSources }
     internal var bookmarkSourceButtonsForTesting: [BookmarkImportSourceFormat: GotooPillButton] {
         Dictionary(uniqueKeysWithValues: bookmarkSourceRows.map { ($0.source.format, $0.importButton) })
     }
     internal var importBookmarksButtonForTesting: GotooPillButton { importBookmarksButton }
+    internal var refreshBookmarksButtonForTesting: GotooPillButton { refreshBookmarksButton }
 
     internal func triggerOpenFullDiskAccessSettingsForTesting() {
         openFullDiskAccessSettingsClicked()
@@ -435,6 +453,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         await performMCPClientConnect(client: client, action: action)
     }
 
+    internal func triggerConnectMCPClientClickForTesting(
+        _ client: SystemIntegrationService.MCPClientKind,
+        action: SystemIntegrationService.MCPConfigMutationAction = .install
+    ) {
+        connectMCPClientClicked(client: client, action: action)
+    }
+
+    internal func waitForMCPMutationForTesting() async {
+        if let task = mcpMutationTask {
+            await task.value
+        }
+    }
+
     // MARK: - Init
 
     public init(
@@ -456,11 +487,14 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         self.fullDiskAccessChecker = fullDiskAccessChecker
         self.openFullDiskAccessSettingsAction = openFullDiskAccessSettingsAction
         self.announcementService = announcementService
-        let activeEndpoint = state.settings.ai.ollamaBaseURL
+        self.lastObservedOllamaBaseURL = state.settings.ai.ollamaBaseURL
         self.localRuntimeDetector =
             localRuntimeDetector
-            ?? {
-                await LocalRuntimeDetector.detectAll(activeEndpointURL: activeEndpoint)
+            ?? { [weak state] in
+                let activeEndpoint = await MainActor.run {
+                    state?.settings.ai.ollamaBaseURL ?? LocalModelRuntimeKind.ollama.defaultBaseURL
+                }
+                return await LocalRuntimeDetector.detectAll(activeEndpointURL: activeEndpoint)
             }
         self.mcpClientDetector =
             mcpClientDetector
@@ -513,13 +547,31 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                 defaultValue: "Configure local or cloud AI providers in Settings"
             )
         )
+        self.refreshLocalAIButton = GotooPillButton(
+            title: GotooL10n.text("welcome.ai.refreshButton", defaultValue: "Refresh"),
+            symbol: "arrow.clockwise",
+            style: .neutral,
+            tooltip: GotooL10n.text(
+                "welcome.ai.refreshTooltip",
+                defaultValue: "Re-check local AI runtimes on this Mac"
+            )
+        )
         self.openMCPPrefsButton = GotooPillButton(
-            title: GotooL10n.text("welcome.mcp.openPrefsButton", defaultValue: "Open AI Preferences…"),
+            title: GotooL10n.text("welcome.mcp.openPrefsButton", defaultValue: "Open AI Settings…"),
             symbol: "slider.horizontal.3",
             style: .neutral,
             tooltip: GotooL10n.text(
                 "welcome.mcp.openPrefsTooltip",
-                defaultValue: "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
+                defaultValue: "Manage all MCP clients, config snippets, and live handshake tests in AI Settings"
+            )
+        )
+        self.refreshMCPButton = GotooPillButton(
+            title: GotooL10n.text("welcome.mcp.refreshButton", defaultValue: "Refresh"),
+            symbol: "arrow.clockwise",
+            style: .neutral,
+            tooltip: GotooL10n.text(
+                "welcome.mcp.refreshTooltip",
+                defaultValue: "Re-check installed MCP clients"
             )
         )
         self.importBookmarksButton = GotooPillButton(
@@ -529,6 +581,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             tooltip: GotooL10n.text(
                 "welcome.bookmarks.importButtonTooltip",
                 defaultValue: "Choose a FileZilla, Cyberduck, Transmit, ForkLift export, or ~/.ssh/config file"
+            )
+        )
+        self.refreshBookmarksButton = GotooPillButton(
+            title: GotooL10n.text("welcome.bookmarks.refreshButton", defaultValue: "Refresh"),
+            symbol: "arrow.clockwise",
+            style: .neutral,
+            tooltip: GotooL10n.text(
+                "welcome.bookmarks.refreshTooltip",
+                defaultValue: "Re-check installed bookmark stores"
             )
         )
         self.skipButton = GotooPillButton(
@@ -582,6 +643,11 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                 stateRef.removeObserver(id)
             }
         }
+        if let id = aiSettingsObserverID, let stateRef = observedState {
+            Task { @MainActor in
+                stateRef.removeObserver(id)
+            }
+        }
     }
 
     // MARK: - Window Lifecycle & Accessibility
@@ -592,15 +658,18 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             shortcutPresetSeg,
             setDefaultFMButton,
             openAIPrefsButton,
+            refreshLocalAIButton,
         ]
         for row in mcpClientRows {
             roots.append(contentsOf: row.focusableActionButtons)
         }
         roots.append(openMCPPrefsButton)
+        roots.append(refreshMCPButton)
         for row in bookmarkSourceRows {
             roots.append(row.importButton)
         }
         roots.append(importBookmarksButton)
+        roots.append(refreshBookmarksButton)
         roots.append(skipButton)
         roots.append(getStartedButton)
         return roots
@@ -640,6 +709,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     }
 
     public func detectLocalRuntimesAsync() {
+        runLocalRuntimeDetection(announceOnlyOnChange: false)
+    }
+
+    private func runLocalRuntimeDetection(announceOnlyOnChange: Bool) {
         localRuntimeDetectGeneration &+= 1
         let generation = localRuntimeDetectGeneration
         isDetectingLocalRuntimes = true
@@ -650,15 +723,24 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         localAIDetectionTask = Task { @MainActor [weak self] in
             let detected = await detector()
             guard let self, !Task.isCancelled, self.localRuntimeDetectGeneration == generation else { return }
+            let previousStatuses = self.localRuntimeStatuses
+            let hadCompleted = self.hasCompletedLocalRuntimeDetection
             self.isDetectingLocalRuntimes = false
+            self.hasCompletedLocalRuntimeDetection = true
             self.localRuntimeStatuses = detected
             self.updateLocalAIRuntimesUI()
             self.applyTheme()
-            self.announceLocalRuntimeDetectionSummary(detected)
+            if !announceOnlyOnChange || !hadCompleted || detected != previousStatuses {
+                self.announceLocalRuntimeDetectionSummary(detected)
+            }
         }
     }
 
     public func detectMCPClientsAsync() {
+        runMCPClientDetection(announceOnlyOnChange: false)
+    }
+
+    private func runMCPClientDetection(announceOnlyOnChange: Bool) {
         mcpClientDetectGeneration &+= 1
         let generation = mcpClientDetectGeneration
         isDetectingMCPClients = true
@@ -669,16 +751,25 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         mcpDetectionTask = Task { @MainActor [weak self] in
             let detected = await detector()
             guard let self, !Task.isCancelled, self.mcpClientDetectGeneration == generation else { return }
+            let previousStatuses = self.mcpClientStatuses
+            let hadCompleted = self.hasCompletedMCPClientDetection
             self.isDetectingMCPClients = false
+            self.hasCompletedMCPClientDetection = true
             self.mcpClientStatuses = detected
             self.updateMCPClientsUI()
             self.applyTheme()
             self.rebuildKeyViewLoop()
-            self.announceMCPClientDetectionSummary(detected)
+            if !announceOnlyOnChange || !hadCompleted || detected != previousStatuses {
+                self.announceMCPClientDetectionSummary(detected)
+            }
         }
     }
 
     public func detectBookmarkSourcesAsync() {
+        runBookmarkSourceDetection(announceOnlyOnChange: false)
+    }
+
+    private func runBookmarkSourceDetection(announceOnlyOnChange: Bool) {
         bookmarkDetectGeneration &+= 1
         let generation = bookmarkDetectGeneration
         isDetectingBookmarkSources = true
@@ -689,12 +780,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         bookmarkDetectionTask = Task { @MainActor [weak self] in
             let detected = await detector()
             guard let self, !Task.isCancelled, self.bookmarkDetectGeneration == generation else { return }
+            let previousSources = self.detectedBookmarkSources
+            let hadCompleted = self.hasCompletedBookmarkSourceDetection
             self.isDetectingBookmarkSources = false
+            self.hasCompletedBookmarkSourceDetection = true
             self.detectedBookmarkSources = detected
             self.updateBookmarkSourcesUI()
             self.applyTheme()
             self.rebuildKeyViewLoop()
-            self.announceBookmarkSourceDetectionSummary(detected)
+            if !announceOnlyOnChange || !hadCompleted || detected != previousSources {
+                self.announceBookmarkSourceDetectionSummary(detected)
+            }
         }
     }
 
@@ -732,6 +828,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         fdaTitleLabel.textColor = theme.inkPrimary
         fdaDescriptionLabel.font = DesignTokens.fontBody(12)
         fdaDescriptionLabel.textColor = theme.inkSecondary
+        fdaFeedbackLabel.font = DesignTokens.fontSmall(11.5)
+        fdaFeedbackLabel.textColor = fdaFeedbackIsError ? theme.danger : theme.inkSecondary
         fdaBadge.applyTheme()
         fdaOpenSettingsButton.applyTheme()
 
@@ -764,6 +862,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             row.applyTheme(theme)
         }
         openAIPrefsButton.applyTheme()
+        refreshLocalAIButton.applyTheme()
 
         // MCP Clients card
         mcpIconView.tintColor = theme.accent
@@ -779,6 +878,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             row.applyTheme(theme)
         }
         openMCPPrefsButton.applyTheme()
+        refreshMCPButton.applyTheme()
 
         // Remote Servers & Bookmarks card
         bookmarkIconView.tintColor = state.settings.savedServers.isEmpty ? theme.accent : theme.success
@@ -793,6 +893,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             row.applyTheme(theme)
         }
         importBookmarksButton.applyTheme()
+        refreshBookmarksButton.applyTheme()
 
         // Footer
         footerDivider.wantsLayer = true
@@ -850,10 +951,12 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         fdaOpenSettingsButton.target = self
         fdaOpenSettingsButton.action = #selector(openFullDiskAccessSettingsClicked)
         fdaOpenSettingsButton.identifier = NSUserInterfaceItemIdentifier("welcome.fda.openSettingsBtn")
+        fdaFeedbackLabel.isHidden = true
         fdaCard.addSubview(fdaIconView)
         fdaCard.addSubview(fdaTitleLabel)
         fdaCard.addSubview(fdaBadge)
         fdaCard.addSubview(fdaDescriptionLabel)
+        fdaCard.addSubview(fdaFeedbackLabel)
         fdaCard.addSubview(fdaOpenSettingsButton)
         documentView.addSubview(fdaCard)
 
@@ -899,6 +1002,12 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         openAIPrefsButton.target = self
         openAIPrefsButton.action = #selector(openAIPreferencesClicked)
         openAIPrefsButton.identifier = NSUserInterfaceItemIdentifier("welcome.ai.openPrefsBtn")
+        refreshLocalAIButton.target = self
+        refreshLocalAIButton.action = #selector(refreshLocalAIClicked)
+        refreshLocalAIButton.identifier = NSUserInterfaceItemIdentifier("welcome.ai.refreshBtn")
+        refreshLocalAIButton.setAccessibilityLabel(
+            GotooL10n.text("welcome.ai.refreshA11yLabel", defaultValue: "Refresh Local AI Readiness")
+        )
         aiCard.addSubview(aiIconView)
         aiCard.addSubview(aiTitleLabel)
         aiCard.addSubview(aiDescriptionLabel)
@@ -906,6 +1015,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             aiCard.addSubview(row)
         }
         aiCard.addSubview(openAIPrefsButton)
+        aiCard.addSubview(refreshLocalAIButton)
         documentView.addSubview(aiCard)
 
         // Card 5: MCP Clients
@@ -922,12 +1032,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         openMCPPrefsButton.target = self
         openMCPPrefsButton.action = #selector(openAIPreferencesClicked)
         openMCPPrefsButton.identifier = NSUserInterfaceItemIdentifier("welcome.mcp.openPrefsBtn")
+        refreshMCPButton.target = self
+        refreshMCPButton.action = #selector(refreshMCPClientsClicked)
+        refreshMCPButton.identifier = NSUserInterfaceItemIdentifier("welcome.mcp.refreshBtn")
+        refreshMCPButton.setAccessibilityLabel(
+            GotooL10n.text("welcome.mcp.refreshA11yLabel", defaultValue: "Refresh MCP Clients")
+        )
         mcpCard.addSubview(mcpIconView)
         mcpCard.addSubview(mcpTitleLabel)
         mcpCard.addSubview(mcpDescriptionLabel)
         mcpCard.addSubview(mcpEmptyOrLoadingLabel)
         mcpCard.addSubview(mcpFeedbackLabel)
         mcpCard.addSubview(openMCPPrefsButton)
+        mcpCard.addSubview(refreshMCPButton)
         documentView.addSubview(mcpCard)
 
         // Card 6: Remote Servers & Bookmarks
@@ -946,12 +1063,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         importBookmarksButton.target = self
         importBookmarksButton.action = #selector(importBookmarksClicked)
         importBookmarksButton.identifier = NSUserInterfaceItemIdentifier("welcome.bookmarks.importBtn")
+        refreshBookmarksButton.target = self
+        refreshBookmarksButton.action = #selector(refreshBookmarkSourcesClicked)
+        refreshBookmarksButton.identifier = NSUserInterfaceItemIdentifier("welcome.bookmarks.refreshBtn")
+        refreshBookmarksButton.setAccessibilityLabel(
+            GotooL10n.text("welcome.bookmarks.refreshA11yLabel", defaultValue: "Refresh Remote Servers & Bookmarks")
+        )
         bookmarkCard.addSubview(bookmarkIconView)
         bookmarkCard.addSubview(bookmarkTitleLabel)
         bookmarkCard.addSubview(bookmarkCountBadge)
         bookmarkCard.addSubview(bookmarkDescriptionLabel)
         bookmarkCard.addSubview(bookmarkEmptyOrLoadingLabel)
         bookmarkCard.addSubview(importBookmarksButton)
+        bookmarkCard.addSubview(refreshBookmarksButton)
         documentView.addSubview(bookmarkCard)
 
         // Footer
@@ -1039,16 +1163,29 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             height: titleRowH
         )
 
-        let descY = pad + titleRowH + 6
+        var cursorY = pad + titleRowH + 6
         let descH = measuredWrappingHeight(fdaDescriptionLabel, width: innerW)
-        fdaDescriptionLabel.frame = NSRect(x: pad, y: descY, width: innerW, height: descH)
+        fdaDescriptionLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: descH)
+        cursorY += descH
+
+        if let feedback = fdaFeedback, !feedback.isEmpty {
+            fdaFeedbackLabel.isHidden = false
+            fdaFeedbackLabel.stringValue = feedback
+            cursorY += 6
+            let feedbackH = measuredWrappingHeight(fdaFeedbackLabel, width: innerW)
+            fdaFeedbackLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: feedbackH)
+            cursorY += feedbackH
+        } else {
+            fdaFeedbackLabel.isHidden = true
+            fdaFeedbackLabel.frame = .zero
+        }
 
         let btnH = max(26, DesignTokens.scaledDimension(26))
-        let btnW = max(140, ceil(fdaOpenSettingsButton.intrinsicContentSize.width) + 18)
-        let btnY = descY + descH + 10
-        fdaOpenSettingsButton.frame = NSRect(x: pad, y: btnY, width: btnW, height: btnH)
+        let btnW = min(innerW, max(140, ceil(fdaOpenSettingsButton.intrinsicContentSize.width) + 18))
+        cursorY += 10
+        fdaOpenSettingsButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
 
-        let cardH = btnY + btnH + pad
+        let cardH = cursorY + btnH + pad
         fdaCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
         return y + cardH
     }
@@ -1154,12 +1291,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             cursorY += rowH + 4
         }
 
-        let btnH = max(26, DesignTokens.scaledDimension(26))
-        let btnW = max(136, ceil(openAIPrefsButton.intrinsicContentSize.width) + 18)
         cursorY += 6
-        openAIPrefsButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
+        let actionsBottomY = layoutCardActionRow(
+            primaryButton: openAIPrefsButton,
+            secondaryButton: refreshLocalAIButton,
+            pad: pad,
+            innerW: innerW,
+            startY: cursorY,
+            minPrimaryWidth: 136
+        )
 
-        let cardH = cursorY + btnH + pad
+        let cardH = actionsBottomY + pad
         aiCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
         return y + cardH
     }
@@ -1209,12 +1351,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             mcpFeedbackLabel.frame = .zero
         }
 
-        let btnH = max(26, DesignTokens.scaledDimension(26))
-        let btnW = min(innerW, max(144, ceil(openMCPPrefsButton.intrinsicContentSize.width) + 18))
         cursorY += 4
-        openMCPPrefsButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
+        let actionsBottomY = layoutCardActionRow(
+            primaryButton: openMCPPrefsButton,
+            secondaryButton: refreshMCPButton,
+            pad: pad,
+            innerW: innerW,
+            startY: cursorY,
+            minPrimaryWidth: 144
+        )
 
-        let cardH = cursorY + btnH + pad
+        let cardH = actionsBottomY + pad
         mcpCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
         return y + cardH
     }
@@ -1261,14 +1408,42 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             }
         }
 
-        let btnH = max(26, DesignTokens.scaledDimension(26))
-        let btnW = min(innerW, max(144, ceil(importBookmarksButton.intrinsicContentSize.width) + 18))
         cursorY += 4
-        importBookmarksButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
+        let actionsBottomY = layoutCardActionRow(
+            primaryButton: importBookmarksButton,
+            secondaryButton: refreshBookmarksButton,
+            pad: pad,
+            innerW: innerW,
+            startY: cursorY,
+            minPrimaryWidth: 144
+        )
 
-        let cardH = cursorY + btnH + pad
+        let cardH = actionsBottomY + pad
         bookmarkCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
         return y + cardH
+    }
+
+    private func layoutCardActionRow(
+        primaryButton: GotooPillButton,
+        secondaryButton: GotooPillButton,
+        pad: CGFloat,
+        innerW: CGFloat,
+        startY: CGFloat,
+        minPrimaryWidth: CGFloat
+    ) -> CGFloat {
+        let btnH = max(26, DesignTokens.scaledDimension(26))
+        let gap: CGFloat = 8
+        let primaryW = min(innerW, max(minPrimaryWidth, ceil(primaryButton.intrinsicContentSize.width) + 18))
+        let secondaryW = min(innerW, max(82, ceil(secondaryButton.intrinsicContentSize.width) + 18))
+
+        primaryButton.frame = NSRect(x: pad, y: startY, width: primaryW, height: btnH)
+        if primaryW + gap + secondaryW <= innerW {
+            secondaryButton.frame = NSRect(x: pad + primaryW + gap, y: startY, width: secondaryW, height: btnH)
+            return startY + btnH
+        }
+        let secondRowY = startY + btnH + 6
+        secondaryButton.frame = NSRect(x: pad, y: secondRowY, width: secondaryW, height: btnH)
+        return secondRowY + btnH
     }
 
     private func measuredWrappingHeight(_ label: NSTextField, width: CGFloat) -> CGFloat {
@@ -1310,11 +1485,25 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                         element: self.window
                     )
                 }
+                if self.window?.isVisible == true {
+                    self.runLocalRuntimeDetection(announceOnlyOnChange: true)
+                    if !self.isMutatingMCPClient {
+                        self.runMCPClientDetection(announceOnlyOnChange: true)
+                    }
+                    self.runBookmarkSourceDetection(announceOnlyOnChange: true)
+                }
             }
         }
         shortcutsObserverID = state.observe(.shortcuts) { [weak self] in
             self?.updateShortcutPresetUI()
             self?.layoutAll()
+        }
+        aiSettingsObserverID = state.observe(.aiSettings) { [weak self] in
+            guard let self else { return }
+            let currentURL = self.state.settings.ai.ollamaBaseURL
+            guard currentURL != self.lastObservedOllamaBaseURL else { return }
+            self.lastObservedOllamaBaseURL = currentURL
+            self.detectLocalRuntimesAsync()
         }
     }
 
@@ -1327,6 +1516,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             state.removeObserver(id)
             shortcutsObserverID = nil
         }
+        if let id = aiSettingsObserverID {
+            state.removeObserver(id)
+            aiSettingsObserverID = nil
+        }
         observedState = nil
     }
 
@@ -1334,6 +1527,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     private func updateFullDiskAccessUI() {
         if hasFullDiskAccess {
+            fdaFeedback = nil
+            fdaFeedbackIsError = false
             fdaBadge.configure(
                 text: GotooL10n.text("welcome.fda.status.granted", defaultValue: "Granted"),
                 tone: .success,
@@ -1514,6 +1709,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     }
 
     private func updateMCPClientsUI() {
+        refreshMCPButton.isEnabled = !isMutatingMCPClient
         if isDetectingMCPClients && mcpClientStatuses.isEmpty {
             for row in mcpClientRows {
                 row.removeFromSuperview()
@@ -1534,7 +1730,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             mcpClientRows.removeAll()
             mcpEmptyOrLoadingLabel.stringValue = GotooL10n.text(
                 "welcome.mcp.noneDetected",
-                defaultValue: "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
+                defaultValue: "No supported MCP clients detected yet. You can configure any client later in AI Settings."
             )
             return
         }
@@ -1569,8 +1765,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         client: SystemIntegrationService.MCPClientKind,
         action: SystemIntegrationService.MCPConfigMutationAction
     ) {
-        guard !isMutatingMCPClient else { return }
-        mcpMutationTask?.cancel()
+        guard !isMutatingMCPClient, mcpMutationTask == nil else { return }
         mcpMutationTask = Task { @MainActor [weak self] in
             await self?.performMCPClientConnect(client: client, action: action)
         }
@@ -1581,6 +1776,22 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         action: SystemIntegrationService.MCPConfigMutationAction
     ) async {
         guard !isMutatingMCPClient else { return }
+        isMutatingMCPClient = true
+        updateMCPClientsUI()
+        applyTheme()
+
+        var shouldRestoreFocus = false
+        defer {
+            isMutatingMCPClient = false
+            mcpMutationTask = nil
+            updateMCPClientsUI()
+            applyTheme()
+            let loop = rebuildKeyViewLoop()
+            if shouldRestoreFocus && !Task.isCancelled {
+                restoreMCPFocus(preferredClient: client, in: loop)
+            }
+        }
+
         let targetURL =
             mcpClientStatuses.first(where: { $0.client == client })?.configURL
             ?? SystemIntegrationService.mcpConfigFileURL(for: client)
@@ -1637,15 +1848,14 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
             style: .informational
         )
-        guard confirmed else { return }
+        guard confirmed, !Task.isCancelled else { return }
 
-        isMutatingMCPClient = true
-        updateMCPClientsUI()
-        applyTheme()
-
+        let installer = mcpClientInstaller
         do {
-            let result = try mcpClientInstaller(client, action)
-            isMutatingMCPClient = false
+            let result = try await Task.detached(priority: .userInitiated) {
+                try installer(client, action)
+            }.value
+            guard !Task.isCancelled else { return }
             if let idx = mcpClientStatuses.firstIndex(where: { $0.client == client }) {
                 mcpClientStatuses[idx] = result.updatedStatus
             } else {
@@ -1656,20 +1866,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                 format: GotooL10n.text("welcome.mcp.connectedFeedback", defaultValue: "Connected %@ to Gotoo MCP."),
                 client.displayName
             )
+            shouldRestoreFocus = true
         } catch {
-            isMutatingMCPClient = false
+            guard !Task.isCancelled else { return }
             mcpFeedbackIsError = true
             mcpFeedback = String(
                 format: GotooL10n.text("prefs.ai.mcp.status.mutationFailed", defaultValue: "✕ %@ MCP update failed: %@"),
                 client.displayName,
                 error.localizedDescription
             )
+            shouldRestoreFocus = true
         }
-
-        updateMCPClientsUI()
-        applyTheme()
-        let loop = rebuildKeyViewLoop()
-        restoreMCPFocus(preferredClient: client, in: loop)
 
         if !Task.isCancelled, let feedback = mcpFeedback, !feedback.isEmpty {
             announcementService.announce(
@@ -1825,7 +2032,28 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     // MARK: - Actions
 
     @objc private func openFullDiskAccessSettingsClicked() {
-        _ = openFullDiskAccessSettingsAction()
+        if openFullDiskAccessSettingsAction() {
+            if fdaFeedback != nil || fdaFeedbackIsError {
+                fdaFeedback = nil
+                fdaFeedbackIsError = false
+                applyTheme()
+            }
+        } else {
+            let message = GotooL10n.text(
+                "welcome.fda.openSettingsFailed",
+                defaultValue:
+                    "Could not open System Settings automatically. Open System Settings > Privacy & Security > Full Disk Access and enable Gotoo."
+            )
+            fdaFeedback = message
+            fdaFeedbackIsError = true
+            applyTheme()
+            announcementService.announce(
+                message,
+                priority: .high,
+                channel: .welcome,
+                element: window
+            )
+        }
     }
 
     private func applySelectedShortcutPreset(_ preset: ShortcutPreset) {
@@ -1898,6 +2126,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     @objc private func openAIPreferencesClicked() {
         onOpenAIPreferences?()
+    }
+
+    @objc private func refreshLocalAIClicked() {
+        detectLocalRuntimesAsync()
+    }
+
+    @objc private func refreshMCPClientsClicked() {
+        guard !isMutatingMCPClient else { return }
+        detectMCPClientsAsync()
+    }
+
+    @objc private func refreshBookmarkSourcesClicked() {
+        detectBookmarkSourcesAsync()
     }
 
     @objc private func importBookmarksClicked() {

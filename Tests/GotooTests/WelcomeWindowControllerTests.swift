@@ -887,4 +887,437 @@ struct WelcomeWindowControllerTests {
         )
         #expect(controller.bookmarkCountBadgeForTesting.text == expectedBadge)
     }
+
+    @Test("App reactivation refreshes all three async cards when visible and suppresses duplicate low-priority announcements")
+    @MainActor
+    func reactivationRefreshesAsyncCardsAndSuppressesUnchangedChatter() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let harness = makeAnnouncementHarness(lowPriorityEnabled: true)
+
+        let aiStatusesLock = OSAllocatedUnfairLock<[LocalModelRuntimeKind: LocalRuntimeStatus]>(initialState: [:])
+        let mcpStatusesLock = OSAllocatedUnfairLock<[SystemIntegrationService.MCPClientStatus]>(initialState: [])
+        let bookmarkSourcesLock = OSAllocatedUnfairLock<[DetectedBookmarkSource]>(initialState: [])
+        let countsLock = OSAllocatedUnfairLock<(ai: Int, mcp: Int, bookmarks: Int)>(initialState: (0, 0, 0))
+
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: {
+                countsLock.withLock { $0.ai += 1 }
+                return aiStatusesLock.withLock { $0 }
+            },
+            announcementService: harness.service,
+            mcpClientDetector: {
+                countsLock.withLock { $0.mcp += 1 }
+                return mcpStatusesLock.withLock { $0 }
+            },
+            bookmarkSourceDetector: {
+                countsLock.withLock { $0.bookmarks += 1 }
+                return bookmarkSourcesLock.withLock { $0 }
+            }
+        )
+        defer { controller.close() }
+
+        controller.showWindow(nil)
+        #expect(controller.window?.isVisible == true)
+
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
+        await controller.waitForBookmarkSourceDetectionForTesting()
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.count == 1)
+        #expect(harness.poster.posted.last?.priority == .low)
+
+        // Reactivation with unchanged results re-runs all three detectors without duplicate announcements
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
+        await controller.waitForBookmarkSourceDetectionForTesting()
+        harness.scheduler.advance(by: 0.20)
+
+        let afterUnchangedCounts = countsLock.withLock { $0 }
+        #expect(afterUnchangedCounts.ai == 2)
+        #expect(afterUnchangedCounts.mcp == 2)
+        #expect(afterUnchangedCounts.bookmarks == 2)
+        #expect(harness.poster.posted.count == 1)
+
+        // Reactivation with changed results updates UI and posts a new low-priority announcement
+        let sshURL = tempDir.appendingPathComponent("config")
+        aiStatusesLock.withLock {
+            $0 = [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .running,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    discoveredModels: ["qwen2.5:7b"]
+                )
+            ]
+        }
+        mcpStatusesLock.withLock {
+            $0 = [
+                SystemIntegrationService.MCPClientStatus(
+                    client: .cursor,
+                    state: .installed,
+                    configURL: SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: tempDir),
+                    configFileExists: false,
+                    configuredCommand: nil,
+                    configuredArgs: [],
+                    expectedCommand: "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+                )
+            ]
+        }
+        bookmarkSourcesLock.withLock {
+            $0 = [
+                DetectedBookmarkSource(format: .sshConfig, url: sshURL, displayPath: "~/.ssh/config")
+            ]
+        }
+
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
+        await controller.waitForBookmarkSourceDetectionForTesting()
+        harness.scheduler.advance(by: 0.20)
+
+        #expect(controller.localRuntimeStatusesForTesting[.ollama]?.installState == .running)
+        #expect(controller.mcpClientRowsForTesting.map(\.client) == [.cursor])
+        #expect(controller.detectedBookmarkSourcesForTesting.map(\.format) == [.sshConfig])
+        #expect(harness.poster.posted.count == 2)
+        #expect(harness.poster.posted.last?.priority == .low)
+    }
+
+    @Test("Updating ollamaBaseURL emits .aiSettings and re-runs local runtime detection with the live endpoint")
+    @MainActor
+    func liveOllamaBaseURLChangeTriggersLocalRuntimeDetection() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        var aiSettingsTopicCount = 0
+        let topicObserverID = state.observe(.aiSettings) {
+            aiSettingsTopicCount += 1
+        }
+        defer { state.removeObserver(topicObserverID) }
+
+        let probedEndpointsLock = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: {
+                let endpoint = await MainActor.run { state.settings.ai.ollamaBaseURL }
+                probedEndpointsLock.withLock { $0.append(endpoint) }
+                return [
+                    .ollama: LocalRuntimeStatus(
+                        runtime: .ollama,
+                        installState: .running,
+                        endpointURL: endpoint
+                    )
+                ]
+            },
+            mcpClientDetector: { [] },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        #expect(probedEndpointsLock.withLock { $0 } == [AISettings.defaultOllamaBaseURL])
+
+        // Unrelated AI setting change emits .aiSettings without re-probing local runtimes
+        state.updateSettings { settings in
+            settings.ai.ollamaModel = "llama3.2:3b"
+        }
+        #expect(aiSettingsTopicCount == 1)
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        #expect(probedEndpointsLock.withLock { $0 }.count == 1)
+
+        // Updating ollamaBaseURL emits .aiSettings and re-runs local runtime detection with the new URL
+        let updatedEndpoint = "http://127.0.0.1:11435/v1"
+        state.updateSettings { settings in
+            settings.ai.ollamaBaseURL = updatedEndpoint
+        }
+        #expect(aiSettingsTopicCount == 2)
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        #expect(probedEndpointsLock.withLock { $0 } == [AISettings.defaultOllamaBaseURL, updatedEndpoint])
+        #expect(controller.localRuntimeStatusesForTesting[.ollama]?.endpointURL == updatedEndpoint)
+    }
+
+    @Test("Cards 4, 5, and 6 expose manual Refresh buttons in keyViewLoopRoots with hairline default borders")
+    @MainActor
+    func manualRefreshButtonsTriggerDetectorsAndFollowGuardrail5AndKeyViewOrder() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let countsLock = OSAllocatedUnfairLock<(ai: Int, mcp: Int, bookmarks: Int)>(initialState: (0, 0, 0))
+
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: {
+                countsLock.withLock { $0.ai += 1 }
+                return [:]
+            },
+            mcpClientDetector: {
+                countsLock.withLock { $0.mcp += 1 }
+                return []
+            },
+            bookmarkSourceDetector: {
+                countsLock.withLock { $0.bookmarks += 1 }
+                return []
+            }
+        )
+        defer { controller.close() }
+
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
+        await controller.waitForBookmarkSourceDetectionForTesting()
+
+        let refreshButtons = [
+            controller.refreshLocalAIButtonForTesting,
+            controller.refreshMCPButtonForTesting,
+            controller.refreshBookmarksButtonForTesting,
+        ]
+        let defaultTheme = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: false)
+        for button in refreshButtons {
+            button.applyTheme(defaultTheme)
+            #expect(button.borderWidthForTesting == DesignTokens.strokeHairline)
+        }
+
+        let roots = controller.keyViewLoopRoots()
+        let aiOpenIdx = try #require(roots.firstIndex(where: { $0 === controller.openAIPrefsButtonForTesting }))
+        let aiRefreshIdx = try #require(roots.firstIndex(where: { $0 === controller.refreshLocalAIButtonForTesting }))
+        let mcpOpenIdx = try #require(roots.firstIndex(where: { $0 === controller.openMCPPrefsButtonForTesting }))
+        let mcpRefreshIdx = try #require(roots.firstIndex(where: { $0 === controller.refreshMCPButtonForTesting }))
+        let bmImportIdx = try #require(roots.firstIndex(where: { $0 === controller.importBookmarksButtonForTesting }))
+        let bmRefreshIdx = try #require(roots.firstIndex(where: { $0 === controller.refreshBookmarksButtonForTesting }))
+        #expect(aiRefreshIdx == aiOpenIdx + 1)
+        #expect(mcpRefreshIdx == mcpOpenIdx + 1)
+        #expect(bmRefreshIdx == bmImportIdx + 1)
+
+        controller.refreshLocalAIButtonForTesting.performClick(nil)
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        controller.refreshMCPButtonForTesting.performClick(nil)
+        await controller.waitForMCPClientDetectionForTesting()
+        controller.refreshBookmarksButtonForTesting.performClick(nil)
+        await controller.waitForBookmarkSourceDetectionForTesting()
+
+        let counts = countsLock.withLock { $0 }
+        #expect(counts.ai == 2)
+        #expect(counts.mcp == 2)
+        #expect(counts.bookmarks == 2)
+    }
+
+    @Test("Full Disk Access launch failure surfaces inline fallback feedback and .high announcement, then clears on recovery")
+    @MainActor
+    func fullDiskAccessLaunchFailureFeedbackAndRecovery() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let harness = makeAnnouncementHarness(lowPriorityEnabled: false)
+        var granted = false
+        var settingsOpenSucceeds = false
+
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { granted },
+            openFullDiskAccessSettingsAction: { settingsOpenSucceeds },
+            localRuntimeDetector: { [:] },
+            announcementService: harness.service,
+            mcpClientDetector: { [] },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        #expect(controller.fullDiskAccessFeedbackTextForTesting == nil)
+        #expect(controller.fdaFeedbackLabelForTesting.isHidden == true)
+
+        // Failed launch displays inline fallback instructions and posts .high announcement immediately
+        controller.triggerOpenFullDiskAccessSettingsForTesting()
+        let feedback = try #require(controller.fullDiskAccessFeedbackTextForTesting)
+        let expectedFeedback = GotooL10n.text(
+            "welcome.fda.openSettingsFailed",
+            defaultValue:
+                "Could not open System Settings automatically. Open System Settings > Privacy & Security > Full Disk Access and enable Gotoo."
+        )
+        #expect(feedback == expectedFeedback)
+        #expect(controller.fdaFeedbackLabelForTesting.isHidden == false)
+        #expect(harness.poster.posted.count == 1)
+        #expect(harness.poster.posted.last?.priority == .high)
+        #expect(harness.poster.posted.last?.message == feedback)
+
+        // Succeeding on retry clears the inline error feedback
+        settingsOpenSucceeds = true
+        controller.triggerOpenFullDiskAccessSettingsForTesting()
+        #expect(controller.fullDiskAccessFeedbackTextForTesting == nil)
+        #expect(controller.fdaFeedbackLabelForTesting.isHidden == true)
+
+        // Becoming granted also clears any prior launch error feedback
+        settingsOpenSucceeds = false
+        controller.triggerOpenFullDiskAccessSettingsForTesting()
+        #expect(controller.fullDiskAccessFeedbackTextForTesting != nil)
+
+        granted = true
+        controller.refreshLiveStatus()
+        #expect(controller.isFullDiskAccessGrantedForTesting == true)
+        #expect(controller.fullDiskAccessFeedbackTextForTesting == nil)
+        #expect(controller.fdaFeedbackLabelForTesting.isHidden == true)
+    }
+
+    @Test("MCP connect guards concurrent clicks during confirmation, restores state on cancel, and runs installer off @MainActor")
+    @MainActor
+    func mcpConnectEarlyGuardCancelCleanupAndOffMainActorInstall() async throws {
+        let tempDir = try makeTempDir()
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let cursorStatus = SystemIntegrationService.MCPClientStatus(
+            client: .cursor,
+            state: .installed,
+            configURL: SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: tempDir),
+            configFileExists: false,
+            configuredCommand: nil,
+            configuredArgs: [],
+            expectedCommand: appBinary
+        )
+        let detectCountLock = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let installCountLock = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let installerRanOnMainThreadLock = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let installerStartedLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let allowInstallerFinish = DispatchSemaphore(value: 0)
+        defer { allowInstallerFinish.signal() }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { [:] },
+            mcpClientDetector: {
+                detectCountLock.withLock { $0 += 1 }
+                return [cursorStatus]
+            },
+            mcpClientInstaller: { client, action in
+                installCountLock.withLock { $0 += 1 }
+                installerRanOnMainThreadLock.withLock { $0 = Thread.isMainThread }
+                installerStartedLock.withLock { $0 = true }
+                _ = allowInstallerFinish.wait(timeout: .now() + 2.0)
+                let updated = SystemIntegrationService.MCPClientStatus(
+                    client: client,
+                    state: .connected,
+                    configURL: SystemIntegrationService.mcpConfigFileURL(for: client, homeDirectory: tempDir),
+                    configFileExists: true,
+                    configuredCommand: appBinary,
+                    configuredArgs: ["--mcp-stdio"],
+                    expectedCommand: appBinary
+                )
+                return SystemIntegrationService.MCPConfigMutationResult(
+                    client: client,
+                    action: action,
+                    configURL: updated.configURL,
+                    backupURL: nil,
+                    updatedStatus: updated
+                )
+            },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        controller.showWindow(nil)
+        await controller.waitForMCPClientDetectionForTesting()
+        #expect(detectCountLock.withLock { $0 } == 1)
+
+        // 1. Concurrent click during confirmation is ignored and cancellation restores clean state without error
+        var confirmCallCount = 0
+        var wasMutatingDuringConfirm = false
+        var refreshEnabledDuringConfirm = true
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCallCount += 1
+            wasMutatingDuringConfirm = controller.isMutatingMCPClientForTesting
+            refreshEnabledDuringConfirm = controller.refreshMCPButtonForTesting.isEnabled
+            controller.triggerConnectMCPClientClickForTesting(.cursor, action: .install)
+            return false
+        }
+
+        controller.triggerConnectMCPClientClickForTesting(.cursor, action: .install)
+        await controller.waitForMCPMutationForTesting()
+
+        #expect(confirmCallCount == 1)
+        #expect(wasMutatingDuringConfirm == true)
+        #expect(refreshEnabledDuringConfirm == false)
+        #expect(controller.isMutatingMCPClientForTesting == false)
+        #expect(controller.refreshMCPButtonForTesting.isEnabled == true)
+        #expect(controller.mcpFeedbackTextForTesting == nil)
+        #expect(installCountLock.withLock { $0 } == 0)
+
+        // 2. Confirmed mutation executes mcpClientInstaller off @MainActor, skips reactivation MCP refresh while active, and clears busy state via defer
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        controller.triggerConnectMCPClientClickForTesting(.cursor, action: .install)
+
+        for _ in 0..<100 where !installerStartedLock.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(installerStartedLock.withLock { $0 } == true)
+        #expect(controller.isMutatingMCPClientForTesting == true)
+        #expect(controller.refreshMCPButtonForTesting.isEnabled == false)
+
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(detectCountLock.withLock { $0 } == 1)
+
+        allowInstallerFinish.signal()
+        await controller.waitForMCPMutationForTesting()
+
+        #expect(installCountLock.withLock { $0 } == 1)
+        #expect(installerRanOnMainThreadLock.withLock { $0 } == false)
+        #expect(controller.isMutatingMCPClientForTesting == false)
+        #expect(controller.refreshMCPButtonForTesting.isEnabled == true)
+    }
+
+    @Test("Cards 4 and 5 use matching Open AI Settings button labels in English and Simplified Chinese")
+    @MainActor
+    func aiAndMCPCardsUseMatchingOpenAISettingsLabels() throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { [:] },
+            mcpClientDetector: { [] },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        #expect(controller.openAIPrefsButtonForTesting.title == controller.openMCPPrefsButtonForTesting.title)
+        #expect(
+            GotooL10n.text("welcome.ai.openPrefsButton", localeIdentifier: "en")
+                == GotooL10n.text("welcome.mcp.openPrefsButton", localeIdentifier: "en")
+        )
+        #expect(
+            GotooL10n.text("welcome.ai.openPrefsButton", localeIdentifier: "zh-Hans")
+                == GotooL10n.text("welcome.mcp.openPrefsButton", localeIdentifier: "zh-Hans")
+        )
+    }
 }
