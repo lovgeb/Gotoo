@@ -2454,7 +2454,7 @@ struct SearchAndSmartFoldersTests {
     }
 
     @MainActor
-    @Test("SmartFolderPredicateSheetController supports resizing, 200% text scaling, horizontal scroll expansion, and hairline borders")
+    @Test("SmartFolderPredicateSheetController supports resizing, 200% text scaling, reflow without horizontal overflow, and hairline borders")
     func smartFolderPredicateSheetTextScaleAndResizing() throws {
         let originalSettings = AppState.shared.settings
         defer {
@@ -2504,8 +2504,8 @@ struct SearchAndSmartFoldersTests {
         #expect(controller.saveButtonForTesting.frame.height == DesignTokens.scaledDimension(28))
         #expect(controller.saveButtonForTesting.frame.height > saveHeight100)
         #expect(controller.metadataCardForTesting.frame.height > metadataHeight100)
-        #expect(controller.rulesScrollViewForTesting.hasHorizontalScroller == true)
-        #expect(controller.rulesDocumentViewForTesting.frame.width > controller.rulesScrollViewForTesting.bounds.width)
+        #expect(controller.rulesScrollViewForTesting.hasHorizontalScroller == false)
+        #expect(controller.rulesDocumentViewForTesting.frame.width <= controller.rulesScrollViewForTesting.bounds.width + 0.5)
 
         // Unfocused cards preserve DesignTokens.strokeHairline (0.5pt) in default contrast mode.
         let theme = AppState.shared.resolvedTheme
