@@ -3397,6 +3397,315 @@ public enum GotooScaledSheetLayout {
     }
 }
 
+/// Shared scaled accessory form view for `NSAlert` and `NSSavePanel` modal dialogs.
+/// Centralizes text-scale responsive geometry (`GotooScaledSheetLayout` / `DesignTokens.scaledDimension`)
+/// and programmatic accessibility label association (`GotooAccessibilityHelpers.associateLabel`).
+@MainActor
+public final class GotooAccessoryFormView: NSView, TextScaleResponsive {
+
+    public struct FormRow {
+        public let label: NSTextField
+        public let control: NSView
+        public let baseControlHeight: CGFloat
+    }
+
+    public private(set) var rows: [FormRow] = []
+    public private(set) var preferredFormSize: NSSize
+
+    public let baseWidth: CGFloat
+    public let maxWidth: CGFloat
+    public let baseLabelWidth: CGFloat
+    public let baseMinControlWidth: CGFloat
+    public let baseControlHeight: CGFloat
+    public let baseRowSpacing: CGFloat
+    public let baseColumnGap: CGFloat
+    public let baseHorizontalPadding: CGFloat
+    public let baseVerticalPadding: CGFloat
+    public let baseFontSize: CGFloat
+    public let labelAlignment: NSTextAlignment
+    public var labelTextColor: NSColor?
+
+    public init(
+        baseWidth: CGFloat = 380,
+        maxWidth: CGFloat = 520,
+        baseLabelWidth: CGFloat = 112,
+        baseMinControlWidth: CGFloat = 160,
+        baseControlHeight: CGFloat = 26,
+        baseRowSpacing: CGFloat = 8,
+        baseColumnGap: CGFloat = 8,
+        baseHorizontalPadding: CGFloat = 0,
+        baseVerticalPadding: CGFloat = 8,
+        baseFontSize: CGFloat = 11.5,
+        labelAlignment: NSTextAlignment = .right,
+        labelTextColor: NSColor? = nil
+    ) {
+        self.baseWidth = baseWidth
+        self.maxWidth = max(baseWidth, maxWidth)
+        self.baseLabelWidth = baseLabelWidth
+        self.baseMinControlWidth = baseMinControlWidth
+        self.baseControlHeight = baseControlHeight
+        self.baseRowSpacing = baseRowSpacing
+        self.baseColumnGap = baseColumnGap
+        self.baseHorizontalPadding = baseHorizontalPadding
+        self.baseVerticalPadding = baseVerticalPadding
+        self.baseFontSize = baseFontSize
+        self.labelAlignment = labelAlignment
+        self.labelTextColor = labelTextColor
+        self.preferredFormSize = NSSize(width: baseWidth, height: 0)
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: baseWidth, height: 0)))
+        applyTextScale()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override var intrinsicContentSize: NSSize { preferredFormSize }
+
+    public override func layout() {
+        super.layout()
+        let effectiveWidth = max(preferredFormSize.width, bounds.width)
+        layoutRows(inWidth: effectiveWidth)
+    }
+
+    /// Registers a labeled control row, binds its accessibility label, and updates the form's frame.
+    @discardableResult
+    public func addRow(
+        labelText: String,
+        control: NSView,
+        baseControlHeight: CGFloat? = nil
+    ) -> FormRow {
+        let label = makeLabel(labelText)
+        GotooAccessibilityHelpers.associateLabel(label, with: control)
+        addSubview(label)
+        addSubview(control)
+
+        let row = FormRow(
+            label: label,
+            control: control,
+            baseControlHeight: baseControlHeight ?? self.baseControlHeight
+        )
+        rows.append(row)
+        applyTextScale()
+        return row
+    }
+
+    /// Registers a labeled editable `NSTextField` row.
+    @discardableResult
+    public func addLabeledTextField(
+        labelText: String,
+        value: String = "",
+        placeholder: String = "",
+        baseControlHeight: CGFloat? = nil
+    ) -> NSTextField {
+        let field = NSTextField(string: value)
+        field.font = DesignTokens.fontSmall(baseFontSize)
+        field.placeholderString = placeholder
+        addRow(labelText: labelText, control: field, baseControlHeight: baseControlHeight)
+        return field
+    }
+
+    /// Registers a labeled `GotooCapsuleTextField` row.
+    @discardableResult
+    public func addLabeledCapsuleTextField(
+        labelText: String,
+        field: GotooCapsuleTextField = GotooCapsuleTextField(frame: .zero),
+        placeholder: String? = nil,
+        baseControlHeight: CGFloat? = nil
+    ) -> GotooCapsuleTextField {
+        if let placeholder {
+            field.placeholderString = placeholder
+        }
+        field.applyTheme()
+        addRow(labelText: labelText, control: field, baseControlHeight: baseControlHeight)
+        return field
+    }
+
+    /// Registers a labeled native `NSPopUpButton` row.
+    @discardableResult
+    public func addLabeledPopUp(
+        labelText: String,
+        titles: [String],
+        selectedIndex: Int = 0,
+        target: AnyObject? = nil,
+        action: Selector? = nil,
+        baseControlHeight: CGFloat? = nil
+    ) -> NSPopUpButton {
+        let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        popUp.font = DesignTokens.fontSmall(baseFontSize)
+        popUp.addItems(withTitles: titles)
+        if !titles.isEmpty {
+            popUp.selectItem(at: max(0, min(selectedIndex, titles.count - 1)))
+        }
+        popUp.target = target
+        popUp.action = action
+        addRow(labelText: labelText, control: popUp, baseControlHeight: baseControlHeight)
+        return popUp
+    }
+
+    /// Registers a labeled `GotooPopUpButton` row.
+    @discardableResult
+    public func addLabeledGotooPopUp(
+        labelText: String,
+        popUp: GotooPopUpButton = GotooPopUpButton(frame: .zero),
+        baseControlHeight: CGFloat? = nil
+    ) -> GotooPopUpButton {
+        addRow(labelText: labelText, control: popUp, baseControlHeight: baseControlHeight)
+        return popUp
+    }
+
+    public func applyTextScale() {
+        let scaledFont = DesignTokens.fontSmall(baseFontSize)
+        for row in rows {
+            row.label.font = scaledFont
+            if let labelTextColor {
+                row.label.textColor = labelTextColor
+            }
+            if let responsiveControl = row.control as? any TextScaleResponsive {
+                responsiveControl.applyTextScale()
+            } else if let textField = row.control as? NSTextField {
+                textField.font = scaledFont
+            } else if let popUp = row.control as? NSPopUpButton {
+                popUp.font = scaledFont
+            }
+        }
+
+        let desiredWidth = min(maxWidth, max(baseWidth, DesignTokens.scaledDimension(baseWidth)))
+        let effectiveWidth = superview != nil ? max(desiredWidth, bounds.width) : desiredWidth
+        let metrics = computeLayoutMetrics(forWidth: effectiveWidth, labelFont: scaledFont)
+        preferredFormSize = NSSize(width: effectiveWidth, height: metrics.totalHeight)
+
+        if abs(frame.size.width - preferredFormSize.width) > 0.5
+            || abs(frame.size.height - preferredFormSize.height) > 0.5
+        {
+            frame.size = preferredFormSize
+        }
+        applyLayoutMetrics(metrics)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        superview?.needsLayout = true
+    }
+
+    private func makeLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = DesignTokens.fontSmall(baseFontSize)
+        label.alignment = labelAlignment
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 0
+        if let labelTextColor {
+            label.textColor = labelTextColor
+        }
+        return label
+    }
+
+    private struct LayoutMetrics {
+        let padX: CGFloat
+        let padY: CGFloat
+        let columnGap: CGFloat
+        let rowGap: CGFloat
+        let labelWidth: CGFloat
+        let controlX: CGFloat
+        let controlWidth: CGFloat
+        let labelHeights: [CGFloat]
+        let controlHeights: [CGFloat]
+        let rowHeights: [CGFloat]
+        let totalHeight: CGFloat
+    }
+
+    private func computeLayoutMetrics(forWidth totalWidth: CGFloat, labelFont: NSFont) -> LayoutMetrics {
+        let padX = DesignTokens.scaledDimension(baseHorizontalPadding)
+        let padY = DesignTokens.scaledDimension(baseVerticalPadding)
+        let columnGap = DesignTokens.scaledDimension(baseColumnGap)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(baseRowSpacing)
+
+        let availableInnerW = max(120, totalWidth - padX * 2)
+        let labels = rows.map(\.label)
+        for label in labels {
+            label.preferredMaxLayoutWidth = 0
+        }
+
+        let rawLabelW = GotooScaledSheetLayout.labelWidth(for: labels, minimum: baseLabelWidth, padding: 6)
+        let desiredMinControlW = max(120, DesignTokens.scaledDimension(baseMinControlWidth))
+        let effectiveMinControlW = min(desiredMinControlW, floor(availableInnerW * 0.58))
+        let maxLabelW = max(60, floor(availableInnerW - columnGap - effectiveMinControlW))
+        let labelW = min(rawLabelW, maxLabelW)
+        let controlX = padX + labelW + columnGap
+        let controlW = max(80, totalWidth - controlX - padX)
+
+        let singleLineLabelH = GotooScaledSheetLayout.singleLineHeight(for: labelFont)
+        let minControlTextH = GotooScaledSheetLayout.singleLineHeight(for: labelFont, extraPadding: 8)
+
+        var labelHeights: [CGFloat] = []
+        var controlHeights: [CGFloat] = []
+        var rowHeights: [CGFloat] = []
+        labelHeights.reserveCapacity(rows.count)
+        controlHeights.reserveCapacity(rows.count)
+        rowHeights.reserveCapacity(rows.count)
+
+        for row in rows {
+            row.label.preferredMaxLayoutWidth = labelW
+            let wrappedH = GotooScaledSheetLayout.wrappingTextHeight(
+                for: row.label.stringValue,
+                font: labelFont,
+                width: labelW,
+                minimum: singleLineLabelH
+            )
+            let labelH = max(singleLineLabelH, wrappedH)
+            let controlH = max(
+                GotooScaledSheetLayout.controlHeight(row.baseControlHeight),
+                minControlTextH
+            )
+            let rowH = max(labelH, controlH)
+            labelHeights.append(labelH)
+            controlHeights.append(controlH)
+            rowHeights.append(rowH)
+        }
+
+        let rowsTotalH = rowHeights.reduce(0, +)
+        let gapsTotalH = CGFloat(max(0, rows.count - 1)) * rowGap
+        let totalHeight = rows.isEmpty ? padY * 2 : padY * 2 + rowsTotalH + gapsTotalH
+
+        return LayoutMetrics(
+            padX: padX,
+            padY: padY,
+            columnGap: columnGap,
+            rowGap: rowGap,
+            labelWidth: labelW,
+            controlX: controlX,
+            controlWidth: controlW,
+            labelHeights: labelHeights,
+            controlHeights: controlHeights,
+            rowHeights: rowHeights,
+            totalHeight: totalHeight
+        )
+    }
+
+    private func layoutRows(inWidth totalWidth: CGFloat) {
+        let labelFont = DesignTokens.fontSmall(baseFontSize)
+        let metrics = computeLayoutMetrics(forWidth: totalWidth, labelFont: labelFont)
+        applyLayoutMetrics(metrics)
+    }
+
+    private func applyLayoutMetrics(_ metrics: LayoutMetrics) {
+        guard !rows.isEmpty else { return }
+        let topHeight = max(bounds.height, metrics.totalHeight)
+        var cursorY = topHeight - metrics.padY
+        for idx in rows.indices {
+            let rowH = metrics.rowHeights[idx]
+            let labelH = metrics.labelHeights[idx]
+            let controlH = metrics.controlHeights[idx]
+            cursorY -= rowH
+
+            let labelY = cursorY + floor((rowH - labelH) / 2)
+            let controlY = cursorY + floor((rowH - controlH) / 2)
+            rows[idx].label.frame = NSRect(x: metrics.padX, y: labelY, width: metrics.labelWidth, height: labelH)
+            rows[idx].control.frame = NSRect(x: metrics.controlX, y: controlY, width: metrics.controlWidth, height: controlH)
+
+            cursorY -= metrics.rowGap
+        }
+    }
+}
+
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
 @MainActor
 public final class GotooSegmentedPill: NSView, NSViewToolTipOwner, TextScaleResponsive {

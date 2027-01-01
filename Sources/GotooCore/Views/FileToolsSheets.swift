@@ -6171,10 +6171,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
 /// Accessory view embedded in the droplet export `NSSavePanel` for configuring optional remote path override and conflict policy.
 @MainActor
-public final class DropletSaveAccessoryView: NSView {
-    private let remotePathLabel: NSTextField
+public final class DropletSaveAccessoryView: NSView, TextScaleResponsive {
+    internal let formView: GotooAccessoryFormView
     private let remotePathField = GotooCapsuleTextField(frame: .zero)
-    private let conflictLabel: NSTextField
     private let conflictPopUp = GotooPopUpButton(frame: .zero)
 
     public var remotePathOverride: String? {
@@ -6190,59 +6189,59 @@ public final class DropletSaveAccessoryView: NSView {
         defaultRemotePath: String,
         defaultConflictPolicy: ConflictPolicyOption
     ) {
-        remotePathLabel = NSTextField.gotooOpticallyCenteredLabel(
-            GotooL10n.text("droplet.savePanel.remotePathLabel", defaultValue: "Remote Path"),
-            font: DesignTokens.fontSmall(11.5),
-            alignment: .right
-        )
-        conflictLabel = NSTextField.gotooOpticallyCenteredLabel(
-            GotooL10n.text("droplet.savePanel.conflictPolicyLabel", defaultValue: "Conflict Policy"),
-            font: DesignTokens.fontSmall(11.5),
-            alignment: .right
+        let theme = AppState.shared.resolvedTheme
+        formView = GotooAccessoryFormView(
+            baseWidth: 420,
+            maxWidth: 540,
+            baseLabelWidth: 112,
+            baseControlHeight: 26,
+            baseRowSpacing: 8,
+            baseHorizontalPadding: 14,
+            baseVerticalPadding: 12,
+            baseFontSize: 11.5,
+            labelAlignment: .right,
+            labelTextColor: theme.inkSecondary
         )
         super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 84))
 
-        let theme = AppState.shared.resolvedTheme
-        remotePathLabel.textColor = theme.inkSecondary
-        conflictLabel.textColor = theme.inkSecondary
-
-        remotePathField.placeholderString = defaultRemotePath.isEmpty ? "/" : defaultRemotePath
-        remotePathField.applyTheme()
         conflictPopUp.setCases(ConflictPolicyOption.allCases, selected: defaultConflictPolicy, title: \.localizedTitle)
+        formView.addLabeledCapsuleTextField(
+            labelText: GotooL10n.text("droplet.savePanel.remotePathLabel", defaultValue: "Remote Path"),
+            field: remotePathField,
+            placeholder: defaultRemotePath.isEmpty ? "/" : defaultRemotePath
+        )
+        formView.addLabeledGotooPopUp(
+            labelText: GotooL10n.text("droplet.savePanel.conflictPolicyLabel", defaultValue: "Conflict Policy"),
+            popUp: conflictPopUp
+        )
 
-        GotooAccessibilityHelpers.associateLabel(remotePathLabel, with: remotePathField)
-        GotooAccessibilityHelpers.associateLabel(conflictLabel, with: conflictPopUp)
-
-        addSubview(remotePathLabel)
-        addSubview(remotePathField)
-        addSubview(conflictLabel)
-        addSubview(conflictPopUp)
-        layoutControls()
+        addSubview(formView)
+        applyTextScale()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override var intrinsicContentSize: NSSize { formView.intrinsicContentSize }
+
     public override func layout() {
         super.layout()
-        layoutControls()
+        formView.frame = bounds
+        formView.layoutSubtreeIfNeeded()
     }
 
-    private func layoutControls() {
-        let padX: CGFloat = 14
-        let padY: CGFloat = 12
-        let rowGap: CGFloat = 8
-        let fieldH: CGFloat = 26
-        let labelW: CGFloat = 112
-        let fieldX = padX + labelW + 8
-        let fieldW = max(160, bounds.width - fieldX - padX)
-
-        let bottomRowY = padY
-        conflictLabel.frame = NSRect(x: padX, y: bottomRowY, width: labelW, height: fieldH)
-        conflictPopUp.frame = NSRect(x: fieldX, y: bottomRowY, width: fieldW, height: fieldH)
-
-        let topRowY = bottomRowY + fieldH + rowGap
-        remotePathLabel.frame = NSRect(x: padX, y: topRowY, width: labelW, height: fieldH)
-        remotePathField.frame = NSRect(x: fieldX, y: topRowY, width: fieldW, height: fieldH)
+    public func applyTextScale() {
+        formView.labelTextColor = AppState.shared.resolvedTheme.inkSecondary
+        formView.applyTextScale()
+        let desired = formView.preferredFormSize
+        let targetWidth = superview != nil ? max(bounds.width, desired.width) : desired.width
+        let targetSize = NSSize(width: targetWidth, height: desired.height)
+        if abs(frame.size.width - targetSize.width) > 0.5 || abs(frame.size.height - targetSize.height) > 0.5 {
+            frame.size = targetSize
+        }
+        formView.frame = bounds
+        formView.layoutSubtreeIfNeeded()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
 }
 
