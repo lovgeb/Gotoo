@@ -165,16 +165,6 @@ jobs:
           echo "Swift toolchain: ${SWIFT_VERSION}"
           echo "hash=$(printf '%s' "${SWIFT_VERSION}" | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-      - name: Restore SwiftPM release build artifacts
-        id: swift-release-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build
-          key: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-release-${{ matrix.arch }}-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-${{ hashFiles('Sources/**') }}
-          restore-keys: |
-            ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-release-${{ matrix.arch }}-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-
-            ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-release-${{ matrix.arch }}-${{ steps.swift-version.outputs.hash }}-
-
       - name: Detect Apple signing and notarization configuration
         id: signing_config
         shell: bash
@@ -349,13 +339,6 @@ jobs:
           fi
 
           codesign --verify --deep --strict -vvv dist/Gotoo.app
-
-      - name: Save SwiftPM release build artifacts
-        if: ${{ !cancelled() && steps.build-app.outcome == 'success' && steps.swift-release-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build
-          key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
 
       - name: Package Gotoo.app archive
         shell: bash
