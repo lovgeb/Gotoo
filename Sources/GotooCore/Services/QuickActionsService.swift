@@ -1,8 +1,6 @@
 import AppKit
-import CoreGraphics
 import Foundation
 import GotooAI
-import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 import os
