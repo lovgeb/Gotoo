@@ -84177,6 +84177,40 @@
         }
       }
     },
+    "viewOptions.virtualScreenHeader": {
+      "comment": "Subtitle shown in View Options for custom virtual screens",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Virtual Screen (Read-Only)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "虚拟页面（只读）"
+          }
+        }
+      }
+    },
+    "viewOptions.virtualScreenReadOnlyHint": {
+      "comment": "Notice shown in View Options when active pane displays a custom virtual screen",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-folder view options are unavailable on this screen."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此页面不支持按文件夹视图选项。"
+          }
+        }
+      }
+    },
     "viewOptions.windowTitle": {
       "comment": "Default title for View Options floating panel",
       "localizations": {

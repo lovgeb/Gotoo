@@ -4414,6 +4414,14 @@ public struct PaneState: Identifiable, Sendable {
         BookmarksLocationURL.isBookmarksURL(currentURL)
     }
 
+    public var isCustomVirtualScreen: Bool {
+        isShowingHome || isShowingAboutMac || isShowingBookmarks || ProjectHubLocationURL.isHubURL(currentURL)
+    }
+
+    public var supportsFolderViewOptions: Bool {
+        !isSearching && activeSmartFolderID == nil && !isCustomVirtualScreen
+    }
+
     public var searchBackend: PaneSearchBackend {
         if activeCloudAccountID != nil {
             return .cloud

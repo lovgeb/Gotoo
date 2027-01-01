@@ -712,4 +712,275 @@ struct PerFolderViewOptionsTests {
         scheduler.flush()
         #expect(poster.posted.count == 2)
     }
+
+    @Test("PaneState classifies custom virtual screens separately from browsable folder locations")
+    func paneStateVirtualScreenAndFolderViewOptionsSupport() {
+        let localPane = PaneState(currentURL: URL(fileURLWithPath: "/tmp/local-folder", isDirectory: true), viewMode: .list)
+        #expect(localPane.isCustomVirtualScreen == false)
+        #expect(localPane.supportsFolderViewOptions == true)
+
+        var searchPane = localPane
+        searchPane.isSearching = true
+        #expect(searchPane.isCustomVirtualScreen == false)
+        #expect(searchPane.supportsFolderViewOptions == false)
+
+        var smartFolderPane = localPane
+        smartFolderPane.activeSmartFolderID = UUID()
+        #expect(smartFolderPane.isCustomVirtualScreen == false)
+        #expect(smartFolderPane.supportsFolderViewOptions == false)
+
+        let homePane = PaneState(currentURL: HomeLocationURL.startURL, viewMode: .list)
+        #expect(homePane.isCustomVirtualScreen == true)
+        #expect(homePane.supportsFolderViewOptions == false)
+
+        let aboutMacPane = PaneState(currentURL: AboutMacLocationURL.overviewURL, viewMode: .list)
+        #expect(aboutMacPane.isCustomVirtualScreen == true)
+        #expect(aboutMacPane.supportsFolderViewOptions == false)
+
+        let bookmarksPane = PaneState(currentURL: BookmarksLocationURL.allURL, viewMode: .list)
+        #expect(bookmarksPane.isCustomVirtualScreen == true)
+        #expect(bookmarksPane.supportsFolderViewOptions == false)
+
+        let hubPane = PaneState(currentURL: ProjectHubLocationURL.make(hubID: UUID()), viewMode: .list)
+        #expect(hubPane.isCustomVirtualScreen == true)
+        #expect(hubPane.supportsFolderViewOptions == false)
+
+        // Browsable non-file folder locations must continue supporting View Options
+        let cloudPane = PaneState(
+            currentURL: CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root"),
+            viewMode: .list
+        )
+        #expect(cloudPane.isCustomVirtualScreen == false)
+        #expect(cloudPane.supportsFolderViewOptions == true)
+
+        let archivePane = PaneState(
+            currentURL: ArchiveLocationURL.make(archiveURL: URL(fileURLWithPath: "/tmp/sample.zip")),
+            viewMode: .list
+        )
+        #expect(archivePane.isCustomVirtualScreen == false)
+        #expect(archivePane.supportsFolderViewOptions == true)
+
+        let remotePane = PaneState(
+            currentURL: RemoteLocationURL.make(serverID: UUID(), remotePath: "/srv/data"),
+            viewMode: .list
+        )
+        #expect(remotePane.isCustomVirtualScreen == false)
+        #expect(remotePane.supportsFolderViewOptions == true)
+    }
+
+    @MainActor
+    @Test("ViewOptionsPanel renders localized titles, disabled controls, and read-only notices on virtual screens")
+    func viewOptionsVirtualScreensReadOnlyAndAnnouncements() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("virtual-screen-panel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let poster = MockViewOptionsAnnouncementPoster()
+        let scheduler = ManualViewOptionsScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0
+        )
+
+        let panelCtrl = ViewOptionsPanelController()
+        panelCtrl.announcementService = service
+        defer { panelCtrl.close(restoreFocus: false) }
+
+        let expectedHeader = GotooL10n.text("viewOptions.virtualScreenHeader", defaultValue: "Virtual Screen (Read-Only)")
+        let expectedHint = GotooL10n.text(
+            "viewOptions.virtualScreenReadOnlyHint",
+            defaultValue: "Per-folder view options are unavailable on this screen."
+        )
+        let expectedSearchHint = GotooL10n.text(
+            "viewOptions.searchReadOnlyHint",
+            defaultValue: "Per-folder overrides are disabled while viewing search results."
+        )
+
+        var settings = UserSettings()
+        settings.rememberFolderSort = true
+        let normalPane = PaneState(currentURL: dir, viewMode: .list)
+        let homePane = PaneState(currentURL: HomeLocationURL.startURL, viewMode: .list)
+        let aboutMacPane = PaneState(currentURL: AboutMacLocationURL.overviewURL, viewMode: .list)
+        let bookmarksPane = PaneState(currentURL: BookmarksLocationURL.allURL, viewMode: .list)
+        let defaultHubPane = PaneState(currentURL: ProjectHubLocationURL.make(hubID: UUID()), viewMode: .list)
+        var namedHubPane = PaneState(currentURL: ProjectHubLocationURL.make(hubID: UUID()), viewMode: .list)
+        var customTab = namedHubPane.activePaneTab
+        customTab.customTitle = "Release Workspace"
+        namedHubPane.activePaneTab = customTab
+
+        var searchPane = PaneState(currentURL: dir, viewMode: .list)
+        searchPane.isSearching = true
+
+        panelCtrl.show(relativeTo: nil, pane: normalPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isReadOnlyMode == false)
+        #expect(poster.posted.isEmpty)
+
+        // Transitioning from a normal folder to Home disables all controls and announces once
+        panelCtrl.sync(pane: homePane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isSearchMode == false)
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.panelForTesting.title == HomeLocationURL.localizedTitle)
+        #expect(panelCtrl.folderBadgeLabelForTesting.stringValue == expectedHeader)
+        #expect(panelCtrl.searchNoticeLabelForTesting.isHidden == false)
+        #expect(panelCtrl.searchNoticeLabelForTesting.stringValue == expectedHint)
+        #expect(panelCtrl.alwaysOpenCheckBoxForTesting.isEnabled == false)
+        #expect(panelCtrl.viewModePopUpForTesting.isEnabled == false)
+        #expect(panelCtrl.groupByPopUpForTesting.isEnabled == false)
+        #expect(panelCtrl.sortKeyPopUpForTesting.isEnabled == false)
+        #expect(panelCtrl.sortOrderPopUpForTesting.isEnabled == false)
+        #expect(panelCtrl.iconSizeSliderForTesting.isEnabled == false)
+        #expect(panelCtrl.calculateAllSizesCheckBoxForTesting.isEnabled == false)
+        #expect(panelCtrl.resetFolderButtonForTesting.isEnabled == false)
+        #expect(panelCtrl.useAsDefaultsButtonForTesting.isEnabled == false)
+        for colBox in panelCtrl.orderedColumnCheckBoxesForTesting {
+            #expect(colBox.isEnabled == false)
+        }
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.first?.message == expectedHint)
+        #expect(poster.posted.first?.priority == .medium)
+
+        // Switching to About This Mac updates title without emitting a duplicate announcement
+        panelCtrl.sync(pane: aboutMacPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.panelForTesting.title == AboutMacLocationURL.localizedTitle)
+        #expect(panelCtrl.folderBadgeLabelForTesting.stringValue == expectedHeader)
+        #expect(panelCtrl.searchNoticeLabelForTesting.stringValue == expectedHint)
+        #expect(poster.posted.count == 1)
+
+        // Switching to Bookmarks uses localized Bookmarks title without duplicate announcements
+        panelCtrl.sync(pane: bookmarksPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.panelForTesting.title == BookmarksLocationURL.localizedTitle)
+        #expect(panelCtrl.folderBadgeLabelForTesting.stringValue == expectedHeader)
+        #expect(poster.posted.count == 1)
+
+        // Switching to Project Hub uses default localized title or custom hub title
+        panelCtrl.sync(pane: defaultHubPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.panelForTesting.title == GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub"))
+        #expect(panelCtrl.folderBadgeLabelForTesting.stringValue == expectedHeader)
+        #expect(poster.posted.count == 1)
+
+        panelCtrl.sync(pane: namedHubPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.panelForTesting.title == "Release Workspace")
+        #expect(poster.posted.count == 1)
+
+        // Switching directly between a virtual screen and search results updates notice copy without duplicate announcements
+        panelCtrl.sync(pane: searchPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isSearchMode == true)
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.searchNoticeLabelForTesting.stringValue == expectedSearchHint)
+        #expect(poster.posted.count == 1)
+
+        panelCtrl.sync(pane: homePane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isSearchMode == false)
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.searchNoticeLabelForTesting.stringValue == expectedHint)
+        #expect(poster.posted.count == 1)
+
+        // Leaving read-only mode to a normal folder and returning to a virtual screen announces again
+        panelCtrl.sync(pane: normalPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isReadOnlyMode == false)
+        #expect(panelCtrl.searchNoticeLabelForTesting.isHidden == true)
+
+        panelCtrl.sync(pane: aboutMacPane, settings: settings)
+        scheduler.flush()
+        #expect(poster.posted.count == 2)
+        #expect(poster.posted.last?.message == expectedHint)
+    }
+
+    @MainActor
+    @Test("MainWindowController blocks View Options and sort preference mutations on custom virtual screens")
+    func mainWindowControllerBlocksVirtualScreenViewOptionMutations() throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let prevSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = prevSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let virtualURLs: [URL] = [
+            HomeLocationURL.startURL,
+            AboutMacLocationURL.overviewURL,
+            BookmarksLocationURL.allURL,
+            ProjectHubLocationURL.make(hubID: UUID()),
+        ]
+
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.hideViewOptionsPanel(restoreFocus: false)
+            controller.terminalPanel.terminateSession()
+            controller.close()
+        }
+        controller.bootstrap()
+
+        let activePaneID = try #require(state.activePane?.id)
+
+        for virtualURL in virtualURLs {
+            state.updateSettings { s in
+                s.rememberFolderSort = true
+                s.defaultViewMode = .list
+                s.defaultSortKey = .name
+                s.defaultSortAscending = true
+                s.defaultGroupBy = .none
+                s.defaultIconScaleLevel = 0
+                s.visibleListColumns = ["name", "size", "kind", "date"]
+                s.calculateAllFolderSizes = false
+                s.clearFolderSortPreference(for: virtualURL)
+            }
+
+            state.updatePane(id: activePaneID) { pane in
+                pane.resetSearchState()
+                pane.currentURL = virtualURL
+                pane.viewMode = .icons
+                pane.sortKey = .size
+                pane.sortAscending = false
+                pane.groupBy = .kind
+            }
+
+            controller.setAlwaysOpenInViewMode(true, paneID: activePaneID)
+            controller.setFolderIconScaleLevel(3, paneID: activePaneID)
+            controller.setFolderListColumnVisible("created", visible: true, paneID: activePaneID)
+            controller.setFolderCalculateAllSizes(true, paneID: activePaneID)
+            controller.sortBy(.date, paneID: activePaneID)
+            controller.setGroupBy(.date, paneID: activePaneID)
+            controller.applyActiveFolderViewOptionsAsDefaults()
+            controller.resetFolderSortToDefault(paneID: activePaneID)
+
+            #expect(state.settings.hasCustomSortPreference(for: virtualURL) == false)
+            #expect(state.settings.defaultViewMode == .list)
+            #expect(state.settings.defaultSortKey == .name)
+            #expect(state.settings.defaultSortAscending == true)
+            #expect(state.settings.defaultGroupBy == .none)
+            #expect(state.settings.defaultIconScaleLevel == 0)
+            #expect(state.settings.visibleListColumns == ["name", "size", "kind", "date"])
+            #expect(state.settings.calculateAllFolderSizes == false)
+            #expect(state.activePane?.viewMode == .icons)
+
+            // Also verify global defaults are not overwritten when rememberFolderSort is disabled
+            state.updateSettings { $0.rememberFolderSort = false }
+            controller.setFolderIconScaleLevel(4, paneID: activePaneID)
+            controller.setFolderListColumnVisible("tags", visible: true, paneID: activePaneID)
+            controller.setFolderCalculateAllSizes(true, paneID: activePaneID)
+            #expect(state.settings.defaultIconScaleLevel == 0)
+            #expect(state.settings.visibleListColumns == ["name", "size", "kind", "date"])
+            #expect(state.settings.calculateAllFolderSizes == false)
+        }
+    }
 }
