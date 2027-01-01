@@ -149,13 +149,14 @@ public enum RemoteChecksumService {
         }
     }
 
-    internal typealias FTPQuoteRunner = @Sendable (
-        ServerConnectionConfig,
-        [String],
-        String?,
-        TailscaleDialRoute?,
-        TimeInterval
-    ) async -> Result<FTPService.FTPQuoteTranscriptResult, FileOpError>
+    internal typealias FTPQuoteRunner =
+        @Sendable (
+            ServerConnectionConfig,
+            [String],
+            String?,
+            TailscaleDialRoute?,
+            TimeInterval
+        ) async -> Result<FTPService.FTPQuoteTranscriptResult, FileOpError>
 
     @TaskLocal internal static var ftpQuoteRunnerForTesting: FTPQuoteRunner?
     @TaskLocal internal static var ftpFeatCacheForTesting: FTPFeatCapabilityCache?
