@@ -806,13 +806,45 @@ public final class ProfileSyncCoordinator {
     public private(set) var isObserving: Bool = false
     public private(set) var activeFolderURL: URL?
 
+    private enum TombstoneMutation: Sendable {
+        case record(Date)
+        case clear
+    }
+
+    private struct TombstoneEdits {
+        var bookmarks: [UUID: TombstoneMutation] = [:]
+        var bookmarkCollections: [UUID: TombstoneMutation] = [:]
+        var workspaces: [UUID: TombstoneMutation] = [:]
+        var servers: [UUID: TombstoneMutation] = [:]
+        var syncPresets: [UUID: TombstoneMutation] = [:]
+
+        var isEmpty: Bool {
+            bookmarks.isEmpty
+                && bookmarkCollections.isEmpty
+                && workspaces.isEmpty
+                && servers.isEmpty
+                && syncPresets.isEmpty
+        }
+    }
+
     private let stateFileURL: URL
     private let snapshotProvider: @MainActor () -> ProfileSyncSnapshot
     private let applyMergedHandler: @MainActor (ProfileSyncSnapshot) -> Void
     private let syncEnabledProvider: @MainActor () -> Bool
     private let configuredFolderPathProvider: @MainActor () -> String
+    private let localStateLoader: @Sendable (URL) -> ProfileSyncLocalState?
+    private let localStateSaver: @Sendable (ProfileSyncLocalState, URL) -> Void
+    private let onBeforeCoordinatedSyncIO: (@Sendable (URL) -> Void)?
 
     private var localState: ProfileSyncLocalState
+    private var isLocalStateHydrated = false
+    private var hydrationTask: Task<Void, Never>?
+    private var preHydrationTombstoneEdits = TombstoneEdits()
+    private var hasStartedSync = false
+    private var isExecutingSyncIO = false
+    private var inFlightSyncTombstoneEdits = TombstoneEdits()
+    private var statePersistenceTask: Task<Void, Never>?
+    private var needsAnotherStatePersist = false
     private var filePresenter: ProfileSyncFilePresenter?
     private var pendingDebounceTask: Task<Void, Never>?
     private var inFlightSyncTask: Task<ProfileSyncResult, Never>?
@@ -820,13 +852,61 @@ public final class ProfileSyncCoordinator {
     private var lastWrittenBundleData: Data?
     private let debounceDuration: Duration
 
-    public init(
+    public convenience init(
         stateFileURL: URL = ProfileSyncCoordinator.defaultStateFileURL,
         debounceDuration: Duration = .milliseconds(450),
         syncEnabledProvider: (@MainActor () -> Bool)? = nil,
         configuredFolderPathProvider: (@MainActor () -> String)? = nil,
         snapshotProvider: (@MainActor () -> ProfileSyncSnapshot)? = nil,
         applyMergedHandler: (@MainActor (ProfileSyncSnapshot) -> Void)? = nil
+    ) {
+        self.init(
+            stateFileURL: stateFileURL,
+            debounceDuration: debounceDuration,
+            syncEnabledProvider: syncEnabledProvider,
+            configuredFolderPathProvider: configuredFolderPathProvider,
+            snapshotProvider: snapshotProvider,
+            applyMergedHandler: applyMergedHandler,
+            localStateLoader: nil,
+            localStateSaver: nil,
+            onBeforeCoordinatedSyncIO: nil
+        )
+    }
+
+    static func makeForTesting(
+        stateFileURL: URL,
+        debounceDuration: Duration = .milliseconds(20),
+        syncEnabledProvider: (@MainActor () -> Bool)? = nil,
+        configuredFolderPathProvider: (@MainActor () -> String)? = nil,
+        snapshotProvider: (@MainActor () -> ProfileSyncSnapshot)? = nil,
+        applyMergedHandler: (@MainActor (ProfileSyncSnapshot) -> Void)? = nil,
+        localStateLoader: (@Sendable (URL) -> ProfileSyncLocalState?)? = nil,
+        localStateSaver: (@Sendable (ProfileSyncLocalState, URL) -> Void)? = nil,
+        onBeforeCoordinatedSyncIO: (@Sendable (URL) -> Void)? = nil
+    ) -> ProfileSyncCoordinator {
+        ProfileSyncCoordinator(
+            stateFileURL: stateFileURL,
+            debounceDuration: debounceDuration,
+            syncEnabledProvider: syncEnabledProvider,
+            configuredFolderPathProvider: configuredFolderPathProvider,
+            snapshotProvider: snapshotProvider,
+            applyMergedHandler: applyMergedHandler,
+            localStateLoader: localStateLoader,
+            localStateSaver: localStateSaver,
+            onBeforeCoordinatedSyncIO: onBeforeCoordinatedSyncIO
+        )
+    }
+
+    private init(
+        stateFileURL: URL,
+        debounceDuration: Duration,
+        syncEnabledProvider: (@MainActor () -> Bool)?,
+        configuredFolderPathProvider: (@MainActor () -> String)?,
+        snapshotProvider: (@MainActor () -> ProfileSyncSnapshot)?,
+        applyMergedHandler: (@MainActor (ProfileSyncSnapshot) -> Void)?,
+        localStateLoader: (@Sendable (URL) -> ProfileSyncLocalState?)?,
+        localStateSaver: (@Sendable (ProfileSyncLocalState, URL) -> Void)?,
+        onBeforeCoordinatedSyncIO: (@Sendable (URL) -> Void)?
     ) {
         self.stateFileURL = stateFileURL
         self.debounceDuration = debounceDuration
@@ -850,7 +930,22 @@ public final class ProfileSyncCoordinator {
             ?? { merged in
                 AppState.shared.applyProfileSyncMerge(merged)
             }
-        self.localState = Self.loadLocalState(from: stateFileURL)
+        self.localStateLoader = localStateLoader ?? { Self.loadLocalState(from: $0) }
+        self.localStateSaver = localStateSaver ?? { Self.saveLocalState($0, to: $1) }
+        self.onBeforeCoordinatedSyncIO = onBeforeCoordinatedSyncIO
+        self.localState = ProfileSyncLocalState()
+        startLocalStateHydration()
+    }
+
+    var localStateForTesting: ProfileSyncLocalState {
+        localState
+    }
+
+    func waitForPendingStateWork() async {
+        await ensureLocalStateHydrated()
+        while let task = statePersistenceTask {
+            await task.value
+        }
     }
 
     public var lastSyncedAt: Date? {
@@ -916,56 +1011,74 @@ public final class ProfileSyncCoordinator {
     // MARK: - Tombstone Recording
 
     public func recordBookmarkDeletion(id: UUID, at date: Date = Date()) {
-        localState.bookmarkTombstones[id] = date
-        persistLocalStateAsync()
+        recordTombstone(id: id, at: date, stateKeyPath: \.bookmarkTombstones, editsKeyPath: \.bookmarks)
     }
 
     public func clearBookmarkTombstone(id: UUID) {
-        if localState.bookmarkTombstones.removeValue(forKey: id) != nil {
-            persistLocalStateAsync()
-        }
+        clearTombstone(id: id, stateKeyPath: \.bookmarkTombstones, editsKeyPath: \.bookmarks)
     }
 
     public func recordBookmarkCollectionDeletion(id: UUID, at date: Date = Date()) {
-        localState.bookmarkCollectionTombstones[id] = date
-        persistLocalStateAsync()
+        recordTombstone(id: id, at: date, stateKeyPath: \.bookmarkCollectionTombstones, editsKeyPath: \.bookmarkCollections)
     }
 
     public func clearBookmarkCollectionTombstone(id: UUID) {
-        if localState.bookmarkCollectionTombstones.removeValue(forKey: id) != nil {
-            persistLocalStateAsync()
-        }
+        clearTombstone(id: id, stateKeyPath: \.bookmarkCollectionTombstones, editsKeyPath: \.bookmarkCollections)
     }
 
     public func recordWorkspaceDeletion(id: UUID, at date: Date = Date()) {
-        localState.workspaceTombstones[id] = date
-        persistLocalStateAsync()
+        recordTombstone(id: id, at: date, stateKeyPath: \.workspaceTombstones, editsKeyPath: \.workspaces)
     }
 
     public func clearWorkspaceTombstone(id: UUID) {
-        if localState.workspaceTombstones.removeValue(forKey: id) != nil {
-            persistLocalStateAsync()
-        }
+        clearTombstone(id: id, stateKeyPath: \.workspaceTombstones, editsKeyPath: \.workspaces)
     }
 
     public func recordServerDeletion(id: UUID, at date: Date = Date()) {
-        localState.serverTombstones[id] = date
-        persistLocalStateAsync()
+        recordTombstone(id: id, at: date, stateKeyPath: \.serverTombstones, editsKeyPath: \.servers)
     }
 
     public func clearServerTombstone(id: UUID) {
-        if localState.serverTombstones.removeValue(forKey: id) != nil {
-            persistLocalStateAsync()
-        }
+        clearTombstone(id: id, stateKeyPath: \.serverTombstones, editsKeyPath: \.servers)
     }
 
     public func recordSyncPresetDeletion(id: UUID, at date: Date = Date()) {
-        localState.syncPresetTombstones[id] = date
-        persistLocalStateAsync()
+        recordTombstone(id: id, at: date, stateKeyPath: \.syncPresetTombstones, editsKeyPath: \.syncPresets)
     }
 
     public func clearSyncPresetTombstone(id: UUID) {
-        if localState.syncPresetTombstones.removeValue(forKey: id) != nil {
+        clearTombstone(id: id, stateKeyPath: \.syncPresetTombstones, editsKeyPath: \.syncPresets)
+    }
+
+    private func recordTombstone(
+        id: UUID,
+        at date: Date,
+        stateKeyPath: WritableKeyPath<ProfileSyncLocalState, [UUID: Date]>,
+        editsKeyPath: WritableKeyPath<TombstoneEdits, [UUID: TombstoneMutation]>
+    ) {
+        localState[keyPath: stateKeyPath][id] = date
+        if !isLocalStateHydrated {
+            preHydrationTombstoneEdits[keyPath: editsKeyPath][id] = .record(date)
+        }
+        if isExecutingSyncIO {
+            inFlightSyncTombstoneEdits[keyPath: editsKeyPath][id] = .record(date)
+        }
+        persistLocalStateAsync()
+    }
+
+    private func clearTombstone(
+        id: UUID,
+        stateKeyPath: WritableKeyPath<ProfileSyncLocalState, [UUID: Date]>,
+        editsKeyPath: WritableKeyPath<TombstoneEdits, [UUID: TombstoneMutation]>
+    ) {
+        let removed = localState[keyPath: stateKeyPath].removeValue(forKey: id) != nil
+        if !isLocalStateHydrated {
+            preHydrationTombstoneEdits[keyPath: editsKeyPath][id] = .clear
+        }
+        if isExecutingSyncIO {
+            inFlightSyncTombstoneEdits[keyPath: editsKeyPath][id] = .clear
+        }
+        if removed {
             persistLocalStateAsync()
         }
     }
@@ -1030,16 +1143,21 @@ public final class ProfileSyncCoordinator {
     }
 
     private func performSync(in folderURL: URL, now: Date) async -> ProfileSyncResult {
+        hasStartedSync = true
         updateStatus(.syncing)
+        await ensureLocalStateHydrated()
 
         let bundleURL = Self.bundleURL(in: folderURL)
         let presenter = filePresenter
         let capturedLocalSnapshot = snapshotProvider()
         let capturedLocalState = localState
         let previousWrittenData = lastWrittenBundleData
-        let stateURL = stateFileURL
+        let beforeIOHook = onBeforeCoordinatedSyncIO
 
-        let ioOutcome = await Task.detached(priority: .utility) {
+        isExecutingSyncIO = true
+        inFlightSyncTombstoneEdits = TombstoneEdits()
+
+        let ioOutcome = await BlockingIOExecutor.run(qos: .utility) {
             Self.executeCoordinatedSyncIO(
                 folderURL: folderURL,
                 bundleURL: bundleURL,
@@ -1047,10 +1165,14 @@ public final class ProfileSyncCoordinator {
                 localSnapshot: capturedLocalSnapshot,
                 localState: capturedLocalState,
                 previousWrittenData: previousWrittenData,
-                stateFileURL: stateURL,
-                now: now
+                now: now,
+                onBeforeIO: beforeIOHook
             )
-        }.value
+        }
+
+        let concurrentEdits = inFlightSyncTombstoneEdits
+        inFlightSyncTombstoneEdits = TombstoneEdits()
+        isExecutingSyncIO = false
 
         if let errorDescription = ioOutcome.errorDescription {
             updateStatus(.error(errorDescription))
@@ -1062,8 +1184,13 @@ public final class ProfileSyncCoordinator {
             )
         }
 
-        if let updatedState = ioOutcome.updatedLocalState {
+        if var updatedState = ioOutcome.updatedLocalState {
+            let hadConcurrentEdits = applyTombstoneEdits(concurrentEdits, to: &updatedState)
             localState = updatedState
+            if hadConcurrentEdits && isObserving {
+                needsResyncAfterInFlight = true
+            }
+            await persistLocalStateAndWait()
         }
         if let writtenData = ioOutcome.writtenBundleData {
             lastWrittenBundleData = writtenData
@@ -1103,9 +1230,10 @@ public final class ProfileSyncCoordinator {
         localSnapshot: ProfileSyncSnapshot,
         localState: ProfileSyncLocalState,
         previousWrittenData: Data?,
-        stateFileURL: URL,
-        now: Date
+        now: Date,
+        onBeforeIO: (@Sendable (URL) -> Void)? = nil
     ) -> CoordinatedIOOutcome {
+        onBeforeIO?(bundleURL)
         var outcome = CoordinatedIOOutcome()
         let fm = FileManager.default
         do {
@@ -1175,7 +1303,6 @@ public final class ProfileSyncCoordinator {
             }
         }
 
-        saveLocalState(mergeOutput.updatedLocalState, to: stateFileURL)
         outcome.updatedLocalState = mergeOutput.updatedLocalState
         outcome.mergedSnapshot = mergeOutput.mergedSnapshot
         outcome.didUpdateLocal = mergeOutput.localChanged
@@ -1275,11 +1402,78 @@ public final class ProfileSyncCoordinator {
         return decoder
     }
 
-    private nonisolated static func loadLocalState(from url: URL) -> ProfileSyncLocalState {
+    private func startLocalStateHydration() {
+        let stateURL = stateFileURL
+        let loadState = localStateLoader
+        hydrationTask = Task { @MainActor [weak self] in
+            let loaded = await BlockingIOExecutor.run(qos: .utility) {
+                loadState(stateURL)
+            }
+            guard let self else { return }
+            self.finishLocalStateHydration(with: loaded)
+        }
+    }
+
+    private func ensureLocalStateHydrated() async {
+        if isLocalStateHydrated {
+            return
+        }
+        if let hydrationTask {
+            await hydrationTask.value
+        }
+    }
+
+    private func finishLocalStateHydration(with loaded: ProfileSyncLocalState?) {
+        guard !isLocalStateHydrated else { return }
+        isLocalStateHydrated = true
+        hydrationTask = nil
+
+        let earlyEdits = preHydrationTombstoneEdits
+        preHydrationTombstoneEdits = TombstoneEdits()
+
+        if let loaded {
+            var merged = loaded
+            let hadEdits = applyTombstoneEdits(earlyEdits, to: &merged)
+            localState = merged
+            if hadEdits && merged != loaded {
+                persistLocalStateAsync()
+            }
+        }
+
+        if isObserving, !hasStartedSync, status == .idle, let lastSynced = localState.lastSyncedAt {
+            updateStatus(.synced(lastSynced))
+        }
+    }
+
+    private func applyTombstoneEdits(_ edits: TombstoneEdits, to state: inout ProfileSyncLocalState) -> Bool {
+        guard !edits.isEmpty else { return false }
+        Self.apply(edits.bookmarks, to: &state.bookmarkTombstones)
+        Self.apply(edits.bookmarkCollections, to: &state.bookmarkCollectionTombstones)
+        Self.apply(edits.workspaces, to: &state.workspaceTombstones)
+        Self.apply(edits.servers, to: &state.serverTombstones)
+        Self.apply(edits.syncPresets, to: &state.syncPresetTombstones)
+        return true
+    }
+
+    private nonisolated static func apply(
+        _ mutations: [UUID: TombstoneMutation],
+        to tombstones: inout [UUID: Date]
+    ) {
+        for (id, mutation) in mutations {
+            switch mutation {
+            case .record(let date):
+                tombstones[id] = date
+            case .clear:
+                tombstones.removeValue(forKey: id)
+            }
+        }
+    }
+
+    private nonisolated static func loadLocalState(from url: URL) -> ProfileSyncLocalState? {
         guard let data = try? Data(contentsOf: url),
             let decoded = try? makeDecoder().decode(ProfileSyncLocalState.self, from: data)
         else {
-            return ProfileSyncLocalState()
+            return nil
         }
         return decoded
     }
@@ -1290,10 +1484,37 @@ public final class ProfileSyncCoordinator {
     }
 
     private func persistLocalStateAsync() {
-        let snapshot = localState
-        let targetURL = stateFileURL
-        Task.detached(priority: .utility) {
-            Self.saveLocalState(snapshot, to: targetURL)
+        needsAnotherStatePersist = true
+        guard statePersistenceTask == nil else { return }
+
+        statePersistenceTask = Task { @MainActor [weak self] in
+            await self?.runStatePersistenceLoop()
+        }
+    }
+
+    private func persistLocalStateAndWait() async {
+        persistLocalStateAsync()
+        while let task = statePersistenceTask {
+            await task.value
+        }
+    }
+
+    private func runStatePersistenceLoop() async {
+        defer {
+            statePersistenceTask = nil
+        }
+
+        await ensureLocalStateHydrated()
+
+        while needsAnotherStatePersist {
+            needsAnotherStatePersist = false
+            let snapshot = localState
+            let targetURL = stateFileURL
+            let saveState = localStateSaver
+
+            await BlockingIOExecutor.run(qos: .utility) {
+                saveState(snapshot, targetURL)
+            }
         }
     }
 
