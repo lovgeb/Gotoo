@@ -41,10 +41,13 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     private let tableView = ArchiveInspectorTableView(frame: .zero)
     private var searchFieldHeightConstraint: NSLayoutConstraint?
+    private var standardLayoutConstraints: [NSLayoutConstraint] = []
+    private var wrappedLayoutConstraints: [NSLayoutConstraint] = []
     private let dividerLine = HairlineView(frame: .zero)
     private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
     private let previewHeaderDivider = HairlineView(frame: .zero)
     private let previewTextScroll = GotooScrollView(frame: .zero)
+    private lazy var previewTextContainer = GotooFocusableScrollContainer(scrollView: previewTextScroll)
     private let previewDocView = FlippedView(frame: .zero)
     private let previewTextLabel = NSTextField(wrappingLabelWithString: "")
     private let previewImageView = NSImageView(frame: .zero)
@@ -91,6 +94,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         extractAllGeneration &+= 1
         passwordStore.clearSession(passwordSessionID)
         super.close()
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        close()
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -310,12 +317,24 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         searchFieldHeightConstraint?.constant = searchField.intrinsicContentSize.height
         operationBar.applyTextScale()
         operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
+        updateAdaptiveLayoutConstraints()
         tableView.rowHeight = DesignTokens.scaledRowHeight(36)
         if tableView.numberOfRows > 0 {
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
         }
         window?.contentView?.needsLayout = true
         tableView.reloadData()
+    }
+
+    private func updateAdaptiveLayoutConstraints() {
+        let useWrappedLayout = DesignTokens.activeTextScale >= 1.5
+        if useWrappedLayout {
+            NSLayoutConstraint.deactivate(standardLayoutConstraints)
+            NSLayoutConstraint.activate(wrappedLayoutConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(wrappedLayoutConstraints)
+            NSLayoutConstraint.activate(standardLayoutConstraints)
+        }
     }
 
     public func applyTheme() {
@@ -350,6 +369,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         root.layer?.backgroundColor = theme.windowBackground.cgColor
 
         upBtn.controlSize = .small
+        upBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         upBtn.target = self
         upBtn.action = #selector(goUpClicked)
 
@@ -364,9 +384,23 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         statsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         searchField.placeholderString = "过滤归档内文件…"
+        searchField.setAccessibilityLabel(
+            GotooL10n.text("sidebar.search.accessibilityLabel", defaultValue: "Search Files")
+        )
         searchField.onTextChanged = { [weak self] q in
             self?.searchQuery = q
             self?.reloadDisplayedEntries()
+        }
+        searchField.onCommandSelector = { [weak self] selector in
+            guard let self, selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+            if !self.searchField.stringValue.isEmpty {
+                self.searchField.stringValue = ""
+                self.searchQuery = ""
+                self.reloadDisplayedEntries()
+                return true
+            }
+            self.cancelOperation(nil)
+            return true
         }
 
         mainCard.showsShadow = false
@@ -408,6 +442,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTitleLabel.font = DesignTokens.fontMedium(12.5)
         previewTitleLabel.textColor = theme.inkPrimary
         previewTitleLabel.lineBreakMode = .byTruncatingMiddle
+        previewTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
 
         previewTextLabel.isSelectable = true
@@ -419,6 +454,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         selectionSummaryLabel.font = DesignTokens.fontSmall(11.5)
         selectionSummaryLabel.textColor = theme.inkTertiary
         selectionSummaryLabel.lineBreakMode = .byTruncatingTail
+        selectionSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         previewDocView.translatesAutoresizingMaskIntoConstraints = false
         previewDocView.addSubview(previewTextLabel)
@@ -433,6 +469,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTextScroll.hasVerticalScroller = true
         previewTextScroll.drawsBackground = false
         previewTextScroll.borderType = .noBorder
+        previewTextContainer.setAccessibilityLabel(
+            GotooL10n.text("markdown.mode.preview", defaultValue: "Preview")
+        )
         NSLayoutConstraint.activate([
             previewDocView.widthAnchor.constraint(equalTo: previewTextScroll.contentView.widthAnchor)
         ])
@@ -441,13 +480,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewImageView.isHidden = true
 
         let mc = mainCard.contentContainer
-        for v: NSView in [tableScroll, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextScroll, previewImageView] {
+        for v: NSView in [tableScroll, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextContainer, previewImageView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             mc.addSubview(v)
         }
 
+        extractPrimaryBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         extractPrimaryBtn.target = self
         extractPrimaryBtn.action = #selector(extractPrimaryClicked)
+        extractToBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         extractToBtn.target = self
         extractToBtn.action = #selector(extractSelectedTo)
 
@@ -469,8 +510,17 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let upBtnTopPreferred = upBtn.topAnchor.constraint(equalTo: root.topAnchor, constant: 12)
         upBtnTopPreferred.priority = .defaultHigh
 
-        let mainCardTopPreferred = mainCard.topAnchor.constraint(equalTo: upBtn.bottomAnchor, constant: 12)
-        mainCardTopPreferred.priority = .defaultHigh
+        let standardSearchWidthPreferred = searchField.widthAnchor.constraint(equalToConstant: 230)
+        standardSearchWidthPreferred.priority = .defaultHigh
+
+        let standardMainCardTopPreferred = mainCard.topAnchor.constraint(equalTo: upBtn.bottomAnchor, constant: 12)
+        standardMainCardTopPreferred.priority = .defaultHigh
+
+        let wrappedSearchTopPreferred = searchField.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 6)
+        wrappedSearchTopPreferred.priority = .defaultHigh
+
+        let wrappedExtractTopPreferred = extractPrimaryBtn.topAnchor.constraint(equalTo: selectionSummaryLabel.bottomAnchor, constant: 8)
+        wrappedExtractTopPreferred.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             upBtnTopPreferred,
@@ -479,35 +529,24 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
             pathLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
             pathLabel.leadingAnchor.constraint(equalTo: upBtn.trailingAnchor, constant: 10),
-            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
 
             statsLabel.topAnchor.constraint(equalTo: pathLabel.bottomAnchor, constant: 1),
             statsLabel.leadingAnchor.constraint(equalTo: pathLabel.leadingAnchor),
-            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
 
-            searchField.centerYAnchor.constraint(equalTo: upBtn.centerYAnchor),
-            searchField.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 10),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            searchField.widthAnchor.constraint(equalToConstant: 230),
             searchFieldHeight,
 
-            mainCardTopPreferred,
-            mainCard.topAnchor.constraint(greaterThanOrEqualTo: upBtn.bottomAnchor, constant: 12),
-            mainCard.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 10),
-            mainCard.topAnchor.constraint(greaterThanOrEqualTo: searchField.bottomAnchor, constant: 10),
             mainCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             mainCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             mainCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
 
             footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: extractPrimaryBtn.topAnchor, constant: -12),
             footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             tableScroll.topAnchor.constraint(equalTo: mc.topAnchor, constant: 4),
             tableScroll.leadingAnchor.constraint(equalTo: mc.leadingAnchor, constant: 2),
             tableScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -4),
-            tableScroll.widthAnchor.constraint(equalTo: mc.widthAnchor, multiplier: 0.61),
 
             dividerLine.topAnchor.constraint(equalTo: mc.topAnchor),
             dividerLine.bottomAnchor.constraint(equalTo: mc.bottomAnchor),
@@ -523,23 +562,19 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             previewHeaderDivider.trailingAnchor.constraint(equalTo: mc.trailingAnchor),
             previewHeaderDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
-            previewTextScroll.topAnchor.constraint(equalTo: previewHeaderDivider.bottomAnchor, constant: 8),
-            previewTextScroll.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 12),
-            previewTextScroll.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -12),
-            previewTextScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -10),
+            previewTextContainer.topAnchor.constraint(equalTo: previewHeaderDivider.bottomAnchor, constant: 6),
+            previewTextContainer.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 10),
+            previewTextContainer.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -10),
+            previewTextContainer.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -8),
 
             previewImageView.topAnchor.constraint(equalTo: previewHeaderDivider.bottomAnchor, constant: 10),
             previewImageView.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 14),
             previewImageView.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -14),
             previewImageView.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -14),
 
-            selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
             selectionSummaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
 
-            operationBar.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
             operationBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
             operationBarMinH,
 
             extractPrimaryBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
@@ -547,7 +582,57 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
             extractToBtn.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
             extractToBtn.trailingAnchor.constraint(equalTo: extractPrimaryBtn.leadingAnchor, constant: -8),
+            extractToBtn.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 16),
         ])
+
+        standardLayoutConstraints = [
+            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
+
+            searchField.centerYAnchor.constraint(equalTo: upBtn.centerYAnchor),
+            searchField.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 10),
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            standardSearchWidthPreferred,
+            searchField.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, multiplier: 0.36),
+
+            standardMainCardTopPreferred,
+            mainCard.topAnchor.constraint(greaterThanOrEqualTo: upBtn.bottomAnchor, constant: 12),
+            mainCard.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 10),
+            mainCard.topAnchor.constraint(greaterThanOrEqualTo: searchField.bottomAnchor, constant: 10),
+
+            tableScroll.widthAnchor.constraint(equalTo: mc.widthAnchor, multiplier: 0.61),
+
+            footerDivider.bottomAnchor.constraint(equalTo: extractPrimaryBtn.topAnchor, constant: -12),
+            selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
+            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
+            operationBar.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
+            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
+        ]
+
+        wrappedLayoutConstraints = [
+            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
+
+            searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            wrappedSearchTopPreferred,
+            searchField.topAnchor.constraint(greaterThanOrEqualTo: upBtn.bottomAnchor, constant: 8),
+            searchField.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 6),
+
+            mainCard.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+
+            tableScroll.widthAnchor.constraint(equalTo: mc.widthAnchor, multiplier: 0.54),
+
+            selectionSummaryLabel.topAnchor.constraint(equalTo: footerDivider.bottomAnchor, constant: 8),
+            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
+            operationBar.topAnchor.constraint(equalTo: footerDivider.bottomAnchor, constant: 6),
+            operationBar.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
+
+            wrappedExtractTopPreferred,
+            extractPrimaryBtn.topAnchor.constraint(greaterThanOrEqualTo: selectionSummaryLabel.bottomAnchor, constant: 8),
+            extractPrimaryBtn.topAnchor.constraint(greaterThanOrEqualTo: operationBar.bottomAnchor, constant: 8),
+        ]
+
+        updateAdaptiveLayoutConstraints()
     }
 
     private func selectedArchiveEntries() -> [ArchiveEntry] {
@@ -637,13 +722,23 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 let previewLabel = GotooL10n.text("markdown.mode.preview", defaultValue: "Preview")
                 self.previewImageView.setAccessibilityLabel("\(previewLabel): \(entryName)")
                 self.previewImageView.isHidden = false
+                let wasVisible = !self.previewTextContainer.isHidden
+                self.previewTextContainer.isHidden = true
                 self.previewTextScroll.isHidden = true
+                if wasVisible {
+                    self.rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: self.tableView)
+                }
                 return
             }
 
             self.previewImageView.setAccessibilityLabel(nil)
             self.previewImageView.isHidden = true
+            let wasHidden = self.previewTextContainer.isHidden
+            self.previewTextContainer.isHidden = false
             self.previewTextScroll.isHidden = false
+            if wasHidden {
+                self.rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: self.tableView)
+            }
             let isBinaryZero = data.prefix(2048).contains(0)
             if !isBinaryZero, let txt = String(data: data, encoding: .utf8) {
                 let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
@@ -658,8 +753,23 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private func showPreviewMessage(_ text: String) {
         previewImageView.setAccessibilityLabel(nil)
         previewImageView.isHidden = true
+        let wasHidden = previewTextContainer.isHidden
+        previewTextContainer.isHidden = false
         previewTextScroll.isHidden = false
         previewTextLabel.stringValue = text
+        if wasHidden {
+            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: tableView)
+        }
+    }
+
+    private func announceCurrentDirectory() {
+        let message = "\(pathLabel.stringValue)，共 \(displayedEntries.count) 项"
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .fileTools,
+            element: window
+        )
     }
 
     @objc private func goUpClicked() {
@@ -668,6 +778,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let parent = (currentDirPath as NSString).deletingLastPathComponent
         currentDirPath = (parent == "." || parent == currentDirPath) ? "" : parent
         reloadDisplayedEntries()
+        announceCurrentDirectory()
     }
 
     private func enterDirectory(at row: Int) {
@@ -676,6 +787,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         searchField.stringValue = ""
         currentDirPath = entry.path
         reloadDisplayedEntries()
+        announceCurrentDirectory()
     }
 
     private func openSelectedDirectory() {
@@ -848,6 +960,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     internal var searchFieldHeightConstraintForTesting: NSLayoutConstraint? { searchFieldHeightConstraint }
     internal var mainCardForTesting: GotooCardView { mainCard }
     internal var previewImageViewForTesting: NSImageView { previewImageView }
+    internal var previewTextContainerForTesting: GotooFocusableScrollContainer { previewTextContainer }
+    internal var previewTextScrollForTesting: GotooScrollView { previewTextScroll }
 
     internal func setSearchQueryForTesting(_ query: String) {
         searchQuery = query
@@ -914,27 +1028,30 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
 }
 
 @MainActor
-private final class ArchiveInspectorTableView: NSTableView {
+private final class ArchiveInspectorTableView: GotooAccessibleTableView {
     var onOpenSelectedDirectory: (() -> Void)?
     var onNavigateUp: (() -> Void)?
 
-    override func keyDown(with event: NSEvent) {
+    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch event.keyCode {
         case 36 where mods.isEmpty, 76 where mods.isEmpty:
             onOpenSelectedDirectory?()
-            return
+            return true
         case 125 where mods == .command:
             onOpenSelectedDirectory?()
-            return
+            return true
         case 51 where mods.isEmpty:
             onNavigateUp?()
-            return
+            return true
         case 126 where mods == .command:
             onNavigateUp?()
-            return
+            return true
+        case 53 where mods.isEmpty:
+            doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            return true
         default:
-            super.keyDown(with: event)
+            return false
         }
     }
 }
@@ -962,12 +1079,24 @@ private final class ArchiveRowCell: NSTableCellView {
         let iconX: CGFloat = 10
         let nameX = iconX + iconSize + 6
         let trailingPad: CGFloat = 12
-        let gap: CGFloat = 10
-        let maxMetaWidth = max(80, floor((w - nameX - trailingPad - gap) * 0.55))
-        let metaWidth = min(DesignTokens.scaledDimension(190), maxMetaWidth)
         iconView.frame = NSRect(x: iconX, y: round(((h - iconSize) / 2) * 2) / 2, width: iconSize, height: iconSize)
-        metaLabel.frame = NSRect(x: w - trailingPad - metaWidth, y: 0, width: metaWidth, height: h)
-        nameLabel.frame = NSRect(x: nameX, y: 0, width: max(80, w - nameX - trailingPad - metaWidth - gap), height: h)
+
+        let stackVertically = DesignTokens.activeTextScale >= 1.5 && w < DesignTokens.scaledDimension(250)
+        if stackVertically {
+            let textWidth = max(60, w - nameX - trailingPad)
+            let nameHeight = ceil(h * 0.54)
+            let metaHeight = max(0, h - nameHeight)
+            metaLabel.alignment = .left
+            nameLabel.frame = NSRect(x: nameX, y: metaHeight, width: textWidth, height: nameHeight)
+            metaLabel.frame = NSRect(x: nameX, y: 0, width: textWidth, height: metaHeight)
+        } else {
+            let gap: CGFloat = 10
+            let maxMetaWidth = max(80, floor((w - nameX - trailingPad - gap) * 0.55))
+            let metaWidth = min(DesignTokens.scaledDimension(190), maxMetaWidth)
+            metaLabel.alignment = .right
+            metaLabel.frame = NSRect(x: w - trailingPad - metaWidth, y: 0, width: metaWidth, height: h)
+            nameLabel.frame = NSRect(x: nameX, y: 0, width: max(80, w - nameX - trailingPad - metaWidth - gap), height: h)
+        }
     }
 
     func configure(entry: ArchiveEntry, showFullPath: Bool, isSelected: Bool) {
@@ -1030,12 +1159,18 @@ private final class ArchiveRowCell: NSTableCellView {
 }
 
 @MainActor
-private final class ArchiveRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let visibleW = min(bounds.width, enclosingScrollView?.contentSize.width ?? bounds.width)
-        let pill = NSRect(x: 6, y: 2, width: max(20, visibleW - 12), height: max(10, bounds.height - 4))
-        theme.rowSelected.setFill()
-        NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
+private final class ArchiveRowView: GotooAccessibleTableRowView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        drawsSelectionBackground = true
+        focusRingCornerRadius = DesignTokens.radiusRow
+        focusRingInset = NSSize(width: 6, height: 2)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        drawsSelectionBackground = true
+        focusRingCornerRadius = DesignTokens.radiusRow
+        focusRingInset = NSSize(width: 6, height: 2)
     }
 }
