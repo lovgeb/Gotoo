@@ -26005,7 +26005,8 @@ extension MainWindowController {
             let candidate = pane.currentURL.lastPathComponent
             rawName = (candidate.isEmpty || candidate == "/") ? fallback : candidate
         }
-        let sanitized = rawName
+        let sanitized =
+            rawName
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
