@@ -1758,6 +1758,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         enum Kind {
             case local(shellPath: String)
             case ssh(spec: SSHProcessSpec, initialRemotePath: String?)
+            case command(title: String, command: String)
         }
 
         let id = UUID()
@@ -1775,6 +1776,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         var hasPendingUserInput = false
         var isExited = false
         var exitCode: Int32 = 0
+        var onExitCallback: (@MainActor (Int32) -> Void)?
 
         init(
             kind: Kind,
@@ -1808,6 +1810,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 return "local:\(currentDirectory.standardizedFileURL.path)"
             case .ssh(let spec, _):
                 return spec.scopeKey
+            case .command:
+                return "command:\(currentDirectory.standardizedFileURL.path)"
             }
         }
 
@@ -1818,6 +1822,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 return name.isEmpty ? "当前目录" : name
             case .ssh(let spec, _):
                 return spec.displayTitle
+            case .command(let title, _):
+                return title
             }
         }
 
@@ -1960,6 +1966,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 }
             case .ssh(let spec, _):
                 descriptions.append("SSH · \(spec.displayTitle)")
+            case .command(let title, _):
+                descriptions.append(title)
             }
         }
         return descriptions
@@ -2326,6 +2334,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 return shellPath
             case .ssh:
                 return "/bin/sh"
+            case .command:
+                return "/bin/zsh"
             case nil:
                 return TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)
             }
@@ -2528,6 +2538,39 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         return true
     }
 
+    /// Opens a dedicated labeled terminal tab executing `/bin/zsh -lc <command>` via `TerminalPTYSession.startProcess`.
+    @discardableResult
+    public func openCommandSession(
+        title: String,
+        command: String,
+        workingDirectory: URL,
+        fontSize: CGFloat,
+        fontFamily: String = AppState.shared.settings.terminalFontFamily,
+        onExit: (@MainActor (Int32) -> Void)? = nil
+    ) -> Bool {
+        let dir = workingDirectory.isFileURL ? workingDirectory.standardizedFileURL : FileManager.default.homeDirectoryForCurrentUser
+        applyFont(size: fontSize, family: fontFamily)
+        targetActiveDirectory = dir
+
+        let tabTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Quick Launch" : title
+        let tab = TerminalTabSession(
+            kind: .command(title: tabTitle, command: command),
+            title: tabTitle,
+            badgeText: "CMD",
+            symbolName: "bolt.fill",
+            currentDirectory: dir,
+            cols: canvasView.buffer.cols,
+            rows: canvasView.buffer.rows
+        )
+        tab.onExitCallback = onExit
+        sessions.append(tab)
+        bindSessionBufferCallbacks(tab)
+        switchToSession(tab)
+        let started = startCommandSession(session: tab, title: tabTitle, command: command, in: dir)
+        focusTerminal()
+        return started
+    }
+
     public func openNewLocalSession(in directory: URL? = nil, shell: String? = nil) {
         let dir =
             (directory?.isFileURL == true ? directory?.standardizedFileURL : nil)
@@ -2727,6 +2770,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                     }
                     self.syncTabBar()
                 }
+            case .command:
+                break
             }
         }
         tab.buffer.onPromptStateChanged = { [weak self, weak tab] inPromptInput in
@@ -2896,6 +2941,76 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         return started
     }
 
+    @discardableResult
+    private func startCommandSession(
+        session: TerminalTabSession,
+        title: String,
+        command: String,
+        in directory: URL
+    ) -> Bool {
+        stopSessionProcess(session)
+        session.title = title
+        session.badgeText = "CMD"
+        session.symbolName = "bolt.fill"
+        session.currentDirectory = directory
+        session.isExited = false
+        session.exitCode = 0
+        session.hasPendingUserInput = false
+        session.lastExecutedCommand = nil
+        session.tracker.reset()
+        session.buffer.feed(Data("\u{1b}\u{07}\u{1b}c".utf8))
+        session.buffer.clearScreenAndScrollback()
+
+        if activeSession?.id == session.id {
+            canvasView.isSessionExited = false
+            canvasView.hasPendingUserInput = false
+            canvasView.ghostText = ""
+            exitedBanner.isHidden = true
+        }
+
+        let coalescer = PTYOutputCoalescer()
+        session.coalescer = coalescer
+        let pty = TerminalPTYSession()
+        wirePTYHandlers(pty: pty, session: session, coalescer: coalescer)
+        session.pty = pty
+
+        let header = Data("$ \(command)\r\n".utf8)
+        session.buffer.feed(header)
+        if activeSession?.id == session.id {
+            canvasView.needsDisplay = true
+        }
+
+        var started = true
+        do {
+            try pty.startProcess(
+                executable: "/bin/zsh",
+                arguments: ["-lc", command],
+                workingDirectory: directory,
+                cols: session.buffer.cols,
+                rows: session.buffer.rows
+            )
+        } catch {
+            started = false
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("quickLaunch.action.runCommand", defaultValue: "Run Quick Launch command")
+            )
+            let msg = Data("\r\n[Quick Launch] \(mapped.message)\r\n".utf8)
+            session.buffer.feed(msg)
+            session.isExited = true
+            session.exitCode = -1
+            if activeSession?.id == session.id {
+                canvasView.isSessionExited = true
+                exitedBanner.isHidden = false
+                canvasView.needsDisplay = true
+            }
+            session.onExitCallback?(-1)
+        }
+        syncTabBar()
+        refreshHeaderState()
+        return started
+    }
+
     private func wirePTYHandlers(pty: TerminalPTYSession, session: TerminalTabSession, coalescer: PTYOutputCoalescer) {
         pty.onOutput = { [weak self, weak session, weak coalescer] data in
             coalescer?.enqueue(data) { [weak self, weak session] chunk in
@@ -2915,6 +3030,20 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 guard let self, let session, session.pty === pty else { return }
                 session.isExited = true
                 session.exitCode = code
+                if case .command = session.kind {
+                    let statusLine = String(
+                        format: GotooL10n.text(
+                            "quickLaunch.terminal.exitStatusLine",
+                            defaultValue: "\r\n[Quick Launch] Process exited with status %d\r\n"
+                        ),
+                        code
+                    )
+                    if self.activeSession?.id == session.id {
+                        self.canvasView.feedOutput(Data(statusLine.utf8))
+                    } else {
+                        session.buffer.feed(Data(statusLine.utf8))
+                    }
+                }
                 if self.activeSession?.id == session.id {
                     self.canvasView.isSessionExited = true
                     self.canvasView.ghostText = ""
@@ -2931,6 +3060,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 if let spec = session.sshSpec, code != 0 {
                     self.onSSHSessionUnexpectedExit?(spec.displayTitle, code, spec.badgeText == "TS-SSH")
                 }
+                session.onExitCallback?(code)
             }
         }
     }
@@ -3017,6 +3147,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         case .ssh(let spec, let initialRemotePath):
             active.remoteCurrentDirectory = initialRemotePath
             startSSHSession(session: active, spec: spec)
+        case .command(let title, let command):
+            startCommandSession(session: active, title: title, command: command, in: active.currentDirectory)
         }
         focusTerminal()
     }
@@ -3054,6 +3186,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                     } else {
                         detail = spec.externalCommandLine
                     }
+                case .command(_, let command):
+                    detail = "\(s.currentDirectory.path) · \(command)"
                 }
                 return TerminalSessionTabItem(
                     id: s.id,
@@ -3116,6 +3250,12 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 shellBadge.title = spec.badgeText
                 syncDirBtn.isHidden = true
                 sftpJumpBtn.isHidden = (spec.sftpConfig == nil)
+            case .command(let title, let command):
+                folderLabel.stringValue = title
+                folderLabel.toolTip = "\(active.currentDirectory.path) · \(command)"
+                shellBadge.title = active.badgeText
+                syncDirBtn.isHidden = true
+                sftpJumpBtn.isHidden = true
             }
         } else {
             let displayDir = targetActiveDirectory
@@ -3275,6 +3415,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             return session.buffer.osc133CommandRunning
         case .ssh:
             return session.buffer.osc133CommandRunning
+        case .command:
+            return true
         }
     }
 
@@ -3285,6 +3427,8 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             return session.pty?.isShellIdleAtPrompt == true && !session.buffer.osc133CommandRunning
         case .ssh:
             return !session.buffer.osc133CommandRunning
+        case .command:
+            return false
         }
     }
 

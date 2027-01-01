@@ -181,6 +181,84 @@ public enum ExternalEditorResolver {
     }
 }
 
+/// Context passed to `QuickLaunchService` carrying active-pane, opposite-pane, and stash state.
+public struct QuickLaunchContext: Sendable {
+    public var activeFolder: URL
+    public var activeSelection: [FileEntry]
+    public var targetFolder: URL?
+    public var targetSelection: [FileEntry]
+    public var stash: [FileEntry]
+    public var oppositePaneUnavailableIsRemote: Bool
+
+    public init(
+        activeFolder: URL,
+        activeSelection: [FileEntry] = [],
+        targetFolder: URL? = nil,
+        targetSelection: [FileEntry] = [],
+        stash: [FileEntry] = [],
+        oppositePaneUnavailableIsRemote: Bool = false
+    ) {
+        self.activeFolder = activeFolder
+        self.activeSelection = activeSelection
+        self.targetFolder = targetFolder
+        self.targetSelection = targetSelection
+        self.stash = stash
+        self.oppositePaneUnavailableIsRemote = oppositePaneUnavailableIsRemote
+    }
+}
+
+/// Captured execution result for a `.shellCommand` Quick Launch item run via `AsyncProcessRunner`.
+public struct QuickLaunchShellResult: Equatable, Sendable {
+    public let command: String
+    public let exitCode: Int32
+    public let stdout: String
+    public let stderr: String
+    public let timedOut: Bool
+    public let truncated: Bool
+    public let launchErrorMessage: String?
+
+    public init(
+        command: String,
+        exitCode: Int32,
+        stdout: String,
+        stderr: String,
+        timedOut: Bool = false,
+        truncated: Bool = false,
+        launchErrorMessage: String? = nil
+    ) {
+        self.command = command
+        self.exitCode = exitCode
+        self.stdout = stdout
+        self.stderr = stderr
+        self.timedOut = timedOut
+        self.truncated = truncated
+        self.launchErrorMessage = launchErrorMessage
+    }
+
+    public var isSuccess: Bool { launchErrorMessage == nil && !timedOut && exitCode == 0 }
+
+    /// Concise single-line excerpt from stderr (or stdout if stderr is empty) for status bar error reporting.
+    public var stderrExcerpt: String {
+        let primary = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = primary.isEmpty ? stdout.trimmingCharacters(in: .whitespacesAndNewlines) : primary
+        guard !source.isEmpty else { return "" }
+        let firstLine = source
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        if firstLine.count > 160 {
+            return String(firstLine.prefix(160)) + "…"
+        }
+        return firstLine
+    }
+}
+
+/// Describes a conflict when assigning a keyboard shortcut to a `QuickLaunchItem`.
+public enum QuickLaunchShortcutConflict: Equatable, Sendable {
+    case shortcutAction(ShortcutActionID)
+    case quickLaunchItem(id: UUID, name: String)
+}
+
 /// 编辑器探测与「快捷启动」引擎（应用启动 + 命令行脚本 + 上下文变量替换）。
 public enum QuickLaunchService {
 
@@ -353,33 +431,94 @@ public enum QuickLaunchService {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// 支持 `$folder`、`$file`、`$files`、`$name`、`$stash_items` 变量展开。
+    public static let oppositePaneTokens: [String] = [
+        "$target_folder",
+        "$target_files",
+        "$target_file",
+        "$target_name",
+    ]
+
+    public static let supportedVariablesSummary: String =
+        "$folder $file $files $name $stem $ext $target_folder $target_file $target_files $target_name $stash_items"
+
+    /// Returns true if the template references any opposite-pane macro token.
+    public static func containsOppositePaneToken(_ raw: String) -> Bool {
+        var index = raw.startIndex
+        while index < raw.endIndex {
+            if raw[index] == "$" {
+                let tail = raw[index...]
+                if oppositePaneTokens.contains(where: { tail.hasPrefix($0) }) {
+                    return true
+                }
+            }
+            index = raw.index(after: index)
+        }
+        return false
+    }
+
+    /// Returns true if the Quick Launch item's target or arguments reference any opposite-pane macro token.
+    public static func requiresOppositePane(_ item: QuickLaunchItem) -> Bool {
+        containsOppositePaneToken(item.target) || containsOppositePaneToken(item.arguments)
+    }
+
+    /// Expands active-pane, opposite-pane, stem/ext, and stash macros in a single lexical pass.
     public static func expandVariables(
         _ raw: String,
-        folder: URL,
-        selection: [FileEntry],
-        stash: [FileEntry],
+        context: QuickLaunchContext,
         shellEscape: Bool
     ) -> String {
         let fmt: (String) -> String = { s in shellEscape ? shellQuote(s) : s }
-        let localSelection = selection.filter { !$0.isRemote && $0.url.isFileURL }
-        let firstURL = localSelection.first?.url ?? folder
-        let filesJoined = (localSelection.isEmpty ? [folder] : localSelection.map(\.url))
+        let localSelection = context.activeSelection.filter { !$0.isRemote && $0.url.isFileURL }
+        let firstURL = localSelection.first?.url ?? context.activeFolder
+        let firstName = localSelection.first?.name ?? context.activeFolder.lastPathComponent
+        let filesJoined = (localSelection.isEmpty ? [context.activeFolder] : localSelection.map(\.url))
             .map { fmt($0.path) }
             .joined(separator: " ")
-        let stashJoined = stash.filter { !$0.isRemote && $0.url.isFileURL }
+        let stashJoined = context.stash.filter { !$0.isRemote && $0.url.isFileURL }
             .map { fmt($0.url.path) }
             .joined(separator: " ")
-        let folderValue = fmt(folder.path)
+        let folderValue = fmt(context.activeFolder.path)
         let fileValue = fmt(firstURL.path)
-        let nameValue = fmt(localSelection.first?.name ?? folder.lastPathComponent)
+        let nameValue = fmt(firstName)
+
+        let stemRaw = (firstName as NSString).deletingPathExtension
+        let extRaw = (firstName as NSString).pathExtension
+        let stemValue = fmt(stemRaw)
+        let extValue = extRaw.isEmpty ? "" : fmt(extRaw)
+
+        let targetFolderValue: String
+        let targetFileValue: String
+        let targetFilesValue: String
+        let targetNameValue: String
+        if let targetFolder = context.targetFolder, targetFolder.isFileURL {
+            let localTargetSelection = context.targetSelection.filter { !$0.isRemote && $0.url.isFileURL }
+            let firstTargetURL = localTargetSelection.first?.url ?? targetFolder
+            let firstTargetName = localTargetSelection.first?.name ?? targetFolder.lastPathComponent
+            targetFolderValue = fmt(targetFolder.path)
+            targetFileValue = fmt(firstTargetURL.path)
+            targetFilesValue = (localTargetSelection.isEmpty ? [targetFolder] : localTargetSelection.map(\.url))
+                .map { fmt($0.path) }
+                .joined(separator: " ")
+            targetNameValue = fmt(firstTargetName)
+        } else {
+            targetFolderValue = ""
+            targetFileValue = ""
+            targetFilesValue = ""
+            targetNameValue = ""
+        }
 
         let replacements: [(token: String, value: String)] = [
+            ("$target_folder", targetFolderValue),
+            ("$target_files", targetFilesValue),
+            ("$target_file", targetFileValue),
+            ("$target_name", targetNameValue),
             ("$stash_items", stashJoined),
             ("$folder", folderValue),
             ("$files", filesJoined),
             ("$file", fileValue),
             ("$name", nameValue),
+            ("$stem", stemValue),
+            ("$ext", extValue),
         ]
 
         var result = ""
@@ -398,6 +537,25 @@ public enum QuickLaunchService {
             index = raw.index(after: index)
         }
         return result
+    }
+
+    /// Expands variables for active-pane context (convenience overload preserving existing call sites).
+    public static func expandVariables(
+        _ raw: String,
+        folder: URL,
+        selection: [FileEntry],
+        stash: [FileEntry],
+        shellEscape: Bool
+    ) -> String {
+        expandVariables(
+            raw,
+            context: QuickLaunchContext(
+                activeFolder: folder,
+                activeSelection: selection,
+                stash: stash
+            ),
+            shellEscape: shellEscape
+        )
     }
 
     @discardableResult
@@ -437,66 +595,177 @@ public enum QuickLaunchService {
         return (launchedCount, grouped.missingRuleAppPaths)
     }
 
-    public static func launch(
-        _ item: QuickLaunchItem,
-        folder: URL,
-        selection: [FileEntry],
-        stash: [FileEntry]
+    /// Validates and builds the expanded shell command string for a `.shellCommand` Quick Launch item.
+    public static func buildShellCommand(
+        for item: QuickLaunchItem,
+        context: QuickLaunchContext
     ) -> Result<String, FileOpError> {
         let trimmedTarget = item.target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTarget.isEmpty else {
-            return .failure(FileOpError(message: "快捷启动项「\(item.name)」未配置目标路径或命令"))
-        }
-
-        switch item.kind {
-        case .application:
-            let appPath = (trimmedTarget as NSString).expandingTildeInPath
-            let appURL = URL(fileURLWithPath: appPath)
-            guard FileManager.default.fileExists(atPath: appURL.path) else {
-                return .failure(FileOpError(message: "找不到应用：\(appURL.path)"))
-            }
-            let localTargets = selection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
-            let openURLs = localTargets.isEmpty ? [folder] : localTargets
-            let cfg = NSWorkspace.OpenConfiguration()
-            if !item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let expandedArgs = expandVariables(
-                    item.arguments,
-                    folder: folder,
-                    selection: selection,
-                    stash: stash,
-                    shellEscape: false
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "quickLaunch.error.emptyTarget",
+                            defaultValue: "Quick Launch item \"%@\" has no configured target path or command."
+                        ),
+                        item.name
+                    )
                 )
-                cfg.arguments = expandedArgs.split(separator: " ").map(String.init)
-            }
-            NSWorkspace.shared.open(openURLs, withApplicationAt: appURL, configuration: cfg)
-            return .success("已启动「\(item.name)」")
-
-        case .shellCommand:
-            let expandedTarget = expandVariables(
-                trimmedTarget,
-                folder: folder,
-                selection: selection,
-                stash: stash,
-                shellEscape: true
             )
-            let expandedArgs =
-                item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? ""
-                : " " + expandVariables(item.arguments, folder: folder, selection: selection, stash: stash, shellEscape: true)
-            let command = expandedTarget + expandedArgs
+        }
+        if requiresOppositePane(item) && context.targetFolder == nil {
+            let message =
+                context.oppositePaneUnavailableIsRemote
+                ? GotooL10n.text(
+                    "quickLaunch.error.oppositePaneRemote",
+                    defaultValue: "This Quick Launch command requires a local folder in the opposite pane (remote or archive panes are not supported)."
+                )
+                : GotooL10n.text(
+                    "quickLaunch.error.oppositePaneMissing",
+                    defaultValue: "This Quick Launch command requires an open opposite local pane."
+                )
+            return .failure(FileOpError(message: message))
+        }
 
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = ["-lc", command]
-            process.currentDirectoryURL = folder
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-                return .success("已执行命令行：\(item.name)")
-            } catch {
-                return .failure(FileOpError.from(error, action: "启动快捷指令"))
+        let expandedTarget = expandVariables(trimmedTarget, context: context, shellEscape: true)
+        let trimmedArgs = item.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expandedArgs = trimmedArgs.isEmpty ? "" : " " + expandVariables(trimmedArgs, context: context, shellEscape: true)
+        return .success(expandedTarget + expandedArgs)
+    }
+
+    /// Launches an `.application` Quick Launch item with active/opposite-pane context.
+    public static func launchApplication(
+        _ item: QuickLaunchItem,
+        context: QuickLaunchContext
+    ) -> Result<String, FileOpError> {
+        let trimmedTarget = item.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTarget.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "quickLaunch.error.emptyTarget",
+                            defaultValue: "Quick Launch item \"%@\" has no configured target path or command."
+                        ),
+                        item.name
+                    )
+                )
+            )
+        }
+        if requiresOppositePane(item) && context.targetFolder == nil {
+            let message =
+                context.oppositePaneUnavailableIsRemote
+                ? GotooL10n.text(
+                    "quickLaunch.error.oppositePaneRemote",
+                    defaultValue: "This Quick Launch command requires a local folder in the opposite pane (remote or archive panes are not supported)."
+                )
+                : GotooL10n.text(
+                    "quickLaunch.error.oppositePaneMissing",
+                    defaultValue: "This Quick Launch command requires an open opposite local pane."
+                )
+            return .failure(FileOpError(message: message))
+        }
+
+        let appPath = (trimmedTarget as NSString).expandingTildeInPath
+        let appURL = URL(fileURLWithPath: appPath)
+        guard FileManager.default.fileExists(atPath: appURL.path) else {
+            return .failure(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "quickLaunch.error.appNotFound",
+                            defaultValue: "Application not found: %@"
+                        ),
+                        appURL.path
+                    )
+                )
+            )
+        }
+        let localTargets = context.activeSelection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let openURLs = localTargets.isEmpty ? [context.activeFolder] : localTargets
+        let cfg = NSWorkspace.OpenConfiguration()
+        if !item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let expandedArgs = expandVariables(item.arguments, context: context, shellEscape: false)
+            cfg.arguments = expandedArgs.split(separator: " ").map(String.init)
+        }
+        NSWorkspace.shared.open(openURLs, withApplicationAt: appURL, configuration: cfg)
+        return .success(
+            String(
+                format: GotooL10n.text("quickLaunch.status.launchedApp", defaultValue: "Launched \"%@\""),
+                item.name
+            )
+        )
+    }
+
+    /// Executes a `.shellCommand` Quick Launch item asynchronously via `AsyncProcessRunner` with bounded buffers and timeout.
+    public static func runShellCommand(
+        _ item: QuickLaunchItem,
+        context: QuickLaunchContext,
+        maxOutputBytes: Int = 512 * 1024,
+        timeoutSeconds: TimeInterval = 60
+    ) async -> QuickLaunchShellResult {
+        switch buildShellCommand(for: item, context: context) {
+        case .failure(let err):
+            return QuickLaunchShellResult(
+                command: "",
+                exitCode: -1,
+                stdout: "",
+                stderr: "",
+                timedOut: false,
+                truncated: false,
+                launchErrorMessage: err.message
+            )
+        case .success(let command):
+            let boundedBytes = max(1024, maxOutputBytes)
+            let procResult = await AsyncProcessRunner.run(
+                executableURL: URL(fileURLWithPath: "/bin/zsh"),
+                arguments: ["-lc", command],
+                currentDirectoryURL: context.activeFolder,
+                captureStdout: true,
+                captureStderr: true,
+                useNullStdin: true,
+                maxStdoutBytes: boundedBytes,
+                timeoutSeconds: timeoutSeconds
+            )
+            let stderrTruncated = procResult.stderr.count > boundedBytes
+            let boundedStderr = stderrTruncated ? procResult.stderr.prefix(boundedBytes) : procResult.stderr[...]
+            let stdoutText = String(decoding: procResult.stdout, as: UTF8.self)
+            let stderrText = String(decoding: boundedStderr, as: UTF8.self)
+            let launchErrMsg = procResult.launchError.map {
+                FileOpError.from($0, action: GotooL10n.text("quickLaunch.action.runCommand", defaultValue: "Run Quick Launch command")).message
+            }
+            return QuickLaunchShellResult(
+                command: command,
+                exitCode: procResult.terminationStatus,
+                stdout: stdoutText,
+                stderr: stderrText,
+                timedOut: procResult.timedOut,
+                truncated: procResult.truncatedStdout || stderrTruncated,
+                launchErrorMessage: launchErrMsg
+            )
+        }
+    }
+
+    /// Checks whether a candidate `KeyBinding` conflicts with `ShortcutRegistry` or another `QuickLaunchItem`.
+    public static func findShortcutConflict(
+        for candidate: KeyBinding,
+        excludingItemID: UUID?,
+        quickLaunchItems: [QuickLaunchItem],
+        preset: ShortcutPreset = .gotooDefault,
+        customShortcuts: [String: KeyBinding] = [:]
+    ) -> QuickLaunchShortcutConflict? {
+        guard !candidate.keyEquivalent.isEmpty else { return nil }
+        for desc in ShortcutRegistry.allDescriptors {
+            if ShortcutRegistry.effectiveBinding(for: desc.action, preset: preset, custom: customShortcuts) == candidate {
+                return .shortcutAction(desc.action)
             }
         }
+        for item in quickLaunchItems where item.id != excludingItemID {
+            if item.shortcut == candidate {
+                return .quickLaunchItem(id: item.id, name: item.name)
+            }
+        }
+        return nil
     }
 }

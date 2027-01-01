@@ -4080,12 +4080,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 severity: .success
             )
         case .launchQuickLaunchItem(let item, let targetDirectory):
-            switch QuickLaunchService.launch(item, folder: targetDirectory, selection: [], stash: state.stashEntries) {
-            case .success(let msg):
-                state.setStatus(msg, severity: .success)
-            case .failure(let err):
-                state.setStatus(err.message, severity: .error)
-            }
+            executeQuickLaunch(
+                item,
+                activeFolder: targetDirectory,
+                activeSelection: [],
+                activePaneID: state.activePane?.id
+            )
         case .error(let message):
             state.setStatus(message, severity: .info)
         }
@@ -7055,6 +7055,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return false
             }
             exitSearch()
+            return true
+        }
+
+        if !isTerminalFocus,
+            !isTextInputOrEditorFocused,
+            let matchedQuickLaunch = state.settings.quickLaunchItems.first(where: { item in
+                item.isEnabled && item.shortcut?.matches(event: event) == true
+            })
+        {
+            if !event.isARepeat {
+                runQuickLaunch(id: matchedQuickLaunch.id)
+            }
             return true
         }
 
@@ -18843,17 +18855,265 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let pane = state.activePane,
             pane.activeCloudAccountID == nil,
             pane.activeServerID == nil,
+            !pane.isBrowsingArchive,
             pane.currentURL.isFileURL
         else {
-            state.setStatus("快捷启动仅支持本地工作区上下文", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "quickLaunch.error.localPaneOnly",
+                    defaultValue: "Quick Launch is only available in local folders."
+                ),
+                severity: .info
+            )
             return
         }
         guard let item = state.settings.quickLaunchItems.first(where: { $0.id == id }) else { return }
-        switch QuickLaunchService.launch(item, folder: pane.currentURL, selection: activeSelection, stash: state.stashEntries) {
-        case .success(let msg):
-            state.setStatus(msg, severity: .success)
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+        executeQuickLaunch(
+            item,
+            activeFolder: pane.currentURL,
+            activeSelection: activeSelection,
+            activePaneID: pane.id
+        )
+    }
+
+    private func buildQuickLaunchContext(
+        activeFolder: URL,
+        activeSelection: [FileEntry],
+        activePaneID: UUID?
+    ) -> (context: QuickLaunchContext, affectedPaneIDs: [UUID]) {
+        var affectedPaneIDs: [UUID] = []
+        if let activePaneID {
+            affectedPaneIDs.append(activePaneID)
+        }
+        var targetFolder: URL?
+        var targetSelection: [FileEntry] = []
+        var oppositeIsRemote = false
+
+        if let tab = state.activeTab, tab.isMultiPane {
+            let panes = tab.visiblePanes
+            let sourceID = activePaneID ?? tab.activePaneID
+            if let srcIdx = panes.firstIndex(where: { $0.id == sourceID }), panes.count > 1 {
+                let dst = panes[(srcIdx + 1) % panes.count]
+                if dst.activeServerID == nil,
+                    dst.activeCloudAccountID == nil,
+                    !dst.isBrowsingArchive,
+                    dst.currentURL.isFileURL
+                {
+                    targetFolder = dst.currentURL
+                    targetSelection = dst.selectedEntries.filter { !$0.isRemote && $0.url.isFileURL }
+                    if !affectedPaneIDs.contains(dst.id) {
+                        affectedPaneIDs.append(dst.id)
+                    }
+                } else {
+                    oppositeIsRemote = true
+                }
+            }
+        }
+
+        let context = QuickLaunchContext(
+            activeFolder: activeFolder,
+            activeSelection: activeSelection,
+            targetFolder: targetFolder,
+            targetSelection: targetSelection,
+            stash: state.stashEntries,
+            oppositePaneUnavailableIsRemote: oppositeIsRemote
+        )
+        return (context, affectedPaneIDs)
+    }
+
+    private func refreshLocalPanesAfterQuickLaunch(paneIDs: [UUID]) {
+        guard let tab = state.activeTab else { return }
+        for pid in paneIDs {
+            guard let pane = tab.panes.first(where: { $0.id == pid }),
+                pane.activeServerID == nil,
+                pane.activeCloudAccountID == nil,
+                !pane.isBrowsingArchive,
+                pane.currentURL.isFileURL
+            else { continue }
+            reloadPane(pid)
+        }
+    }
+
+    private func executeQuickLaunch(
+        _ item: QuickLaunchItem,
+        activeFolder: URL,
+        activeSelection: [FileEntry],
+        activePaneID: UUID?
+    ) {
+        let (context, affectedPaneIDs) = buildQuickLaunchContext(
+            activeFolder: activeFolder,
+            activeSelection: activeSelection,
+            activePaneID: activePaneID
+        )
+
+        switch item.kind {
+        case .application:
+            switch QuickLaunchService.launchApplication(item, context: context) {
+            case .success(let msg):
+                state.setStatus(msg, severity: .success)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+
+        case .shellCommand:
+            switch QuickLaunchService.buildShellCommand(for: item, context: context) {
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+                return
+            case .success(let expandedCommand):
+                switch item.executionMode {
+                case .embeddedTerminal:
+                    rightPanelAutoOpenedFromFileSelection = false
+                    rightPanelMode = .terminal
+                    state.markSSHAlertsSeen()
+                    rightPanelContainer.setMode(.terminal, notify: false)
+                    setRightPanelVisible(true, preferredMinWidth: 340)
+                    let shouldRefresh = item.refreshPanesOnExit
+                    let itemName = item.name
+                    let started = terminalPanel.openCommandSession(
+                        title: itemName,
+                        command: expandedCommand,
+                        workingDirectory: context.activeFolder,
+                        fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                        fontFamily: state.settings.terminalFontFamily,
+                        onExit: { [weak self] exitCode in
+                            guard let self else { return }
+                            if shouldRefresh {
+                                self.refreshLocalPanesAfterQuickLaunch(paneIDs: affectedPaneIDs)
+                            }
+                            if exitCode == 0 {
+                                self.state.setStatus(
+                                    String(
+                                        format: GotooL10n.text(
+                                            "quickLaunch.status.completed",
+                                            defaultValue: "Completed \"%@\""
+                                        ),
+                                        itemName
+                                    ),
+                                    severity: .success
+                                )
+                            } else {
+                                self.state.setStatus(
+                                    String(
+                                        format: GotooL10n.text(
+                                            "quickLaunch.status.failedExitCode",
+                                            defaultValue: "\"%@\" exited with code %d"
+                                        ),
+                                        itemName,
+                                        exitCode
+                                    ),
+                                    severity: .error
+                                )
+                            }
+                        }
+                    )
+                    if started {
+                        state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "quickLaunch.status.startedInTerminal",
+                                    defaultValue: "Running \"%@\" in embedded terminal…"
+                                ),
+                                itemName
+                            ),
+                            severity: .info
+                        )
+                    } else {
+                        state.setStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "quickLaunch.error.terminalLaunchFailed",
+                                    defaultValue: "Failed to start \"%@\" in embedded terminal."
+                                ),
+                                itemName
+                            ),
+                            severity: .error
+                        )
+                    }
+
+                case .background, .captureOutput:
+                    let mode = item.executionMode
+                    let shouldRefresh = item.refreshPanesOnExit
+                    let itemName = item.name
+                    state.setStatus(
+                        String(
+                            format: GotooL10n.text(
+                                "quickLaunch.status.running",
+                                defaultValue: "Running \"%@\"…"
+                            ),
+                            itemName
+                        ),
+                        severity: .info
+                    )
+                    Task { @MainActor [weak self] in
+                        let result = await QuickLaunchService.runShellCommand(item, context: context)
+                        guard let self else { return }
+                        if shouldRefresh {
+                            self.refreshLocalPanesAfterQuickLaunch(paneIDs: affectedPaneIDs)
+                        }
+                        if let launchErr = result.launchErrorMessage {
+                            self.state.setStatus(launchErr, severity: .error)
+                        } else if result.timedOut {
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.timedOut",
+                                        defaultValue: "\"%@\" timed out"
+                                    ),
+                                    itemName
+                                ),
+                                severity: .error
+                            )
+                        } else if result.exitCode == 0 {
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.completed",
+                                        defaultValue: "Completed \"%@\""
+                                    ),
+                                    itemName
+                                ),
+                                severity: .success
+                            )
+                        } else {
+                            let excerpt = result.stderrExcerpt
+                            if excerpt.isEmpty {
+                                self.state.setStatus(
+                                    String(
+                                        format: GotooL10n.text(
+                                            "quickLaunch.status.failedExitCode",
+                                            defaultValue: "\"%@\" exited with code %d"
+                                        ),
+                                        itemName,
+                                        result.exitCode
+                                    ),
+                                    severity: .error
+                                )
+                            } else {
+                                self.state.setStatus(
+                                    String(
+                                        format: GotooL10n.text(
+                                            "quickLaunch.status.failedExitCodeWithDetail",
+                                            defaultValue: "\"%@\" exited with code %d: %@"
+                                        ),
+                                        itemName,
+                                        result.exitCode,
+                                        excerpt
+                                    ),
+                                    severity: .error
+                                )
+                            }
+                        }
+
+                        if mode == .captureOutput, let hostWindow = self.window {
+                            let controller = QuickLaunchOutputSheetController(itemName: itemName, result: result)
+                            if let sheetWindow = controller.window {
+                                _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

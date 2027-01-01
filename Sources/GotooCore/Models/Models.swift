@@ -5053,6 +5053,23 @@ public enum QuickLaunchKind: String, CaseIterable, LegacyRawValueDecodable {
     }
 }
 
+public enum QuickLaunchExecutionMode: String, CaseIterable, Codable, Hashable, Sendable {
+    case background
+    case embeddedTerminal
+    case captureOutput
+
+    public var localizedTitle: String {
+        switch self {
+        case .background:
+            return GotooL10n.text("enum.quickLaunchExecutionMode.background", defaultValue: "Background")
+        case .embeddedTerminal:
+            return GotooL10n.text("enum.quickLaunchExecutionMode.embeddedTerminal", defaultValue: "Embedded Terminal")
+        case .captureOutput:
+            return GotooL10n.text("enum.quickLaunchExecutionMode.captureOutput", defaultValue: "Capture Output")
+        }
+    }
+}
+
 public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -5061,6 +5078,9 @@ public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
     public var arguments: String
     public var symbolName: String
     public var isEnabled: Bool
+    public var executionMode: QuickLaunchExecutionMode
+    public var shortcut: KeyBinding?
+    public var refreshPanesOnExit: Bool
 
     public init(
         id: UUID = UUID(),
@@ -5069,7 +5089,10 @@ public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
         target: String,
         arguments: String = "",
         symbolName: String = "bolt.fill",
-        isEnabled: Bool = true
+        isEnabled: Bool = true,
+        executionMode: QuickLaunchExecutionMode = .background,
+        shortcut: KeyBinding? = nil,
+        refreshPanesOnExit: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -5078,6 +5101,36 @@ public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
         self.arguments = arguments
         self.symbolName = symbolName
         self.isEnabled = isEnabled
+        self.executionMode = executionMode
+        self.shortcut = shortcut
+        self.refreshPanesOnExit = refreshPanesOnExit
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kind
+        case target
+        case arguments
+        case symbolName
+        case isEnabled
+        case executionMode
+        case shortcut
+        case refreshPanesOnExit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(QuickLaunchKind.self, forKey: .kind)
+        target = try c.decode(String.self, forKey: .target)
+        arguments = try c.decodeIfPresent(String.self, forKey: .arguments) ?? ""
+        symbolName = try c.decodeIfPresent(String.self, forKey: .symbolName) ?? "bolt.fill"
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        executionMode = try c.decodeIfPresent(QuickLaunchExecutionMode.self, forKey: .executionMode) ?? .background
+        shortcut = try c.decodeIfPresent(KeyBinding.self, forKey: .shortcut)
+        refreshPanesOnExit = try c.decodeIfPresent(Bool.self, forKey: .refreshPanesOnExit) ?? true
     }
 }
 

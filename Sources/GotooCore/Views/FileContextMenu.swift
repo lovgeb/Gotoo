@@ -2133,6 +2133,10 @@ public final class FileContextMenu: NSObject {
         sub.autoenablesItems = false
         for item in items {
             let mi = NSMenuItem(title: "\(item.name) (\(item.kind.localizedTitle))", action: #selector(actRunQuickLaunch(_:)), keyEquivalent: "")
+            if let shortcut = item.shortcut, !shortcut.keyEquivalent.isEmpty {
+                mi.keyEquivalent = shortcut.menuKeyEquivalent
+                mi.keyEquivalentModifierMask = shortcut.modifierFlags
+            }
             mi.target = self
             mi.representedObject = item.id.uuidString
             sub.addItem(mi)

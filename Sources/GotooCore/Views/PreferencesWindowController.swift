@@ -3577,23 +3577,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(tplRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
-            GotooL10n.text("prefs.section.locations.quickLaunch", defaultValue: "Quick Launch (Supports $folder / $file / $stash_items)"), to: doc, x: cardX,
+            GotooL10n.text(
+                "prefs.section.locations.quickLaunch",
+                defaultValue: "Quick Launch (Supports $folder / $file / $target_folder / $stash_items)"
+            ),
+            to: doc, x: cardX,
             y: y, width: cardW, theme: theme)
         var qlRows: [SettingRow] = []
         for item in settings.quickLaunchItems {
             let itemID = item.id
-            let qlSub = "\(item.kind.localizedTitle) · \(item.target)"
+            var subParts: [String] = [item.kind.localizedTitle]
+            if item.kind == .shellCommand {
+                subParts.append(item.executionMode.localizedTitle)
+            }
+            if let shortcut = item.shortcut, !shortcut.keyEquivalent.isEmpty {
+                subParts.append(shortcut.displayString)
+            }
+            let targetDisplay =
+                item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? item.target
+                : "\(item.target) \(item.arguments)"
+            subParts.append(targetDisplay)
+            let qlSub = subParts.joined(separator: " · ")
             let qlRowH = scaledManageRowHeight(title: item.name, subtitle: qlSub, width: cardW, hasSwatch: false)
             qlRows.append(
                 .customView(height: qlRowH) { [weak self] rowView, rowW, t in
-                    self?.populateManageRow(
+                    self?.populateQuickLaunchManageRow(
                         in: rowView,
                         width: rowW,
                         height: qlRowH,
                         title: item.name,
                         subtitle: qlSub,
-                        swatchHex: nil,
-                        deleteKey: "ql:\(itemID.uuidString)",
+                        itemID: itemID,
                         isOn: item.isEnabled,
                         onToggle: { on in
                             AppState.shared.updateSettings { s in
@@ -7141,6 +7156,50 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: 14, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
     }
 
+    private func populateQuickLaunchManageRow(
+        in rowView: NSView,
+        width: CGFloat,
+        height: CGFloat,
+        title: String,
+        subtitle: String,
+        itemID: UUID,
+        isOn: Bool,
+        onToggle: @escaping (Bool) -> Void,
+        theme: ResolvedTheme
+    ) {
+        let btnSize = max(24, DesignTokens.scaledDimension(24))
+        let swH: CGFloat = 20
+
+        let delBtn = GotooPillButton(
+            title: "", symbol: "trash", style: .ghost, compactIconOnly: true,
+            tooltip: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"))
+        delBtn.controlSize = .small
+        delBtn.frame = NSRect(x: width - 14 - btnSize, y: max(2, floor((height - btnSize) / 2)), width: btnSize, height: btnSize)
+        delBtn.identifier = NSUserInterfaceItemIdentifier("ql:\(itemID.uuidString)")
+        delBtn.target = self
+        delBtn.action = #selector(deleteManageItemClicked(_:))
+        rowView.addSubview(delBtn)
+
+        let editBtn = GotooPillButton(
+            title: "", symbol: "pencil", style: .ghost, compactIconOnly: true,
+            tooltip: GotooL10n.text("prefs.locations.quickLaunchEditTooltip", defaultValue: "Edit Quick Launch item"))
+        editBtn.controlSize = .small
+        editBtn.frame = NSRect(x: delBtn.frame.minX - 6 - btnSize, y: max(2, floor((height - btnSize) / 2)), width: btnSize, height: btnSize)
+        editBtn.identifier = NSUserInterfaceItemIdentifier("qledit:\(itemID.uuidString)")
+        editBtn.target = self
+        editBtn.action = #selector(editQuickLaunchClicked(_:))
+        rowView.addSubview(editBtn)
+
+        let sw = GotooToggleSwitch(isOn: isOn, onToggle: onToggle)
+        sw.setAccessibilityLabel(title)
+        sw.identifier = NSUserInterfaceItemIdentifier("ql:\(itemID.uuidString).toggle")
+        sw.frame = NSRect(x: editBtn.frame.minX - 10 - 36, y: max(2, floor((height - swH) / 2)), width: 36, height: swH)
+        rowView.addSubview(sw)
+
+        let textW = max(100, sw.frame.minX - 14 - 10)
+        addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: 14, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
+    }
+
     private func populateEditorRuleManageRow(
         in rowView: NSView,
         width: CGFloat,
@@ -9350,6 +9409,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let item = QuickLaunchItem(name: name, kind: newQuickLaunchKind, target: target, symbolName: sym)
         AppState.shared.updateSettings { $0.quickLaunchItems.append(item) }
         showPage(.locations, preserveScroll: true)
+    }
+
+    @objc private func editQuickLaunchClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("qledit:"),
+            let id = UUID(uuidString: String(raw.dropFirst("qledit:".count))),
+            let existing = AppState.shared.settings.quickLaunchItems.first(where: { $0.id == id })
+        else { return }
+        let hostWindow = window
+        let allItems = AppState.shared.settings.quickLaunchItems
+        Task { @MainActor [weak self] in
+            guard let self, let hostWindow else { return }
+            let controller = QuickLaunchEditorSheetController(existing: existing, allQuickLaunchItems: allItems)
+            guard let sheetWindow = controller.window else { return }
+            let response = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
+            guard response == .OK, let updated = controller.resultItem else { return }
+            AppState.shared.updateSettings { s in
+                if let idx = s.quickLaunchItems.firstIndex(where: { $0.id == updated.id }) {
+                    s.quickLaunchItems[idx] = updated
+                }
+            }
+            self.showPage(.locations, preserveScroll: true)
+        }
     }
 
     @objc private func deleteManageItemClicked(_ sender: NSButton) {
