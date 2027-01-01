@@ -1528,6 +1528,249 @@ struct GitStatusAndPathBarCommandTests {
         #expect(pathBar.gitStatus?.branchName == "bench-main")
     }
 
+    // MARK: - 8. Shared Helper Contracts & Remote activeServerID Parity
+
+    @Test("PathBarView routes slash-prefixed remote paths identically to StatusBarPathView using activeServerID")
+    func pathBarRemoteActiveServerIDParity() {
+        let serverID = UUID()
+        let initialRemoteURL = RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/app")
+        let expectedRemoteURL = RemoteLocationURL.make(serverID: serverID, remotePath: "/var/log")
+
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        var pathBarRoutes: [PathBarCommandRoute] = []
+        pathBar.onCommandRoute = { pathBarRoutes.append($0) }
+        pathBar.setURL(initialRemoteURL)
+        pathBar.beginEditing()
+        pathBar.submitEditedInput("/var/log")
+
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        var statusPathRoutes: [PathBarCommandRoute] = []
+        statusPath.onCommandRoute = { statusPathRoutes.append($0) }
+        statusPath.configure(
+            with: PanePathDisplayInfo(
+                url: initialRemoteURL,
+                displayPath: "Server:/srv/app",
+                editablePath: "/srv/app",
+                locationSymbol: "server.rack",
+                isExternalOrRemote: true,
+                activeServerID: serverID
+            )
+        )
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath("/var/log")
+
+        #expect(pathBar.isEditingForTesting == false)
+        #expect(statusPath.isEditingPath == false)
+        #expect(pathBarRoutes == [.navigate(expectedRemoteURL)])
+        #expect(statusPathRoutes == [.navigate(expectedRemoteURL)])
+        #expect(pathBarRoutes == statusPathRoutes)
+
+        // Explicit activeServerID passed to setLocation overrides fallback parsing
+        let explicitServerID = UUID()
+        let expectedExplicitRemoteURL = RemoteLocationURL.make(serverID: explicitServerID, remotePath: "/etc/nginx")
+        pathBar.setLocation(url: URL(fileURLWithPath: "/tmp"), activeServerID: explicitServerID)
+        pathBar.beginEditing()
+        pathBar.submitEditedInput("/etc/nginx")
+        #expect(pathBarRoutes.last == .navigate(expectedExplicitRemoteURL))
+    }
+
+    @Test("PathBarGitStatusController enforces eligibility, deduplication, stale-token guards, popover toggling, and teardown")
+    func gitStatusControllerDirectBehavior() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-controller-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let repoA = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-a",
+            head: "ref: refs/heads/alpha\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+        let repoB = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-b",
+            head: "ref: refs/heads/beta\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+
+        #expect(PathBarGitStatusController.isLocalGitEligible(url: repoA.repoRoot) == true)
+        #expect(PathBarGitStatusController.isLocalGitEligible(url: nil) == false)
+        #expect(PathBarGitStatusController.isLocalGitEligible(url: repoA.repoRoot, cloudAccountID: UUID()) == false)
+        #expect(PathBarGitStatusController.isLocalGitEligible(url: repoA.repoRoot, activeServerID: UUID()) == false)
+        #expect(PathBarGitStatusController.isLocalGitEligible(url: repoA.repoRoot, isExternalOrRemote: true) == false)
+        #expect(PathBarGitStatusController.isLocalGitEligible(url: repoA.repoRoot, isReadOnlyArchive: true) == false)
+        #expect(
+            PathBarGitStatusController.isLocalGitEligible(
+                url: RemoteLocationURL.make(serverID: UUID(), remotePath: "/srv")
+            ) == false
+        )
+        #expect(
+            PathBarGitStatusController.isLocalGitEligible(
+                url: CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root")
+            ) == false
+        )
+        #expect(
+            PathBarGitStatusController.isLocalGitEligible(
+                url: ArchiveLocationURL.make(archiveURL: tempRoot.appendingPathComponent("a.zip"), internalPath: "")
+            ) == false
+        )
+
+        let discoveryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let service = GitRepositoryStatusService(
+            cacheTTL: 30.0,
+            commandTimeout: 2.0,
+            gitExecutablePath: "/nonexistent/path/to/git",
+            discoverRepositoryHandler: { url in
+                discoveryCalls.withLock { $0 += 1 }
+                return GitRepositoryStatusService.discoverRepository(for: url)
+            }
+        )
+
+        let controller = PathBarGitStatusController()
+        controller.service = service
+
+        var statusChangeEvents: [(String?, Bool)] = []
+        controller.onStatusChange = { status, changed in
+            statusChangeEvents.append((status?.branchName, changed))
+        }
+
+        controller.refresh(url: repoA.repoRoot)
+        await controller.waitForPendingStatusForTesting()
+        #expect(controller.gitStatus?.branchName == "alpha")
+        #expect(discoveryCalls.withLock { $0 } == 1)
+        #expect(statusChangeEvents.last?.0 == "alpha")
+        #expect(statusChangeEvents.last?.1 == true)
+
+        // Duplicate refresh key skips redundant async load
+        controller.refresh(url: repoA.repoRoot)
+        await controller.waitForPendingStatusForTesting()
+        #expect(discoveryCalls.withLock { $0 } == 1)
+
+        // Popover toggle presents and closes on tearDown
+        let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+        var copiedBranch: String?
+        controller.togglePopover(
+            relativeTo: anchor,
+            preferredEdge: .minY,
+            onOpenInTerminal: { _ in },
+            onCopyBranchName: { copiedBranch = $0 },
+            onSelectFile: nil
+        )
+        #expect(controller.gitPopoverPresenter.activeController != nil)
+        controller.gitPopoverPresenter.activeController?.copyBranchName()
+        #expect(copiedBranch == "alpha")
+
+        controller.tearDown()
+        #expect(controller.gitPopoverPresenter.activeController == nil)
+
+        // Rapid refresh cancels earlier repo and resolves final repo
+        controller.refresh(url: repoA.repoRoot)
+        controller.refresh(url: repoB.repoRoot)
+        await controller.waitForPendingStatusForTesting()
+        #expect(controller.gitStatus?.branchName == "beta")
+
+        // clear() resets status and closes any open popover
+        controller.clear()
+        #expect(controller.gitStatus == nil)
+        #expect(controller.gitPopoverPresenter.activeController == nil)
+    }
+
+    @Test("PathBarSubmissionCoordinator filters targets, routes remote activeServerID, recovers typos, and creates folders")
+    func submissionCoordinatorDirectBehavior() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-submit-coord-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = tempRoot.appendingPathComponent("Documents", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let coordinator = PathBarSubmissionCoordinator()
+        coordinator.homeDirectoryProvider = { tempRoot }
+        let anchor = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+
+        // Target classification
+        #expect(coordinator.isLocalFileNavigationTarget(tempRoot) == true)
+        #expect(coordinator.isLocalFileNavigationTarget(RemoteLocationURL.make(serverID: UUID(), remotePath: "/tmp")) == false)
+        #expect(
+            coordinator.isLocalFileNavigationTarget(
+                CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root")
+            ) == false
+        )
+        #expect(
+            coordinator.isLocalFileNavigationTarget(
+                ArchiveLocationURL.make(archiveURL: tempRoot.appendingPathComponent("a.zip"), internalPath: "")
+            ) == false
+        )
+        #expect(coordinator.isLocalFileNavigationTarget(HomeLocationURL.startURL) == false)
+        #expect(coordinator.isLocalFileNavigationTarget(AboutMacLocationURL.overviewURL) == false)
+
+        // Remote slash-prefixed routing with activeServerID
+        let serverID = UUID()
+        var endEditingCount = 0
+        var updatedTexts: [String] = []
+        var dispatchedRoutes: [PathBarCommandRoute] = []
+
+        coordinator.submit(
+            rawInput: "/opt/data",
+            currentURL: RemoteLocationURL.make(serverID: serverID, remotePath: "/"),
+            activeServerID: serverID,
+            isLocalLocation: false,
+            anchorView: anchor,
+            preferredEdge: .minY,
+            onEndEditing: { endEditingCount += 1 },
+            onUpdateInputText: { updatedTexts.append($0) },
+            onDispatchRoute: { dispatchedRoutes.append($0) }
+        )
+        #expect(endEditingCount == 1)
+        #expect(dispatchedRoutes.last == .navigate(RemoteLocationURL.make(serverID: serverID, remotePath: "/opt/data")))
+
+        // Missing local path presents recovery popover, then suggestion re-submits and navigates
+        coordinator.submit(
+            rawInput: tempRoot.appendingPathComponent("Docuemnts").path,
+            currentURL: tempRoot,
+            activeServerID: nil,
+            isLocalLocation: true,
+            anchorView: anchor,
+            preferredEdge: .maxY,
+            onEndEditing: { endEditingCount += 1 },
+            onUpdateInputText: { updatedTexts.append($0) },
+            onDispatchRoute: { dispatchedRoutes.append($0) }
+        )
+        await coordinator.waitForPendingValidationForTesting()
+        #expect(coordinator.isRecoveryPopoverActive == true)
+        let recoveryController = try #require(coordinator.recoveryPopoverPresenter.activeController)
+        recoveryController.triggerSuggestionForTesting()
+        await coordinator.waitForPendingValidationForTesting()
+        #expect(updatedTexts.last == docsDir.standardizedFileURL.path)
+        #expect(dispatchedRoutes.last == .navigate(docsDir.standardizedFileURL))
+        #expect(coordinator.isRecoveryPopoverActive == false)
+
+        // Create missing folder via recovery popover
+        let freshTarget = tempRoot.appendingPathComponent("CoordinatorCreated/Sub", isDirectory: true)
+        coordinator.submit(
+            rawInput: freshTarget.path,
+            currentURL: tempRoot,
+            activeServerID: nil,
+            isLocalLocation: true,
+            anchorView: anchor,
+            preferredEdge: .minY,
+            onEndEditing: { endEditingCount += 1 },
+            onUpdateInputText: { updatedTexts.append($0) },
+            onDispatchRoute: { dispatchedRoutes.append($0) }
+        )
+        await coordinator.waitForPendingValidationForTesting()
+        let createController = try #require(coordinator.recoveryPopoverPresenter.activeController)
+        createController.triggerCreateFolderForTesting()
+        await coordinator.waitForPendingValidationForTesting()
+
+        var isDir: ObjCBool = false
+        #expect(fm.fileExists(atPath: freshTarget.path, isDirectory: &isDir) && isDir.boolValue)
+        #expect(dispatchedRoutes.last == .navigate(freshTarget.standardizedFileURL))
+
+        coordinator.tearDown()
+        #expect(coordinator.isRecoveryPopoverActive == false)
+    }
+
     // MARK: - Hardening Test Helpers
 
     private func makeFakeRepo(
