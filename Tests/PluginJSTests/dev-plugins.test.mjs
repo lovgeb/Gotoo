@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_DIR = path.resolve(__dirname, "../../Sources/GotooCore/BuiltInPlugins");
@@ -418,4 +419,580 @@ test("dev-packages Tidy up filters (Left behind, Two of the same, Not run lately
     searchQuery: "ripgrep"
   });
   assert.deepEqual(unusedCargoRipgrep.map((p) => p.id), ["cargo:ripgrep"]);
+});
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 8) {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function createMockElement(tagName, id = "") {
+  const listeners = new Map();
+  const attributes = new Map();
+  const classes = new Set();
+
+  const el = {
+    tagName: String(tagName || "div").toUpperCase(),
+    id,
+    children: [],
+    dataset: {},
+    style: {},
+    textContent: "",
+    title: "",
+    type: "",
+    value: "",
+    selected: false,
+    disabled: false,
+    hidden: false,
+    clientWidth: 320,
+    get className() {
+      return Array.from(classes).join(" ");
+    },
+    set className(val) {
+      classes.clear();
+      String(val || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .forEach((c) => classes.add(c));
+    },
+    classList: {
+      add(...names) {
+        names.forEach((n) => classes.add(n));
+      },
+      remove(...names) {
+        names.forEach((n) => classes.delete(n));
+      },
+      toggle(name, force) {
+        if (force === undefined) {
+          if (classes.has(name)) {
+            classes.delete(name);
+            return false;
+          }
+          classes.add(name);
+          return true;
+        }
+        if (force) {
+          classes.add(name);
+          return true;
+        }
+        classes.delete(name);
+        return false;
+      },
+      contains(name) {
+        return classes.has(name);
+      }
+    },
+    setAttribute(name, value) {
+      attributes.set(name, String(value));
+    },
+    getAttribute(name) {
+      return attributes.has(name) ? attributes.get(name) : null;
+    },
+    removeAttribute(name) {
+      attributes.delete(name);
+    },
+    appendChild(child) {
+      if (child && child.__isFragment) {
+        for (const item of child.children) {
+          this.children.push(item);
+        }
+        child.children.length = 0;
+        return child;
+      }
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren(...nodes) {
+      this.children.length = 0;
+      for (const node of nodes) {
+        this.appendChild(node);
+      }
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      const list = listeners.get(ev.type) || [];
+      for (const fn of list) {
+        fn(ev);
+      }
+    },
+    click() {
+      if (this.disabled) return;
+      this.dispatchEvent({ type: "click", target: this });
+    },
+    forceClick() {
+      this.dispatchEvent({ type: "click", target: this });
+    },
+    querySelectorAll(selector) {
+      const matches = [];
+      const visit = (node) => {
+        for (const child of node.children || []) {
+          if (matchesSelector(child, selector)) {
+            matches.push(child);
+          }
+          visit(child);
+        }
+      };
+      visit(this);
+      return matches;
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+  };
+  return el;
+}
+
+function matchesSelector(node, selector) {
+  if (!node || !selector) return false;
+  if (selector.startsWith(".")) {
+    const classNames = selector.slice(1).split(".");
+    return classNames.every((cls) => node.classList && node.classList.contains(cls));
+  }
+  const attrMatch = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(selector);
+  if (attrMatch) {
+    return node.getAttribute && node.getAttribute(attrMatch[1]) === attrMatch[2];
+  }
+  return node.tagName === selector.toUpperCase();
+}
+
+function collectText(node) {
+  if (!node) return "";
+  let out = node.textContent || "";
+  for (const child of node.children || []) {
+    out += " " + collectText(child);
+  }
+  return out.trim();
+}
+
+function bootAIAgentsApp(bridge) {
+  const root = path.join(BUILTIN_DIR, "ai-agents/ui");
+  const i18nCode = fs.readFileSync(path.join(root, "i18n.js"), "utf8");
+  const appCode = fs.readFileSync(path.join(root, "app.js"), "utf8");
+
+  const ids = [
+    "app",
+    "workspace-pill",
+    "workspace-name",
+    "launch-agent-btn",
+    "copy-setup-btn",
+    "refresh-btn",
+    "launcher-popover",
+    "launcher-close-btn",
+    "launcher-list",
+    "launcher-install-box",
+    "usage-range-bar",
+    "usage-body",
+    "localhost-count",
+    "localhost-list",
+    "mcp-count",
+    "mcp-list",
+    "configs-count",
+    "configs-list",
+    "toast",
+    "toast-message",
+    "toast-action-btn"
+  ];
+  const elements = new Map();
+  for (const id of ids) {
+    const el = createMockElement("div", id);
+    if (id === "launcher-popover" || id === "launcher-install-box" || id === "toast" || id === "toast-action-btn") {
+      el.hidden = true;
+    }
+    elements.set(id, el);
+  }
+
+  const docListeners = new Map();
+  const winListeners = new Map();
+
+  const documentMock = {
+    readyState: "complete",
+    documentElement: { lang: "en", dataset: {} },
+    getElementById(id) {
+      return elements.get(id) || null;
+    },
+    createElement(tag) {
+      return createMockElement(tag);
+    },
+    createElementNS(_ns, tag) {
+      return createMockElement(tag);
+    },
+    createDocumentFragment() {
+      return {
+        __isFragment: true,
+        children: [],
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        }
+      };
+    },
+    querySelectorAll() {
+      return [];
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      const list = docListeners.get(ev.type) || [];
+      for (const fn of list) {
+        fn(ev);
+      }
+    }
+  };
+
+  const windowMock = {
+    innerWidth: 320,
+    gotoo: bridge,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    }
+  };
+
+  const context = vm.createContext({
+    window: windowMock,
+    globalThis: windowMock,
+    document: documentMock,
+    navigator: { language: "en" },
+    setTimeout: (fn) => {
+      void fn;
+      return 1;
+    },
+    clearTimeout: () => {},
+    Promise,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math
+  });
+
+  vm.runInContext(i18nCode, context);
+  vm.runInContext(appCode, context);
+
+  return { elements, document: documentMock, window: windowMock };
+}
+
+test("ai-agents surfaces usageError as role=alert with retry and isolates partial inspect failures", async () => {
+  let usageShouldFail = true;
+  let inspectShouldFail = false;
+  let usageCalls = 0;
+
+  const bridge = {
+    locale: "en",
+    localhost: {
+      list: async () => ({ servers: [] })
+    },
+    agents: {
+      inspect: async () => {
+        if (inspectShouldFail) {
+          throw new Error("inspect unavailable");
+        }
+        return {
+          workspacePath: "/tmp/demo",
+          workspaceName: "demo",
+          configs: [],
+          mcpServers: [],
+          launchableAgents: [],
+          shareTargets: []
+        };
+      },
+      usage: async () => {
+        usageCalls += 1;
+        if (usageShouldFail) {
+          throw new Error("usage log parse failed");
+        }
+        return {
+          today: {
+            totals: {
+              inputTokens: 1000,
+              outputTokens: 500,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              totalTokens: 1500,
+              estimatedCostUSD: 1.25,
+              entryCount: 3
+            },
+            byAgent: [{ key: "claude", label: "Claude Code", totalTokens: 1500, estimatedCostUSD: 1.25 }]
+          }
+        };
+      }
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  const usageBody = elements.get("usage-body");
+  const alertEl = usageBody.querySelector('[role="alert"]');
+  assert.ok(alertEl, "usage failure must render a role=alert error note");
+  const alertText = collectText(alertEl);
+  assert.ok(alertText.includes("usage log parse failed"), "alert must include usageError detail");
+  assert.ok(!collectText(usageBody).includes("$0.00"), "usage failure must not render $0.00");
+
+  const retryBtn = alertEl.querySelector(".mini-btn.is-danger.has-icon");
+  assert.ok(retryBtn, "usage error note must include .mini-btn.is-danger.has-icon retry button");
+
+  // Retry succeeds for usage while inspect fails: usage data should still render and MCP/Configs show errors
+  usageShouldFail = false;
+  inspectShouldFail = true;
+  retryBtn.click();
+  await flushMicrotasks();
+
+  assert.equal(usageCalls, 2);
+  assert.equal(usageBody.querySelector('[role="alert"]'), null, "successful usage load must clear usageError alert");
+  const renderedUsage = collectText(usageBody);
+  assert.ok(renderedUsage.includes("$1.25"), "usage data must render even when agents.inspect fails");
+  assert.ok(renderedUsage.includes("1.5K"), "token total must render when usage succeeds");
+  assert.ok(elements.get("mcp-list").querySelector('[role="alert"]'), "MCP section must still show agentsError");
+  assert.ok(elements.get("configs-list").querySelector('[role="alert"]'), "Configs section must still show agentsError");
+});
+
+test("ai-agents ignores out-of-order refresh responses and clears open drawers on folder switch", async () => {
+  const inspectQueue = [createDeferred(), createDeferred()];
+  const localhostQueue = [createDeferred(), createDeferred()];
+  const usageQueue = [createDeferred(), createDeferred()];
+  let callIndex = 0;
+  let selectionHandler = null;
+
+  const bridge = {
+    locale: "en",
+    workspace: {
+      onSelectionChange: (fn) => {
+        selectionHandler = fn;
+      }
+    },
+    localhost: {
+      list: () => localhostQueue[callIndex] ? localhostQueue[callIndex].promise : Promise.resolve({ servers: [] })
+    },
+    agents: {
+      inspect: () => {
+        const idx = callIndex;
+        callIndex += 1;
+        return inspectQueue[idx] ? inspectQueue[idx].promise : Promise.resolve(null);
+      },
+      usage: () => {
+        const idx = callIndex - 1;
+        return usageQueue[idx] ? usageQueue[idx].promise : Promise.resolve(null);
+      }
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  assert.equal(callIndex, 1, "initial refresh should start");
+
+  // Trigger rapid folder switch before first refresh settles
+  selectionHandler({ activeDirectory: { path: "/tmp/project-b" } });
+  assert.equal(callIndex, 2, "folder switch should start second refresh");
+
+  // Resolve second (newer) refresh first
+  localhostQueue[1].resolve({
+    servers: [{ pid: 202, port: 4000, processName: "vite", url: "http://localhost:4000", canStop: true }]
+  });
+  inspectQueue[1].resolve({
+    workspacePath: "/tmp/project-b",
+    workspaceName: "project-b",
+    configs: [{ relativePath: "CLAUDE.md", absolutePath: "/tmp/project-b/CLAUDE.md", agent: "claudeCode", kind: "instructions" }],
+    mcpServers: [
+      {
+        id: "mcp-b",
+        name: "github",
+        transport: "stdio",
+        configPath: "/tmp/project-b/.mcp.json",
+        clientId: "claudeCode",
+        clientDisplayName: "Claude Code",
+        scope: "workspace"
+      }
+    ],
+    launchableAgents: [],
+    shareTargets: [{ clientId: "codex", displayName: "Codex", configPath: "/tmp/.codex/config.toml", configFormat: "toml" }]
+  });
+  usageQueue[1].resolve(null);
+  await flushMicrotasks();
+
+  assert.equal(elements.get("workspace-name").textContent, "project-b");
+  assert.ok(collectText(elements.get("localhost-list")).includes("vite"));
+
+  // Now resolve first (stale) refresh — must NOT overwrite project-b
+  localhostQueue[0].resolve({
+    servers: [{ pid: 101, port: 3000, processName: "old-server", url: "http://localhost:3000", canStop: true }]
+  });
+  inspectQueue[0].resolve({
+    workspacePath: "/tmp/project-a",
+    workspaceName: "project-a",
+    configs: [],
+    mcpServers: [],
+    launchableAgents: [],
+    shareTargets: []
+  });
+  usageQueue[0].resolve(null);
+  await flushMicrotasks();
+
+  assert.equal(elements.get("workspace-name").textContent, "project-b", "stale refresh must not overwrite newer workspace");
+  assert.ok(collectText(elements.get("localhost-list")).includes("vite"), "stale refresh must not overwrite newer servers");
+  assert.ok(!collectText(elements.get("localhost-list")).includes("old-server"));
+
+  // Open both MCP share drawer and localhost stop bar, then switch folder
+  const shareBtn = elements.get("mcp-list").querySelector(".mini-btn.has-icon");
+  const stopBtn = elements.get("localhost-list").querySelector(".mini-btn.is-danger.has-icon");
+  shareBtn.click();
+  stopBtn.click();
+  assert.ok(elements.get("mcp-list").querySelector(".share-drawer"), "share drawer should open");
+  assert.ok(elements.get("localhost-list").querySelector(".confirm-bar"), "stop confirm bar should open");
+
+  selectionHandler({ activeDirectory: { path: "/tmp/project-c" } });
+  assert.equal(elements.get("mcp-list").querySelector(".share-drawer"), null, "folder switch must clear open share drawer");
+  assert.equal(elements.get("localhost-list").querySelector(".confirm-bar"), null, "folder switch must clear open stop bar");
+});
+
+test("ai-agents guards in-flight launch, MCP share, and server stop actions and handles Escape dismissal", async () => {
+  const launchDeferred = createDeferred();
+  const shareDeferred = createDeferred();
+  const stopDeferred = createDeferred();
+  let launchCalls = 0;
+  let shareCalls = 0;
+  let stopCalls = 0;
+
+  const bridge = {
+    locale: "en",
+    localhost: {
+      list: async () => ({
+        servers: [{ pid: 505, port: 5173, processName: "dev", url: "http://localhost:5173", canStop: true }]
+      }),
+      stop: () => {
+        stopCalls += 1;
+        return stopDeferred.promise;
+      }
+    },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/app",
+        workspaceName: "app",
+        configs: [],
+        mcpServers: [
+          {
+            id: "mcp-1",
+            name: "filesystem",
+            transport: "stdio",
+            configPath: "/tmp/app/.mcp.json",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace"
+          }
+        ],
+        launchableAgents: [
+          { agent: "claudeCode", displayName: "Claude Code", binaryName: "claude", installed: true, installCommand: "" }
+        ],
+        shareTargets: [
+          { clientId: "codex", displayName: "Codex", configPath: "/tmp/.codex/config.toml", configFormat: "toml" }
+        ]
+      }),
+      usage: async () => null,
+      launch: () => {
+        launchCalls += 1;
+        return launchDeferred.promise;
+      },
+      shareMCP: () => {
+        shareCalls += 1;
+        return shareDeferred.promise;
+      }
+    }
+  };
+
+  const { elements, document } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  // 1. Launch guard
+  elements.get("launch-agent-btn").click();
+  assert.equal(elements.get("launcher-popover").hidden, false);
+  const launcherBtn = elements.get("launcher-list").querySelector(".launcher-item");
+  launcherBtn.click();
+  assert.equal(launchCalls, 1);
+  const disabledLauncherBtn = elements.get("launcher-list").querySelector(".launcher-item");
+  assert.equal(disabledLauncherBtn.disabled, true, "launcher item must be disabled while launching");
+  disabledLauncherBtn.forceClick();
+  assert.equal(launchCalls, 1, "in-flight guard must block duplicate launch calls");
+
+  launchDeferred.reject(new Error("spawn failed"));
+  await flushMicrotasks();
+  assert.equal(elements.get("launcher-list").querySelector(".launcher-item").disabled, false, "launcher item must re-enable in finally");
+
+  // 2. Open share drawer and stop bar alongside launcher, verify Escape priority order
+  elements.get("mcp-list").querySelector(".mini-btn.has-icon").click();
+  elements.get("localhost-list").querySelector(".mini-btn.is-danger.has-icon").click();
+  assert.equal(elements.get("launcher-popover").hidden, false);
+  assert.ok(elements.get("mcp-list").querySelector(".share-drawer"));
+  assert.ok(elements.get("localhost-list").querySelector(".confirm-bar"));
+
+  // 1st Escape closes launcher popover only
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(elements.get("launcher-popover").hidden, true, "1st Escape closes launcher popover");
+  assert.ok(elements.get("mcp-list").querySelector(".share-drawer"), "share drawer stays open on 1st Escape");
+  assert.ok(elements.get("localhost-list").querySelector(".confirm-bar"), "stop bar stays open on 1st Escape");
+
+  // 3. Share guard & Escape blocked while saving
+  const shareConfirmBtn = elements.get("mcp-list").querySelector(".share-drawer-actions").children[0];
+  shareConfirmBtn.click();
+  assert.equal(shareCalls, 1);
+  const savingConfirmBtn = elements.get("mcp-list").querySelector(".share-drawer-actions").children[0];
+  assert.equal(savingConfirmBtn.disabled, true, "share confirm button must be disabled while saving");
+  savingConfirmBtn.forceClick();
+  assert.equal(shareCalls, 1, "in-flight guard must block duplicate shareMCP calls");
+
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.ok(elements.get("mcp-list").querySelector(".share-drawer"), "Escape must not dismiss share drawer while saving");
+
+  shareDeferred.reject(new Error("conflict: already exists"));
+  await flushMicrotasks();
+  assert.equal(elements.get("mcp-list").querySelector(".share-drawer-actions").children[0].disabled, false, "share button must re-enable after conflict");
+
+  // 2nd Escape now dismisses share drawer (not saving)
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(elements.get("mcp-list").querySelector(".share-drawer"), null, "Escape dismisses share drawer when not saving");
+  assert.ok(elements.get("localhost-list").querySelector(".confirm-bar"), "stop bar stays open until next Escape");
+
+  // 4. Stop guard & Escape blocked while stopping
+  const stopConfirmBtn = elements.get("localhost-list").querySelector(".confirm-bar").querySelector(".mini-btn.is-danger");
+  stopConfirmBtn.click();
+  assert.equal(stopCalls, 1);
+  const stoppingConfirmBtn = elements.get("localhost-list").querySelector(".confirm-bar").querySelector(".mini-btn.is-danger");
+  assert.equal(stoppingConfirmBtn.disabled, true, "stop confirm button must be disabled while stopping");
+  stoppingConfirmBtn.forceClick();
+  assert.equal(stopCalls, 1, "in-flight guard must block duplicate stopServer calls");
+
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.ok(elements.get("localhost-list").querySelector(".confirm-bar"), "Escape must not dismiss stop bar while stopping");
+
+  stopDeferred.reject(new Error("permission denied"));
+  await flushMicrotasks();
+  assert.equal(elements.get("localhost-list").querySelector(".confirm-bar"), null, "stop bar clears in finally after stop attempt");
+  assert.equal(elements.get("localhost-list").querySelector(".mini-btn.is-danger.has-icon").disabled, false, "stop button re-enables in finally");
+
+  // Re-open stop bar and dismiss via Escape
+  elements.get("localhost-list").querySelector(".mini-btn.is-danger.has-icon").click();
+  assert.ok(elements.get("localhost-list").querySelector(".confirm-bar"));
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(elements.get("localhost-list").querySelector(".confirm-bar"), null, "Escape dismisses idle stop confirmation bar");
+});
+
+test("ai-agents style.css defines disabled states for mini-btn and launcher-item without altering hairline borders", () => {
+  const css = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/style.css"), "utf8");
+  assert.match(css, /\.mini-btn:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
+  assert.match(css, /\.launcher-item:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
 });

@@ -34,6 +34,8 @@
     loading: false,
     localhostError: null,
     agentsError: null,
+    usageError: null,
+    refreshSeq: 0,
     usage: null,
     usageRange: "today",
     usageGroup: "agent",
@@ -41,15 +43,18 @@
     shareTargets: [],
     launcherOpen: false,
     launcherInstallAgent: null,
+    launchingAgentKey: null,
     servers: [],
     mcpServers: [],
     configs: [],
     workspacePath: null,
     workspaceName: null,
     pendingStopKey: null,
+    stoppingServerKey: null,
     pendingShareCardId: null,
     pendingShareTargetId: null,
     pendingShareConflict: null,
+    sharingMCPKey: null,
     toastTimer: null,
     toastActionHandler: null
   };
@@ -303,6 +308,7 @@
           { agent: "openCode", displayName: "OpenCode", binaryName: "opencode", installed: false, installCommand: "brew install opencode" }
         ];
 
+    const isLaunching = Boolean(state.launchingAgentKey);
     const frag = document.createDocumentFragment();
     agents.forEach(function (opt) {
       const btn = document.createElement("button");
@@ -310,6 +316,10 @@
       btn.className = "launcher-item";
       btn.setAttribute("role", "menuitem");
       btn.dataset.agent = opt.agent;
+      btn.disabled = isLaunching;
+      if (state.launchingAgentKey === String(opt.agent || "")) {
+        btn.setAttribute("aria-busy", "true");
+      }
 
       const left = document.createElement("span");
       left.className = "launcher-item-left";
@@ -381,15 +391,20 @@
       renderLauncherPopover();
       return;
     }
+    const agentKey = String(option.agent || "");
+    if (state.launchingAgentKey) {
+      return;
+    }
     const bridge = getBridge();
     if (!bridge || !bridge.agents || typeof bridge.agents.launch !== "function") {
       return;
     }
+    state.launchingAgentKey = agentKey;
+    renderLauncherPopover();
     try {
       const res = await bridge.agents.launch({ agent: option.agent });
       if (res && res.installed === false) {
         state.launcherInstallAgent = res;
-        renderLauncherPopover();
         return;
       }
       setLauncherOpen(false);
@@ -398,6 +413,9 @@
       showToast(msg, false);
     } catch (err) {
       showToast(t("toast.launchFailed", { detail: extractErrorMessage(err) }), true);
+    } finally {
+      state.launchingAgentKey = null;
+      renderLauncherPopover();
     }
   }
 
@@ -415,7 +433,7 @@
       });
     }
 
-    if (state.loading && !state.usage && !state.agentsError) {
+    if (state.loading && !state.usage && !state.usageError && !state.agentsError) {
       const note = document.createElement("div");
       note.className = "empty-note";
       note.textContent = t("state.loading");
@@ -423,8 +441,9 @@
       return;
     }
 
-    if (state.agentsError) {
-      els.usageBody.appendChild(createErrorNote(t("usage.error"), state.agentsError));
+    const usageErr = state.usageError || (!state.usage ? state.agentsError : null);
+    if (usageErr) {
+      els.usageBody.appendChild(createErrorNote(t("usage.error"), usageErr));
       return;
     }
 
@@ -648,17 +667,23 @@
       actions.appendChild(copyBtn);
 
       if (srv.canStop) {
+        const isStopping = Boolean(state.stoppingServerKey);
         const stopBtn = document.createElement("button");
         stopBtn.type = "button";
         stopBtn.className = "mini-btn is-danger has-icon";
         stopBtn.title = t("localhost.stopTitle", { name: srv.processName, port: srv.port });
         stopBtn.setAttribute("aria-label", stopBtn.title);
+        stopBtn.disabled = isStopping;
+        if (state.stoppingServerKey === key) {
+          stopBtn.setAttribute("aria-busy", "true");
+        }
         stopBtn.appendChild(createIconSVG("M4.5 4.5h7v7h-7z"));
         const stopLbl = document.createElement("span");
         stopLbl.className = "btn-label";
         stopLbl.textContent = t("localhost.stop");
         stopBtn.appendChild(stopLbl);
         stopBtn.addEventListener("click", function () {
+          if (state.stoppingServerKey) return;
           state.pendingStopKey = state.pendingStopKey === key ? null : key;
           renderLocalhostSection();
         });
@@ -680,6 +705,7 @@
       card.appendChild(meta);
 
       if (state.pendingStopKey === key) {
+        const isStopping = Boolean(state.stoppingServerKey);
         const confirmBar = document.createElement("div");
         confirmBar.className = "confirm-bar";
 
@@ -694,6 +720,10 @@
         confirmBtn.type = "button";
         confirmBtn.className = "mini-btn is-danger";
         confirmBtn.textContent = t("localhost.confirmStop");
+        confirmBtn.disabled = isStopping;
+        if (state.stoppingServerKey === key) {
+          confirmBtn.setAttribute("aria-busy", "true");
+        }
         confirmBtn.addEventListener("click", function () {
           stopServer(srv);
         });
@@ -702,7 +732,9 @@
         cancelBtn.type = "button";
         cancelBtn.className = "mini-btn";
         cancelBtn.textContent = t("localhost.cancel");
+        cancelBtn.disabled = isStopping;
         cancelBtn.addEventListener("click", function () {
+          if (state.stoppingServerKey) return;
           state.pendingStopKey = null;
           renderLocalhostSection();
         });
@@ -765,6 +797,7 @@
       transport.textContent = srv.transport || "stdio";
       rightActions.appendChild(transport);
 
+      const isSharing = Boolean(state.sharingMCPKey);
       const eligibleTargets = eligibleShareTargetsFor(srv);
       if (srv.configPath && eligibleTargets.length > 0) {
         const shareBtn = document.createElement("button");
@@ -772,12 +805,14 @@
         shareBtn.className = "mini-btn has-icon";
         shareBtn.title = t("mcp.shareTitle", { name: srv.name || "" });
         shareBtn.setAttribute("aria-label", shareBtn.title);
+        shareBtn.disabled = isSharing;
         shareBtn.appendChild(createIconSVG("M8 2.8v6.4M5.4 5.4L8 2.8l2.6 2.6M3.5 9.5v2.3a1.2 1.2 0 0 0 1.2 1.2h6.6a1.2 1.2 0 0 0 1.2-1.2V9.5"));
         const shareLbl = document.createElement("span");
         shareLbl.className = "btn-label";
         shareLbl.textContent = t("mcp.share");
         shareBtn.appendChild(shareLbl);
         shareBtn.addEventListener("click", function () {
+          if (state.sharingMCPKey) return;
           if (state.pendingShareCardId === srv.id) {
             state.pendingShareCardId = null;
             state.pendingShareTargetId = null;
@@ -857,6 +892,7 @@
         const select = document.createElement("select");
         select.className = "share-select";
         select.setAttribute("aria-label", t("mcp.shareTargetLabel"));
+        select.disabled = isSharing;
         eligibleTargets.forEach(function (target) {
           const opt = document.createElement("option");
           opt.value = target.clientId;
@@ -867,6 +903,7 @@
           select.appendChild(opt);
         });
         select.addEventListener("change", function () {
+          if (state.sharingMCPKey) return;
           state.pendingShareTargetId = select.value;
           state.pendingShareConflict = null;
           renderMCPSection();
@@ -898,6 +935,10 @@
         confirmBtn.type = "button";
         confirmBtn.className = "mini-btn" + (state.pendingShareConflict ? " is-danger" : "");
         confirmBtn.textContent = state.pendingShareConflict ? t("mcp.shareOverwrite") : t("mcp.shareConfirm");
+        confirmBtn.disabled = isSharing;
+        if (isSharing) {
+          confirmBtn.setAttribute("aria-busy", "true");
+        }
         confirmBtn.addEventListener("click", function () {
           if (!selectedTarget) return;
           shareMCPToTarget(srv, selectedTarget, Boolean(state.pendingShareConflict));
@@ -907,7 +948,9 @@
         cancelBtn.type = "button";
         cancelBtn.className = "mini-btn";
         cancelBtn.textContent = t("localhost.cancel");
+        cancelBtn.disabled = isSharing;
         cancelBtn.addEventListener("click", function () {
+          if (state.sharingMCPKey) return;
           state.pendingShareCardId = null;
           state.pendingShareTargetId = null;
           state.pendingShareConflict = null;
@@ -926,10 +969,16 @@
   }
 
   async function shareMCPToTarget(srv, target, overwrite) {
+    const shareKey = String(srv.id || srv.name || "") + ":" + String(target.clientId || "");
+    if (state.sharingMCPKey) {
+      return;
+    }
     const bridge = getBridge();
     if (!bridge || !bridge.agents || typeof bridge.agents.shareMCP !== "function") {
       return;
     }
+    state.sharingMCPKey = shareKey;
+    renderMCPSection();
     try {
       const res = await bridge.agents.shareMCP({
         serverName: srv.name,
@@ -968,10 +1017,12 @@
       const detail = extractErrorMessage(err);
       if (detail.indexOf("conflict:") === 0 || detail.toLowerCase().indexOf("already exists") !== -1) {
         state.pendingShareConflict = detail;
-        renderMCPSection();
         return;
       }
       showToast(t("toast.mcpShareFailed", { detail: detail }), true);
+    } finally {
+      state.sharingMCPKey = null;
+      renderMCPSection();
     }
   }
 
@@ -1085,14 +1136,21 @@
   }
 
   async function stopServer(srv) {
+    const key = String(srv.pid) + ":" + String(srv.port);
+    if (state.stoppingServerKey) {
+      return;
+    }
     const bridge = getBridge();
-    state.pendingStopKey = null;
     if (!bridge || !bridge.localhost || typeof bridge.localhost.stop !== "function") {
+      state.pendingStopKey = null;
       renderLocalhostSection();
       return;
     }
+    state.stoppingServerKey = key;
+    renderLocalhostSection();
     try {
       await bridge.localhost.stop({ pid: srv.pid, port: srv.port, confirmed: true });
+      state.pendingStopKey = null;
       const msg = t("toast.stopped", { name: srv.processName, port: srv.port });
       showToast(msg, false);
       if (bridge.ui && typeof bridge.ui.showStatus === "function") {
@@ -1102,6 +1160,9 @@
     } catch (err) {
       const detail = err && err.message ? err.message : String(err);
       showToast(t("toast.stopFailed", { detail: detail }), true);
+    } finally {
+      state.stoppingServerKey = null;
+      state.pendingStopKey = null;
       renderLocalhostSection();
     }
   }
@@ -1145,9 +1206,11 @@
   }
 
   async function refreshAll() {
+    const requestId = ++state.refreshSeq;
     state.loading = true;
     state.localhostError = null;
     state.agentsError = null;
+    state.usageError = null;
     renderAll();
 
     const bridge = getBridge();
@@ -1173,6 +1236,9 @@
         : Promise.resolve(null);
 
     const results = await Promise.allSettled([localhostPromise, agentsPromise, usagePromise]);
+    if (requestId !== state.refreshSeq) {
+      return;
+    }
     const localhostOutcome = results[0];
     const agentsOutcome = results[1];
     const usageOutcome = results[2];
@@ -1185,6 +1251,15 @@
       state.servers = [];
       state.pendingStopKey = null;
       state.localhostError = extractErrorMessage(localhostOutcome.reason);
+    }
+
+    if (
+      state.pendingStopKey &&
+      !state.servers.some(function (srv) {
+        return srv.canStop && String(srv.pid) + ":" + String(srv.port) === state.pendingStopKey;
+      })
+    ) {
+      state.pendingStopKey = null;
     }
 
     if (agentsOutcome.status === "fulfilled") {
@@ -1214,6 +1289,17 @@
       state.launchableAgents = [];
       state.shareTargets = [];
       state.agentsError = extractErrorMessage(agentsOutcome.reason);
+    }
+
+    if (state.pendingShareCardId) {
+      const matchingMCP = state.mcpServers.find(function (srv) {
+        return srv.id === state.pendingShareCardId;
+      });
+      if (!matchingMCP || !matchingMCP.configPath || eligibleShareTargetsFor(matchingMCP).length === 0) {
+        state.pendingShareCardId = null;
+        state.pendingShareTargetId = null;
+        state.pendingShareConflict = null;
+      }
     }
 
     if (usageOutcome.status === "fulfilled") {
@@ -1264,6 +1350,10 @@
       bridge.workspace.onSelectionChange(function (payload) {
         const nextDir = payload && payload.activeDirectory && payload.activeDirectory.path;
         if (nextDir !== state.workspacePath) {
+          state.pendingShareCardId = null;
+          state.pendingShareTargetId = null;
+          state.pendingShareConflict = null;
+          state.pendingStopKey = null;
           refreshAll();
         }
       });
@@ -1304,8 +1394,23 @@
     }
 
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && state.launcherOpen) {
+      if (ev.key !== "Escape") return;
+      if (state.launcherOpen) {
         setLauncherOpen(false);
+        return;
+      }
+      if (state.pendingShareCardId) {
+        if (!state.sharingMCPKey) {
+          state.pendingShareCardId = null;
+          state.pendingShareTargetId = null;
+          state.pendingShareConflict = null;
+          renderMCPSection();
+        }
+        return;
+      }
+      if (state.pendingStopKey && !state.stoppingServerKey) {
+        state.pendingStopKey = null;
+        renderLocalhostSection();
       }
     });
 

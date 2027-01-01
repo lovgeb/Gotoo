@@ -366,6 +366,11 @@ body {
   background: var(--agent-control-hover);
 }
 
+.mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .mini-btn.is-danger {
   color: var(--agent-danger);
   background: var(--agent-danger-soft);
@@ -619,6 +624,11 @@ body {
   background: var(--agent-control-hover);
 }
 
+.launcher-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .launcher-item:focus-visible,
 .range-pill:focus-visible,
 .group-tab:focus-visible,
@@ -867,6 +877,11 @@ body {
   font-family: var(--agent-font-ui);
   font-size: calc(10.5px * var(--agent-text-scale));
   min-width: 0;
+}
+
+.share-select:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .share-drawer-actions {
