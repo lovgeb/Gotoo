@@ -187,7 +187,25 @@ public final class FileContextMenu: NSObject {
         return stripController
     }
 
+    @MainActor
+    private final class LazySubmenuDelegate: NSObject, NSMenuDelegate {
+        private let onPopulate: @MainActor (NSMenu) -> Void
+        private var hasPopulated = false
+
+        init(onPopulate: @escaping @MainActor (NSMenu) -> Void) {
+            self.onPopulate = onPopulate
+            super.init()
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            guard !hasPopulated else { return }
+            hasPopulated = true
+            onPopulate(menu)
+        }
+    }
+
     private var activeStripMenuController: QuickActionsMenuStripController?
+    private var activeLazySubmenuDelegates: [LazySubmenuDelegate] = []
 
     public var activeStripMenuControllerForTesting: QuickActionsMenuStripController? {
         activeStripMenuController
@@ -209,6 +227,7 @@ public final class FileContextMenu: NSObject {
         hasWebURLMapping: Bool = false
     ) -> NSMenu {
         activeStripMenuController = nil
+        activeLazySubmenuDelegates.removeAll(keepingCapacity: true)
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -996,7 +1015,39 @@ public final class FileContextMenu: NSObject {
         return menu
     }
 
+    private static let openWithCacheTTL: TimeInterval = 15
+    private static let maxOpenWithCacheEntries = 64
     private static var openWithCache: [String: (timestamp: TimeInterval, apps: [URL])] = [:]
+
+    private static let appIconCacheTTL: TimeInterval = 300
+    private static let maxAppIconCacheEntries = 64
+    private static var appIconCache: [String: (timestamp: TimeInterval, image: NSImage)] = [:]
+
+    public static func resetOpenWithCachesForTesting() {
+        openWithCache.removeAll()
+        appIconCache.removeAll()
+    }
+
+    private func cachedAppIcon(forPath path: String) -> NSImage {
+        let key = URL(fileURLWithPath: path).standardizedFileURL.path
+        let now = ProcessInfo.processInfo.systemUptime
+        if let hit = Self.appIconCache[key], (now - hit.timestamp) < Self.appIconCacheTTL {
+            return hit.image
+        }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        let resized = (icon.copy() as? NSImage) ?? icon
+        resized.size = NSSize(width: 16, height: 16)
+        if Self.appIconCache.count >= Self.maxAppIconCacheEntries {
+            Self.appIconCache = Self.appIconCache.filter { (now - $0.value.timestamp) < Self.appIconCacheTTL }
+            if Self.appIconCache.count >= Self.maxAppIconCacheEntries,
+                let oldestKey = Self.appIconCache.min(by: { $0.value.timestamp < $1.value.timestamp })?.key
+            {
+                Self.appIconCache.removeValue(forKey: oldestKey)
+            }
+        }
+        Self.appIconCache[key] = (now, resized)
+        return resized
+    }
 
     private struct PinEditorAppPayload {
         let appURL: URL
@@ -1048,6 +1099,16 @@ public final class FileContextMenu: NSObject {
         )
         let sub = NSMenu()
         sub.autoenablesItems = false
+        let delegate = LazySubmenuDelegate { [weak self] submenu in
+            self?.populateOpenWithSubmenu(submenu, entries: entries)
+        }
+        sub.delegate = delegate
+        activeLazySubmenuDelegates.append(delegate)
+        openWithItem.submenu = sub
+        menu.addItem(openWithItem)
+    }
+
+    private func populateOpenWithSubmenu(_ sub: NSMenu, entries: [FileEntry]) {
         let appURLs = commonApplicationsToOpen(entries)
         if appURLs.isEmpty {
             let none = NSMenuItem(
@@ -1063,9 +1124,7 @@ public final class FileContextMenu: NSObject {
                 let ai = NSMenuItem(title: name, action: #selector(actOpenWithApp(_:)), keyEquivalent: "")
                 ai.target = self
                 ai.representedObject = appURL
-                let icon = NSWorkspace.shared.icon(forFile: appURL.path)
-                icon.size = NSSize(width: 16, height: 16)
-                ai.image = icon
+                ai.image = cachedAppIcon(forPath: appURL.path)
                 sub.addItem(ai)
             }
         }
@@ -1084,46 +1143,47 @@ public final class FileContextMenu: NSObject {
             let pinRoot = NSMenuItem(title: pinTitle, action: nil, keyEquivalent: "")
             let pinSub = NSMenu()
             pinSub.autoenablesItems = false
-
-            let currentPinnedPath: String? = {
-                let rules = AppState.shared.settings.fileTypeEditorRules
-                guard let matched = rules.first(where: { $0.matches(fileExtension: pinExt) }) else { return nil }
-                let expanded = (matched.applicationPath as NSString).expandingTildeInPath
-                return URL(fileURLWithPath: expanded).standardizedFileURL.path
-            }()
-
-            let pinCandidates = candidateAppsForPinning(recommended: appURLs)
-            for appURL in pinCandidates {
-                let name = QuickLaunchService.displayNameForApp(at: appURL.path)
-                let item = NSMenuItem(title: name, action: #selector(actPinEditorAppForExtension(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = PinEditorAppPayload(appURL: appURL, fileExtension: pinExt)
-                let icon = NSWorkspace.shared.icon(forFile: appURL.path)
-                icon.size = NSSize(width: 16, height: 16)
-                item.image = icon
-                if let currentPinnedPath, appURL.standardizedFileURL.path == currentPinnedPath {
-                    item.state = .on
-                }
-                pinSub.addItem(item)
+            let pinDelegate = LazySubmenuDelegate { [weak self] submenu in
+                self?.populatePinEditorSubmenu(submenu, pinExt: pinExt, recommended: appURLs)
             }
-            if !pinCandidates.isEmpty {
-                pinSub.addItem(.separator())
-            }
-            let pinOther = NSMenuItem(
-                title: GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"),
-                action: #selector(actPinOtherEditorAppForExtension(_:)),
-                keyEquivalent: ""
-            )
-            pinOther.target = self
-            pinOther.representedObject = pinExt
-            pinSub.addItem(pinOther)
-
+            pinSub.delegate = pinDelegate
+            activeLazySubmenuDelegates.append(pinDelegate)
             pinRoot.submenu = pinSub
             sub.addItem(pinRoot)
         }
+    }
 
-        openWithItem.submenu = sub
-        menu.addItem(openWithItem)
+    private func populatePinEditorSubmenu(_ pinSub: NSMenu, pinExt: String, recommended: [URL]) {
+        let currentPinnedPath: String? = {
+            let rules = AppState.shared.settings.fileTypeEditorRules
+            guard let matched = rules.first(where: { $0.matches(fileExtension: pinExt) }) else { return nil }
+            let expanded = (matched.applicationPath as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded).standardizedFileURL.path
+        }()
+
+        let pinCandidates = candidateAppsForPinning(recommended: recommended)
+        for appURL in pinCandidates {
+            let name = QuickLaunchService.displayNameForApp(at: appURL.path)
+            let item = NSMenuItem(title: name, action: #selector(actPinEditorAppForExtension(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = PinEditorAppPayload(appURL: appURL, fileExtension: pinExt)
+            item.image = cachedAppIcon(forPath: appURL.path)
+            if let currentPinnedPath, appURL.standardizedFileURL.path == currentPinnedPath {
+                item.state = .on
+            }
+            pinSub.addItem(item)
+        }
+        if !pinCandidates.isEmpty {
+            pinSub.addItem(.separator())
+        }
+        let pinOther = NSMenuItem(
+            title: GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"),
+            action: #selector(actPinOtherEditorAppForExtension(_:)),
+            keyEquivalent: ""
+        )
+        pinOther.target = self
+        pinOther.representedObject = pinExt
+        pinSub.addItem(pinOther)
     }
 
     private func commonApplicationsToOpen(_ entries: [FileEntry]) -> [URL] {
@@ -1148,7 +1208,7 @@ public final class FileContextMenu: NSObject {
         let extKey = rawExt.isEmpty ? "__noext__" : rawExt
         let key = isLocalFile ? "local:\(extKey)" : "remote:\(extKey)"
         let now = ProcessInfo.processInfo.systemUptime
-        if let hit = Self.openWithCache[key], (now - hit.timestamp) < 15 {
+        if let hit = Self.openWithCache[key], (now - hit.timestamp) < Self.openWithCacheTTL {
             return hit.apps
         }
         let apps: [URL]
@@ -1165,6 +1225,14 @@ public final class FileContextMenu: NSObject {
                     .map { URL(fileURLWithPath: $0.path) }
             }
             apps = resolved
+        }
+        if Self.openWithCache.count >= Self.maxOpenWithCacheEntries {
+            Self.openWithCache = Self.openWithCache.filter { (now - $0.value.timestamp) < Self.openWithCacheTTL }
+            if Self.openWithCache.count >= Self.maxOpenWithCacheEntries,
+                let oldestKey = Self.openWithCache.min(by: { $0.value.timestamp < $1.value.timestamp })?.key
+            {
+                Self.openWithCache.removeValue(forKey: oldestKey)
+            }
         }
         Self.openWithCache[key] = (now, apps)
         return apps
