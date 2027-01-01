@@ -56,6 +56,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case invertSelection
     case selectSameType
     case matchSelect
+    case deselectByPattern
     case quickFilter
     case focusSearch
     case viewList
@@ -512,6 +513,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.matchSelect", defaultValue: "Match & Select"),
             category: catSelection,
             defaultBinding: KeyBinding(key: "f", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .deselectByPattern,
+            title: GotooL10n.text("shortcuts.action.deselectByPattern", defaultValue: "Deselect by Pattern"),
+            category: catSelection,
+            defaultBinding: KeyBinding(key: "f", modifiers: [.command, .option, .shift])
         ),
         ShortcutDescriptor(
             action: .quickFilter,

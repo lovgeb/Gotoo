@@ -51,6 +51,8 @@ public final class FileContextMenu: NSObject {
         case flattenFolders
         case flatViewSelectedFolders
         case invertSelection
+        case matchSelect
+        case deselectByPattern
         case imageTransform(ImageTransform)
         case convertImages
         case setTag(String?)
@@ -1011,6 +1013,20 @@ public final class FileContextMenu: NSObject {
                 #selector(actInvertSelection),
                 enabled: directory != nil,
                 actionID: .invertSelection
+            )
+            add(
+                menu,
+                GotooL10n.text("contextMenu.matchSelect", defaultValue: "Match & Select…"),
+                #selector(actMatchSelect),
+                enabled: directory != nil,
+                actionID: .matchSelect
+            )
+            add(
+                menu,
+                GotooL10n.text("contextMenu.deselectByPattern", defaultValue: "Deselect by Pattern…"),
+                #selector(actDeselectByPattern),
+                enabled: directory != nil,
+                actionID: .deselectByPattern
             )
             menu.addItem(.separator())
             addListingExportItems(to: menu)
@@ -2336,6 +2352,8 @@ public final class FileContextMenu: NSObject {
     @objc private func actArchiveExtractToFolder() { onAction?(.archiveExtractToFolder) }
     @objc private func actArchiveCopyInternalPath() { onAction?(.archiveCopyInternalPath) }
     @objc private func actInvertSelection() { onAction?(.invertSelection) }
+    @objc private func actMatchSelect() { onAction?(.matchSelect) }
+    @objc private func actDeselectByPattern() { onAction?(.deselectByPattern) }
     @objc private func actConvertImages() { onAction?(.convertImages) }
     @objc private func actImageTransform(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let tr = ImageTransform(rawValue: raw) {

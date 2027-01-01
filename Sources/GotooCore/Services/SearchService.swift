@@ -106,6 +106,7 @@ public struct SearchQuery: Sendable {
     public enum Term: Codable, Equatable, Hashable, Sendable {
         case text(String, negated: Bool)
         case regex(String, negated: Bool)
+        case glob(String, negated: Bool)
         case ext(String, negated: Bool)
         case kind(KindFilter, negated: Bool)
         case size(op: SizeOp, bytes: Int64, negated: Bool)
@@ -424,7 +425,7 @@ public struct SearchQuery: Sendable {
         switch term {
         case .ext, .kind:
             return 0
-        case .name, .regex:
+        case .name, .regex, .glob:
             return 1
         case .size, .modifiedWithinDays, .modifiedDate, .createdDate:
             return 2
@@ -460,7 +461,7 @@ public struct SearchQuery: Sendable {
                 needsCreationDate = true
             case .tag:
                 needsTags = true
-            case .regex, .ext, .kind, .name:
+            case .regex, .glob, .ext, .kind, .name:
                 break
             }
         }
@@ -556,6 +557,7 @@ public struct SearchQuery: Sendable {
         private enum CompiledTerm: Sendable {
             case text(String, negated: Bool)
             case regex(NSRegularExpression?, negated: Bool)
+            case glob(String, negated: Bool)
             case ext(String, negated: Bool)
             case kind(KindFilter, negated: Bool)
             case size(op: SizeOp, bytes: Int64, negated: Bool)
@@ -655,6 +657,8 @@ public struct SearchQuery: Sendable {
                 return .text(needle, negated: neg)
             case .regex(let pattern, let neg):
                 return .regex(compiledRegexes[pattern], negated: neg)
+            case .glob(let pattern, let neg):
+                return .glob(pattern, negated: neg)
             case .ext(let ext, let neg):
                 return .ext(ext, negated: neg)
             case .kind(let kind, let neg):
@@ -742,6 +746,10 @@ public struct SearchQuery: Sendable {
                 let hit = re.firstMatch(in: entry.name, range: range) != nil
                 return neg ? !hit : hit
 
+            case .glob(let pattern, let neg):
+                let hit = FileService.matchesGlob(entry.name, pattern: pattern)
+                return neg ? !hit : hit
+
             case .ext(let ext, let neg):
                 let hit = entry.fileExtension == ext
                 return neg ? !hit : hit
@@ -800,6 +808,10 @@ public struct SearchQuery: Sendable {
                 }
                 let range = NSRange(candidate.name.startIndex..<candidate.name.endIndex, in: candidate.name)
                 let hit = re.firstMatch(in: candidate.name, range: range) != nil
+                return neg ? !hit : hit
+
+            case .glob(let pattern, let neg):
+                let hit = FileService.matchesGlob(candidate.name, pattern: pattern)
                 return neg ? !hit : hit
 
             case .ext(let ext, let neg):
@@ -907,23 +919,33 @@ public struct SearchQuery: Sendable {
 
     // MARK: - 词法与语法解析
 
-    private static func tokenize(_ input: String) -> [String] {
-        var tokens: [String] = []
+    private struct RawToken {
+        let text: String
+        let wasQuoted: Bool
+    }
+
+    private static func tokenize(_ input: String) -> [RawToken] {
+        var tokens: [RawToken] = []
         var current = ""
         var inQuote = false
+        var tokenHadQuote = false
         var inRegex = false
         for ch in input {
             if ch == "\"" && !inRegex {
                 inQuote.toggle()
-                if !inQuote && !current.isEmpty {
-                    tokens.append(current)
+                if inQuote {
+                    tokenHadQuote = true
+                } else if !current.isEmpty {
+                    tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
                     current = ""
+                    tokenHadQuote = false
                 }
             } else if ch == "/" && !inQuote && (current.isEmpty || current == "-" || inRegex) {
                 if inRegex {
                     current.append(ch)
-                    tokens.append(current)
+                    tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
                     current = ""
+                    tokenHadQuote = false
                     inRegex = false
                 } else {
                     inRegex = true
@@ -931,15 +953,16 @@ public struct SearchQuery: Sendable {
                 }
             } else if ch.isWhitespace && !inQuote && !inRegex {
                 if !current.isEmpty {
-                    tokens.append(current)
+                    tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
                     current = ""
+                    tokenHadQuote = false
                 }
             } else {
                 current.append(ch)
             }
         }
         if !current.isEmpty {
-            tokens.append(current)
+            tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
         }
         return tokens
     }
@@ -948,21 +971,21 @@ public struct SearchQuery: Sendable {
         let tokens = tokenize(input.trimmingCharacters(in: .whitespacesAndNewlines))
         var groups: [[Term]] = [[]]
         for tok in tokens {
-            if tok.uppercased() == "AND" { continue }
-            if tok.uppercased() == "OR" || tok == "|" {
+            if !tok.wasQuoted && tok.text.uppercased() == "AND" { continue }
+            if !tok.wasQuoted && (tok.text.uppercased() == "OR" || tok.text == "|") {
                 if !groups[groups.count - 1].isEmpty {
                     groups.append([])
                 }
                 continue
             }
-            if let term = parseToken(tok) {
+            if let term = parseToken(tok.text, wasQuoted: tok.wasQuoted) {
                 groups[groups.count - 1].append(term)
             }
         }
         return groups.filter { !$0.isEmpty }
     }
 
-    private static func parseToken(_ raw: String) -> Term? {
+    private static func parseToken(_ raw: String, wasQuoted: Bool = false) -> Term? {
         var tok = raw
         var negated = false
         if tok.hasPrefix("-") && tok.count > 1 {
@@ -970,7 +993,7 @@ public struct SearchQuery: Sendable {
             tok.removeFirst()
         }
 
-        if tok.hasPrefix("/") && tok.hasSuffix("/") && tok.count >= 3 {
+        if !wasQuoted && tok.hasPrefix("/") && tok.hasSuffix("/") && tok.count >= 3 {
             let pat = String(tok.dropFirst().dropLast())
             return .regex(pat, negated: negated)
         }
@@ -1013,6 +1036,10 @@ public struct SearchQuery: Sendable {
             default:
                 break
             }
+        }
+
+        if !wasQuoted && (tok.contains("*") || tok.contains("?")) {
+            return .glob(tok, negated: negated)
         }
 
         return .text(tok, negated: negated)
@@ -1160,7 +1187,7 @@ public struct SearchQuery: Sendable {
 
     public static func chipLabel(for term: Term) -> String? {
         switch term {
-        case .text, .regex:
+        case .text, .regex, .glob:
             return nil
         case .ext(let ext, let negated):
             let prefix = negated ? "排除类型" : "类型"
@@ -1258,10 +1285,13 @@ public struct SearchQuery: Sendable {
     public static func serializeTerm(_ term: Term) -> String {
         switch term {
         case .text(let s, let negated):
-            let quoted = s.contains(where: \.isWhitespace) ? "\"\(s)\"" : s
+            let needsQuotes = s.contains(where: { $0.isWhitespace || $0 == "*" || $0 == "?" })
+            let quoted = needsQuotes ? "\"\(s)\"" : s
             return negated ? "-\(quoted)" : quoted
         case .regex(let pattern, let negated):
             return negated ? "-/\(pattern)/" : "/\(pattern)/"
+        case .glob(let pattern, let negated):
+            return negated ? "-\(pattern)" : pattern
         case .ext(let ext, let negated):
             return "\(negated ? "-" : "")ext:\(ext)"
         case .kind(let kind, let negated):
@@ -1446,6 +1476,11 @@ public struct SearchQuery: Sendable {
             negated = neg
             base = NSPredicate(format: "%K MATCHES[cd] %@", kMDItemFSName as String, ".*\(pattern).*")
 
+        case .glob(let pattern, let neg):
+            negated = neg
+            let escaped = Self.escapeSpotlightLikePattern(pattern)
+            base = NSPredicate(format: "%K LIKE[cd] %@", kMDItemFSName as String, escaped)
+
         case .ext(let ext, let neg):
             negated = neg
             base = NSPredicate(format: "%K ENDSWITH[cd] %@", kMDItemFSName as String, ".\(ext)")
@@ -1494,6 +1529,10 @@ public struct SearchQuery: Sendable {
         }
 
         return negated ? NSCompoundPredicate(notPredicateWithSubpredicate: base) : base
+    }
+
+    private static func escapeSpotlightLikePattern(_ pattern: String) -> String {
+        pattern.replacingOccurrences(of: "\\", with: "\\\\")
     }
 
     private static func spotlightDatePredicate(key: String, comparison: DateComparison, now: Date) -> NSPredicate {

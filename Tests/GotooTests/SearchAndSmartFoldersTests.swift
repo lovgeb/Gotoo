@@ -2957,4 +2957,142 @@ struct SearchAndSmartFoldersTests {
         #expect(preparedMatches == totalEntries / 4)
         #expect(preparedDuration < baselineDuration)
     }
+
+    @Test("SearchQuery parses and evaluates * and ? wildcard globs, negated globs, and OR glob queries")
+    func searchQueryWildcardGlobParsingAndEvaluation() {
+        let entries: [FileEntry] = [
+            FileEntry(url: URL(fileURLWithPath: "/tmp/app.log"), name: "app.log", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/error.log"), name: "error.log", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/temp.tmp"), name: "temp.tmp", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/IMG_2026_01.jpg"), name: "IMG_2026_01.jpg", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/IMG_2026_99.jpg"), name: "IMG_2026_99.jpg", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/IMG_2026_100.jpg"), name: "IMG_2026_100.jpg", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/a*b.txt"), name: "a*b.txt", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/axb.txt"), name: "axb.txt", isDirectory: false, fileSize: 100),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/docs"), name: "docs", isDirectory: true, fileSize: nil),
+        ]
+
+        // 1. Star wildcard (*.log)
+        let logQuery = SearchQuery(rawQuery: "*.log")
+        #expect(logQuery.orGroups == [[.glob("*.log", negated: false)]])
+        let logMatches = entries.filter { logQuery.matches($0) }.map(\.name)
+        #expect(logMatches == ["app.log", "error.log"])
+
+        // 2. Question-mark single-character wildcard (IMG_2026_??.jpg)
+        let imgQuery = SearchQuery(rawQuery: "IMG_2026_??.jpg")
+        #expect(imgQuery.orGroups == [[.glob("IMG_2026_??.jpg", negated: false)]])
+        let imgMatches = entries.filter { imgQuery.matches($0) }.map(\.name)
+        #expect(imgMatches == ["IMG_2026_01.jpg", "IMG_2026_99.jpg"])
+
+        // 3. Negated glob (-*.tmp)
+        let notTmpQuery = SearchQuery(rawQuery: "-*.tmp -kind:folder")
+        #expect(notTmpQuery.orGroups == [[.glob("*.tmp", negated: true), .kind(.folder, negated: true)]])
+        let notTmpNames = entries.filter { notTmpQuery.matches($0) }.map(\.name)
+        #expect(!notTmpNames.contains("temp.tmp"))
+        #expect(!notTmpNames.contains("docs"))
+        #expect(notTmpNames.contains("app.log"))
+
+        // 4. OR glob queries (*.log OR IMG_2026_??.jpg)
+        let orGlobQuery = SearchQuery(rawQuery: "*.log OR IMG_2026_??.jpg")
+        #expect(orGlobQuery.orGroups == [[.glob("*.log", negated: false)], [.glob("IMG_2026_??.jpg", negated: false)]])
+        let orMatches = entries.filter { orGlobQuery.matches($0) }.map(\.name)
+        #expect(orMatches == ["app.log", "error.log", "IMG_2026_01.jpg", "IMG_2026_99.jpg"])
+
+        // 5. Quoted literal asterisk stays .text and does not act as a wildcard
+        let quotedLiteral = SearchQuery(rawQuery: "\"a*b\"")
+        #expect(quotedLiteral.orGroups == [[.text("a*b", negated: false)]])
+        let quotedMatches = entries.filter { quotedLiteral.matches($0) }.map(\.name)
+        #expect(quotedMatches == ["a*b.txt"])
+
+        // 6. Negated quoted literal asterisk
+        let negatedQuoted = SearchQuery(rawQuery: "-\"a*b\" *.txt")
+        #expect(negatedQuoted.orGroups == [[.text("a*b", negated: true), .glob("*.txt", negated: false)]])
+        let negatedQuotedMatches = entries.filter { negatedQuoted.matches($0) }.map(\.name)
+        #expect(negatedQuotedMatches == ["axb.txt"])
+    }
+
+    @Test("SearchQuery compiles Spotlight LIKE[cd] predicates and round-trips serialized glob and quoted literal terms")
+    func searchQueryGlobSpotlightAndSerializationRoundTrip() {
+        let fixedNow = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let globQuery = SearchQuery(rawQuery: "*.log -*.tmp OR IMG_??.jpg")
+        let serialized = globQuery.serializedQueryString()
+        let reparsed = SearchQuery(rawQuery: serialized)
+        #expect(reparsed.orGroups == globQuery.orGroups)
+
+        let quotedQuery = SearchQuery(rawQuery: "\"a*b\" -\"c?d\"")
+        let serializedQuoted = quotedQuery.serializedQueryString()
+        #expect(serializedQuoted == "\"a*b\" -\"c?d\"")
+        let reparsedQuoted = SearchQuery(rawQuery: serializedQuoted)
+        #expect(reparsedQuoted.orGroups == quotedQuery.orGroups)
+
+        let predicate = globQuery.spotlightPredicate(matchContent: false, now: fixedNow)
+        #expect(predicate != nil)
+        let format = predicate?.predicateFormat ?? ""
+        #expect(format.contains("LIKE[cd]"))
+        #expect(format.contains("*.log"))
+        #expect(format.contains("NOT"))
+        #expect(format.contains("*.tmp"))
+        #expect(format.contains("OR"))
+        #expect(format.contains("IMG_??.jpg"))
+
+        let backslashGlob = SearchQuery(rawQuery: "foo\\*.txt")
+        let backslashPred = backslashGlob.spotlightPredicate(matchContent: false, now: fixedNow)
+        #expect(backslashPred != nil)
+        let backslashFormat = backslashPred?.predicateFormat ?? ""
+        #expect(backslashFormat.contains("LIKE[cd]"))
+        #expect(backslashFormat.contains("\\\\"))
+    }
+
+    @MainActor
+    @Test("Match & Select handles empty queries safely, applies Replace/Add/Deselect math, and persists recent patterns")
+    func matchSelectModesEmptyQueryAndHistory() {
+        let urlA = URL(fileURLWithPath: "/tmp/a.log")
+        let urlB = URL(fileURLWithPath: "/tmp/b.log")
+        let urlC = URL(fileURLWithPath: "/tmp/c.txt")
+        let urlDir = URL(fileURLWithPath: "/tmp/logs")
+        let entries: [FileEntry] = [
+            FileEntry(url: urlA, name: "a.log", isDirectory: false, fileSize: 10),
+            FileEntry(url: urlB, name: "b.log", isDirectory: false, fileSize: 20),
+            FileEntry(url: urlC, name: "c.txt", isDirectory: false, fileSize: 30),
+            FileEntry(url: urlDir, name: "logs", isDirectory: true, fileSize: nil),
+        ]
+
+        // Empty query produces zero matches in Match & Select
+        let emptyQuery = SearchQuery(rawQuery: "   ")
+        #expect(emptyQuery.isEmpty)
+        let emptyMatched = MatchSelectWindowController.matchedURLs(for: emptyQuery, in: entries)
+        #expect(emptyMatched.isEmpty)
+
+        // Files Only (-kind:folder) excludes directories
+        let filesOnlyQuery = SearchQuery(rawQuery: "-kind:folder")
+        let filesOnlyMatched = MatchSelectWindowController.matchedURLs(for: filesOnlyQuery, in: entries)
+        #expect(filesOnlyMatched == Set([urlA, urlB, urlC]))
+
+        // Replace / Add / Deselect selection math
+        let initialSelection: Set<URL> = [urlA, urlC]
+        let logMatches = MatchSelectWindowController.matchedURLs(for: SearchQuery(rawQuery: "*.log"), in: entries)
+        #expect(logMatches == Set([urlA, urlB]))
+
+        let replaced = MatchSelectMode.applySelection(mode: .replace, currentSelection: initialSelection, matched: logMatches)
+        #expect(replaced == Set([urlA, urlB]))
+
+        let added = MatchSelectMode.applySelection(mode: .add, currentSelection: initialSelection, matched: logMatches)
+        #expect(added == Set([urlA, urlB, urlC]))
+
+        let deselected = MatchSelectMode.applySelection(mode: .deselect, currentSelection: initialSelection, matched: logMatches)
+        #expect(deselected == Set([urlC]))
+
+        // Recent pattern history persistence and deduplication
+        let suiteName = "Gotoo.MatchSelectTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(MatchSelectWindowController.loadRecentPatterns(from: defaults).isEmpty)
+        MatchSelectWindowController.recordRecentPattern("*.log", in: defaults)
+        MatchSelectWindowController.recordRecentPattern("IMG_??.jpg", in: defaults)
+        MatchSelectWindowController.recordRecentPattern("*.log", in: defaults)
+        MatchSelectWindowController.recordRecentPattern("   ", in: defaults)
+        #expect(MatchSelectWindowController.loadRecentPatterns(from: defaults) == ["*.log", "IMG_??.jpg"])
+    }
 }

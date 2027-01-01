@@ -442,6 +442,8 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 return RuleRowModel(attribute: .tag, negated: neg, tagValue: tag)
             case .text(let needle, let neg):
                 return RuleRowModel(attribute: .text, negated: neg, textValue: needle)
+            case .glob(let pattern, let neg):
+                return RuleRowModel(attribute: .text, negated: neg, textValue: pattern)
             }
         }
 
