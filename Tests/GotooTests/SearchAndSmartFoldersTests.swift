@@ -3017,8 +3017,19 @@ struct SearchAndSmartFoldersTests {
 
         let globQuery = SearchQuery(rawQuery: "*.log -*.tmp OR IMG_??.jpg")
         let serialized = globQuery.serializedQueryString()
+        #expect(serialized == "(*.log -*.tmp) OR IMG_??.jpg")
         let reparsed = SearchQuery(rawQuery: serialized)
         #expect(reparsed.orGroups == globQuery.orGroups)
+
+        let parenFilenameQuery = SearchQuery(rawQuery: "(report(1).pdf -draft) OR \"(literal)\"")
+        #expect(
+            parenFilenameQuery.orGroups == [
+                [.text("report(1).pdf", negated: false), .text("draft", negated: true)],
+                [.text("(literal)", negated: false)],
+            ]
+        )
+        let reparsedParenFilename = SearchQuery(rawQuery: parenFilenameQuery.serializedQueryString())
+        #expect(reparsedParenFilename.orGroups == parenFilenameQuery.orGroups)
 
         let quotedQuery = SearchQuery(rawQuery: "\"a*b\" -\"c?d\"")
         let serializedQuoted = quotedQuery.serializedQueryString()
