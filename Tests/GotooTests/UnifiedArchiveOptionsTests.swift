@@ -487,7 +487,7 @@ struct UnifiedArchiveOptionsTests {
         let spec = try #require(plainTask.persistedSpec)
         #expect(spec.archiveFormat == .sevenZ)
         #expect(spec.archiveCompressionLevel == .fast)
-        #expect(spec.archiveEncryptionMethod == .none)
+        #expect(spec.archiveEncryptionMethod == ArchiveEncryptionMethod.none)
         #expect(spec.archiveSplitVolumeSizeMB == 100)
         #expect(spec.resolvedArchiveCreationOptions == plainOpts)
     }
@@ -622,6 +622,10 @@ struct UnifiedArchiveOptionsTests {
         let entryB = FileService.makeEntry(for: zipB)
 
         let queue = TaskQueue(journalURL: root.appendingPathComponent("journal.json"))
+        var completedEvents: [(TaskQueue.Kind, [(from: URL, to: URL)])] = []
+        queue.onTransferCompleted = { kind, pairs in
+            completedEvents.append((kind, pairs))
+        }
 
         // 1. Separate subfolders enabled (default)
         let separateDest = root.appendingPathComponent("separate-out", isDirectory: true)
@@ -640,7 +644,9 @@ struct UnifiedArchiveOptionsTests {
         } else {
             Issue.record("Expected separate-subfolder batch extract to succeed, got \(separateTask.state)")
         }
-        #expect(separateTask.completedPairs.count == 2)
+        #expect(completedEvents.count == 1)
+        #expect(completedEvents.first?.0 == .extract)
+        #expect(completedEvents.first?.1.count == 2)
         #expect(try String(contentsOf: separateDest.appendingPathComponent("first/alpha.txt"), encoding: .utf8) == "alpha-payload")
         #expect(try String(contentsOf: separateDest.appendingPathComponent("second/beta.txt"), encoding: .utf8) == "beta-payload")
 
@@ -661,7 +667,9 @@ struct UnifiedArchiveOptionsTests {
         } else {
             Issue.record("Expected direct batch extract to succeed, got \(directTask.state)")
         }
-        #expect(directTask.completedPairs.count == 2)
+        #expect(completedEvents.count == 2)
+        #expect(completedEvents.last?.0 == .extract)
+        #expect(completedEvents.last?.1.count == 2)
         #expect(try String(contentsOf: directDest.appendingPathComponent("alpha.txt"), encoding: .utf8) == "alpha-payload")
         #expect(try String(contentsOf: directDest.appendingPathComponent("beta.txt"), encoding: .utf8) == "beta-payload")
     }
@@ -688,6 +696,10 @@ struct UnifiedArchiveOptionsTests {
         )
 
         let queue = TaskQueue(journalURL: root.appendingPathComponent("journal.json"))
+        var completedEvents: [(TaskQueue.Kind, [(from: URL, to: URL)])] = []
+        queue.onTransferCompleted = { kind, pairs in
+            completedEvents.append((kind, pairs))
+        }
 
         // 1. Mixed selection (plain file + remote archive + valid local archive) extracts valid archive cleanly
         let mixedDest = root.appendingPathComponent("mixed-out", isDirectory: true)
@@ -705,7 +717,9 @@ struct UnifiedArchiveOptionsTests {
         } else {
             Issue.record("Expected mixed-selection batch extract to succeed, got \(mixedTask.state)")
         }
-        #expect(mixedTask.completedPairs.count == 1)
+        #expect(completedEvents.count == 1)
+        #expect(completedEvents.first?.0 == .extract)
+        #expect(completedEvents.first?.1.count == 1)
         #expect(try String(contentsOf: mixedDest.appendingPathComponent("good/notes.txt"), encoding: .utf8) == "plain-note")
 
         // 2. Corrupt archive + valid archive: valid archive still extracts while failure is recorded for corrupt archive
@@ -726,9 +740,11 @@ struct UnifiedArchiveOptionsTests {
         } else {
             Issue.record("Expected batch with corrupt archive to end in .failed, got \(partialTask.state)")
         }
-        #expect(partialTask.completedPairs.count == 1)
-        #expect(partialTask.stagedErrorEntries.count == 1)
-        #expect(partialTask.stagedErrorEntries.first?.itemName == "broken.zip")
+        #expect(completedEvents.count == 2)
+        #expect(completedEvents.last?.0 == .extract)
+        #expect(completedEvents.last?.1.count == 1)
+        #expect(partialTask.errorEntries.count == 1)
+        #expect(partialTask.errorEntries.first?.itemName == "broken.zip")
         #expect(try String(contentsOf: partialDest.appendingPathComponent("good/notes.txt"), encoding: .utf8) == "plain-note")
     }
 
