@@ -29798,6 +29798,22 @@
         }
       }
     },
+    "fileTools.splitCombine.error.emptyDestination": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a destination folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择目标文件夹。"
+          }
+        }
+      }
+    },
     "fileTools.splitCombine.error.fileNotFoundFormat": {
       "localizations": {
         "en": {

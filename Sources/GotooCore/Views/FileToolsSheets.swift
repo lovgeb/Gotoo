@@ -7288,6 +7288,27 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
     }
 
     private func refreshPlanSummary() {
+        defer {
+            applyTextScale()
+            if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+                formDocumentView.scrollToVisible(validationErrorLabel.frame.insetBy(dx: 0, dy: -6))
+            }
+        }
+
+        let destPath = destinationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if destPath.isEmpty {
+            summaryLabel.stringValue = ""
+            showValidationError(
+                GotooL10n.text(
+                    "fileTools.splitCombine.error.emptyDestination",
+                    defaultValue: "Choose a destination folder."
+                ),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+
         guard let options = currentSplitOptions() else {
             summaryLabel.stringValue = ""
             showValidationError(
@@ -7344,6 +7365,7 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
     private func showValidationError(_ message: String, announce: Bool) {
         lastValidationError = message
         validationErrorLabel.isHidden = false
+        validationErrorLabel.toolTip = message
         validationErrorLabel.setAccessibleStatus(
             message,
             priority: .high,
@@ -7357,6 +7379,7 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
     private func clearValidationError() {
         lastValidationError = nil
         validationErrorLabel.stringValue = ""
+        validationErrorLabel.toolTip = nil
         validationErrorLabel.isHidden = true
     }
 
@@ -7559,6 +7582,9 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
                 showValidationError(err, announce: true)
             }
             applyTextScale()
+            if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+                formDocumentView.scrollToVisible(validationErrorLabel.frame.insetBy(dx: 0, dy: -6))
+            }
             return
         }
         onConfirm?(options)
@@ -7925,6 +7951,8 @@ public final class CombineFilesWindowController:
     }
 
     private func refreshState() {
+        defer { applyTextScale() }
+
         updatePartButtons()
 
         if let crcFileURL {
@@ -7949,7 +7977,9 @@ public final class CombineFilesWindowController:
             Int64(partURLs.count),
             FileSizeFormatter.formatCompact(totalBytes)
         )
-        if let free = FileSplitCombineService.availableDiskSpace(at: destinationDirectory) {
+        let destPath = destinationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeDestination = destPath.isEmpty ? nil : URL(fileURLWithPath: destPath)
+        if let activeDestination, let free = FileSplitCombineService.availableDiskSpace(at: activeDestination) {
             let freeText = String(
                 format: GotooL10n.text("fileTools.splitCombine.freeSpaceFormat", defaultValue: "%@ free"),
                 FileSizeFormatter.formatCompact(free)
@@ -7975,7 +8005,18 @@ public final class CombineFilesWindowController:
             okBtn.isEnabled = false
             return
         }
-        let targetURL = destinationDirectory.appendingPathComponent(trimmedName)
+        guard let activeDestination else {
+            showValidationError(
+                GotooL10n.text(
+                    "fileTools.splitCombine.error.emptyDestination",
+                    defaultValue: "Choose a destination folder."
+                ),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+        let targetURL = activeDestination.appendingPathComponent(trimmedName)
         if !overwriteCheck.isChecked && FileManager.default.fileExists(atPath: targetURL.path) {
             showValidationError(
                 String(
@@ -7990,7 +8031,7 @@ public final class CombineFilesWindowController:
             okBtn.isEnabled = false
             return
         }
-        if let free = FileSplitCombineService.availableDiskSpace(at: destinationDirectory), free < totalBytes {
+        if let free = FileSplitCombineService.availableDiskSpace(at: activeDestination), free < totalBytes {
             showValidationError(
                 String(
                     format: GotooL10n.text(
@@ -8013,6 +8054,7 @@ public final class CombineFilesWindowController:
     private func showValidationError(_ message: String, announce: Bool) {
         lastValidationError = message
         validationErrorLabel.isHidden = false
+        validationErrorLabel.toolTip = message
         validationErrorLabel.setAccessibleStatus(
             message,
             priority: .high,
@@ -8026,6 +8068,7 @@ public final class CombineFilesWindowController:
     private func clearValidationError() {
         lastValidationError = nil
         validationErrorLabel.stringValue = ""
+        validationErrorLabel.toolTip = nil
         validationErrorLabel.isHidden = true
     }
 
@@ -8087,10 +8130,49 @@ public final class CombineFilesWindowController:
         let footerHeight = footerBottom + btnH + footerGap
         let topMargin = GotooScaledSheetLayout.rowSpacing(16)
         let listHeight: CGFloat = 148
+        let formPadTop: CGFloat = 12
+        let formPadBottom: CGFloat = 12
 
-        let desiredW = GotooScaledSheetLayout.textHeight(540)
-        let desiredH = max(470, footerHeight + 190 + listBtnH + listHeight + topMargin + 36)
+        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 88, padding: 6)
+        let labelX: CGFloat = 28
+        let fieldX = labelX + labelW + 10
+        let browseW = GotooScaledSheetLayout.buttonWidth(for: browseBtn, minimum: 74, extraPadding: 8)
+        let crcBtnW = GotooScaledSheetLayout.buttonWidth(for: chooseCRCBtn, minimum: 96, extraPadding: 8)
+
+        let showSummary = !summaryLabel.stringValue.isEmpty
+        let showError = !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty
+        let minLineH = GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+
+        let desiredW = max(GotooScaledSheetLayout.textHeight(540), fieldX + 260 + 28)
         let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 470),
+            minSize: NSSize(width: 500, height: 450),
+            screenVisibleFrame: visibleFrame
+        )
+        let previewFieldW = max(180, widthBounded.width - 28 - fieldX)
+        let previewSummaryH =
+            showSummary
+            ? GotooScaledSheetLayout.wrappingTextHeight(
+                for: summaryLabel.stringValue,
+                font: hintFont,
+                width: previewFieldW,
+                minimum: minLineH
+            ) : 0
+        let previewErrorH =
+            showError
+            ? GotooScaledSheetLayout.wrappingTextHeight(
+                for: validationErrorLabel.stringValue,
+                font: hintFont,
+                width: previewFieldW,
+                minimum: minLineH
+            ) : 0
+
+        var requiredFormCardH = formPadTop + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + formPadBottom
+        if showSummary { requiredFormCardH += 6 + previewSummaryH }
+        if showError { requiredFormCardH += 6 + previewErrorH }
+
+        let desiredH = max(470, footerHeight + requiredFormCardH + rowGap * 2 + listBtnH + listHeight + topMargin)
         let bounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: desiredH),
             minSize: NSSize(width: 500, height: 450),
@@ -8120,14 +8202,9 @@ public final class CombineFilesWindowController:
         let formCardH = max(140, formCardTop - footerHeight)
         formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: formCardH)
 
-        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 88, padding: 6)
-        let labelX: CGFloat = 28
-        let fieldX = labelX + labelW + 10
         let fieldW = max(180, width - 28 - fieldX)
-        let browseW = GotooScaledSheetLayout.buttonWidth(for: browseBtn, minimum: 74, extraPadding: 8)
-        let crcBtnW = GotooScaledSheetLayout.buttonWidth(for: chooseCRCBtn, minimum: 96, extraPadding: 8)
 
-        var y = formCard.frame.maxY - 12 - fieldH
+        var y = formCard.frame.maxY - formPadTop - fieldH
         outputNameLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
         outputNameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
 
@@ -8149,13 +8226,32 @@ public final class CombineFilesWindowController:
         y -= checkH + 4
         overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
 
-        let lineH = GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
-        y -= lineH + 6
-        summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: lineH)
+        let summaryH =
+            showSummary
+            ? GotooScaledSheetLayout.wrappingTextHeight(
+                for: summaryLabel.stringValue,
+                font: hintFont,
+                width: fieldW,
+                minimum: minLineH
+            ) : 0
+        if showSummary {
+            y -= summaryH + 6
+            summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: summaryH)
+        } else {
+            summaryLabel.frame = .zero
+        }
 
-        if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
-            y -= lineH + 4
-            validationErrorLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: lineH)
+        let errorH =
+            showError
+            ? GotooScaledSheetLayout.wrappingTextHeight(
+                for: validationErrorLabel.stringValue,
+                font: hintFont,
+                width: fieldW,
+                minimum: minLineH
+            ) : 0
+        if showError {
+            y -= errorH + 6
+            validationErrorLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: errorH)
         } else {
             validationErrorLabel.frame = .zero
         }
