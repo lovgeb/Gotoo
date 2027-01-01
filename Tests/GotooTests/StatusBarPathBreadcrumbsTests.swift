@@ -552,7 +552,7 @@ struct StatusBarPathBreadcrumbsTests {
         window.contentView?.addSubview(statusBar)
         statusBar.setSidebarVisible(false)
 
-        let pane = PaneState(url: deep)
+        let pane = PaneState(currentURL: deep)
         statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
 
         for width in [CGFloat(580), CGFloat(756), CGFloat(1040)] {
