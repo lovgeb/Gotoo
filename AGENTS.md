@@ -256,3 +256,17 @@ The script fetches the live ruleset and merges `required_status_checks` into the
 ./scripts/verify-main-ruleset.sh apply --phase phase2
 ./scripts/verify-main-ruleset.sh verify --phase phase2
 ```
+
+### Automated Ruleset Drift Audit & Gate-Name Parity (`.github/workflows/ruleset-audit.yml`)
+
+- **Workflow triggers & jobs**:
+  - `gate-name-parity` (**secret-free**): Runs on `pull_request` (when workflow or ruleset files change), daily `schedule`, and `workflow_dispatch`. Verifies that `.github/workflows/lint.yml` (`name: lint-gate`) and `.github/workflows/ci.yml` (`name: ci-gate`) stay in sync with the `phase1` and `phase2` definitions in `scripts/verify-main-ruleset.sh`.
+  - `live-ruleset-audit`: Runs only on daily `schedule` (defaulting to `phase1`) and manual `workflow_dispatch` (accepting `phase1` or `phase2`), never on `pull_request`. Runs `./scripts/verify-main-ruleset.sh verify --phase "${PHASE}"` against live ruleset `29447647` to detect configuration drift.
+- **Required read-only secret (`RULESET_AUDIT_TOKEN`)**:
+  - Configure repository secret `RULESET_AUDIT_TOKEN` with a fine-grained PAT or GitHub App token scoped to `lovgeb/Gotoo` granting **only** `Administration: Read` (`administration: read`).
+  - Never store an admin write token in CI secrets; `live-ruleset-audit` is strictly read-only and fails closed if `RULESET_AUDIT_TOKEN` is missing.
+- **Local gate-name parity check**:
+
+```bash
+./scripts/check-ruleset-gate-parity.sh
+```
