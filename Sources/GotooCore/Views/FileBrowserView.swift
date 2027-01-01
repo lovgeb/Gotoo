@@ -507,6 +507,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             AppState.shared.removeBookmark(id: id)
             self?.refreshBookmarksViewIfVisible()
         }
+        bookmarksView.onUndoRemoveRequested = { [weak self] in
+            guard AppState.shared.undoLastBookmarkRemoval() != nil else { return false }
+            self?.refreshBookmarksViewIfVisible()
+            return true
+        }
+        bookmarksView.onEnableGlobalCaptureRequested = { [weak self] in
+            _ = AppState.shared.setGlobalBookmarkCaptureEnabled(true)
+            self?.refreshBookmarksViewIfVisible()
+        }
         bookmarksView.onPasteURLRequested = { [weak self] colID in
             _ = AppState.shared.captureBookmarkFromClipboard(collectionID: colID)
             self?.refreshBookmarksViewIfVisible()

@@ -3677,13 +3677,72 @@ public final class AppState {
         updateSettings { $0.bookmarksSortOrder = order }
     }
 
-    public func setGlobalBookmarkCaptureEnabled(_ enabled: Bool) {
+    public struct RemovedBookmarkSnapshot: Equatable, Sendable {
+        public let bookmark: SavedBookmark
+        public let index: Int
+    }
+
+    private var removedBookmarkUndoStack: [RemovedBookmarkSnapshot] = []
+    private static let maxRemovedBookmarkUndoCount = 30
+
+    public var canUndoBookmarkRemoval: Bool {
         if let sharedParent {
-            sharedParent.setGlobalBookmarkCaptureEnabled(enabled)
-            return
+            return sharedParent.canUndoBookmarkRemoval
         }
-        updateSettings { $0.enableGlobalBookmarkCapture = enabled }
-        GlobalBookmarkCaptureService.shared.syncRegistration(enabled: enabled)
+        return !removedBookmarkUndoStack.isEmpty
+    }
+
+    public var nextUndoBookmarkRemovalTitle: String? {
+        if let sharedParent {
+            return sharedParent.nextUndoBookmarkRemovalTitle
+        }
+        guard let latest = removedBookmarkUndoStack.last else { return nil }
+        return String(
+            format: GotooL10n.text("bookmarks.undo.removeBookmark", defaultValue: "Remove \"%@\""),
+            latest.bookmark.displayTitle
+        )
+    }
+
+    @discardableResult
+    public func setGlobalBookmarkCaptureEnabled(
+        _ enabled: Bool,
+        captureService: GlobalBookmarkCaptureService = .shared
+    ) -> Bool {
+        if let sharedParent {
+            return sharedParent.setGlobalBookmarkCaptureEnabled(enabled, captureService: captureService)
+        }
+        if !enabled {
+            _ = captureService.syncRegistration(enabled: false)
+            updateSettings { $0.enableGlobalBookmarkCapture = false }
+            return true
+        }
+        let registered = captureService.syncRegistration(enabled: true)
+        if registered {
+            updateSettings { $0.enableGlobalBookmarkCapture = true }
+            setStatus(
+                String(
+                    format: GotooL10n.text(
+                        "bookmarks.capture.enabledStatus",
+                        defaultValue: "Global Bookmark Capture enabled (%@)"
+                    ),
+                    GlobalBookmarkCaptureService.hotKeyDisplayString
+                ),
+                severity: .success
+            )
+            return true
+        }
+        updateSettings { $0.enableGlobalBookmarkCapture = false }
+        setStatus(
+            String(
+                format: GotooL10n.text(
+                    "bookmarks.capture.registrationFailed",
+                    defaultValue: "Could not register global shortcut %@ — it may be in use by another app."
+                ),
+                GlobalBookmarkCaptureService.hotKeyDisplayString
+            ),
+            severity: .error
+        )
+        return false
     }
 
     @discardableResult
@@ -3798,9 +3857,50 @@ public final class AppState {
             sharedParent.removeBookmark(id: id)
             return
         }
+        guard let idx = settings.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+        let removed = settings.bookmarks[idx]
+        removedBookmarkUndoStack.append(RemovedBookmarkSnapshot(bookmark: removed, index: idx))
+        if removedBookmarkUndoStack.count > Self.maxRemovedBookmarkUndoCount {
+            removedBookmarkUndoStack.removeFirst()
+        }
         updateSettings { $0.bookmarks.removeAll { $0.id == id } }
         pruneCachedPathExists()
         rebuildSidebarNodes()
+        let undoAction = StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+            _ = self?.undoLastBookmarkRemoval()
+        }
+        setStatus(
+            String(
+                format: GotooL10n.text("bookmarks.status.removed", defaultValue: "Removed bookmark: %@"),
+                removed.displayTitle
+            ),
+            severity: .info,
+            category: .general,
+            action: undoAction
+        )
+    }
+
+    @discardableResult
+    public func undoLastBookmarkRemoval() -> SavedBookmark? {
+        if let sharedParent {
+            return sharedParent.undoLastBookmarkRemoval()
+        }
+        guard let snapshot = removedBookmarkUndoStack.popLast() else { return nil }
+        updateSettings { s in
+            guard !s.bookmarks.contains(where: { $0.id == snapshot.bookmark.id }) else { return }
+            let targetIndex = min(max(0, snapshot.index), s.bookmarks.count)
+            s.bookmarks.insert(snapshot.bookmark, at: targetIndex)
+        }
+        pruneCachedPathExists()
+        rebuildSidebarNodes()
+        setStatus(
+            String(
+                format: GotooL10n.text("bookmarks.status.restored", defaultValue: "Restored bookmark: %@"),
+                snapshot.bookmark.displayTitle
+            ),
+            severity: .success
+        )
+        return snapshot.bookmark
     }
 
     @discardableResult

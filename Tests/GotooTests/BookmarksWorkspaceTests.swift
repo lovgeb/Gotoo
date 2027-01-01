@@ -518,4 +518,356 @@ struct BookmarksWorkspaceTests {
         pathBar.layoutSubtreeIfNeeded()
         #expect(pathBar.bounds.width == 600)
     }
+
+    // MARK: - 8. Keyboard Navigation, Filter Reset, Tag Overflow & Truthful Empty State
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+    }
+
+    @MainActor
+    private func makeSampleWebBookmarks(count: Int) -> [SavedBookmark] {
+        let base = Date()
+        return (0..<count).map { idx in
+            let url = "https://example\(idx).com/article-\(idx)"
+            return SavedBookmark(
+                title: "Bookmark \(idx)",
+                path: url,
+                kind: .webLink,
+                webURL: url,
+                isStarred: idx.isMultiple(of: 2),
+                tags: ["tag-\(String(format: "%02d", idx))"],
+                linkMetadata: WebLinkMetadata(
+                    urlString: url,
+                    title: "Bookmark \(idx)",
+                    host: "example\(idx).com",
+                    descriptionText: idx.isMultiple(of: 2) ? "Longer description for masonry variance \(idx)." : nil,
+                    contentType: .article
+                ),
+                createdAt: base.addingTimeInterval(TimeInterval(-idx * 60))
+            )
+        }
+    }
+
+    @MainActor
+    @Test("BookmarksView supports keyboard navigation across all 4 layouts, Return, Delete, Cmd+F, and Escape")
+    func bookmarksViewKeyboardNavigationAndShortcuts() {
+        let bookmarks = makeSampleWebBookmarks(count: 6)
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 760, height: 480))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        var openedURLs: [URL] = []
+        var removedIDs: [UUID] = []
+        var undoTriggeredCount = 0
+        view.onOpenURL = { openedURLs.append($0) }
+        view.onRemoveBookmark = { removedIDs.append($0) }
+        view.onUndoRemoveRequested = {
+            undoTriggeredCount += 1
+            return true
+        }
+
+        // Grid mode: Right moves to index 0 -> 1, Down moves by column count, Left moves back
+        view.keyDown(with: makeKeyEvent(keyCode: 124))  // Right -> selects first item (0)
+        #expect(view.selectedBookmarkID == bookmarks[0].id)
+        #expect(view.lastScrolledRectForTesting != nil)
+
+        view.keyDown(with: makeKeyEvent(keyCode: 124))  // Right -> 1
+        #expect(view.selectedBookmarkID == bookmarks[1].id)
+
+        view.keyDown(with: makeKeyEvent(keyCode: 125))  // Down -> 4 (3 columns at 760pt)
+        #expect(view.selectedBookmarkID == bookmarks[4].id)
+
+        view.keyDown(with: makeKeyEvent(keyCode: 126))  // Up -> 1
+        #expect(view.selectedBookmarkID == bookmarks[1].id)
+
+        // Return opens selected bookmark URL; Delete triggers safe removal callback
+        view.keyDown(with: makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(openedURLs.count == 1)
+        #expect(openedURLs.first?.absoluteString == bookmarks[1].webURL)
+
+        view.keyDown(with: makeKeyEvent(keyCode: 51))
+        #expect(removedIDs == [bookmarks[1].id])
+
+        // Cmd+Z triggers undo removal callback when filterField is not focused
+        let handledUndo = view.performKeyEquivalent(with: makeKeyEvent(keyCode: 6, characters: "z", modifiers: [.command]))
+        #expect(handledUndo)
+        #expect(undoTriggeredCount == 1)
+
+        // Headlines, List, and Masonry modes navigate with arrow keys and scroll into view
+        for mode in [BookmarkLayoutMode.headlines, .list, .masonry] {
+            view.selectLayoutForTesting(mode)
+            view.layoutSubtreeIfNeeded()
+            let before = view.selectedBookmarkID
+            view.keyDown(with: makeKeyEvent(keyCode: 125))  // Down
+            #expect(view.selectedBookmarkID != nil)
+            #expect(view.selectedBookmarkID != before || mode == .masonry)
+            #expect(view.lastScrolledRectForTesting != nil)
+        }
+
+        // Cmd+F focuses filterField; Escape clears active filter and exits filterField
+        let handledFind = view.performKeyEquivalent(with: makeKeyEvent(keyCode: 3, characters: "f", modifiers: [.command]))
+        #expect(handledFind)
+        view.setInlineQueryForTesting("Bookmark 0")
+        #expect(view.displayedBookmarksForTesting.count == 1)
+
+        view.cancelOperation(nil)
+        #expect(view.inlineQuery.isEmpty)
+        #expect(view.displayedBookmarksForTesting.count == 6)
+    }
+
+    @MainActor
+    @Test("BookmarksView filtered empty state shows Clear Filters and restores scoped bookmarks")
+    func bookmarksViewClearFiltersFromEmptyState() {
+        let bookmarks = makeSampleWebBookmarks(count: 4)
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
+        view.update(
+            target: .favourites,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        #expect(view.displayedBookmarksForTesting.count == 2)
+        #expect(view.clearFiltersButtonForTesting.isHidden)
+
+        // Restrict with query + tag so results are empty
+        view.setInlineQueryForTesting("nonexistent-query")
+        view.selectFilterForTesting(.videos)
+        view.selectTagForTesting("tag-00")
+        view.layoutSubtreeIfNeeded()
+
+        #expect(view.displayedBookmarksForTesting.isEmpty)
+        #expect(!view.clearFiltersButtonForTesting.isHidden)
+        #expect(view.enableGlobalCaptureButtonForTesting.isHidden)
+
+        // Trigger Clear Filters action
+        view.clearAllFilters()
+        #expect(view.inlineQuery.isEmpty)
+        #expect(view.activeTagFilter == nil)
+        #expect(view.activeFilter == .favourites)
+        #expect(view.displayedBookmarksForTesting.count == 2)
+        #expect(view.clearFiltersButtonForTesting.isHidden)
+    }
+
+    @MainActor
+    @Test("BookmarksView default empty state reflects actual global capture activation state")
+    func bookmarksViewEmptyStateTruthfulGlobalCaptureHint() {
+        var captureActive = false
+        var enableRequested = false
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
+        view.isGlobalCaptureActiveProvider = { captureActive }
+        view.onEnableGlobalCaptureRequested = {
+            enableRequested = true
+            captureActive = true
+        }
+        view.update(
+            target: .all,
+            bookmarks: [],
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        #expect(!view.emptyHintTextForTesting.contains(GlobalBookmarkCaptureService.hotKeyDisplayString))
+        #expect(!view.enableGlobalCaptureButtonForTesting.isHidden)
+
+        // Enabling global capture updates the empty state to show the shortcut and hide the enable CTA
+        view.enableGlobalCaptureButtonForTesting.performClick(nil)
+        #expect(enableRequested)
+        #expect(view.emptyHintTextForTesting.contains(GlobalBookmarkCaptureService.hotKeyDisplayString))
+        #expect(view.enableGlobalCaptureButtonForTesting.isHidden)
+    }
+
+    @MainActor
+    @Test("BookmarksView exposes overflow tags past 12 items and keeps activeTagFilter visible")
+    func bookmarksViewTagOverflowMenuAndActiveTagPromotion() {
+        let bookmarks = makeSampleWebBookmarks(count: 15)  // tag-00 ... tag-14
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        #expect(view.tagButtonsForTesting.count == 12)
+        #expect(view.overflowTagsForTesting == ["tag-12", "tag-13", "tag-14"])
+        #expect(view.tagOverflowButtonForTesting != nil)
+
+        let menu = view.buildOverflowTagsMenuForTesting()
+        #expect(menu.items.count == 3)
+        let overflowTagsInMenu = menu.items.compactMap { $0.representedObject as? String }
+        #expect(overflowTagsInMenu == ["tag-12", "tag-13", "tag-14"])
+
+        // Selecting a tag past index 11 keeps it visible in the tag strip and filters displayed bookmarks
+        view.selectTagForTesting("tag-14")
+        let visibleTags = view.tagButtonsForTesting.map(\.tag)
+        let activeTagIsVisible = visibleTags.contains("tag-14")
+        #expect(activeTagIsVisible)
+        #expect(view.displayedBookmarksForTesting.count == 1)
+        #expect(view.displayedBookmarksForTesting.first?.tags == ["tag-14"])
+    }
+
+    // MARK: - 9. Safe Bookmark Deletion, Hotkey Registration Failure & In-App Capture Feedback
+
+    @MainActor
+    @Test("AppState.removeBookmark records an undo snapshot, reports status, and restores on undo")
+    func appStateSafeBookmarkRemovalAndUndoRecovery() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let first = state.captureWebBookmark(
+            url: URL(string: "https://swift.org")!,
+            title: "Swift",
+            enrichMetadata: false
+        )
+        let second = state.captureWebBookmark(
+            url: URL(string: "https://developer.apple.com")!,
+            title: "Apple Developer",
+            enrichMetadata: false
+        )
+        #expect(state.settings.bookmarks.count == 2)
+        guard let firstID = first?.bookmark.id, let secondID = second?.bookmark.id else {
+            Issue.record("Expected two captured bookmarks")
+            return
+        }
+
+        state.removeBookmark(id: firstID)
+        #expect(state.settings.bookmarks.map(\.id) == [secondID])
+        #expect(state.canUndoBookmarkRemoval)
+        #expect(state.statusMessage.contains("Swift"))
+        #expect(state.statusAction != nil)
+
+        // Trigger the status bar inline Undo action to restore at original index
+        state.statusAction?.handler()
+        #expect(state.settings.bookmarks.map(\.id) == [firstID, secondID])
+        #expect(!state.canUndoBookmarkRemoval)
+        #expect(state.statusSeverity == .success)
+        #expect(state.statusMessage.contains("Swift"))
+    }
+
+    @MainActor
+    @Test("Failed hotkey registration reverts enableGlobalBookmarkCapture to false and reports error status")
+    func globalBookmarkCaptureRegistrationFailureHandling() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let service = GlobalBookmarkCaptureService()
+        service.registerHotKeyOverrideForTesting = { false }
+
+        let succeeded = state.setGlobalBookmarkCaptureEnabled(true, captureService: service)
+        #expect(!succeeded)
+        #expect(!service.isRegistered)
+        #expect(!state.settings.enableGlobalBookmarkCapture)
+        #expect(state.statusSeverity == .error)
+        #expect(state.statusMessage.contains(GlobalBookmarkCaptureService.hotKeyDisplayString))
+
+        // When registration succeeds, state persists true and reports success
+        service.registerHotKeyOverrideForTesting = { true }
+        let enabled = state.setGlobalBookmarkCaptureEnabled(true, captureService: service)
+        #expect(enabled)
+        #expect(service.isRegistered)
+        #expect(state.settings.enableGlobalBookmarkCapture)
+        #expect(state.statusSeverity == .success)
+
+        // Disabling unregisters cleanly
+        let disabled = state.setGlobalBookmarkCaptureEnabled(false, captureService: service)
+        #expect(disabled)
+        #expect(!service.isRegistered)
+        #expect(!state.settings.enableGlobalBookmarkCapture)
+    }
+
+    @MainActor
+    @Test("GlobalBookmarkCaptureService delivers visible feedback when Gotoo is active for saved, duplicate, and noValidURL")
+    func globalBookmarkCaptureInAppFeedbackWhenActive() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let service = GlobalBookmarkCaptureService()
+        service.frontmostBundleIDProvider = { "com.gotoo.app" }
+        service.isAppActiveProvider = { true }
+
+        // 1. Saved outcome
+        pasteboard.clearContents()
+        pasteboard.setString("https://swift.org/documentation/", forType: .string)
+        let savedOutcome = service.captureCurrentContext(
+            into: state,
+            pasteboard: pasteboard,
+            enrichMetadata: false,
+            showHUD: true
+        )
+        if case .saved = savedOutcome {
+            #expect(state.statusSeverity == .success)
+            #expect(!state.statusMessage.isEmpty)
+        } else {
+            Issue.record("Expected .saved outcome, got \(savedOutcome)")
+        }
+
+        // 2. Duplicate outcome
+        let duplicateOutcome = service.captureCurrentContext(
+            into: state,
+            pasteboard: pasteboard,
+            enrichMetadata: false,
+            showHUD: true
+        )
+        if case .duplicate = duplicateOutcome {
+            #expect(state.statusSeverity == .info)
+            #expect(!state.statusMessage.isEmpty)
+        } else {
+            Issue.record("Expected .duplicate outcome, got \(duplicateOutcome)")
+        }
+
+        // 3. No valid URL outcome
+        pasteboard.clearContents()
+        pasteboard.setString("not-a-url", forType: .string)
+        let noURLOutcome = service.captureCurrentContext(
+            into: state,
+            pasteboard: pasteboard,
+            enrichMetadata: false,
+            showHUD: true
+        )
+        if case .noValidURL = noURLOutcome {
+            #expect(state.statusSeverity == .info)
+            #expect(!state.statusMessage.isEmpty)
+            #expect(service.lastHUDMessageForTesting == state.statusMessage)
+        } else {
+            Issue.record("Expected .noValidURL outcome, got \(noURLOutcome)")
+        }
+    }
 }
