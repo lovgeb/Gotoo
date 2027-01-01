@@ -28,14 +28,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public var onSelectGitFile: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
-    public var gitStatusService: GitRepositoryStatusService = .shared {
-        didSet {
-            lastGitRefreshKey = nil
-        }
+    public var gitStatusService: GitRepositoryStatusService {
+        get { gitStatusController.service }
+        set { gitStatusController.service = newValue }
     }
     public var onOpenFolderNote: ((URL, NSView) -> Void)?
 
     private var currentURL: URL?
+    private var activeServerID: UUID?
     private var cloudAccountID: UUID?
     private var cloudProvider: CloudProviderKind?
     private var cloudBreadcrumbs: [CloudBreadcrumb] = []
@@ -52,24 +52,16 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         alignment: .center
     )
     private let gitStatusChip = GitStatusChipButton(frame: .zero)
-    private let gitPopoverPresenter = GitStatusPopoverPresenter()
-    private let recoveryPopoverPresenter = PathRecoveryPopoverPresenter()
-    private var pathValidationTask: Task<Void, Never>?
-    private var pathValidationToken: UInt64 = 0
-    private var isPresentingRecoveryPopover = false
-    private struct GitRefreshKey: Equatable {
-        let url: URL?
-        let isEligible: Bool
-    }
-
-    private var gitStatusTask: Task<Void, Never>?
-    private var gitStatusToken: UInt64 = 0
-    private var lastGitRefreshKey: GitRefreshKey?
-    public private(set) var gitStatus: GitRepositoryStatus?
+    private let gitStatusController = PathBarGitStatusController()
+    private let submissionCoordinator = PathBarSubmissionCoordinator()
+    public var gitStatus: GitRepositoryStatus? { gitStatusController.gitStatus }
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
-    public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
-    public var recoveryPopoverPresenterForTesting: PathRecoveryPopoverPresenter { recoveryPopoverPresenter }
-    public var homeDirectoryProvider: () -> URL = { FileManager.default.homeDirectoryForCurrentUser }
+    public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitStatusController.gitPopoverPresenter }
+    public var recoveryPopoverPresenterForTesting: PathRecoveryPopoverPresenter { submissionCoordinator.recoveryPopoverPresenter }
+    public var homeDirectoryProvider: () -> URL {
+        get { submissionCoordinator.homeDirectoryProvider }
+        set { submissionCoordinator.homeDirectoryProvider = newValue }
+    }
     private let folderNoteChip = FolderNoteChipButton(frame: .zero)
     private var isCurrentLocationLocalNoteEligible = false
     private var segmentViews: [NSView] = []
@@ -206,6 +198,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         )
         addSubview(writableArchiveBadge)
 
+        gitStatusController.onStatusChange = { [weak self] status, changed in
+            guard let self else { return }
+            self.gitStatusChip.configure(with: status)
+            if changed {
+                self.layoutSegments()
+                self.needsDisplay = true
+            }
+        }
         gitStatusChip.onClick = { [weak self] anchor in
             self?.toggleGitStatusPopover(anchor: anchor)
         }
@@ -222,11 +222,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            lastGitRefreshKey = nil
-            gitStatusTask?.cancel()
-            gitStatusTask = nil
-            gitPopoverPresenter.close()
-            cancelPendingPathValidation()
+            gitStatusController.tearDown()
+            submissionCoordinator.tearDown()
         }
     }
 
@@ -290,21 +287,28 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         url: URL?,
         cloudAccountID: UUID? = nil,
         cloudProvider: CloudProviderKind? = nil,
-        cloudBreadcrumbs: [CloudBreadcrumb] = []
+        cloudBreadcrumbs: [CloudBreadcrumb] = [],
+        activeServerID: UUID? = nil
     ) {
         let urlChanged = currentURL != url
         siblingMenuToken &+= 1
         siblingMenuTask?.cancel()
         siblingMenuTask = nil
         currentURL = url
+        self.activeServerID = activeServerID ?? url.flatMap { RemoteLocationURL.parse($0)?.serverID }
         self.cloudAccountID = cloudAccountID
         self.cloudProvider = cloudProvider
         self.cloudBreadcrumbs = cloudBreadcrumbs
         if urlChanged {
-            gitPopoverPresenter.close()
-            cancelPendingPathValidation()
+            gitStatusController.closePopover()
+            submissionCoordinator.cancelPendingValidation()
         }
-        refreshGitStatus(url: url, cloudAccountID: cloudAccountID)
+        gitStatusController.refresh(
+            url: url,
+            cloudAccountID: cloudAccountID,
+            activeServerID: self.activeServerID,
+            currentURLProvider: { [weak self] in self?.currentURL }
+        )
         let isArchive = url.map(ArchiveLocationURL.isArchiveURL) ?? false
         isCurrentLocationLocalNoteEligible = (cloudAccountID == nil) && (url?.isFileURL == true) && !isArchive
         if isCurrentLocationLocalNoteEligible, let url {
@@ -318,72 +322,16 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func setGitStatus(_ status: GitRepositoryStatus?) {
-        let changed = gitStatus != status
-        gitStatus = status
-        gitStatusChip.configure(with: status)
-        if status == nil {
-            gitPopoverPresenter.close()
-        }
-        if changed {
-            layoutSegments()
-            needsDisplay = true
-        }
-    }
-
-    private func refreshGitStatus(url: URL?, cloudAccountID: UUID?) {
-        let isLocalEligible: Bool
-        if let url {
-            isLocalEligible =
-                cloudAccountID == nil
-                && url.isFileURL
-                && CloudLocationURL.parse(url) == nil
-                && RemoteLocationURL.parse(url) == nil
-                && !ArchiveLocationURL.isArchiveURL(url)
-        } else {
-            isLocalEligible = false
-        }
-
-        let refreshKey = GitRefreshKey(url: url, isEligible: isLocalEligible)
-        guard lastGitRefreshKey != refreshKey else { return }
-        lastGitRefreshKey = refreshKey
-
-        gitStatusToken &+= 1
-        gitStatusTask?.cancel()
-        gitStatusTask = nil
-
-        guard isLocalEligible, let url else {
-            setGitStatus(nil)
-            return
-        }
-
-        if let activeStatus = gitStatus,
-            !GitRepositoryStatusService.isURL(url, insideRepositoryRoot: activeStatus.repositoryRoot)
-        {
-            setGitStatus(nil)
-        }
-
-        let token = gitStatusToken
-        let targetURL = url
-        let service = gitStatusService
-        gitStatusTask = Task { @MainActor [weak self] in
-            let resolved = await service.status(for: targetURL)
-            guard let self, !Task.isCancelled, self.gitStatusToken == token, self.currentURL == targetURL else {
-                return
-            }
-            self.setGitStatus(resolved)
-        }
+        gitStatusController.setGitStatus(status)
     }
 
     internal func waitForPendingGitStatusForTesting() async {
-        await gitStatusTask?.value
+        await gitStatusController.waitForPendingStatusForTesting()
     }
 
     public func toggleGitStatusPopover(anchor: NSView? = nil) {
-        guard let status = gitStatus else { return }
-        let targetAnchor = anchor ?? gitStatusChip
-        gitPopoverPresenter.toggle(
-            status: status,
-            relativeTo: targetAnchor,
+        gitStatusController.togglePopover(
+            relativeTo: anchor ?? gitStatusChip,
             preferredEdge: .minY,
             onOpenInTerminal: { [weak self] repoRoot in
                 self?.onOpenGitTerminal?(repoRoot)
@@ -400,8 +348,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public func beginEditing() {
         isStartingEdit = true
         defer { isStartingEdit = false }
-        gitPopoverPresenter.close()
-        cancelPendingPathValidation()
+        gitStatusController.closePopover()
+        submissionCoordinator.cancelPendingValidation()
         isEditing = true
         scrollContainer.isHidden = true
         readOnlyArchiveBadge.isHidden = true
@@ -423,20 +371,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func endEditing() {
-        cancelPendingPathValidation()
+        submissionCoordinator.cancelPendingValidation()
         isEditing = false
         textField.isHidden = true
         scrollContainer.isHidden = false
         needsDisplay = true
         rebuildSegments()
         NSAccessibility.post(element: self, notification: .layoutChanged)
-    }
-
-    private func cancelPendingPathValidation() {
-        pathValidationToken &+= 1
-        pathValidationTask?.cancel()
-        pathValidationTask = nil
-        recoveryPopoverPresenter.close()
     }
 
     // MARK: - NSAccessibility
@@ -502,163 +443,45 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func submitEditedInput(_ rawInput: String) {
-        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        cancelPendingPathValidation()
-        guard !raw.isEmpty else {
-            endEditing()
-            return
-        }
         let isLocal =
             cloudAccountID == nil
+            && activeServerID == nil
             && currentURL?.isFileURL == true
             && currentURL.map { CloudLocationURL.parse($0) == nil && RemoteLocationURL.parse($0) == nil && !ArchiveLocationURL.isArchiveURL($0) } == true
-        let settings = AppState.shared.settings
-        guard
-            let route = PathBarCommandRouter.resolve(
-                rawInput: raw,
-                currentURL: currentURL,
-                isLocalLocation: isLocal,
-                customEditorPath: settings.customEditorApp,
-                quickLaunchItems: settings.quickLaunchItems
-            )
-        else {
-            endEditing()
-            return
-        }
-
-        if case .navigate(let targetURL) = route, isLocalFileNavigationTarget(targetURL) {
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir) {
-                endEditing()
-                dispatchCommandRoute(route)
-                return
-            }
-
-            pathValidationToken &+= 1
-            let token = pathValidationToken
-            let baseDir = currentURL
-            let homeDir = homeDirectoryProvider()
-            let showHidden = settings.showHiddenFiles
-            let rawHadTilde = raw == "~" || raw.hasPrefix("~/")
-
-            pathValidationTask = Task { @MainActor [weak self] in
-                let validation = await PathCompletionEngine.validateLocalDestination(
-                    for: raw,
-                    baseDirectory: baseDir,
-                    homeDirectory: homeDir,
-                    showHiddenFiles: showHidden
-                )
-                guard !Task.isCancelled, let self, self.pathValidationToken == token else { return }
-                switch validation {
-                case .validDirectory(let validURL):
-                    self.endEditing()
-                    self.dispatchCommandRoute(.navigate(validURL))
-                case .notADirectory(let fileURL):
-                    self.endEditing()
-                    self.dispatchCommandRoute(.navigate(fileURL))
-                case .notFound(let displayPath, let diagnosis):
-                    guard let diagnosis else {
-                        self.endEditing()
-                        self.dispatchCommandRoute(route)
-                        return
-                    }
-                    self.presentRecoveryPopover(
-                        diagnosis: diagnosis,
-                        displayPath: displayPath,
-                        homeDirectory: homeDir,
-                        preferTilde: rawHadTilde
-                    )
-                }
-            }
-            return
-        }
-
-        endEditing()
-        dispatchCommandRoute(route)
-    }
-
-    private func isLocalFileNavigationTarget(_ url: URL) -> Bool {
-        url.isFileURL
-            && CloudLocationURL.parse(url) == nil
-            && RemoteLocationURL.parse(url) == nil
-            && !ArchiveLocationURL.isArchiveURL(url)
-            && HomeLocationURL.parse(url) == nil
-            && AboutMacLocationURL.parse(url) == nil
-    }
-
-    private func dispatchCommandRoute(_ route: PathBarCommandRoute) {
-        if let onCommandRoute {
-            onCommandRoute(route)
-        } else if case .navigate(let targetURL) = route {
-            onNavigate?(targetURL)
-        }
-    }
-
-    private func presentRecoveryPopover(
-        diagnosis: PathCompletionEngine.MissingSegmentDiagnosis,
-        displayPath: String,
-        homeDirectory: URL,
-        preferTilde: Bool
-    ) {
-        isPresentingRecoveryPopover = true
-        defer { isPresentingRecoveryPopover = false }
-        recoveryPopoverPresenter.present(
-            diagnosis: diagnosis,
-            displayPath: displayPath,
-            homeDirectory: homeDirectory,
-            relativeTo: textField,
+        submissionCoordinator.submit(
+            rawInput: rawInput,
+            currentURL: currentURL,
+            activeServerID: activeServerID,
+            isLocalLocation: isLocal,
+            anchorView: textField,
             preferredEdge: .minY,
-            onSelectSuggestion: { [weak self] suggestedURL in
-                guard let self else { return }
-                let formatted = PathCompletionEngine.formatPath(
-                    suggestedURL,
-                    homeDirectory: homeDirectory,
-                    preferTilde: preferTilde,
-                    appendTrailingSlash: false
-                )
-                self.textField.stringValue = formatted
-                self.submitEditedInput(suggestedURL.path)
+            onEndEditing: { [weak self] in
+                self?.endEditing()
             },
-            onCreateFolder: { [weak self] targetURL in
-                self?.createMissingFolderAndNavigate(to: targetURL)
+            onUpdateInputText: { [weak self] formatted in
+                self?.textField.stringValue = formatted
+            },
+            onDispatchRoute: { [weak self] route in
+                guard let self else { return }
+                PathBarSubmissionCoordinator.dispatchRoute(
+                    route,
+                    onCommandRoute: self.onCommandRoute,
+                    onNavigate: self.onNavigate
+                )
             }
         )
     }
 
-    private func createMissingFolderAndNavigate(to targetURL: URL) {
-        pathValidationToken &+= 1
-        let token = pathValidationToken
-        pathValidationTask?.cancel()
-        pathValidationTask = Task { @MainActor [weak self] in
-            do {
-                let createdURL = try await PathCompletionEngine.createMissingDirectory(at: targetURL)
-                guard !Task.isCancelled, let self, self.pathValidationToken == token else { return }
-                self.endEditing()
-                self.dispatchCommandRoute(.navigate(createdURL))
-            } catch {
-                guard !Task.isCancelled, let self, self.pathValidationToken == token else { return }
-                let msg = String(
-                    format: GotooL10n.text(
-                        "pathRecovery.error.createFailedFormat",
-                        defaultValue: "Could not create folder: %@"
-                    ),
-                    error.localizedDescription
-                )
-                self.dispatchCommandRoute(.error(message: msg))
-            }
-        }
-    }
-
     public func waitForPendingPathValidationForTesting() async {
-        await pathValidationTask?.value
+        await submissionCoordinator.waitForPendingValidationForTesting()
     }
 
     public func controlTextDidChange(_ obj: Notification) {
-        cancelPendingPathValidation()
+        submissionCoordinator.cancelPendingValidation()
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
-        if isEditing && !isStartingEdit && !isPresentingRecoveryPopover && !recoveryPopoverPresenter.isShown {
+        if isEditing && !isStartingEdit && !submissionCoordinator.isRecoveryPopoverActive {
             endEditing()
         }
     }
