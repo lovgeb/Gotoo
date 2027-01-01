@@ -35,7 +35,6 @@ public final class PaneTopDragHandleView: GotooFocusableView {
     private let pillLayer = CALayer()
     private var handleTrackingArea: NSTrackingArea?
     private var currentPillRect: NSRect = .zero
-    private var currentPillColor: NSColor = .clear
 
     internal var isPillVisibleForTesting: Bool {
         isEnabled && !isHidden && pillLayer.opacity > 0.01
@@ -414,7 +413,6 @@ public final class PaneTopDragHandleView: GotooFocusableView {
             visualState = .compact
         }
         let targetColor = Self.pillColor(for: visualState, theme: theme)
-        currentPillColor = targetColor
 
         let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }

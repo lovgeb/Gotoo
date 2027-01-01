@@ -46,7 +46,6 @@ public final class MCPClientStatusRowView: NSView, TextScaleResponsive {
     public private(set) var actionButtons: [GotooPillButton] = []
 
     private var currentActions: [SystemIntegrationService.MCPConfigMutationAction] = []
-    private var currentStatus: SystemIntegrationService.MCPClientStatus?
 
     public var primaryActionButton: GotooPillButton? {
         actionButtons.first
@@ -136,7 +135,6 @@ public final class MCPClientStatusRowView: NSView, TextScaleResponsive {
     // MARK: - Configuration
 
     public func update(status: SystemIntegrationService.MCPClientStatus, isBusy: Bool) {
-        currentStatus = status
         titleLabel.stringValue = status.client.displayName
 
         if let subtitleLabel {

@@ -242,8 +242,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     public var isTimestampsEditable: Bool { applyTimestampsBtn.isEnabled }
     public var isCreatedDatePickerEnabled: Bool { createdDatePicker.isEnabled }
     public var isModifiedDatePickerEnabled: Bool { modifiedDatePicker.isEnabled }
-    public var displayedCreatedDate: Date { createdDatePicker.dateValue }
-    public var displayedModifiedDate: Date { modifiedDatePicker.dateValue }
     public var isMixedCreationDatesForTesting: Bool { hasMixedCreationDates }
     public var isMixedModificationDatesForTesting: Bool { hasMixedModificationDates }
     public var timestampsHintTextForTesting: String { timestampsHintLabel.stringValue }
@@ -3248,21 +3246,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     public func focusPermissionsSection() {
         guard permOctalField.isEnabled else { return }
         window?.makeFirstResponder(permOctalField.textField)
-    }
-
-    public func focusExtendedAttributesSection() {
-        guard isXattrSectionApplicable else { return }
-        if !isXattrExpanded {
-            isXattrExpanded = true
-            syncExtendedAttributesUI()
-            layoutPersistentViews()
-            rebuildKeyViewLoop()
-        }
-        if !isMultiSelectionMode && !xattrAttributes.isEmpty {
-            window?.makeFirstResponder(xattrTableView)
-        } else {
-            window?.makeFirstResponder(xattrToggleBtn)
-        }
     }
 
     public var isExtendedAttributesSectionVisibleForTesting: Bool {
