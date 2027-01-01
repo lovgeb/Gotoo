@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import GotooCore
 
@@ -1137,6 +1138,396 @@ struct GitStatusAndPathBarCommandTests {
         #expect(routes.last == .navigate(remoteURL))
     }
 
+    // MARK: - 7. Offloaded Discovery, Path Caching & In-Flight Deduplication
+
+    @Test("GitRepositoryStatusService offloads discovery, safety checks, and HEAD fallback off MainActor")
+    func offloadedDiscoverySafetyAndFallbackRunOffMainThread() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-offload-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let repo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo",
+            head: "ref: refs/heads/offload-branch\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+        let nestedDir = repo.repoRoot.appendingPathComponent("a/b/c", isDirectory: true)
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        struct ThreadRecord: Sendable {
+            var discoveryMainThreadFlags: [Bool] = []
+            var safetyMainThreadFlags: [Bool] = []
+            var fallbackMainThreadFlags: [Bool] = []
+        }
+        let recorder = OSAllocatedUnfairLock(initialState: ThreadRecord())
+
+        let service = GitRepositoryStatusService(
+            cacheTTL: 5.0,
+            commandTimeout: 1.0,
+            gitExecutablePath: "/nonexistent/path/to/git",
+            discoverRepositoryHandler: { url in
+                let onMain = Thread.isMainThread
+                recorder.withLock { $0.discoveryMainThreadFlags.append(onMain) }
+                return GitRepositoryStatusService.discoverRepository(for: url)
+            },
+            isSafeToInvokeGitHandler: { location in
+                let onMain = Thread.isMainThread
+                recorder.withLock { $0.safetyMainThreadFlags.append(onMain) }
+                return GitRepositoryStatusService.isSafeToInvokeGit(for: location)
+            },
+            readHeadFallbackHandler: { gitDir, repoRoot in
+                let onMain = Thread.isMainThread
+                recorder.withLock { $0.fallbackMainThreadFlags.append(onMain) }
+                return GitRepositoryStatusService.readHeadFallback(gitDirectory: gitDir, repositoryRoot: repoRoot)
+            }
+        )
+
+        let status = await service.status(for: nestedDir)
+        #expect(status?.branchName == "offload-branch")
+        #expect(status?.isFallbackHeadOnly == true)
+
+        let snapshot = recorder.withLock { $0 }
+        #expect(snapshot.discoveryMainThreadFlags == [false])
+        #expect(snapshot.safetyMainThreadFlags == [false])
+        #expect(snapshot.fallbackMainThreadFlags == [false])
+    }
+
+    @Test("GitRepositoryStatusService caches positive and negative discovery results, honors invalidate(repositoryRoot:), and bounds entries")
+    func discoveryCachePositiveNegativeInvalidationAndBounds() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-cache-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let repo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo",
+            head: "ref: refs/heads/cache-branch\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+        let nestedDir = repo.repoRoot.appendingPathComponent("Sources/Sub", isDirectory: true)
+        let plainDir = tempRoot.appendingPathComponent("plain-folder", isDirectory: true)
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: plainDir, withIntermediateDirectories: true)
+
+        let discoveryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let service = GitRepositoryStatusService(
+            cacheTTL: 30.0,
+            commandTimeout: 1.0,
+            maxDiscoveryCacheEntries: 4,
+            gitExecutablePath: "/nonexistent/path/to/git",
+            discoverRepositoryHandler: { url in
+                discoveryCalls.withLock { $0 += 1 }
+                return GitRepositoryStatusService.discoverRepository(for: url)
+            }
+        )
+
+        // Positive cache hit + cachedStatus reuses discovery cache
+        let first = await service.status(for: nestedDir)
+        #expect(first?.branchName == "cache-branch")
+        #expect(discoveryCalls.withLock { $0 } == 1)
+
+        let second = await service.status(for: nestedDir)
+        #expect(second == first)
+        #expect(discoveryCalls.withLock { $0 } == 1)
+
+        let cached = await service.cachedStatus(for: nestedDir)
+        #expect(cached == first)
+        #expect(discoveryCalls.withLock { $0 } == 1)
+
+        // Negative cache hit for non-Git directory
+        let nonGitFirst = await service.status(for: plainDir)
+        let nonGitSecond = await service.status(for: plainDir)
+        #expect(nonGitFirst == nil)
+        #expect(nonGitSecond == nil)
+        #expect(discoveryCalls.withLock { $0 } == 2)
+
+        // Invalidating repoRoot clears repo's discovery + status cache while preserving unrelated plainDir negative cache
+        await service.invalidate(repositoryRoot: repo.repoRoot)
+        let nonGitAfterRepoInvalidate = await service.status(for: plainDir)
+        #expect(nonGitAfterRepoInvalidate == nil)
+        #expect(discoveryCalls.withLock { $0 } == 2)
+
+        let refreshedRepo = await service.status(for: nestedDir)
+        #expect(refreshedRepo?.branchName == "cache-branch")
+        #expect(discoveryCalls.withLock { $0 } == 3)
+
+        // Invalidating all clears everything including negative cache
+        await service.invalidate(repositoryRoot: nil)
+        _ = await service.status(for: plainDir)
+        #expect(discoveryCalls.withLock { $0 } == 4)
+
+        // Bounded discovery cache enforces maxDiscoveryCacheEntries
+        for index in 0..<6 {
+            let folder = tempRoot.appendingPathComponent("bounded-\(index)", isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = await service.status(for: folder)
+        }
+        let cacheCount = await service.discoveryCacheCountForTesting
+        #expect(cacheCount <= 4)
+    }
+
+    @Test("GitRepositoryStatusService deduplicates concurrent callers and isolates per-caller cancellation")
+    func concurrentCallerDeduplicationAndPerCallerCancellation() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-dedup-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let repo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo",
+            head: "ref: refs/heads/dedup-branch\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+        let nestedDir = repo.repoRoot.appendingPathComponent("Sources", isDirectory: true)
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let counterLogURL = tempRoot.appendingPathComponent("git-count.log")
+        let stubGitURL = try makeCountingStubGitScript(
+            in: tempRoot,
+            name: "stub-git-counting.sh",
+            counterLogURL: counterLogURL,
+            delaySeconds: "0.08"
+        )
+
+        let discoveryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let service = GitRepositoryStatusService(
+            cacheTTL: 30.0,
+            commandTimeout: 3.0,
+            gitExecutablePath: stubGitURL.path,
+            discoverRepositoryHandler: { url in
+                discoveryCalls.withLock { $0 += 1 }
+                usleep(60_000)
+                return GitRepositoryStatusService.discoverRepository(for: url)
+            }
+        )
+
+        // Two simultaneous callers coalesce onto 1 discovery walk and 1 git invocation
+        async let firstCall = service.status(for: nestedDir)
+        async let secondCall = service.status(for: nestedDir)
+        let (firstResult, secondResult) = await (firstCall, secondCall)
+
+        #expect(firstResult?.branchName == "main")
+        #expect(secondResult == firstResult)
+        #expect(discoveryCalls.withLock { $0 } == 1)
+
+        let logLines = try String(contentsOf: counterLogURL, encoding: .utf8)
+            .split(separator: "\n")
+        #expect(logLines.count == 1)
+
+        // Per-caller cancellation: cancelling caller A does not cancel caller B
+        await service.invalidate(repositoryRoot: nil)
+        let callerA = Task { await service.status(for: nestedDir) }
+        let callerB = Task { await service.status(for: nestedDir) }
+
+        try await Task.sleep(for: .milliseconds(20))
+        callerA.cancel()
+
+        let resultA = await callerA.value
+        let resultB = await callerB.value
+        #expect(resultA == nil)
+        #expect(resultB?.branchName == "main")
+        #expect(discoveryCalls.withLock { $0 } == 2)
+    }
+
+    @Test("StatusBarPathView and PathBarView perform zero MainActor discovery, skip redundant refreshes, and clear chip on repo exit")
+    func viewsOffloadDiscoverySkipRedundantRefreshesAndHandleRapidNavigation() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-views-git-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let repoA = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo",
+            head: "ref: refs/heads/branch-a\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+        let repoASubdir = repoA.repoRoot.appendingPathComponent("Sources/Feature", isDirectory: true)
+        let siblingOutsidePrefixCollision = tempRoot.appendingPathComponent("repo-other", isDirectory: true)
+        let repoB = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-b",
+            head: "ref: refs/heads/branch-b\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+        try fm.createDirectory(at: repoASubdir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingOutsidePrefixCollision, withIntermediateDirectories: true)
+
+        let discoveryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let mainThreadDiscoverySeen = OSAllocatedUnfairLock(initialState: false)
+        let service = GitRepositoryStatusService(
+            cacheTTL: 30.0,
+            commandTimeout: 2.0,
+            gitExecutablePath: "/nonexistent/path/to/git",
+            discoverRepositoryHandler: { url in
+                if Thread.isMainThread {
+                    mainThreadDiscoverySeen.withLock { $0 = true }
+                }
+                discoveryCalls.withLock { $0 += 1 }
+                usleep(40_000)
+                return GitRepositoryStatusService.discoverRepository(for: url)
+            }
+        )
+
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        statusPath.gitStatusService = service
+        pathBar.gitStatusService = service
+
+        let repoAInfo = PanePathDisplayInfo(
+            url: repoA.repoRoot,
+            displayPath: repoA.repoRoot.path,
+            editablePath: repoA.repoRoot.path,
+            locationSymbol: "folder"
+        )
+        statusPath.configure(with: repoAInfo)
+        pathBar.setLocation(url: repoA.repoRoot)
+
+        // Zero synchronous discovery calls occurred on @MainActor
+        #expect(discoveryCalls.withLock { $0 } == 0)
+        #expect(mainThreadDiscoverySeen.withLock { $0 } == false)
+
+        await statusPath.waitForPendingGitStatusForTesting()
+        await pathBar.waitForPendingGitStatusForTesting()
+
+        #expect(statusPath.gitStatus?.branchName == "branch-a")
+        #expect(pathBar.gitStatus?.branchName == "branch-a")
+        #expect(discoveryCalls.withLock { $0 } == 1)
+        #expect(mainThreadDiscoverySeen.withLock { $0 } == false)
+
+        // Redundant configure / setLocation with unchanged URL & eligibility skips restart
+        statusPath.configure(with: repoAInfo)
+        pathBar.setLocation(url: repoA.repoRoot)
+        await statusPath.waitForPendingGitStatusForTesting()
+        await pathBar.waitForPendingGitStatusForTesting()
+        #expect(discoveryCalls.withLock { $0 } == 1)
+
+        // Navigating to a subfolder inside the same repo preserves chip without clearing
+        let subdirInfo = PanePathDisplayInfo(
+            url: repoASubdir,
+            displayPath: repoASubdir.path,
+            editablePath: repoASubdir.path,
+            locationSymbol: "folder"
+        )
+        statusPath.configure(with: subdirInfo)
+        pathBar.setLocation(url: repoASubdir)
+        #expect(statusPath.gitStatus?.branchName == "branch-a")
+        #expect(pathBar.gitStatus?.branchName == "branch-a")
+        await statusPath.waitForPendingGitStatusForTesting()
+        await pathBar.waitForPendingGitStatusForTesting()
+        #expect(statusPath.gitStatus?.branchName == "branch-a")
+        #expect(pathBar.gitStatus?.branchName == "branch-a")
+
+        // Leaving repositoryRoot (even to a prefix-colliding sibling name) clears chip immediately
+        let outsideInfo = PanePathDisplayInfo(
+            url: siblingOutsidePrefixCollision,
+            displayPath: siblingOutsidePrefixCollision.path,
+            editablePath: siblingOutsidePrefixCollision.path,
+            locationSymbol: "folder"
+        )
+        statusPath.configure(with: outsideInfo)
+        pathBar.setLocation(url: siblingOutsidePrefixCollision)
+        #expect(statusPath.gitStatus == nil)
+        #expect(pathBar.gitStatus == nil)
+
+        // Rapid navigation cancels stale tasks so earlier URL never overwrites final URL
+        let repoBInfo = PanePathDisplayInfo(
+            url: repoB.repoRoot,
+            displayPath: repoB.repoRoot.path,
+            editablePath: repoB.repoRoot.path,
+            locationSymbol: "folder"
+        )
+        statusPath.configure(with: repoAInfo)
+        pathBar.setLocation(url: repoA.repoRoot)
+        statusPath.configure(with: repoBInfo)
+        pathBar.setLocation(url: repoB.repoRoot)
+
+        await statusPath.waitForPendingGitStatusForTesting()
+        await pathBar.waitForPendingGitStatusForTesting()
+        #expect(statusPath.gitStatus?.branchName == "branch-b")
+        #expect(pathBar.gitStatus?.branchName == "branch-b")
+        #expect(mainThreadDiscoverySeen.withLock { $0 } == false)
+    }
+
+    @Test("Deep directory navigation avoids MainActor discovery walks and reduces redundant discovery calls")
+    func deepDirectoryTreeNavigationBenchmark() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-bench-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let repo = try makeFakeRepo(
+            in: tempRoot,
+            name: "deep-repo",
+            head: "ref: refs/heads/bench-main\n",
+            config: "[core]\n\trepositoryformatversion = 0\n"
+        )
+
+        var deepPaths: [URL] = []
+        var cursor = repo.repoRoot
+        for level in 1...24 {
+            cursor = cursor.appendingPathComponent(String(format: "level-%02d", level), isDirectory: true)
+            deepPaths.append(cursor)
+        }
+        try fm.createDirectory(at: cursor, withIntermediateDirectories: true)
+
+        // Baseline: synchronous MainActor discovery from both bars on each navigation
+        let baselineStart = ContinuousClock.now
+        var baselineDiscoveryCalls = 0
+        for url in deepPaths {
+            _ = GitRepositoryStatusService.discoverRepository(for: url)
+            _ = GitRepositoryStatusService.discoverRepository(for: url)
+            baselineDiscoveryCalls += 2
+        }
+        let baselineDuration = ContinuousClock.now - baselineStart
+        #expect(baselineDiscoveryCalls == 48)
+        #expect(baselineDuration >= .zero)
+
+        // Offloaded + cached + deduplicated path
+        let backgroundDiscoveryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let mainThreadDiscoveryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let service = GitRepositoryStatusService(
+            cacheTTL: 30.0,
+            commandTimeout: 2.0,
+            gitExecutablePath: "/nonexistent/path/to/git",
+            discoverRepositoryHandler: { url in
+                if Thread.isMainThread {
+                    mainThreadDiscoveryCalls.withLock { $0 += 1 }
+                } else {
+                    backgroundDiscoveryCalls.withLock { $0 += 1 }
+                }
+                return GitRepositoryStatusService.discoverRepository(for: url)
+            }
+        )
+
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        statusPath.gitStatusService = service
+        pathBar.gitStatusService = service
+
+        for url in deepPaths {
+            let info = PanePathDisplayInfo(
+                url: url,
+                displayPath: url.path,
+                editablePath: url.path,
+                locationSymbol: "folder"
+            )
+            statusPath.configure(with: info)
+            pathBar.setLocation(url: url)
+            await statusPath.waitForPendingGitStatusForTesting()
+            await pathBar.waitForPendingGitStatusForTesting()
+        }
+
+        #expect(mainThreadDiscoveryCalls.withLock { $0 } == 0)
+        #expect(backgroundDiscoveryCalls.withLock { $0 } == deepPaths.count)
+        #expect(statusPath.gitStatus?.branchName == "bench-main")
+        #expect(pathBar.gitStatus?.branchName == "bench-main")
+    }
+
     // MARK: - Hardening Test Helpers
 
     private func makeFakeRepo(
@@ -1174,6 +1565,26 @@ struct GitStatusAndPathBarCommandTests {
             printf '# branch.oid 1111111111111111111111111111111111111111\\n'
             printf '# branch.head main\\n'
             printf '? stub-untracked.txt\\n'
+            """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    private func makeCountingStubGitScript(
+        in root: URL,
+        name: String,
+        counterLogURL: URL,
+        delaySeconds: String
+    ) throws -> URL {
+        let scriptURL = root.appendingPathComponent(name)
+        let escapedLog = counterLogURL.path.replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+            #!/bin/sh
+            printf 'run\\n' >> '\(escapedLog)'
+            sleep \(delaySeconds)
+            printf '# branch.oid 1111111111111111111111111111111111111111\\n'
+            printf '# branch.head main\\n'
             """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
