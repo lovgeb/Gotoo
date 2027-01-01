@@ -223,7 +223,6 @@ public final class QuickActionsStripView: NSView, TextScaleResponsive {
     public private(set) var buttons: [QuickActionIconButton] = []
     public var onSelectAction: ((ResolvedPinnedQuickAction) -> Void)?
 
-    public static let buttonSize = QuickActionIconButton.defaultSize
     public static let buttonSpacing: CGFloat = 6
     public static let horizontalPadding: CGFloat = 10
     public static let verticalPadding: CGFloat = 6

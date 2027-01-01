@@ -195,7 +195,6 @@ public final class ToolbarView: NSView {
     private var currentOverflowActionIDs: [ToolbarActionID] = []
     private var currentSelectionState = ToolbarSelectionState()
     private var currentViewMode: ViewMode = .list
-    private var currentLayoutTier: Int = 1
     private var isSidebarVisible: Bool = true
     private var isSyncButtonVisible: Bool = false
     private var currentPreviewVisible: Bool = false
@@ -972,7 +971,6 @@ public final class ToolbarView: NSView {
     }
 
     private func applyActionLayoutPlan(_ plan: ToolbarActionLayoutPlan) {
-        currentLayoutTier = plan.tier
         currentVisibleActionIDs = plan.visibleActionIDs
         currentOverflowActionIDs = plan.overflowActionIDs
 

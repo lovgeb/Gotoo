@@ -329,11 +329,6 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         case valid(SearchRuleGroup)
         case invalid(RuleValidationReport)
 
-        public var group: SearchRuleGroup? {
-            if case .valid(let group) = self { return group }
-            return nil
-        }
-
         public var report: RuleValidationReport {
             switch self {
             case .valid:
@@ -575,10 +570,6 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 guard !cleaned.isEmpty else { return .failure(.emptyKeyword) }
                 return .success(.text(cleaned, negated: negated))
             }
-        }
-
-        public func toTerm() -> SearchQuery.Term? {
-            try? validateTerm().get()
         }
 
         private func buildDateComparison(for op: DateOperator) -> Result<SearchQuery.DateComparison, RuleRowValidationError> {
