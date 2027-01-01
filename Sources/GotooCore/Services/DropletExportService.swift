@@ -453,7 +453,7 @@ public enum DropletExportService {
         } catch {
             throw DropletExportError.codesignFailed(error.localizedDescription)
         }
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
         process.waitUntilExit()
         if process.terminationStatus != 0 {
             let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

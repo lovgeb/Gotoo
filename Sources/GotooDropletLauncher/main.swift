@@ -131,7 +131,7 @@ private final class DropletLauncherDelegate: NSObject, NSApplicationDelegate {
             Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
             ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
             ?? "Gotoo Droplet"
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = dropletName
@@ -141,7 +141,7 @@ private final class DropletLauncherDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showErrorAlert(message: String) {
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Droplet Upload Failed"
