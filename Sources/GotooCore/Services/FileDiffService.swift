@@ -415,18 +415,14 @@ public enum FileDiffService {
     ) -> TextDiffDocument {
         let leftLines = splitLines(leftText)
         let rightLines = splitLines(rightText)
-        do {
-            return try computeTextDiffImpl(
-                leftLines: leftLines,
-                rightLines: rightLines,
-                leftMetadata: leftMetadata,
-                rightMetadata: rightMetadata,
-                options: options,
-                checkCancellation: nil
-            )
-        } catch {
-            preconditionFailure("Unexpected error in non-throwing computeTextDiff: \(error)")
-        }
+        return computeTextDiffImpl(
+            leftLines: leftLines,
+            rightLines: rightLines,
+            leftMetadata: leftMetadata,
+            rightMetadata: rightMetadata,
+            options: options,
+            checkCancellation: {}
+        )
     }
 
     internal static func computeTextDiff(
@@ -558,9 +554,9 @@ public enum FileDiffService {
         leftMetadata: FileMetadata,
         rightMetadata: FileMetadata,
         options: Options,
-        checkCancellation: (() throws -> Void)?
-    ) throws -> TextDiffDocument {
-        try checkCancellation?()
+        checkCancellation: () throws -> Void
+    ) rethrows -> TextDiffDocument {
+        try checkCancellation()
 
         let leftKeys: [String]
         let rightKeys: [String]
@@ -569,7 +565,7 @@ public enum FileDiffService {
             normalizedLeft.reserveCapacity(leftLines.count)
             for (index, line) in leftLines.enumerated() {
                 if index & 0xFF == 0 {
-                    try checkCancellation?()
+                    try checkCancellation()
                 }
                 normalizedLeft.append(normalizeWhitespaceKey(line))
             }
@@ -579,7 +575,7 @@ public enum FileDiffService {
             normalizedRight.reserveCapacity(rightLines.count)
             for (index, line) in rightLines.enumerated() {
                 if index & 0xFF == 0 {
-                    try checkCancellation?()
+                    try checkCancellation()
                 }
                 normalizedRight.append(normalizeWhitespaceKey(line))
             }
@@ -589,13 +585,13 @@ public enum FileDiffService {
             rightKeys = rightLines
         }
 
-        try checkCancellation?()
+        try checkCancellation()
 
         var prefixCount = 0
         let minLineCount = min(leftKeys.count, rightKeys.count)
         while prefixCount < minLineCount && leftKeys[prefixCount] == rightKeys[prefixCount] {
             if prefixCount & 0xFF == 0 {
-                try checkCancellation?()
+                try checkCancellation()
             }
             prefixCount += 1
         }
@@ -606,12 +602,12 @@ public enum FileDiffService {
             && leftKeys[leftKeys.count - 1 - suffixCount] == rightKeys[rightKeys.count - 1 - suffixCount]
         {
             if suffixCount & 0xFF == 0 {
-                try checkCancellation?()
+                try checkCancellation()
             }
             suffixCount += 1
         }
 
-        try checkCancellation?()
+        try checkCancellation()
 
         let leftMidEnd = leftKeys.count - suffixCount
         let rightMidEnd = rightKeys.count - suffixCount
@@ -623,7 +619,7 @@ public enum FileDiffService {
                 insertedRightIndices.reserveCapacity(rightMidEnd - prefixCount)
                 for idx in prefixCount..<rightMidEnd {
                     if (idx - prefixCount) & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     insertedRightIndices.insert(idx)
                 }
@@ -631,7 +627,7 @@ public enum FileDiffService {
                 removedLeftIndices.reserveCapacity(leftMidEnd - prefixCount)
                 for idx in prefixCount..<leftMidEnd {
                     if (idx - prefixCount) & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     removedLeftIndices.insert(idx)
                 }
@@ -639,12 +635,12 @@ public enum FileDiffService {
                 let leftMiddle = leftKeys[prefixCount..<leftMidEnd]
                 let rightMiddle = rightKeys[prefixCount..<rightMidEnd]
                 let difference = rightMiddle.difference(from: leftMiddle)
-                try checkCancellation?()
+                try checkCancellation()
 
                 var changeStep = 0
                 for change in difference.removals {
                     if changeStep & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     changeStep += 1
                     if case .remove(let offset, _, _) = change {
@@ -653,7 +649,7 @@ public enum FileDiffService {
                 }
                 for change in difference.insertions {
                     if changeStep & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     changeStep += 1
                     if case .insert(let offset, _, _) = change {
@@ -670,7 +666,7 @@ public enum FileDiffService {
         var opStep = 0
         while li < leftLines.count || ri < rightLines.count {
             if opStep & 0xFF == 0 {
-                try checkCancellation?()
+                try checkCancellation()
             }
             opStep += 1
 
@@ -704,7 +700,7 @@ public enum FileDiffService {
         var idx = 0
         while idx < ops.count {
             if idx & 0xFF == 0 {
-                try checkCancellation?()
+                try checkCancellation()
             }
             switch ops[idx] {
             case .unchanged(let leftIndex, let rightIndex):
@@ -737,7 +733,7 @@ public enum FileDiffService {
                 var blockInserted: [Int] = []
                 while idx < ops.count {
                     if idx & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     switch ops[idx] {
                     case .removed(let leftIndex):
@@ -764,7 +760,7 @@ public enum FileDiffService {
                     pairedHighlights.reserveCapacity(pairedCount)
                     for pairIdx in 0..<pairedCount {
                         if pairIdx & 0x3F == 0 {
-                            try checkCancellation?()
+                            try checkCancellation()
                         }
                         let spans = computeIntraLineSpans(
                             left: leftLines[blockRemoved[pairIdx]],
@@ -778,7 +774,7 @@ public enum FileDiffService {
                 let maxBlockRows = max(blockRemoved.count, blockInserted.count)
                 for offset in 0..<maxBlockRows {
                     if offset & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     if offset < pairedCount {
                         let lIdx = blockRemoved[offset]
@@ -830,7 +826,7 @@ public enum FileDiffService {
 
                 for (offset, lIdx) in blockRemoved.enumerated() {
                     if offset & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     let spans =
                         (options.includeIntraLineHighlights && offset < pairedCount)
@@ -851,7 +847,7 @@ public enum FileDiffService {
 
                 for (offset, rIdx) in blockInserted.enumerated() {
                     if offset & 0xFF == 0 {
-                        try checkCancellation?()
+                        try checkCancellation()
                     }
                     let spans =
                         (options.includeIntraLineHighlights && offset < pairedCount)
