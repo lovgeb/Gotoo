@@ -541,6 +541,546 @@ struct ExpandableListAndSpringLoadingTests {
         #expect(afterNames == ["Alpha", "external.txt", "initial.txt", "root.txt"])
     }
 
+    @MainActor
+    private final class MockListAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message: message, priority: priority))
+        }
+    }
+
+    @MainActor
+    private final class ManualListAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class Work: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private(set) var now: Date = Date(timeIntervalSince1970: 1_700_000_000)
+        private var entries: [Work] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let work = Work(fireAt: now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(work)
+            return work
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                now = next.fireAt
+                next.action()
+            }
+            now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    private actor AsyncLoadGate {
+        private var startedCount = 0
+        private var targetStartCount = 1
+        private var released = false
+        private var startWaiters: [CheckedContinuation<Void, Never>] = []
+        private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+        private let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+
+        func recordStartAndWait() async {
+            startedCount += 1
+            if startedCount >= targetStartCount {
+                let waiters = startWaiters
+                startWaiters.removeAll()
+                for waiter in waiters {
+                    waiter.resume()
+                }
+            }
+            if released || Task.isCancelled {
+                if Task.isCancelled {
+                    cancelledFlag.withLock { $0 = true }
+                }
+                return
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if released || Task.isCancelled {
+                        if Task.isCancelled {
+                            cancelledFlag.withLock { $0 = true }
+                        }
+                        continuation.resume()
+                    } else {
+                        releaseWaiters.append(continuation)
+                    }
+                }
+            } onCancel: {
+                cancelledFlag.withLock { $0 = true }
+                Task { await self.handleCancel() }
+            }
+        }
+
+        private func handleCancel() {
+            let waiters = releaseWaiters
+            releaseWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+
+        func waitUntilStarted(count: Int = 1) async {
+            targetStartCount = count
+            if startedCount >= count {
+                return
+            }
+            await withCheckedContinuation { continuation in
+                if startedCount >= count {
+                    continuation.resume()
+                } else {
+                    startWaiters.append(continuation)
+                }
+            }
+        }
+
+        func releaseAll() {
+            released = true
+            let waiters = releaseWaiters
+            releaseWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+
+        func didSeeCancellation() -> Bool {
+            cancelledFlag.withLock { $0 }
+        }
+    }
+
+    @MainActor
+    @Test("FileListView.reloadExpandedFolders loads levels concurrently within bounded cap and outperforms serial baseline")
+    func fileListReloadExpandedFoldersBoundedConcurrencyAndLatency() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-reload-conc")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 3-level tree: 4 root folders x 4 subfolders = 20 directories total, each subfolder holding 1 leaf file
+        for i in 0..<4 {
+            let parent = root.appendingPathComponent(String(format: "Group%02d", i), isDirectory: true)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            for j in 0..<4 {
+                let child = parent.appendingPathComponent(String(format: "Sub%02d", j), isDirectory: true)
+                try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+                try Data("leaf-\(i)-\(j)".utf8).write(to: child.appendingPathComponent("leaf.txt"))
+            }
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        // Recursively expand all 4 root folders so all 20 directories are expanded
+        for i in 0..<4 {
+            let groupName = String(format: "Group%02d", i)
+            let row = try #require(
+                (0..<listView.displayRowCountForTesting).first { listView.displayRowMetadataForTesting(at: $0)?.entry.name == groupName }
+            )
+            listView.toggleFolderExpansionForTesting(at: row, recursive: true)
+            await listView.waitForPendingExpansionsForTesting()
+        }
+
+        let expectedNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(expectedNames.count == 36)
+
+        // Serial baseline (cap = 1) with 20 ms delay per directory
+        let serialTracker = ConcurrencyTracker()
+        listView.maxConcurrentFolderLoadsForTesting = 1
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            serialTracker.enter()
+            defer { serialTracker.exit() }
+            try? await Task.sleep(for: .milliseconds(20))
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+        let serialStart = ContinuousClock.now
+        listView.reloadExpandedFolders()
+        await listView.waitForPendingExpansionsForTesting()
+        let serialDuration = ContinuousClock.now - serialStart
+
+        #expect(serialTracker.callCount == 20)
+        #expect(serialTracker.peakConcurrency == 1)
+
+        // Bounded concurrent run (cap = 6) with 20 ms delay per directory
+        let concurrentTracker = ConcurrencyTracker()
+        listView.maxConcurrentFolderLoadsForTesting = 6
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            concurrentTracker.enter()
+            defer { concurrentTracker.exit() }
+            try? await Task.sleep(for: .milliseconds(20))
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+        let rebuildsBefore = listView.rebuildDisplayRowsCountForTesting
+        let concurrentStart = ContinuousClock.now
+        listView.reloadExpandedFolders()
+        await listView.waitForPendingExpansionsForTesting()
+        let concurrentDuration = ContinuousClock.now - concurrentStart
+
+        let actualNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(actualNames == expectedNames)
+        #expect(concurrentTracker.callCount == 20)
+        #expect(concurrentTracker.peakConcurrency > 1)
+        #expect(concurrentTracker.peakConcurrency <= 6)
+        #expect(listView.rebuildDisplayRowsCountForTesting - rebuildsBefore == 1)
+        #expect(concurrentDuration < serialDuration)
+    }
+
+    @MainActor
+    @Test("FileListView recursive expandFolder loads levels concurrently within bounded cap and preserves deterministic order")
+    func fileListRecursiveExpandFolderBoundedConcurrencyAndDeterministicOrder() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-recursive-conc")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workspace = root.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        for i in 0..<6 {
+            let sub = workspace.appendingPathComponent(String(format: "Branch%02d", i), isDirectory: true)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            try Data("item-\(i)".utf8).write(to: sub.appendingPathComponent(String(format: "file%02d.txt", i)))
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        let tracker = ConcurrencyTracker()
+        listView.maxConcurrentFolderLoadsForTesting = 4
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            tracker.enter()
+            defer { tracker.exit() }
+            // Stagger delays in reverse alphabetical order so later siblings finish before earlier ones
+            let name = url.lastPathComponent
+            if name.hasPrefix("Branch"), let idx = Int(name.dropFirst("Branch".count)) {
+                let delayMs = (6 - idx) * 10
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            } else {
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+
+        let rebuildsBefore = listView.rebuildDisplayRowsCountForTesting
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+
+        #expect(tracker.callCount == 7)
+        #expect(tracker.peakConcurrency > 1)
+        #expect(tracker.peakConcurrency <= 4)
+        // 1 rebuild for initial loading spinner + 1 rebuild on completion
+        #expect(listView.rebuildDisplayRowsCountForTesting - rebuildsBefore == 2)
+
+        let rowNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(
+            rowNames == [
+                "Workspace",
+                "Branch00", "file00.txt",
+                "Branch01", "file01.txt",
+                "Branch02", "file02.txt",
+                "Branch03", "file03.txt",
+                "Branch04", "file04.txt",
+                "Branch05", "file05.txt",
+            ]
+        )
+    }
+
+    @MainActor
+    @Test("FileListView concurrent recursive expansion preserves depth/row caps and exact VoiceOver announcements")
+    func fileListConcurrentExpansionDepthAndRowCapAnnouncements() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-conc-caps")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Branching tree for depth cap check: Root -> SubA/SubB -> DeepA/DeepB -> TooDeep
+        let top = root.appendingPathComponent("Top", isDirectory: true)
+        let subA = top.appendingPathComponent("SubA", isDirectory: true)
+        let subB = top.appendingPathComponent("SubB", isDirectory: true)
+        let deepA = subA.appendingPathComponent("DeepA", isDirectory: true)
+        let deepB = subB.appendingPathComponent("DeepB", isDirectory: true)
+        try FileManager.default.createDirectory(at: deepA.appendingPathComponent("TooDeep", isDirectory: true), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: deepB.appendingPathComponent("TooDeep", isDirectory: true), withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: subA.appendingPathComponent("a.txt"))
+        try Data("b".utf8).write(to: subB.appendingPathComponent("b.txt"))
+
+        let poster = MockListAnnouncementPoster()
+        let scheduler = ManualListAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { scheduler.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.announcementService = service
+        listView.maxExpansionDepthForTesting = 2
+        listView.maxConcurrentFolderLoadsForTesting = 4
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            // Reverse stagger so SubB completes before SubA
+            let delayMs = url.lastPathComponent == "SubA" ? 30 : 10
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+        scheduler.advance(by: 0.2)
+
+        let depthCapNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(depthCapNames == ["Top", "SubA", "DeepA", "a.txt", "SubB", "DeepB", "b.txt"])
+        let expectedDepthMsg = String(
+            format: GotooL10n.text(
+                "list.announcement.expandedRecursiveDepthCap",
+                defaultValue: "Expanded %@ and subfolders, %d items (maximum nesting depth of %d reached)"
+            ),
+            "Top",
+            6,
+            2
+        )
+        #expect(poster.posted.last?.message == expectedDepthMsg)
+        #expect(poster.posted.last?.priority == .medium)
+
+        // Collapse recursively, then test maxExpandedRows cap with out-of-order sibling completion
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        poster.posted.removeAll()
+        scheduler.advance(by: 0.2)
+        poster.posted.removeAll()
+
+        listView.maxExpansionDepthForTesting = 8
+        listView.maxExpandedRowsForTesting = 4
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+        scheduler.advance(by: 0.2)
+
+        // Frontier order: Top -> [SubA, SubB] (2 rows), then SubA -> [DeepA, a.txt] (reaches 4 rows), SubB children capped
+        let rowCapNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(rowCapNames == ["Top", "SubA", "DeepA", "a.txt", "SubB"])
+        let expectedRowMsg = String(
+            format: GotooL10n.text(
+                "list.announcement.expandedRecursiveRowCap",
+                defaultValue: "Expanded %@ and subfolders, %d items shown (maximum of %d expanded rows reached)"
+            ),
+            "Top",
+            4,
+            4
+        )
+        #expect(poster.posted.last?.message == expectedRowMsg)
+        #expect(poster.posted.last?.priority == .medium)
+    }
+
+    @MainActor
+    @Test("FileListView concurrent reloadExpandedFolders prunes stale folders and preserves descending sort order")
+    func fileListConcurrentReloadPrunesStaleFoldersAndPreservesSortOrder() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir(prefix: "gotoo-expand-conc-prune-sort")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let alpha = root.appendingPathComponent("Alpha", isDirectory: true)
+        let beta = root.appendingPathComponent("Beta", isDirectory: true)
+        let alphaSub = alpha.appendingPathComponent("AlphaSub", isDirectory: true)
+        let betaSub = beta.appendingPathComponent("BetaSub", isDirectory: true)
+        try FileManager.default.createDirectory(at: alphaSub, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: betaSub, withIntermediateDirectories: true)
+        try Data("1".utf8).write(to: alpha.appendingPathComponent("a1.txt"))
+        try Data("2".utf8).write(to: alpha.appendingPathComponent("a2.txt"))
+        try Data("3".utf8).write(to: alphaSub.appendingPathComponent("deep.txt"))
+        try Data("4".utf8).write(to: beta.appendingPathComponent("b1.txt"))
+        try Data("5".utf8).write(to: betaSub.appendingPathComponent("gone.txt"))
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = root
+        let entries = FileService.loadEntries(at: root, showHidden: false, sortKey: .name, ascending: false, folderPlacement: .top)
+        listView.setEntries(entries, sortKey: .name, ascending: false, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        // Expand both Beta (row 0 in descending order) and Alpha recursively
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+        let alphaRow = try #require(
+            (0..<listView.displayRowCountForTesting).first { listView.displayRowMetadataForTesting(at: $0)?.entry.name == "Alpha" }
+        )
+        listView.toggleFolderExpansionForTesting(at: alphaRow, recursive: true)
+        await listView.waitForPendingExpansionsForTesting()
+
+        // Delete BetaSub on disk and add a new file to Alpha
+        try FileManager.default.removeItem(at: betaSub)
+        try Data("3".utf8).write(to: alpha.appendingPathComponent("a3.txt"))
+
+        listView.maxConcurrentFolderLoadsForTesting = 4
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            try? await Task.sleep(for: .milliseconds(15))
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+
+        listView.reloadExpandedFolders()
+        await listView.waitForPendingExpansionsForTesting()
+
+        let names = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(names == ["Beta", "b1.txt", "Alpha", "AlphaSub", "deep.txt", "a3.txt", "a2.txt", "a1.txt"])
+    }
+
+    @MainActor
+    @Test("FileListView cancels mid-flight concurrent folder loads on token invalidation and directory switch")
+    func fileListConcurrentFolderLoadingMidFlightCancellation() async throws {
+        _ = NSApplication.shared
+        let rootA = try makeTempDir(prefix: "gotoo-expand-cancel-a")
+        let rootB = try makeTempDir(prefix: "gotoo-expand-cancel-b")
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+        }
+
+        let dir1 = rootA.appendingPathComponent("Dir1", isDirectory: true)
+        let dir2 = rootA.appendingPathComponent("Dir2", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try Data("1".utf8).write(to: dir1.appendingPathComponent("old1.txt"))
+        try Data("2".utf8).write(to: dir2.appendingPathComponent("old2.txt"))
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        listView.currentDirectory = rootA
+        let entriesA = FileService.loadEntries(at: rootA, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        listView.setEntries(entriesA, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+        let dir2Row = try #require(
+            (0..<listView.displayRowCountForTesting).first { listView.displayRowMetadataForTesting(at: $0)?.entry.name == "Dir2" }
+        )
+        listView.toggleFolderExpansionForTesting(at: dir2Row, recursive: false)
+        await listView.waitForPendingExpansionsForTesting()
+
+        // 1. Token invalidation during reloadExpandedFolders
+        let reloadGate = AsyncLoadGate()
+        listView.maxConcurrentFolderLoadsForTesting = 4
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            await reloadGate.recordStartAndWait()
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+
+        listView.reloadExpandedFolders()
+        await reloadGate.waitUntilStarted(count: 2)
+
+        // Add fresh file and supersede the first reload with a second reload using a fast loader
+        try Data("fresh".utf8).write(to: dir1.appendingPathComponent("fresh.txt"))
+        listView.folderEntriesLoaderForTesting = nil
+        listView.reloadExpandedFolders()
+        await reloadGate.releaseAll()
+        await listView.waitForPendingExpansionsForTesting()
+
+        #expect(await reloadGate.didSeeCancellation() == true)
+        let reloadedNames = (0..<listView.displayRowCountForTesting).compactMap { listView.displayRowMetadataForTesting(at: $0)?.entry.name }
+        #expect(reloadedNames == ["Dir1", "fresh.txt", "old1.txt", "Dir2", "old2.txt"])
+
+        // 2. Directory switch during in-flight recursive expandFolder
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        let expandGate = AsyncLoadGate()
+        listView.folderEntriesLoaderForTesting = { url, showHidden, sortKey, ascending, placement, patterns in
+            await expandGate.recordStartAndWait()
+            return await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: placement,
+                customHiddenPatterns: patterns
+            )
+        }
+
+        listView.toggleFolderExpansionForTesting(at: 0, recursive: true)
+        await expandGate.waitUntilStarted(count: 1)
+
+        // Switch currentDirectory mid-flight
+        listView.currentDirectory = rootB
+        listView.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        let rebuildsAfterSwitch = listView.rebuildDisplayRowsCountForTesting
+        await expandGate.releaseAll()
+        await listView.waitForPendingExpansionsForTesting()
+
+        #expect(await expandGate.didSeeCancellation() == true)
+        #expect(listView.displayRowCountForTesting == 0)
+        #expect(listView.rebuildDisplayRowsCountForTesting == rebuildsAfterSwitch)
+    }
+
     // MARK: - 2. Background Folder Sizing (DirectorySizeCache, Sorting, Settings)
 
     @Test("UserSettings.calculateAllFolderSizes defaults to false and round-trips through Codable")
