@@ -172,11 +172,12 @@ struct ConditionalConflictServerOverrideTests {
             nameForItem: \.name,
             entryForItem: { $0 },
             existingByName: existingMap,
-            policyOption: .ask
-        ) { _, _, _, _ in
-            promptCalls += 1
-            return (.overwriteIfNewer, true)
-        }
+            policyOption: .ask,
+            askHandler: { _, _, _, _ in
+                promptCalls += 1
+                return (decision: .overwriteIfNewer, applyToAll: true)
+            }
+        )
         #expect(promptCalls == 1)
         #expect(askConditionalPlan?.map(\.resolvedName) == ["a.txt"])
         #expect(askConditionalPlan?.map(\.policy) == [.overwrite])
