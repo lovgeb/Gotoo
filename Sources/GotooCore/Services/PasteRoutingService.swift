@@ -598,7 +598,7 @@ public enum PasteRoutingService {
             let res = await NetworkService.listS3(
                 config: config,
                 remotePath: remotePath,
-                secretKey: password
+                password: password
             )
             return (try? res.get()) ?? []
         default:
@@ -638,10 +638,9 @@ public enum PasteRoutingService {
         case .s3:
             return await NetworkService.copyS3(
                 config: config,
-                fromPath: fromPath,
-                toPath: toPath,
-                secretKey: password,
-                overwrite: overwrite
+                sourcePath: fromPath,
+                destinationPath: toPath,
+                password: password
             )
         case .ftp:
             return .failure(
@@ -703,9 +702,9 @@ public enum PasteRoutingService {
         case .s3:
             return await NetworkService.renameS3(
                 config: config,
-                fromPath: fromPath,
-                toPath: toPath,
-                secretKey: password
+                sourcePath: fromPath,
+                destinationPath: toPath,
+                password: password
             )
         default:
             return .failure(
@@ -935,9 +934,7 @@ public enum PasteRoutingService {
             return await NetworkService.deleteS3(
                 config: config,
                 remotePath: remotePath,
-                isDirectory: isDirectory,
-                secretKey: password,
-                isCancelled: isCancelled
+                password: password
             )
         default:
             return .failure(
@@ -1208,10 +1205,8 @@ public enum PasteRoutingService {
             return await NetworkService.downloadS3(
                 config: config,
                 remotePath: remotePath,
-                isDirectory: isDirectory,
-                secretKey: password,
+                password: password,
                 to: destination,
-                isCancelled: { taskItem.isCancelled },
                 onProgress: onProgress
             )
         default:
