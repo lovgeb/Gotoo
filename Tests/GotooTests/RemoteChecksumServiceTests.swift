@@ -540,4 +540,695 @@ struct RemoteChecksumServiceTests {
         #expect(fallbackPlan.items.count == 1)
         #expect(fallbackPlan.items[0].action == .copyToRight)
     }
+
+    // MARK: - FTP FEAT Capability Cache, Batch Quotes & Benchmarks
+
+    private static func makeTestFTPConfig(
+        host: String = "ftp.example.com",
+        port: Int = 21,
+        username: String = "alice",
+        useTLS: Bool = false,
+        allowInsecureTLS: Bool = false
+    ) -> ServerConnectionConfig {
+        ServerConnectionConfig(
+            name: "TestFTP",
+            kind: .ftp,
+            host: host,
+            port: port,
+            username: username,
+            useTLS: useTLS,
+            allowInsecureTLS: allowInsecureTLS
+        )
+    }
+
+    private static func deterministicSHA256(index: Int, salt: String = "a") -> String {
+        let prefix = String(format: "%08x", index)
+        let repeated = String(repeating: salt, count: 56)
+        return prefix + repeated
+    }
+
+    private static func makeSupportedHashMockRunner(
+        sha256ByPath: [String: String],
+        featTranscript: String = "< 211-Features:\n<  HASH SHA-256*\n< 211 End\n",
+        recordedCommands: OSAllocatedUnfairLock<[[String]]>
+    ) -> RemoteChecksumService.FTPQuoteRunner {
+        { _, quoteCommands, _, _, _ in
+            recordedCommands.withLock { $0.append(quoteCommands) }
+            if quoteCommands == ["*FEAT"] {
+                return .success(
+                    FTPService.FTPQuoteTranscriptResult(
+                        stdout: "",
+                        stderr: featTranscript,
+                        exitCode: 0,
+                        timedOut: false,
+                        cancelled: false
+                    )
+                )
+            }
+            var lines: [String] = []
+            var activeAlgo = "SHA-256"
+            for rawCmd in quoteCommands {
+                let cmd = rawCmd.hasPrefix("*") ? String(rawCmd.dropFirst()) : rawCmd
+                lines.append("> \(cmd)")
+                if cmd.hasPrefix("OPTS HASH ") {
+                    activeAlgo = String(cmd.dropFirst("OPTS HASH ".count))
+                    lines.append("< 200 \(activeAlgo)")
+                } else if cmd.hasPrefix("HASH ") {
+                    let path = String(cmd.dropFirst("HASH ".count))
+                    if let digest = sha256ByPath[path] {
+                        lines.append("< 213 \(activeAlgo) 0-128 \(digest) \(path)")
+                    } else {
+                        lines.append("< 550 \(path): No such file")
+                    }
+                }
+            }
+            return .success(
+                FTPService.FTPQuoteTranscriptResult(
+                    stdout: "",
+                    stderr: lines.joined(separator: "\n"),
+                    exitCode: 0,
+                    timedOut: false,
+                    cancelled: false
+                )
+            )
+        }
+    }
+
+    @Test("FTP FEAT cache handles hits, TTL expiry, and bounded eviction by full server key")
+    func ftpFeatCacheHitsTTLExpiryAndEviction() async {
+        let nowLock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_700_000_000))
+        let cache = RemoteChecksumService.FTPFeatCapabilityCache(
+            maxEntries: 2,
+            ttl: 300,
+            now: { nowLock.withLock { $0 } }
+        )
+        let recorded = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+        let configA = Self.makeTestFTPConfig(host: "ftp-a.example.com", port: 21, username: "alice", useTLS: true, allowInsecureTLS: false)
+        let configB = Self.makeTestFTPConfig(host: "ftp-a.example.com", port: 21, username: "alice", useTLS: true, allowInsecureTLS: true)
+        let configC = Self.makeTestFTPConfig(host: "ftp-b.example.com", port: 2121, username: "bob", useTLS: false, allowInsecureTLS: false)
+        let digest = Self.deterministicSHA256(index: 1)
+        let runner = Self.makeSupportedHashMockRunner(sha256ByPath: ["/pub/a.bin": digest], recordedCommands: recorded)
+
+        await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(cache) {
+            await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(runner) {
+                // First call for configA probes FEAT + runs HASH
+                let first = await RemoteChecksumService.resolveFTPChecksums(
+                    config: configA,
+                    remotePath: "/pub/a.bin",
+                    displayName: "a.bin",
+                    algorithms: [.sha256]
+                )
+                if case .resolved(let res) = first {
+                    #expect(res.digests[.sha256] == digest)
+                } else {
+                    Issue.record("Expected first FTP checksum call to resolve")
+                }
+
+                // Second call within TTL hits FEAT cache (no extra FEAT probe)
+                nowLock.withLock { $0 = $0.addingTimeInterval(299) }
+                _ = await RemoteChecksumService.resolveFTPChecksums(
+                    config: configA,
+                    remotePath: "/pub/a.bin",
+                    displayName: "a.bin",
+                    algorithms: [.sha256]
+                )
+                let featCountBeforeExpiry = recorded.withLock { cmds in
+                    cmds.filter { $0 == ["*FEAT"] }.count
+                }
+                #expect(featCountBeforeExpiry == 1)
+
+                // Advancing past 5-minute TTL expires entry and re-probes FEAT
+                nowLock.withLock { $0 = $0.addingTimeInterval(2) }
+                _ = await RemoteChecksumService.resolveFTPChecksums(
+                    config: configA,
+                    remotePath: "/pub/a.bin",
+                    displayName: "a.bin",
+                    algorithms: [.sha256]
+                )
+                let featCountAfterExpiry = recorded.withLock { cmds in
+                    cmds.filter { $0 == ["*FEAT"] }.count
+                }
+                #expect(featCountAfterExpiry == 2)
+
+                // Distinct allowInsecureTLS and distinct host/port create separate cache keys and enforce maxEntries = 2
+                nowLock.withLock { $0 = $0.addingTimeInterval(1) }
+                _ = await RemoteChecksumService.resolveFTPChecksums(
+                    config: configB,
+                    remotePath: "/pub/a.bin",
+                    displayName: "a.bin",
+                    algorithms: [.sha256]
+                )
+                nowLock.withLock { $0 = $0.addingTimeInterval(1) }
+                _ = await RemoteChecksumService.resolveFTPChecksums(
+                    config: configC,
+                    remotePath: "/pub/a.bin",
+                    displayName: "a.bin",
+                    algorithms: [.sha256]
+                )
+                let countAfterEviction = await cache.cachedEntryCount()
+                #expect(countAfterEviction == 2)
+
+                // configA was evicted as oldest, so calling it again re-probes FEAT
+                _ = await RemoteChecksumService.resolveFTPChecksums(
+                    config: configA,
+                    remotePath: "/pub/a.bin",
+                    displayName: "a.bin",
+                    algorithms: [.sha256]
+                )
+                let featCountAfterEviction = recorded.withLock { cmds in
+                    cmds.filter { $0 == ["*FEAT"] }.count
+                }
+                #expect(featCountAfterEviction == 5)
+            }
+        }
+    }
+
+    @Test("FTP FEAT negative caching skips redundant probes for unsupported servers and does not cache transient errors")
+    func ftpFeatNegativeCachingAndTransientErrors() async {
+        let nowLock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_700_000_000))
+        let cache = RemoteChecksumService.FTPFeatCapabilityCache(ttl: 300, now: { nowLock.withLock { $0 } })
+        let config = Self.makeTestFTPConfig(host: "legacy-ftp.example.com")
+        let callCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let unsupportedRunner: RemoteChecksumService.FTPQuoteRunner = { _, _, _, _, _ in
+            callCount.withLock { $0 += 1 }
+            return .success(
+                FTPService.FTPQuoteTranscriptResult(
+                    stdout: "",
+                    stderr: "< 211-Features:\n<  UTF8\n<  SIZE\n< 211 End\n",
+                    exitCode: 0,
+                    timedOut: false,
+                    cancelled: false
+                )
+            )
+        }
+
+        let items = (1...50).map { idx in
+            RemoteChecksumService.FTPBatchChecksumItem(
+                remotePath: "/pub/file_\(idx).bin",
+                displayName: "file_\(idx).bin"
+            )
+        }
+
+        await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(cache) {
+            await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(unsupportedRunner) {
+                // Cold cache: 50 files on unsupported server -> 1 FEAT probe
+                let coldResolutions = await RemoteChecksumService.resolveFTPChecksumsBatch(
+                    config: config,
+                    items: items,
+                    algorithms: [.sha256]
+                )
+                #expect(coldResolutions.count == 50)
+                #expect(
+                    coldResolutions.allSatisfy {
+                        if case .serverUnsupported = $0 { return true }
+                        return false
+                    }
+                )
+                #expect(callCount.withLock { $0 } == 1)
+
+                // Warm cache: 50 files on unsupported server -> 0 FEAT probes
+                let warmResolutions = await RemoteChecksumService.resolveFTPChecksumsBatch(
+                    config: config,
+                    items: items,
+                    algorithms: [.sha256]
+                )
+                #expect(warmResolutions.count == 50)
+                #expect(callCount.withLock { $0 } == 1)
+            }
+        }
+
+        // Transient failures (transport error, timeout, cancellation) must never be cached
+        let retryCache = RemoteChecksumService.FTPFeatCapabilityCache(ttl: 300)
+        let attemptLock = OSAllocatedUnfairLock(initialState: 0)
+        let transientConfig = Self.makeTestFTPConfig(host: "flaky-ftp.example.com")
+        let digest = Self.deterministicSHA256(index: 7)
+
+        let flakyRunner: RemoteChecksumService.FTPQuoteRunner = { _, quoteCommands, _, _, _ in
+            let attempt = attemptLock.withLock { val -> Int in
+                val += 1
+                return val
+            }
+            if quoteCommands == ["*FEAT"] {
+                switch attempt {
+                case 1:
+                    return .failure(FileOpError(message: "Connection refused"))
+                case 2:
+                    return .success(
+                        FTPService.FTPQuoteTranscriptResult(
+                            stdout: "",
+                            stderr: "",
+                            exitCode: 28,
+                            timedOut: true,
+                            cancelled: false
+                        )
+                    )
+                case 3:
+                    return .success(
+                        FTPService.FTPQuoteTranscriptResult(
+                            stdout: "",
+                            stderr: "",
+                            exitCode: 0,
+                            timedOut: false,
+                            cancelled: true
+                        )
+                    )
+                default:
+                    return .success(
+                        FTPService.FTPQuoteTranscriptResult(
+                            stdout: "",
+                            stderr: "< 211-Features:\n<  HASH SHA-256*\n< 211 End\n",
+                            exitCode: 0,
+                            timedOut: false,
+                            cancelled: false
+                        )
+                    )
+                }
+            }
+            return .success(
+                FTPService.FTPQuoteTranscriptResult(
+                    stdout: "",
+                    stderr: "> OPTS HASH SHA-256\n< 200 SHA-256\n> HASH /pub/ok.bin\n< 213 SHA-256 0-10 \(digest) /pub/ok.bin\n",
+                    exitCode: 0,
+                    timedOut: false,
+                    cancelled: false
+                )
+            )
+        }
+
+        await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(retryCache) {
+            await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(flakyRunner) {
+                let errRes = await RemoteChecksumService.resolveFTPChecksums(
+                    config: transientConfig,
+                    remotePath: "/pub/ok.bin",
+                    displayName: "ok.bin",
+                    algorithms: [.sha256]
+                )
+                if case .failed = errRes {
+                    // Expected transport failure
+                } else {
+                    Issue.record("Expected transport failure on attempt 1")
+                }
+
+                let timeoutRes = await RemoteChecksumService.resolveFTPChecksums(
+                    config: transientConfig,
+                    remotePath: "/pub/ok.bin",
+                    displayName: "ok.bin",
+                    algorithms: [.sha256]
+                )
+                if case .failed = timeoutRes {
+                    // Expected timeout failure
+                } else {
+                    Issue.record("Expected timeout failure on attempt 2")
+                }
+
+                let cancelRes = await RemoteChecksumService.resolveFTPChecksums(
+                    config: transientConfig,
+                    remotePath: "/pub/ok.bin",
+                    displayName: "ok.bin",
+                    algorithms: [.sha256]
+                )
+                #expect(cancelRes == .cancelled)
+
+                let recovered = await RemoteChecksumService.resolveFTPChecksums(
+                    config: transientConfig,
+                    remotePath: "/pub/ok.bin",
+                    displayName: "ok.bin",
+                    algorithms: [.sha256]
+                )
+                if case .resolved(let res) = recovered {
+                    #expect(res.digests[.sha256] == digest)
+                } else {
+                    Issue.record("Expected retry after transient FEAT failures to recover and resolve")
+                }
+            }
+        }
+    }
+
+    @Test("FTP FEAT cache coalesces concurrent in-flight probes for the same server key")
+    func ftpFeatInFlightProbeCoalescing() async {
+        struct CoalesceGateState: Sendable {
+            var featStarts = 0
+            var gateContinuation: CheckedContinuation<Void, Never>?
+            var startedContinuation: CheckedContinuation<Void, Never>?
+        }
+
+        let cache = RemoteChecksumService.FTPFeatCapabilityCache(ttl: 300)
+        let config = Self.makeTestFTPConfig(host: "coalesce.example.com")
+        let gateState = OSAllocatedUnfairLock(initialState: CoalesceGateState())
+
+        let runner: RemoteChecksumService.FTPQuoteRunner = { _, quoteCommands, _, _, _ in
+            if quoteCommands == ["*FEAT"] {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    let signal = gateState.withLock { state -> CheckedContinuation<Void, Never>? in
+                        state.featStarts += 1
+                        state.gateContinuation = cont
+                        let current = state.startedContinuation
+                        state.startedContinuation = nil
+                        return current
+                    }
+                    signal?.resume()
+                }
+                return .success(
+                    FTPService.FTPQuoteTranscriptResult(
+                        stdout: "",
+                        stderr: "< 211-Features:\n<  HASH SHA-256*\n< 211 End\n",
+                        exitCode: 0,
+                        timedOut: false,
+                        cancelled: false
+                    )
+                )
+            }
+            let digest = Self.deterministicSHA256(index: 99)
+            let path = quoteCommands.last.map { String($0.dropFirst("*HASH ".count)) } ?? "/pub/f.bin"
+            return .success(
+                FTPService.FTPQuoteTranscriptResult(
+                    stdout: "",
+                    stderr: "> OPTS HASH SHA-256\n< 200 SHA-256\n> HASH \(path)\n< 213 SHA-256 0-10 \(digest) \(path)\n",
+                    exitCode: 0,
+                    timedOut: false,
+                    cancelled: false
+                )
+            )
+        }
+
+        await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(cache) {
+            await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(runner) {
+                let results = await withTaskGroup(of: RemoteChecksumService.RemoteChecksumResolution.self) { group in
+                    for idx in 1...8 {
+                        group.addTask {
+                            await RemoteChecksumService.resolveFTPChecksums(
+                                config: config,
+                                remotePath: "/pub/file_\(idx).bin",
+                                displayName: "file_\(idx).bin",
+                                algorithms: [.sha256]
+                            )
+                        }
+                    }
+
+                    // Wait until the single FEAT probe has entered the gate, then release it
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        let alreadyGated = gateState.withLock { state -> Bool in
+                            if state.gateContinuation != nil {
+                                return true
+                            }
+                            state.startedContinuation = cont
+                            return false
+                        }
+                        if alreadyGated {
+                            cont.resume()
+                        }
+                    }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    let release = gateState.withLock { state -> CheckedContinuation<Void, Never>? in
+                        let current = state.gateContinuation
+                        state.gateContinuation = nil
+                        return current
+                    }
+                    release?.resume()
+
+                    var collected: [RemoteChecksumService.RemoteChecksumResolution] = []
+                    for await res in group {
+                        collected.append(res)
+                    }
+                    return collected
+                }
+
+                #expect(gateState.withLock { $0.featStarts } == 1)
+                #expect(results.count == 8)
+                #expect(
+                    results.allSatisfy {
+                        if case .resolved = $0 { return true }
+                        return false
+                    }
+                )
+            }
+        }
+    }
+
+    @Test("FTP batch quote builder groups by algorithm, emits OPTS HASH once per chunk, and chunks at defaultQuoteChunkSize")
+    func ftpBatchQuoteBuilderAndChunking() throws {
+        let caps: Set<RemoteChecksumService.FTPChecksumCapability> = [.hashSHA256, .xmd5]
+        let fiftyPaths = (1...50).map { "/pub/file_\($0).bin" }
+        let singleChunk = try RemoteChecksumService.buildFTPBatchChecksumQuoteCommandChunks(
+            remotePaths: fiftyPaths,
+            capabilities: caps,
+            requestedAlgorithms: [.sha256]
+        ).get()
+        #expect(singleChunk.count == 1)
+        #expect(singleChunk[0].first == "*OPTS HASH SHA-256")
+        #expect(singleChunk[0].filter { $0 == "*OPTS HASH SHA-256" }.count == 1)
+        #expect(singleChunk[0].count == 51)
+        #expect(singleChunk[0].allSatisfy { $0.hasPrefix("*") })
+
+        // 51 files splits into 2 chunks at FTPService.defaultQuoteChunkSize (50) and repeats OPTS HASH in chunk 2
+        let fiftyOnePaths = (1...51).map { "/pub/file_\($0).bin" }
+        let twoChunks = try RemoteChecksumService.buildFTPBatchChecksumQuoteCommandChunks(
+            remotePaths: fiftyOnePaths,
+            capabilities: caps,
+            requestedAlgorithms: [.sha256]
+        ).get()
+        #expect(twoChunks.count == 2)
+        #expect(twoChunks[0].first == "*OPTS HASH SHA-256")
+        #expect(twoChunks[0].count == 51)
+        #expect(twoChunks[1] == ["*OPTS HASH SHA-256", "*HASH /pub/file_51.bin"])
+
+        // Multiple algorithms group by algorithm first (all SHA-256, then all XMD5)
+        let multiAlgo = try RemoteChecksumService.buildFTPBatchChecksumQuoteCommandChunks(
+            remotePaths: ["/pub/a.bin", "/pub/b.bin"],
+            capabilities: caps,
+            requestedAlgorithms: [.sha256, .md5]
+        ).get()
+        #expect(multiAlgo.count == 1)
+        #expect(
+            multiAlgo[0] == [
+                "*OPTS HASH SHA-256",
+                "*HASH /pub/a.bin",
+                "*HASH /pub/b.bin",
+                "*XMD5 /pub/a.bin",
+                "*XMD5 /pub/b.bin",
+            ]
+        )
+
+        // CRLF injection must be rejected
+        if case .success = RemoteChecksumService.buildFTPBatchChecksumQuoteCommandChunks(
+            remotePaths: ["/pub/ok.bin", "/pub/bad.bin\r\nDELE /secret.db"],
+            capabilities: caps,
+            requestedAlgorithms: [.sha256]
+        ) {
+            Issue.record("Expected CRLF injection in batch FTP paths to be rejected")
+        }
+    }
+
+    @Test("parseFTPBatchChecksumResponses maps HASH and X* replies per path and clears tracking on 4xx/5xx errors")
+    func parsesFTPBatchChecksumResponsesWithInterleavedErrors() {
+        let shaA = Self.deterministicSHA256(index: 1, salt: "a")
+        let shaB = Self.deterministicSHA256(index: 2, salt: "b")
+        let strayHex = "ffffffffffffffffffffffffffffffff"
+        let md5A = "d41d8cd98f00b204e9800998ecf8427e"
+        let md5B = "0cc175b9c0f1b6a831c399e269772661"
+
+        let transcript = """
+            > CWD /pub
+            < 250 CWD command successful
+            > OPTS HASH SHA-256
+            < 200 SHA-256
+            > HASH /pub/a.bin
+            < 213 SHA-256 0-128 \(shaA.uppercased()) /pub/a.bin
+            > HASH /pub/missing.bin
+            < 550 /pub/missing.bin: No such file or directory
+            < 250 \(strayHex)
+            > HASH /pub/sub folder/b file.bin
+            < 213 SHA-256 0-256 \(shaB) /pub/sub folder/b file.bin
+            > XMD5 /pub/a.bin
+            < 250 \(md5A)
+            > XMD5 /pub/missing.bin
+            < 450 Temporarily unavailable
+            < 250 \(strayHex)
+            > XMD5 /pub/sub folder/b file.bin
+            < 250 \(md5B)
+            > XCRC /pub/a.bin
+            < 250 DEADBEEF
+            """
+
+        let parsed = RemoteChecksumService.parseFTPBatchChecksumResponses(transcript)
+        #expect(parsed["/pub/a.bin"]?[.sha256] == shaA)
+        #expect(parsed["/pub/a.bin"]?[.md5] == md5A)
+        #expect(parsed["/pub/a.bin"]?[.crc32] == "deadbeef")
+        #expect(parsed["/pub/sub folder/b file.bin"]?[.sha256] == shaB)
+        #expect(parsed["/pub/sub folder/b file.bin"]?[.md5] == md5B)
+        #expect(parsed["/pub/missing.bin"] == nil)
+    }
+
+    @Test("Benchmark: FolderSyncService.scanPlan cuts 50 FTP file curl spawns from 100 to <= 2 cold and 1 warm")
+    func benchmarkFolderSyncScanPlan50FTPFiles() async throws {
+        let sameDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let config = Self.makeTestFTPConfig(host: "sync-bench.example.com")
+        let cache = RemoteChecksumService.FTPFeatCapabilityCache(ttl: 300)
+        let recorded = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+
+        var leftSnapshots: [String: SyncFileSnapshot] = [:]
+        var leftDigests: [String: String] = [:]
+        var rightDigestsByPath: [String: String] = [:]
+        var ftpEntries: [FileEntry] = []
+
+        for idx in 1...50 {
+            let name = String(format: "file_%02d.bin", idx)
+            let remotePath = "/sync/\(name)"
+            let leftSHA = Self.deterministicSHA256(index: idx, salt: "a")
+            // Make every 10th file differ on the remote FTP server
+            let rightSHA = (idx % 10 == 0) ? Self.deterministicSHA256(index: idx, salt: "b") : leftSHA
+
+            leftSnapshots[name] = SyncFileSnapshot(size: 1024, modified: sameDate)
+            leftDigests[name] = leftSHA
+            rightDigestsByPath[remotePath] = rightSHA
+            ftpEntries.append(
+                FileEntry(
+                    url: URL(string: "ftp://sync-bench.example.com\(remotePath)")!,
+                    name: name,
+                    isDirectory: false,
+                    fileSize: 1024,
+                    modificationDate: sameDate,
+                    isRemote: true
+                )
+            )
+        }
+
+        let leftEndpoint = MockRemoteSyncEndpoint(
+            displayName: "Left",
+            snapshots: leftSnapshots,
+            payloads: [:],
+            remoteSHA256ByPath: leftDigests
+        )
+        let immutableFTPEntries = ftpEntries
+        let downloadCount = OSAllocatedUnfairLock(initialState: 0)
+        let ftpOps = FTPSyncOperations(
+            listDirectory: { _, path, _, _ in
+                path == "/sync" ? .success(immutableFTPEntries) : .success([])
+            },
+            downloadFile: { _, _, _, _, _, _ in
+                downloadCount.withLock { $0 += 1 }
+                return .failure(FileOpError(message: "Unexpected temp download"))
+            },
+            createDirectory: { _, _, _, _ in .success(()) },
+            uploadFile: { _, _, _, _, _, _ in .success(()) },
+            deleteFile: { _, _, _, _, _ in .success(()) }
+        )
+        let rightEndpoint = FTPSyncEndpoint(
+            config: config,
+            basePath: "/sync",
+            password: "secret",
+            operations: ftpOps
+        )
+        let options = FolderSyncOptions(
+            mode: .updateRight,
+            compareContentByHash: true,
+            useGlobalSkipRules: false
+        )
+        let runner = Self.makeSupportedHashMockRunner(sha256ByPath: rightDigestsByPath, recordedCommands: recorded)
+
+        try await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(cache) {
+            try await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(runner) {
+                // Cold cache: 1 FEAT + 1 batched HASH = 2 curl invocations (down from 100)
+                let coldPlan = try await FolderSyncService.scanPlan(left: leftEndpoint, right: rightEndpoint, options: options)
+                let coldCalls = recorded.withLock { $0.count }
+                #expect(coldCalls <= 2)
+                #expect(coldCalls == 2)
+                #expect(downloadCount.withLock { $0 } == 0)
+                #expect(coldPlan.items.count == 5)
+
+                // Warm cache: 0 FEAT + 1 batched HASH = 1 curl invocation (down from 100)
+                recorded.withLock { $0.removeAll() }
+                let warmPlan = try await FolderSyncService.scanPlan(left: leftEndpoint, right: rightEndpoint, options: options)
+                let warmCalls = recorded.withLock { $0.count }
+                #expect(warmCalls == 1)
+                #expect(downloadCount.withLock { $0 } == 0)
+                #expect(warmPlan.items.count == 5)
+            }
+        }
+    }
+
+    @MainActor
+    @Test("Benchmark: FileToolsSheets batch hashing cuts 50 FTP file curl spawns from 100 to <= 2 cold and 1 warm")
+    func benchmarkFileToolsSheetsBatchHashing50FTPFiles() async {
+        let config = Self.makeTestFTPConfig(host: "sheet-bench.example.com")
+        let cache = RemoteChecksumService.FTPFeatCapabilityCache(ttl: 300)
+        let recorded = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+
+        var sha256ByPath: [String: String] = [:]
+        var targets: [HashTarget] = []
+        for idx in 1...50 {
+            let name = String(format: "asset_%02d.bin", idx)
+            let remotePath = "/assets/\(name)"
+            sha256ByPath[remotePath] = Self.deterministicSHA256(index: idx, salt: "c")
+            targets.append(
+                HashTarget(
+                    displayName: name,
+                    url: URL(string: "ftp://sheet-bench.example.com\(remotePath)")!,
+                    byteCount: 2048,
+                    location: .ftp(config: config, remotePath: remotePath, password: "secret", tailscaleRoute: nil)
+                )
+            )
+        }
+        let runner = Self.makeSupportedHashMockRunner(sha256ByPath: sha256ByPath, recordedCommands: recorded)
+
+        await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(cache) {
+            await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(runner) {
+                // Cold cache: <= 2 curl invocations
+                let coldController = FileHashWindowController(targets: targets)
+                defer { coldController.close() }
+                await coldController.waitForActiveHashTaskForTesting()
+
+                let coldCalls = recorded.withLock { $0.count }
+                #expect(coldCalls <= 2)
+                #expect(coldCalls == 2)
+                #expect(coldController.batchRowCountForTesting == 50)
+                #expect(coldController.computedBatchRowCountForTesting == 50)
+                #expect(coldController.batchRowSHA256ForTesting(named: "asset_01.bin") == sha256ByPath["/assets/asset_01.bin"])
+                #expect(coldController.batchRowSHA256ForTesting(named: "asset_50.bin") == sha256ByPath["/assets/asset_50.bin"])
+
+                // Warm cache: 1 curl invocation
+                recorded.withLock { $0.removeAll() }
+                let warmController = FileHashWindowController(targets: targets)
+                defer { warmController.close() }
+                await warmController.waitForActiveHashTaskForTesting()
+
+                let warmCalls = recorded.withLock { $0.count }
+                #expect(warmCalls == 1)
+                #expect(warmController.computedBatchRowCountForTesting == 50)
+            }
+        }
+    }
+
+    @Test("Regression: resolveFTPChecksumsBatch never reverts to per-file FEAT or per-file curl sessions")
+    func regressionResolveFTPChecksumsBatchDoesNotRevertToPerFileSessions() async {
+        let config = Self.makeTestFTPConfig(host: "regression-ftp.example.com")
+        let cache = RemoteChecksumService.FTPFeatCapabilityCache(ttl: 300)
+        let recorded = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+
+        var sha256ByPath: [String: String] = [:]
+        let items = (1...50).map { idx -> RemoteChecksumService.FTPBatchChecksumItem in
+            let path = "/batch/item_\(idx).dat"
+            sha256ByPath[path] = Self.deterministicSHA256(index: idx, salt: "d")
+            return RemoteChecksumService.FTPBatchChecksumItem(remotePath: path, displayName: "item_\(idx).dat", byteCount: 512)
+        }
+        let runner = Self.makeSupportedHashMockRunner(sha256ByPath: sha256ByPath, recordedCommands: recorded)
+
+        await RemoteChecksumService.$ftpFeatCacheForTesting.withValue(cache) {
+            await RemoteChecksumService.$ftpQuoteRunnerForTesting.withValue(runner) {
+                let results = await RemoteChecksumService.resolveFTPChecksumsBatch(
+                    config: config,
+                    items: items,
+                    algorithms: [.sha256]
+                )
+                #expect(results.count == 50)
+                let commands = recorded.withLock { $0 }
+                let featCalls = commands.filter { $0 == ["*FEAT"] }.count
+                let hashCalls = commands.filter { $0 != ["*FEAT"] }.count
+                #expect(featCalls == 1)
+                #expect(hashCalls == 1)
+                #expect(commands.count == 2)
+            }
+        }
+    }
 }

@@ -417,6 +417,12 @@ public protocol SyncEndpoint: Sendable {
         algorithm: ChecksumAlgorithm,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> String?
+    func remoteChecksums(
+        relativePaths: [String],
+        snapshots: [String: SyncFileSnapshot],
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> [String: String]?
 }
 
 public extension SyncEndpoint {
@@ -434,6 +440,16 @@ public extension SyncEndpoint {
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> String? {
         _ = (relativePath, snapshot, algorithm, isCancelled)
+        return nil
+    }
+
+    func remoteChecksums(
+        relativePaths: [String],
+        snapshots: [String: SyncFileSnapshot],
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> [String: String]? {
+        _ = (relativePaths, snapshots, algorithm, isCancelled)
         return nil
     }
 
@@ -1500,6 +1516,49 @@ public struct FTPSyncEndpoint: SyncEndpoint {
         return nil
     }
 
+    public func remoteChecksums(
+        relativePaths: [String],
+        snapshots: [String: SyncFileSnapshot],
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> [String: String]? {
+        guard !isCancelled(), !Task.isCancelled else { return [:] }
+        guard !relativePaths.isEmpty else { return [:] }
+
+        var validEntries: [(relativePath: String, item: RemoteChecksumService.FTPBatchChecksumItem)] = []
+        validEntries.reserveCapacity(relativePaths.count)
+        for relativePath in relativePaths {
+            guard (try? validatedSanitizedSegments(for: relativePath)) != nil else { continue }
+            let targetPath = remotePath(for: relativePath)
+            let item = RemoteChecksumService.FTPBatchChecksumItem(
+                remotePath: targetPath,
+                displayName: URL(fileURLWithPath: targetPath).lastPathComponent,
+                byteCount: snapshots[relativePath]?.size
+            )
+            validEntries.append((relativePath: relativePath, item: item))
+        }
+        guard !validEntries.isEmpty else { return [:] }
+
+        let resolutions = await RemoteChecksumService.resolveFTPChecksumsBatch(
+            config: config,
+            items: validEntries.map(\.item),
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            algorithms: [algorithm],
+            isCancelled: isCancelled
+        )
+        var digests: [String: String] = [:]
+        digests.reserveCapacity(resolutions.count)
+        for (entry, resolution) in zip(validEntries, resolutions) {
+            if case .resolved(let result) = resolution,
+                let digest = result.digests[algorithm]
+            {
+                digests[entry.relativePath] = digest
+            }
+        }
+        return digests
+    }
+
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         try await listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled).snapshots
     }
@@ -2011,6 +2070,54 @@ public enum FolderSyncService {
                 let totalCandidates = candidates.count
                 onProgress?(0, totalCandidates)
 
+                let leftPreResolvedDigests: [String: String]?
+                let rightPreResolvedDigests: [String: String]?
+                if left.localRootURL != nil && right.localRootURL != nil {
+                    leftPreResolvedDigests = nil
+                    rightPreResolvedDigests = nil
+                } else {
+                    var pathsNeedingSHA256: [String] = []
+                    pathsNeedingSHA256.reserveCapacity(candidates.count)
+                    for candidate in candidates {
+                        let hasBothMD5 =
+                            candidate.left.remoteMD5.flatMap({ RemoteChecksumService.normalizedHexDigest($0, for: .md5) }) != nil
+                            && candidate.right.remoteMD5.flatMap({ RemoteChecksumService.normalizedHexDigest($0, for: .md5) }) != nil
+                        if !hasBothMD5 {
+                            pathsNeedingSHA256.append(candidate.relativePath)
+                        }
+                    }
+                    if pathsNeedingSHA256.isEmpty {
+                        leftPreResolvedDigests = nil
+                        rightPreResolvedDigests = nil
+                    } else {
+                        let batchPaths = pathsNeedingSHA256
+                        async let leftBatch: [String: String]? =
+                            left.localRootURL == nil
+                            ? left.remoteChecksums(
+                                relativePaths: batchPaths,
+                                snapshots: leftFiles,
+                                algorithm: .sha256,
+                                isCancelled: isCancelled
+                            )
+                            : nil
+                        async let rightBatch: [String: String]? =
+                            right.localRootURL == nil
+                            ? right.remoteChecksums(
+                                relativePaths: batchPaths,
+                                snapshots: rightFiles,
+                                algorithm: .sha256,
+                                isCancelled: isCancelled
+                            )
+                            : nil
+                        leftPreResolvedDigests = await leftBatch
+                        rightPreResolvedDigests = await rightBatch
+                    }
+                }
+
+                if isCancelled() || Task.isCancelled {
+                    return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
+                }
+
                 let (contentDiffItems, wasCancelled) = await withTaskGroup(
                     of: (String, SyncFileSnapshot, SyncFileSnapshot, Bool).self,
                     returning: ([FolderSyncItem], Bool).self
@@ -2036,6 +2143,8 @@ public enum FolderSyncService {
                                 leftSnapshot: candidate.left,
                                 right: right,
                                 rightSnapshot: candidate.right,
+                                leftPreResolvedDigests: leftPreResolvedDigests,
+                                rightPreResolvedDigests: rightPreResolvedDigests,
                                 isCancelled: isCancelled
                             )
                             return (candidate.relativePath, candidate.left, candidate.right, differs)
@@ -2094,6 +2203,8 @@ public enum FolderSyncService {
                                     leftSnapshot: candidate.left,
                                     right: right,
                                     rightSnapshot: candidate.right,
+                                    leftPreResolvedDigests: leftPreResolvedDigests,
+                                    rightPreResolvedDigests: rightPreResolvedDigests,
                                     isCancelled: isCancelled
                                 )
                                 return (candidate.relativePath, candidate.left, candidate.right, differs)
@@ -2118,6 +2229,7 @@ public enum FolderSyncService {
         endpoint: any SyncEndpoint,
         relativePath: String,
         snapshot: SyncFileSnapshot,
+        preResolvedDigests: [String: String]? = nil,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> String? {
         if isCancelled() || Task.isCancelled {
@@ -2140,7 +2252,11 @@ public enum FolderSyncService {
                 taskCancelled.withLock { $0 = true }
             }
         }
-        if let remoteSHA256 = await endpoint.remoteChecksum(
+        if let preResolvedDigests {
+            if let remoteSHA256 = preResolvedDigests[relativePath] {
+                return remoteSHA256
+            }
+        } else if let remoteSHA256 = await endpoint.remoteChecksum(
             relativePath: relativePath,
             snapshot: snapshot,
             algorithm: .sha256,
@@ -2171,6 +2287,8 @@ public enum FolderSyncService {
         leftSnapshot: SyncFileSnapshot,
         right: any SyncEndpoint,
         rightSnapshot: SyncFileSnapshot,
+        leftPreResolvedDigests: [String: String]? = nil,
+        rightPreResolvedDigests: [String: String]? = nil,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> Bool {
         if isCancelled() || Task.isCancelled {
@@ -2209,12 +2327,14 @@ public enum FolderSyncService {
             endpoint: left,
             relativePath: relativePath,
             snapshot: leftSnapshot,
+            preResolvedDigests: leftPreResolvedDigests,
             isCancelled: isCancelled
         )
         async let rightHash = computeDigestForEndpoint(
             endpoint: right,
             relativePath: relativePath,
             snapshot: rightSnapshot,
+            preResolvedDigests: rightPreResolvedDigests,
             isCancelled: isCancelled
         )
         guard let lDigest = await leftHash, let rDigest = await rightHash else { return false }
