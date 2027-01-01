@@ -789,15 +789,20 @@ public enum NetworkService {
         let taskBox = LockedURLSessionTaskBox()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
+                let uploadLimitKBps = TransferBandwidthLimiter.shared.currentLimitKBps(for: .upload)
                 let uploadStream: ThrottledUploadStream?
                 let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
                 let task: URLSessionUploadTask
-                if fileSize > 0, let stream = ThrottledUploadStream(source: .file(localURL)) {
+                if fileSize > 0, uploadLimitKBps > 0, let stream = ThrottledUploadStream(source: .file(localURL)) {
                     uploadStream = stream
                     makeUploadStream = { ThrottledUploadStream(source: .file(localURL)) }
                     var streamedRequest = request
                     streamedRequest.httpBodyStream = stream.inputStream
                     task = lease.session.uploadTask(withStreamedRequest: streamedRequest)
+                } else if fileSize > 0 {
+                    uploadStream = nil
+                    makeUploadStream = nil
+                    task = lease.session.uploadTask(with: request, fromFile: localURL)
                 } else {
                     uploadStream = nil
                     makeUploadStream = nil
@@ -5938,7 +5943,8 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
         let onComplete: @Sendable (OpResult) -> Void
         let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
-        let downloadThrottle = DownloadThrottleController()
+        let downloadThrottle = TransferThrottleController(direction: .download)
+        let uploadThrottle = TransferThrottleController(direction: .upload)
 
         private let stateLock = NSLock()
         private var tempFileURL: URL?
@@ -6010,8 +6016,13 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             }
         }
 
+        var hasActiveUploadStream: Bool {
+            stateLock.withLock { activeUploadStream != nil }
+        }
+
         func cleanupResources() {
             downloadThrottle.cancel()
+            uploadThrottle.cancel()
             let (streamToCancel, urlToRemove): (ThrottledUploadStream?, URL?) = stateLock.withLock {
                 try? fileHandle?.close()
                 fileHandle = nil
@@ -6224,6 +6235,9 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             expectedBytes: expected,
             to: handler.onProgress
         )
+        if !handler.hasActiveUploadStream, bytesSent > 0 {
+            handler.uploadThrottle.pace(bytes: Int(min(bytesSent, Int64(Int.max))), for: task)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

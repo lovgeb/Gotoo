@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import Testing
 
@@ -263,4 +264,508 @@ struct TransferBandwidthThrottlingTests {
         #expect(hasUpdatedUploadSubtitle)
         #expect(hasUpdatedDownloadSubtitle)
     }
+
+    private final class ThreadSafeFlagBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flags: [Bool] = []
+
+        func append(_ value: Bool) {
+            lock.withLock { flags.append(value) }
+        }
+
+        var values: [Bool] {
+            lock.withLock { flags }
+        }
+    }
+
+    @MainActor
+    @Test("CloudTransport.upload and NetworkService.uploadWebDAVStreamingAsync bypass ThrottledUploadStream when unlimited and use it when capped")
+    func cloudAndWebDAVUploadsBypassThrottledStreamWhenUnlimited() async throws {
+        let prevQueueUpload = TaskQueue.shared.uploadBandwidthLimitKBps
+        defer { TaskQueue.shared.uploadBandwidthLimitKBps = prevQueueUpload }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-upload-bypass-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data(repeating: 0x5A, count: 48 * 1024)
+        let fileURL = tempDir.appendingPathComponent("sample.bin")
+        try payload.write(to: fileURL)
+
+        UploadBypassMockURLProtocol.reset()
+
+        let cloudConfig = URLSessionConfiguration.ephemeral
+        cloudConfig.protocolClasses = [UploadBypassMockURLProtocol.self]
+        let publicDNS: CloudURLValidator.DNSResolver = { _ in ["93.184.216.34"] }
+        let transport = URLSessionCloudTransport(configuration: cloudConfig, dnsResolver: publicDNS)
+
+        let webdavPool = WebDAVSessionPool(
+            idleTimeout: 60,
+            sessionFactory: { _, _, delegate in
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.protocolClasses = [UploadBypassMockURLProtocol.self]
+                let queue = OperationQueue()
+                queue.maxConcurrentOperationCount = 2
+                return URLSession(configuration: cfg, delegate: delegate, delegateQueue: queue)
+            }
+        )
+        defer { webdavPool.invalidateAll() }
+
+        let webdavConfig = ServerConnectionConfig(
+            name: "Mock DAV",
+            kind: .webdav,
+            host: "dav.mock.test",
+            port: 80,
+            username: "tester",
+            basePath: "/",
+            useTLS: false
+        )
+
+        // 1. Unlimited (0 KB/s): zero ThrottledUploadStream allocations and native upload tasks (httpBodyStream == nil).
+        TaskQueue.shared.uploadBandwidthLimitKBps = 0
+        let allocationsBeforeUnlimited = ThrottledUploadStream.allocationCountForTesting
+        let unlimitedStreamFlags = ThreadSafeFlagBox()
+
+        var cloudFileReq = URLRequest(url: URL(string: "https://upload.mock.test/cloud-file")!)
+        cloudFileReq.httpMethod = "PUT"
+        let cloudFileRes = await transport.upload(
+            cloudFileReq,
+            bodyData: nil,
+            fromFile: fileURL,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { task in
+                unlimitedStreamFlags.append(task.originalRequest?.httpBodyStream != nil)
+            }
+        )
+        guard case .success = cloudFileRes else {
+            Issue.record("Expected unlimited cloud file upload to succeed")
+            return
+        }
+
+        var cloudDataReq = URLRequest(url: URL(string: "https://upload.mock.test/cloud-data")!)
+        cloudDataReq.httpMethod = "PUT"
+        let cloudDataRes = await transport.upload(
+            cloudDataReq,
+            bodyData: payload,
+            fromFile: nil,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { task in
+                unlimitedStreamFlags.append(task.originalRequest?.httpBodyStream != nil)
+            }
+        )
+        guard case .success = cloudDataRes else {
+            Issue.record("Expected unlimited cloud data upload to succeed")
+            return
+        }
+
+        let webdavUnlimitedRes = await NetworkService.uploadWebDAVStreamingAsync(
+            localURL: fileURL,
+            config: webdavConfig,
+            remotePath: "/sample-unlimited.bin",
+            password: "secret",
+            sessionPool: webdavPool,
+            onTaskCreated: { task in
+                unlimitedStreamFlags.append(task.originalRequest?.httpBodyStream != nil)
+            }
+        )
+        guard case .success = webdavUnlimitedRes else {
+            Issue.record("Expected unlimited WebDAV upload to succeed")
+            return
+        }
+
+        #expect(ThrottledUploadStream.allocationCountForTesting == allocationsBeforeUnlimited)
+        #expect(unlimitedStreamFlags.values == [false, false, false])
+        #expect(UploadBypassMockURLProtocol.contentLengths == ["\(payload.count)", "\(payload.count)", "\(payload.count)"])
+
+        // 2. Capped (> 0 KB/s): uses ThrottledUploadStream and streamed upload tasks (httpBodyStream != nil).
+        TaskQueue.shared.uploadBandwidthLimitKBps = 1024
+        let allocationsBeforeThrottled = ThrottledUploadStream.allocationCountForTesting
+        let throttledStreamFlags = ThreadSafeFlagBox()
+
+        let cloudFileThrottledRes = await transport.upload(
+            cloudFileReq,
+            bodyData: nil,
+            fromFile: fileURL,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { task in
+                throttledStreamFlags.append(task.originalRequest?.httpBodyStream != nil)
+            }
+        )
+        guard case .success = cloudFileThrottledRes else {
+            Issue.record("Expected throttled cloud file upload to succeed")
+            return
+        }
+
+        let cloudDataThrottledRes = await transport.upload(
+            cloudDataReq,
+            bodyData: payload,
+            fromFile: nil,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { task in
+                throttledStreamFlags.append(task.originalRequest?.httpBodyStream != nil)
+            }
+        )
+        guard case .success = cloudDataThrottledRes else {
+            Issue.record("Expected throttled cloud data upload to succeed")
+            return
+        }
+
+        let webdavThrottledRes = await NetworkService.uploadWebDAVStreamingAsync(
+            localURL: fileURL,
+            config: webdavConfig,
+            remotePath: "/sample-throttled.bin",
+            password: "secret",
+            sessionPool: webdavPool,
+            onTaskCreated: { task in
+                throttledStreamFlags.append(task.originalRequest?.httpBodyStream != nil)
+            }
+        )
+        guard case .success = webdavThrottledRes else {
+            Issue.record("Expected throttled WebDAV upload to succeed")
+            return
+        }
+
+        #expect(ThrottledUploadStream.allocationCountForTesting >= allocationsBeforeThrottled + 3)
+        #expect(throttledStreamFlags.values == [true, true, true])
+    }
+
+    @Test("Stalled ThrottledUploadStream resumes immediately on space available with zero polling sleeps and cancels cleanly")
+    func stalledThrottledUploadStreamResumesOnSpaceAvailableAndCancelsCleanly() async throws {
+        let payload = Data((0..<(256 * 1024)).map { UInt8($0 & 0xFF) })
+        let unlimitedLimiter = TransferBandwidthLimiter { _ in 0 }
+        let streamWrapper = try #require(
+            ThrottledUploadStream(
+                source: .data(payload),
+                chunkSize: 16 * 1024,
+                bufferSize: 16 * 1024,
+                limiter: unlimitedLimiter
+            )
+        )
+        defer { streamWrapper.cancel() }
+
+        // Keep the consumer stalled until the 16 KiB bound buffer fills and writeAll suspends on StreamDelegate.
+        let waitDeadline = Date().addingTimeInterval(2.0)
+        while streamWrapper.backpressureWaitCountForTesting == 0 && Date() < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(streamWrapper.backpressureWaitCountForTesting > 0)
+        #expect(streamWrapper.pollSleepCountForTesting == 0)
+
+        // Open and drain the stream; writer must resume immediately on .hasSpaceAvailable events.
+        let input = streamWrapper.inputStream
+        input.open()
+        defer { input.close() }
+
+        let drainStart = ContinuousClock.now
+        var collected = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        let drainDeadline = Date().addingTimeInterval(3.0)
+        while collected.count < payload.count && Date() < drainDeadline {
+            if input.hasBytesAvailable {
+                let readCount = input.read(&buffer, maxLength: buffer.count)
+                if readCount > 0 {
+                    collected.append(buffer, count: readCount)
+                } else if readCount == 0 {
+                    break
+                }
+            } else {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        let drainElapsed = drainStart.duration(to: .now)
+        let drainSeconds = Double(drainElapsed.components.seconds) + Double(drainElapsed.components.attoseconds) / 1e18
+
+        #expect(collected == payload)
+        #expect(drainSeconds < 1.5)
+        #expect(streamWrapper.pollSleepCountForTesting == 0)
+
+        // Verify cancel() while suspended on backpressure cleans up immediately without hanging.
+        let stalledWrapper = try #require(
+            ThrottledUploadStream(
+                source: .data(payload),
+                chunkSize: 16 * 1024,
+                bufferSize: 16 * 1024,
+                limiter: unlimitedLimiter
+            )
+        )
+        let stallDeadline = Date().addingTimeInterval(2.0)
+        while stalledWrapper.backpressureWaitCountForTesting == 0 && Date() < stallDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(stalledWrapper.backpressureWaitCountForTesting > 0)
+        let cancelStart = ContinuousClock.now
+        stalledWrapper.cancel()
+        let cancelElapsed = cancelStart.duration(to: .now)
+        let cancelSeconds = Double(cancelElapsed.components.seconds) + Double(cancelElapsed.components.attoseconds) / 1e18
+        #expect(cancelSeconds < 0.25)
+    }
+
+    @Test("ThrottledUploadStream file reads execute on BlockingIOExecutor without stalling cooperative tasks")
+    func throttledUploadStreamFileReadsRunOnBlockingIOExecutorWithoutStallingCooperativePool() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-blocking-io-stream-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Verify every FileHandle read runs on BlockingIOExecutor.
+        let payload = Data((0..<(96 * 1024)).map { UInt8($0 & 0xFF) })
+        let fileURL = tempDir.appendingPathComponent("input.bin")
+        try payload.write(to: fileURL)
+
+        let executorChecks = ThreadSafeFlagBox()
+        let unlimitedLimiter = TransferBandwidthLimiter { _ in 0 }
+        let fileStream = try #require(
+            ThrottledUploadStream(
+                source: .file(fileURL),
+                chunkSize: 32 * 1024,
+                bufferSize: 64 * 1024,
+                limiter: unlimitedLimiter,
+                onFileReadForTesting: {
+                    executorChecks.append(BlockingIOExecutor.isRunningOnExecutorForTesting)
+                }
+            )
+        )
+        defer { fileStream.cancel() }
+
+        let input = fileStream.inputStream
+        input.open()
+        defer { input.close() }
+
+        var collected = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        let deadline = Date().addingTimeInterval(3.0)
+        while collected.count < payload.count && Date() < deadline {
+            if input.hasBytesAvailable {
+                let readCount = input.read(&buffer, maxLength: buffer.count)
+                if readCount > 0 {
+                    collected.append(buffer, count: readCount)
+                } else if readCount == 0 {
+                    break
+                }
+            } else {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        #expect(collected == payload)
+        #expect(!executorChecks.values.isEmpty)
+        #expect(executorChecks.values.allSatisfy { $0 })
+
+        // 2. Verify multiple concurrent blocked FIFO reads do not starve the Swift cooperative thread pool.
+        let fifoCount = max(8, ProcessInfo.processInfo.activeProcessorCount + 2)
+        var writeFDs: [Int32] = []
+        var streams: [ThrottledUploadStream] = []
+        defer {
+            for fd in writeFDs {
+                Darwin.close(fd)
+            }
+            for stream in streams {
+                stream.cancel()
+            }
+        }
+
+        for idx in 0..<fifoCount {
+            let fifoURL = tempDir.appendingPathComponent("slow-\(idx).fifo")
+            let mkfifoResult = fifoURL.path.withCString { Darwin.mkfifo($0, 0o600) }
+            try #require(mkfifoResult == 0)
+            // Open O_RDWR | O_NONBLOCK so FileHandle(forReadingFrom:) opens immediately and blocks in read().
+            let fd = fifoURL.path.withCString { Darwin.open($0, O_RDWR | O_NONBLOCK) }
+            try #require(fd >= 0)
+            writeFDs.append(fd)
+            let stream = try #require(
+                ThrottledUploadStream(
+                    source: .file(fifoURL),
+                    chunkSize: 32 * 1024,
+                    bufferSize: 32 * 1024,
+                    limiter: unlimitedLimiter
+                )
+            )
+            streams.append(stream)
+        }
+
+        // Let the streams enter blocking FileHandle.read calls on BlockingIOExecutor.
+        try await Task.sleep(for: .milliseconds(50))
+
+        let coopStart = ContinuousClock.now
+        let completedCount = await withTaskGroup(of: Int.self) { group in
+            for idx in 0..<16 {
+                group.addTask {
+                    await Task.yield()
+                    return idx
+                }
+            }
+            var count = 0
+            for await _ in group {
+                count += 1
+            }
+            return count
+        }
+        let coopElapsed = coopStart.duration(to: .now)
+        let coopSeconds = Double(coopElapsed.components.seconds) + Double(coopElapsed.components.attoseconds) / 1e18
+
+        #expect(completedCount == 16)
+        #expect(coopSeconds < 0.50)
+    }
+
+    @Test("Concurrent throttled callers share one DispatchSourceTimer per direction and drain waiters cleanly")
+    func concurrentWaitersShareSingleTimerPerDirectionAndDrainCleanly() async throws {
+        let box = MutableLimitsBox(uploadKBps: 256, downloadKBps: 256)
+        let limiter = TransferBandwidthLimiter(
+            minBurstBytes: 2048,
+            maxBurstBytes: 8192,
+            burstWindowSeconds: 0.03,
+            maxWaitSliceSeconds: 0.05
+        ) { direction in
+            box.limit(for: direction)
+        }
+
+        // 1. Concurrent completion across both directions creates at most one timer per direction.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    try await limiter.acquire(bytes: 16 * 1024, direction: .upload)
+                }
+                group.addTask {
+                    try await limiter.acquire(bytes: 16 * 1024, direction: .download)
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(limiter.timerCreationCountForTesting(for: .upload) == 1)
+        #expect(limiter.timerCreationCountForTesting(for: .download) == 1)
+        #expect(limiter.activeWaiterCountForTesting == 0)
+
+        // 2. Live limit change wakes all concurrent waiters without creating extra timers.
+        box.set(upload: 1, download: 1)
+        let limitChangeTasks = (0..<4).flatMap { _ in
+            [
+                Task { try await limiter.acquire(bytes: 16 * 1024, direction: .upload) },
+                Task { try await limiter.acquire(bytes: 16 * 1024, direction: .download) },
+            ]
+        }
+        let waitDeadline = Date().addingTimeInterval(1.0)
+        while limiter.activeWaiterCountForTesting < 8 && Date() < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(limiter.activeWaiterCountForTesting > 0)
+
+        box.set(upload: 0, download: 0)
+        limiter.notifyLimitsChanged()
+        for task in limitChangeTasks {
+            try await task.value
+        }
+        #expect(limiter.activeWaiterCountForTesting == 0)
+        #expect(limiter.timerCreationCountForTesting(for: .upload) == 1)
+        #expect(limiter.timerCreationCountForTesting(for: .download) == 1)
+
+        // 3. Cancellation wakes all concurrent waiters and drains activeWaiterCountForTesting to 0.
+        box.set(upload: 1, download: 1)
+        let cancelTasks = (0..<4).flatMap { _ in
+            [
+                Task { try await limiter.acquire(bytes: 16 * 1024, direction: .upload) },
+                Task { try await limiter.acquire(bytes: 16 * 1024, direction: .download) },
+            ]
+        }
+        let cancelWaitDeadline = Date().addingTimeInterval(1.0)
+        while limiter.activeWaiterCountForTesting < 8 && Date() < cancelWaitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(limiter.activeWaiterCountForTesting > 0)
+
+        for task in cancelTasks {
+            task.cancel()
+        }
+        var cancelledCount = 0
+        for task in cancelTasks {
+            do {
+                try await task.value
+            } catch is CancellationError {
+                cancelledCount += 1
+            }
+        }
+        #expect(cancelledCount == cancelTasks.count)
+        #expect(limiter.activeWaiterCountForTesting == 0)
+        #expect(limiter.timerCreationCountForTesting(for: .upload) == 1)
+        #expect(limiter.timerCreationCountForTesting(for: .download) == 1)
+    }
+
+    @Test("TransferThrottleController supports upload direction mid-transfer pacing and zero-limit bypass")
+    func uploadThrottleControllerPacesMidTransferWhenLimitEnabled() async throws {
+        let box = MutableLimitsBox(uploadKBps: 0, downloadKBps: 0)
+        let limiter = TransferBandwidthLimiter(
+            minBurstBytes: 1024,
+            maxBurstBytes: 4096,
+            burstWindowSeconds: 0.05,
+            maxWaitSliceSeconds: 0.05
+        ) { direction in
+            box.limit(for: direction)
+        }
+        let controller = TransferThrottleController(direction: .upload, limiter: limiter)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let dummyTask = session.dataTask(with: URL(string: "https://example.com/upload")!)
+
+        // At 0 KB/s, pacing returns immediately with zero waiter activity.
+        controller.pace(bytes: 64 * 1024, for: dummyTask)
+        #expect(limiter.activeWaiterCountForTesting == 0)
+
+        // Enabling an upload cap mid-transfer triggers upload-direction pacing and cleans up cleanly on cancel().
+        box.set(upload: 1, download: 0)
+        controller.pace(bytes: 16 * 1024, for: dummyTask)
+        let waitDeadline = Date().addingTimeInterval(1.0)
+        while limiter.activeWaiterCountForTesting == 0 && Date() < waitDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(limiter.activeWaiterCountForTesting > 0)
+
+        controller.cancel()
+        let drainDeadline = Date().addingTimeInterval(1.0)
+        while limiter.activeWaiterCountForTesting > 0 && Date() < drainDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(limiter.activeWaiterCountForTesting == 0)
+    }
+}
+
+private final class UploadBypassMockURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var recordedContentLengths: [String?] = []
+
+    static func reset() {
+        lock.withLock { recordedContentLengths.removeAll() }
+    }
+
+    static var contentLengths: [String?] {
+        lock.withLock { recordedContentLengths }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let contentLength = request.value(forHTTPHeaderField: "Content-Length")
+        Self.lock.withLock { Self.recordedContentLengths.append(contentLength) }
+        guard
+            let url = request.url,
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{\"ok\":true}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
