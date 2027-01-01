@@ -1,3 +1,6 @@
+#if canImport(CoreServices)
+    import CoreServices
+#endif
 import Foundation
 
 /// Supported developer CLI package managers for read-only inspection.
@@ -60,6 +63,11 @@ public struct DeveloperPackageItem: Codable, Equatable, Hashable, Sendable {
     public let installReason: String
     public let uninstallCommand: String
     public let description: String?
+    public let isOrphanDependency: Bool
+    public let duplicateGroupKey: String?
+    public let lastUsedAt: String?
+    public let isUnused: Bool
+    public let tap: String?
 
     public init(
         id: String,
@@ -70,7 +78,12 @@ public struct DeveloperPackageItem: Codable, Equatable, Hashable, Sendable {
         installPath: String? = nil,
         installReason: String = "explicit",
         uninstallCommand: String,
-        description: String? = nil
+        description: String? = nil,
+        isOrphanDependency: Bool = false,
+        duplicateGroupKey: String? = nil,
+        lastUsedAt: String? = nil,
+        isUnused: Bool = false,
+        tap: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -81,6 +94,35 @@ public struct DeveloperPackageItem: Codable, Equatable, Hashable, Sendable {
         self.installReason = installReason
         self.uninstallCommand = uninstallCommand
         self.description = description
+        self.isOrphanDependency = isOrphanDependency
+        self.duplicateGroupKey = duplicateGroupKey
+        self.lastUsedAt = lastUsedAt
+        self.isUnused = isUnused
+        self.tap = tap
+    }
+
+    internal func updating(
+        sizeBytes: Int64?? = nil,
+        duplicateGroupKey: String?? = nil,
+        lastUsedAt: String?? = nil,
+        isUnused: Bool? = nil
+    ) -> DeveloperPackageItem {
+        DeveloperPackageItem(
+            id: id,
+            name: name,
+            manager: manager,
+            version: version,
+            sizeBytes: sizeBytes ?? self.sizeBytes,
+            installPath: installPath,
+            installReason: installReason,
+            uninstallCommand: uninstallCommand,
+            description: description,
+            isOrphanDependency: isOrphanDependency,
+            duplicateGroupKey: duplicateGroupKey ?? self.duplicateGroupKey,
+            lastUsedAt: lastUsedAt ?? self.lastUsedAt,
+            isUnused: isUnused ?? self.isUnused,
+            tap: tap
+        )
     }
 
     public func toBridgeDictionary() -> [String: Any] {
@@ -95,6 +137,11 @@ public struct DeveloperPackageItem: Codable, Equatable, Hashable, Sendable {
             "installReason": installReason,
             "uninstallCommand": uninstallCommand,
             "description": description ?? NSNull(),
+            "isOrphanDependency": isOrphanDependency,
+            "duplicateGroupKey": duplicateGroupKey ?? NSNull(),
+            "lastUsedAt": lastUsedAt ?? NSNull(),
+            "isUnused": isUnused,
+            "tap": tap ?? NSNull(),
         ]
     }
 }
@@ -165,6 +212,9 @@ public struct PackageInspectionReport: Codable, Equatable, Sendable {
     public let totalPackageCount: Int
     public let totalSizeBytes: Int64
     public let totalCacheBytes: Int64
+    public let orphanCount: Int
+    public let duplicateCount: Int
+    public let unusedCount: Int
 
     public init(
         scannedAt: String,
@@ -181,6 +231,21 @@ public struct PackageInspectionReport: Codable, Equatable, Sendable {
         self.totalCacheBytes = managers.reduce(into: Int64(0)) { partial, summary in
             partial += summary.cacheSizeBytes ?? 0
         }
+        self.orphanCount = packages.reduce(into: 0) { count, item in
+            if item.isOrphanDependency {
+                count += 1
+            }
+        }
+        self.duplicateCount = packages.reduce(into: 0) { count, item in
+            if item.duplicateGroupKey != nil {
+                count += 1
+            }
+        }
+        self.unusedCount = packages.reduce(into: 0) { count, item in
+            if item.isUnused {
+                count += 1
+            }
+        }
     }
 
     public func toBridgePayload() -> [String: Any] {
@@ -191,6 +256,9 @@ public struct PackageInspectionReport: Codable, Equatable, Sendable {
             "totalPackageCount": totalPackageCount,
             "totalSizeBytes": totalSizeBytes,
             "totalCacheBytes": totalCacheBytes,
+            "orphanCount": orphanCount,
+            "duplicateCount": duplicateCount,
+            "unusedCount": unusedCount,
         ]
     }
 }
@@ -202,7 +270,9 @@ public struct PackageInspectionReport: Codable, Equatable, Sendable {
 public enum DeveloperPackageInspectorService {
     public nonisolated static let defaultCommandTimeoutSeconds: TimeInterval = 8.0
     public nonisolated static let maxStdoutBytes = 8 * 1024 * 1024
+    public nonisolated static let unusedThresholdDays = 90
     internal nonisolated static let maxConcurrentGoProbes = 8
+    internal nonisolated static let maxLastUsedProbeItems = 256
 
     internal struct GoBinaryEntry: Sendable {
         let url: URL
@@ -212,6 +282,17 @@ public enum DeveloperPackageInspectorService {
     private struct ManagerScanOutput: Sendable {
         let summary: PackageManagerSummary
         let packages: [DeveloperPackageItem]
+        let caskAppPathsByID: [String: [URL]]
+
+        init(
+            summary: PackageManagerSummary,
+            packages: [DeveloperPackageItem],
+            caskAppPathsByID: [String: [URL]] = [:]
+        ) {
+            self.summary = summary
+            self.packages = packages
+            self.caskAppPathsByID = caskAppPathsByID
+        }
     }
 
     /// Inspects the requested package managers concurrently and skips unavailable tools gracefully.
@@ -243,12 +324,23 @@ public enum DeveloperPackageInspectorService {
 
         var summaries: [PackageManagerSummary] = []
         var packages: [DeveloperPackageItem] = []
+        var caskAppPathsByID: [String: [URL]] = [:]
         for manager in targets {
             if let output = outputsByManager[manager] {
                 summaries.append(output.summary)
                 packages.append(contentsOf: output.packages)
+                for (id, urls) in output.caskAppPathsByID {
+                    caskAppPathsByID[id] = urls
+                }
             }
         }
+
+        packages = annotateDuplicates(packages)
+        packages = await enrichLastUsedMetadata(
+            packages,
+            caskAppPathsByID: caskAppPathsByID,
+            maxItemsToProbe: maxLastUsedProbeItems
+        )
 
         packages.sort { lhs, rhs in
             let lSize = lhs.sizeBytes ?? -1
@@ -321,7 +413,19 @@ public enum DeveloperPackageInspectorService {
         let cellarPath = brewURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Cellar").path
         var items = parseHomebrewJSON(result.stdout, cellarBasePath: cellarPath)
         items = await enrichInstallSizes(items)
-        return await buildOutput(for: .homebrew, items: items, cacheURL: cacheURL)
+        let caskAppNames = parseHomebrewCaskAppNames(result.stdout)
+        var caskAppPathsByID: [String: [URL]] = [:]
+        let systemAppsDir = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let userAppsDir = homeDirectory.appendingPathComponent("Applications", isDirectory: true)
+        for (id, appNames) in caskAppNames {
+            caskAppPathsByID[id] = appNames.flatMap { appName in
+                [
+                    systemAppsDir.appendingPathComponent(appName, isDirectory: true),
+                    userAppsDir.appendingPathComponent(appName, isDirectory: true),
+                ]
+            }
+        }
+        return await buildOutput(for: .homebrew, items: items, cacheURL: cacheURL, caskAppPathsByID: caskAppPathsByID)
     }
 
     private nonisolated static func inspectNPM(
@@ -629,12 +733,27 @@ public enum DeveloperPackageInspectorService {
 
     // MARK: - Deterministic Parsers (Public for Unit Tests)
 
-    /// Parses `brew info --json=v2 --installed` JSON output (formulae and casks).
+    /// Parses `brew info --json=v2 --installed` JSON output (formulae and casks)
+    /// and deterministically classifies Homebrew orphan dependencies and multi-keg installs.
     public nonisolated static func parseHomebrewJSON(_ data: Data, cellarBasePath: String? = nil) -> [DeveloperPackageItem] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
-        var items: [DeveloperPackageItem] = []
+
+        struct ParsedFormula {
+            let name: String
+            let fullName: String?
+            let tap: String?
+            let desc: String?
+            let version: String
+            let installedOnRequest: Bool
+            let isMultiKeg: Bool
+            let dependencies: Set<String>
+        }
+
+        var parsedFormulae: [ParsedFormula] = []
+        var installedByShortName: Set<String> = []
+        var aliasToShortName: [String: String] = [:]
 
         if let formulae = root["formulae"] as? [[String: Any]] {
             for entry in formulae {
@@ -643,6 +762,9 @@ public enum DeveloperPackageInspectorService {
                 else {
                     continue
                 }
+                let fullName = (entry["full_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawTap = (entry["tap"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let tap = (rawTap?.isEmpty == false) ? rawTap : nil
                 let desc = entry["desc"] as? String
                 let installedArr = entry["installed"] as? [[String: Any]] ?? []
                 let primaryInstall = installedArr.first
@@ -650,63 +772,508 @@ public enum DeveloperPackageInspectorService {
                     (primaryInstall?["version"] as? String)
                     ?? ((entry["versions"] as? [String: Any])?["stable"] as? String)
                     ?? "unknown"
-                let installedOnRequest = (primaryInstall?["installed_on_request"] as? Bool) ?? true
-                let reason = installedOnRequest ? "explicit" : "dependency"
-                var installPath: String?
-                if let cellarBasePath, !cellarBasePath.isEmpty {
-                    installPath =
-                        URL(fileURLWithPath: cellarBasePath, isDirectory: true)
-                        .appendingPathComponent(name, isDirectory: true)
-                        .appendingPathComponent(version, isDirectory: true)
-                        .path
+                let installedOnRequest: Bool
+                if installedArr.isEmpty {
+                    installedOnRequest = true
+                } else if installedArr.contains(where: { ($0["installed_on_request"] as? Bool) == true }) {
+                    installedOnRequest = true
+                } else {
+                    installedOnRequest = (primaryInstall?["installed_on_request"] as? Bool) ?? true
                 }
-                let quoted = shellQuote(name)
-                items.append(
-                    DeveloperPackageItem(
-                        id: "homebrew:\(name)",
+
+                var deps: Set<String> = []
+                if let declaredDeps = entry["dependencies"] as? [String] {
+                    for dep in declaredDeps {
+                        let short = shortHomebrewFormulaName(dep)
+                        if !short.isEmpty {
+                            deps.insert(short)
+                        }
+                    }
+                }
+                for inst in installedArr {
+                    if let runtimeDeps = inst["runtime_dependencies"] as? [[String: Any]] {
+                        for dep in runtimeDeps {
+                            if let depFullName = (dep["full_name"] as? String) ?? (dep["name"] as? String) {
+                                let short = shortHomebrewFormulaName(depFullName)
+                                if !short.isEmpty {
+                                    deps.insert(short)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                installedByShortName.insert(name)
+                aliasToShortName[name] = name
+                if let fullName, !fullName.isEmpty {
+                    aliasToShortName[fullName] = name
+                }
+
+                parsedFormulae.append(
+                    ParsedFormula(
                         name: name,
-                        manager: .homebrew,
+                        fullName: fullName,
+                        tap: tap,
+                        desc: desc,
                         version: version,
-                        sizeBytes: nil,
-                        installPath: installPath,
-                        installReason: reason,
-                        uninstallCommand: "brew uninstall \(quoted)",
-                        description: desc
+                        installedOnRequest: installedOnRequest,
+                        isMultiKeg: installedArr.count > 1,
+                        dependencies: deps
                     )
                 )
             }
         }
 
-        if let casks = root["casks"] as? [[String: Any]] {
-            for entry in casks {
-                guard let token = (entry["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    !token.isEmpty
-                else {
-                    continue
+        // Collect formula dependencies declared by installed casks so they are treated as roots.
+        var caskRootFormulae: Set<String> = []
+        let casks = root["casks"] as? [[String: Any]] ?? []
+        for entry in casks {
+            if let dependsOn = entry["depends_on"] as? [String: Any],
+                let caskFormulaDeps = dependsOn["formula"] as? [String]
+            {
+                for dep in caskFormulaDeps {
+                    let short = shortHomebrewFormulaName(dep)
+                    if let resolved = aliasToShortName[dep] ?? aliasToShortName[short] {
+                        caskRootFormulae.insert(resolved)
+                    }
                 }
-                let version =
-                    (entry["installed"] as? String)
-                    ?? (entry["version"] as? String)
-                    ?? "unknown"
-                let desc = entry["desc"] as? String
-                let quoted = shellQuote(token)
-                items.append(
-                    DeveloperPackageItem(
-                        id: "homebrew-cask:\(token)",
-                        name: token,
-                        manager: .homebrew,
-                        version: version,
-                        sizeBytes: nil,
-                        installPath: nil,
-                        installReason: "cask",
-                        uninstallCommand: "brew uninstall --cask \(quoted)",
-                        description: desc
-                    )
-                )
             }
+        }
+
+        // Build adjacency map and run BFS from explicit formulae + cask formula dependencies.
+        var depsByName: [String: Set<String>] = [:]
+        var queue: [String] = []
+        var reachable: Set<String> = []
+
+        for formula in parsedFormulae {
+            depsByName[formula.name] = formula.dependencies
+            if formula.installedOnRequest || caskRootFormulae.contains(formula.name) {
+                if reachable.insert(formula.name).inserted {
+                    queue.append(formula.name)
+                }
+            }
+        }
+
+        var cursor = 0
+        while cursor < queue.count {
+            let current = queue[cursor]
+            cursor += 1
+            for dep in depsByName[current] ?? [] where installedByShortName.contains(dep) {
+                if reachable.insert(dep).inserted {
+                    queue.append(dep)
+                }
+            }
+        }
+
+        var items: [DeveloperPackageItem] = []
+        items.reserveCapacity(parsedFormulae.count + casks.count)
+
+        for formula in parsedFormulae {
+            let reason = formula.installedOnRequest ? "explicit" : "dependency"
+            let isOrphan = !formula.installedOnRequest && !reachable.contains(formula.name)
+            let duplicateGroupKey = formula.isMultiKeg ? normalizedDuplicateBaseName(formula.name) : nil
+            var installPath: String?
+            if let cellarBasePath, !cellarBasePath.isEmpty {
+                installPath =
+                    URL(fileURLWithPath: cellarBasePath, isDirectory: true)
+                    .appendingPathComponent(formula.name, isDirectory: true)
+                    .appendingPathComponent(formula.version, isDirectory: true)
+                    .path
+            }
+            let quoted = shellQuote(formula.name)
+            items.append(
+                DeveloperPackageItem(
+                    id: "homebrew:\(formula.name)",
+                    name: formula.name,
+                    manager: .homebrew,
+                    version: formula.version,
+                    sizeBytes: nil,
+                    installPath: installPath,
+                    installReason: reason,
+                    uninstallCommand: "brew uninstall \(quoted)",
+                    description: formula.desc,
+                    isOrphanDependency: isOrphan,
+                    duplicateGroupKey: duplicateGroupKey,
+                    tap: formula.tap
+                )
+            )
+        }
+
+        for entry in casks {
+            guard let token = (entry["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !token.isEmpty
+            else {
+                continue
+            }
+            let version =
+                (entry["installed"] as? String)
+                ?? (entry["version"] as? String)
+                ?? "unknown"
+            let desc = entry["desc"] as? String
+            let rawTap = (entry["tap"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tap = (rawTap?.isEmpty == false) ? rawTap : nil
+            let quoted = shellQuote(token)
+            items.append(
+                DeveloperPackageItem(
+                    id: "homebrew-cask:\(token)",
+                    name: token,
+                    manager: .homebrew,
+                    version: version,
+                    sizeBytes: nil,
+                    installPath: nil,
+                    installReason: "cask",
+                    uninstallCommand: "brew uninstall --cask \(quoted)",
+                    description: desc,
+                    tap: tap
+                )
+            )
         }
 
         return items
+    }
+
+    /// Extracts `.app` bundle filenames declared in `brew info --json=v2 --installed` cask artifacts.
+    internal nonisolated static func parseHomebrewCaskAppNames(_ data: Data) -> [String: [String]] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let casks = root["casks"] as? [[String: Any]]
+        else {
+            return [:]
+        }
+        var result: [String: [String]] = [:]
+        for entry in casks {
+            guard let token = (entry["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !token.isEmpty,
+                let artifacts = entry["artifacts"] as? [[String: Any]]
+            else {
+                continue
+            }
+            var appNames: [String] = []
+            for artifact in artifacts {
+                guard let apps = artifact["app"] as? [Any] else { continue }
+                for appEntry in apps {
+                    if let appName = appEntry as? String, appName.hasSuffix(".app") {
+                        appNames.append(appName)
+                    } else if let pair = appEntry as? [String], let first = pair.first, first.hasSuffix(".app") {
+                        appNames.append(first)
+                    }
+                }
+            }
+            if !appNames.isEmpty {
+                result["homebrew-cask:\(token)"] = appNames
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func shortHomebrewFormulaName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let lastSlash = trimmed.lastIndex(of: "/") {
+            return String(trimmed[trimmed.index(after: lastSlash)...])
+        }
+        return trimmed
+    }
+
+    // MARK: - Tidy Signals (Duplicates, Unused Classification, Brewfile Export)
+
+    /// Normalizes a package name to a base family key for duplicate version grouping.
+    ///
+    /// Strips trailing Homebrew version suffixes such as `@24` or `@3.12` while preserving
+    /// scoped npm names like `@openai/codex`.
+    public nonisolated static func normalizedDuplicateBaseName(_ name: String) -> String {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return "" }
+        if let atIndex = lower.lastIndex(of: "@"), atIndex > lower.startIndex {
+            let suffix = lower[lower.index(after: atIndex)...]
+            if let firstChar = suffix.first, firstChar.isASCII && firstChar.isNumber {
+                return String(lower[..<atIndex])
+            }
+        }
+        return lower
+    }
+
+    /// Annotates packages sharing a normalized base name across versioned formulae or multiple managers,
+    /// while preserving pre-existing multi-keg duplicate markers.
+    public nonisolated static func annotateDuplicates(_ items: [DeveloperPackageItem]) -> [DeveloperPackageItem] {
+        guard !items.isEmpty else { return items }
+        var countsByBase: [String: Int] = [:]
+        for item in items {
+            let base = normalizedDuplicateBaseName(item.name)
+            guard !base.isEmpty else { continue }
+            countsByBase[base, default: 0] += 1
+        }
+        return items.map { item in
+            let base = normalizedDuplicateBaseName(item.name)
+            if !base.isEmpty, (countsByBase[base] ?? 0) >= 2 {
+                return item.updating(duplicateGroupKey: .some(base))
+            }
+            return item
+        }
+    }
+
+    /// Classifies whether a package should be flagged as unused given its last-used timestamp.
+    ///
+    /// Returns `false` when `lastUsedAt` is `nil` so missing metadata never produces false positives.
+    public nonisolated static func classifyUnused(
+        lastUsedAt date: Date?,
+        referenceDate: Date = Date(),
+        thresholdDays: Int = unusedThresholdDays
+    ) -> Bool {
+        guard let date else { return false }
+        let thresholdSeconds = TimeInterval(max(1, thresholdDays)) * 86_400
+        return referenceDate.timeIntervalSince(date) >= thresholdSeconds
+    }
+
+    /// Bounded, off-main metadata pass reading Spotlight `kMDItemLastUsedDate` for Homebrew cask apps
+    /// and `contentAccessDate` for CLI binaries.
+    internal nonisolated static func enrichLastUsedMetadata(
+        _ items: [DeveloperPackageItem],
+        caskAppPathsByID: [String: [URL]] = [:],
+        referenceDate: Date = Date(),
+        maxItemsToProbe: Int = maxLastUsedProbeItems
+    ) async -> [DeveloperPackageItem] {
+        guard !items.isEmpty, maxItemsToProbe > 0 else { return items }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            let fm = FileManager()
+            let isoFormatter = ISO8601DateFormatter()
+            isoFormatter.formatOptions = [.withInternetDateTime]
+            var probedCount = 0
+
+            return items.map { item in
+                if let existingISO = item.lastUsedAt {
+                    let parsedDate = isoFormatter.date(from: existingISO)
+                    return item.updating(
+                        isUnused: Self.classifyUnused(lastUsedAt: parsedDate, referenceDate: referenceDate)
+                    )
+                }
+                guard probedCount < maxItemsToProbe else {
+                    return item
+                }
+                probedCount += 1
+
+                let lastUsedDate: Date?
+                if item.installReason == "cask" {
+                    let candidates = caskAppPathsByID[item.id] ?? []
+                    lastUsedDate = Self.readSpotlightLastUsedDate(for: candidates, fileManager: fm)
+                } else if let path = item.installPath, !path.isEmpty {
+                    lastUsedDate = Self.readBinaryAccessDate(atPath: path, fileManager: fm)
+                } else {
+                    lastUsedDate = nil
+                }
+
+                guard let lastUsedDate else {
+                    return item
+                }
+                let isoString = isoFormatter.string(from: lastUsedDate)
+                let unused = Self.classifyUnused(lastUsedAt: lastUsedDate, referenceDate: referenceDate)
+                return item.updating(lastUsedAt: .some(isoString), isUnused: unused)
+            }
+        }
+    }
+
+    private nonisolated static func readSpotlightLastUsedDate(for candidateURLs: [URL], fileManager: FileManager) -> Date? {
+        #if canImport(CoreServices)
+            var latest: Date?
+            for url in candidateURLs {
+                guard fileManager.fileExists(atPath: url.path) else { continue }
+                guard let mdItem = MDItemCreateWithURL(kCFAllocatorDefault, url as CFURL) else { continue }
+                var candidateDate: Date?
+                if let usedDates = MDItemCopyAttribute(mdItem, "kMDItemUsedDates" as CFString) as? [Date], !usedDates.isEmpty {
+                    candidateDate = usedDates.max()
+                }
+                if candidateDate == nil,
+                    let mdLastUsed = MDItemCopyAttribute(mdItem, kMDItemLastUsedDate) as? Date
+                {
+                    candidateDate = mdLastUsed
+                }
+                if let candidateDate, latest == nil || candidateDate > latest! {
+                    latest = candidateDate
+                }
+            }
+            return latest
+        #else
+            _ = candidateURLs
+            _ = fileManager
+            return nil
+        #endif
+    }
+
+    private nonisolated static func readBinaryAccessDate(atPath path: String, fileManager: FileManager) -> Date? {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: path, isDirectory: &isDir) else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: path, isDirectory: isDir.boolValue)
+        if !isDir.boolValue {
+            return (try? url.resourceValues(forKeys: [.contentAccessDateKey]))?.contentAccessDate
+        }
+
+        // For package directories (Cellar kegs, pipx venvs, global npm packages), probe bin/ executables first.
+        let binDirs = [
+            url.appendingPathComponent("bin", isDirectory: true),
+            url.appendingPathComponent("libexec/bin", isDirectory: true),
+        ]
+        var latestBinAccess: Date?
+        for binDir in binDirs {
+            guard
+                let entries = try? fileManager.contentsOfDirectory(
+                    at: binDir,
+                    includingPropertiesForKeys: [.isRegularFileKey, .contentAccessDateKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
+                continue
+            }
+            for entry in entries.prefix(16) {
+                guard let values = try? entry.resourceValues(forKeys: [.isRegularFileKey, .contentAccessDateKey]),
+                    values.isRegularFile == true,
+                    let accessDate = values.contentAccessDate
+                else {
+                    continue
+                }
+                if latestBinAccess == nil || accessDate > latestBinAccess! {
+                    latestBinAccess = accessDate
+                }
+            }
+            if latestBinAccess != nil {
+                break
+            }
+        }
+        if let latestBinAccess {
+            return latestBinAccess
+        }
+        return (try? url.resourceValues(forKeys: [.contentAccessDateKey]))?.contentAccessDate
+    }
+
+    /// Formats a deterministic Brewfile + multi-manager reinstall setup list from an inspection report.
+    ///
+    /// Explicit Homebrew taps, formulae, and casks are emitted as valid `Brewfile` directives;
+    /// packages from other managers are emitted as commented reinstall commands so the file
+    /// remains directly usable with `brew bundle install`.
+    public nonisolated static func formatSetupList(from report: PackageInspectionReport) -> String {
+        var lines: [String] = [
+            "# Generated by Gotoo Installed Packages",
+            "# Scanned: \(report.scannedAt)",
+        ]
+
+        let explicitFormulae = report.packages
+            .filter { $0.manager == .homebrew && $0.installReason == "explicit" }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let casks = report.packages
+            .filter { $0.manager == .homebrew && $0.installReason == "cask" }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
+        var customTaps: Set<String> = []
+        for item in explicitFormulae + casks {
+            if let tap = item.tap?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !tap.isEmpty,
+                tap != "homebrew/core",
+                tap != "homebrew/cask"
+            {
+                customTaps.insert(tap)
+            }
+        }
+
+        if !customTaps.isEmpty || !explicitFormulae.isEmpty || !casks.isEmpty {
+            lines.append("")
+            lines.append("# Homebrew")
+            for tap in customTaps.sorted() {
+                lines.append("tap \"\(escapeBrewfileString(tap))\"")
+            }
+            for formula in explicitFormulae {
+                let entryName: String
+                if let tap = formula.tap?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !tap.isEmpty,
+                    tap != "homebrew/core",
+                    !formula.name.contains("/")
+                {
+                    entryName = "\(tap)/\(formula.name)"
+                } else {
+                    entryName = formula.name
+                }
+                lines.append("brew \"\(escapeBrewfileString(entryName))\"")
+            }
+            for cask in casks {
+                let entryName: String
+                if let tap = cask.tap?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !tap.isEmpty,
+                    tap != "homebrew/cask",
+                    !cask.name.contains("/")
+                {
+                    entryName = "\(tap)/\(cask.name)"
+                } else {
+                    entryName = cask.name
+                }
+                lines.append("cask \"\(escapeBrewfileString(entryName))\"")
+            }
+        }
+
+        let secondaryManagers: [(kind: PackageManagerKind, header: String)] = [
+            (.npm, "# npm (global)"),
+            (.pip, "# pip"),
+            (.pipx, "# pipx"),
+            (.cargo, "# Cargo"),
+            (.rubygems, "# RubyGems"),
+            (.go, "# Go"),
+        ]
+
+        for entry in secondaryManagers {
+            let managerItems = report.packages
+                .filter { pkg in
+                    guard pkg.manager == entry.kind else { return false }
+                    if entry.kind == .rubygems && pkg.installReason == "default" {
+                        return false
+                    }
+                    return true
+                }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            guard !managerItems.isEmpty else { continue }
+
+            lines.append("")
+            lines.append(entry.header)
+            for item in managerItems {
+                lines.append("# \(reinstallCommand(for: item))")
+            }
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private nonisolated static func escapeBrewfileString(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    private nonisolated static func reinstallCommand(for item: DeveloperPackageItem) -> String {
+        switch item.manager {
+        case .homebrew:
+            if item.installReason == "cask" {
+                return "brew install --cask \(shellQuote(item.name))"
+            }
+            return "brew install \(shellQuote(item.name))"
+        case .npm:
+            return "npm install -g \(shellQuote(item.name))"
+        case .pip:
+            return "pip3 install \(shellQuote(item.name))"
+        case .pipx:
+            return "pipx install \(shellQuote(item.name))"
+        case .cargo:
+            return "cargo install \(shellQuote(item.name))"
+        case .rubygems:
+            return "gem install \(shellQuote(item.name))"
+        case .go:
+            if let modulePath = item.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+                modulePath.contains("/")
+            {
+                let versionSuffix =
+                    (item.version.isEmpty || item.version == "unknown" || item.version == "(devel)")
+                    ? "latest"
+                    : item.version
+                return "go install \(shellQuote("\(modulePath)@\(versionSuffix)"))"
+            }
+            return "go install \(shellQuote(item.name))"
+        }
     }
 
     /// Parses `npm list -g --depth=0 --json` JSON output.
@@ -1074,7 +1641,8 @@ public enum DeveloperPackageInspectorService {
     private nonisolated static func buildOutput(
         for manager: PackageManagerKind,
         items: [DeveloperPackageItem],
-        cacheURL: URL
+        cacheURL: URL,
+        caskAppPathsByID: [String: [URL]] = [:]
     ) async -> ManagerScanOutput {
         let totalSize = items.reduce(into: Int64(0)) { partial, item in
             partial += item.sizeBytes ?? 0
@@ -1091,7 +1659,8 @@ public enum DeveloperPackageInspectorService {
                 cachePath: cacheSize != nil ? cacheURL.path : nil,
                 cacheSizeBytes: cacheSize
             ),
-            packages: items
+            packages: items,
+            caskAppPathsByID: caskAppPathsByID
         )
     }
 
@@ -1103,17 +1672,7 @@ public enum DeveloperPackageInspectorService {
                     return item
                 }
                 let size = Self.estimateSizeBytes(at: URL(fileURLWithPath: path), maxEntries: 1500)
-                return DeveloperPackageItem(
-                    id: item.id,
-                    name: item.name,
-                    manager: item.manager,
-                    version: item.version,
-                    sizeBytes: size,
-                    installPath: item.installPath,
-                    installReason: item.installReason,
-                    uninstallCommand: item.uninstallCommand,
-                    description: item.description
-                )
+                return item.updating(sizeBytes: .some(size))
             }
         }
     }

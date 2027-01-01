@@ -214,7 +214,8 @@ public final class HomeStartDataService {
             let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
                 !trimmed.hasPrefix("\(HomeLocationURL.scheme)://"),
-                !trimmed.hasPrefix("\(AboutMacLocationURL.scheme)://")
+                !trimmed.hasPrefix("\(AboutMacLocationURL.scheme)://"),
+                !trimmed.hasPrefix("\(BookmarksLocationURL.scheme)://")
             else { continue }
             let url = URL(fileURLWithPath: trimmed).standardizedFileURL
             guard seen.insert(url.path).inserted else { continue }

@@ -582,4 +582,246 @@ struct RecoveryParityTests {
             )
         )
     }
+
+    // MARK: - 7. Next-Item Selection After Local Trash
+
+    @MainActor
+    @Test("nextSelectionAfterRemoving picks next item, previous item at end, handles multi-select, and clears empty remainder")
+    func nextSelectionAfterTrashCases() {
+        let dir = URL(fileURLWithPath: "/tmp/gotoo-next-sel", isDirectory: true)
+        let a = FileEntry(url: dir.appendingPathComponent("a.txt"), isDirectory: false)
+        let b = FileEntry(url: dir.appendingPathComponent("b.txt"), isDirectory: false)
+        let c = FileEntry(url: dir.appendingPathComponent("c.txt"), isDirectory: false)
+        let d = FileEntry(url: dir.appendingPathComponent("d.txt"), isDirectory: false)
+        let entries = [a, b, c, d]
+
+        // Middle row -> selects immediately following row
+        #expect(MainWindowController.nextSelectionAfterRemoving([b.url], from: entries) == c.url)
+
+        // First row -> selects second row
+        #expect(MainWindowController.nextSelectionAfterRemoving([a.url], from: entries) == b.url)
+
+        // Last row -> falls back to previous remaining row
+        #expect(MainWindowController.nextSelectionAfterRemoving([d.url], from: entries) == c.url)
+
+        // Contiguous multi-select in middle -> selects first remaining after range
+        #expect(MainWindowController.nextSelectionAfterRemoving([b.url, c.url], from: entries) == d.url)
+
+        // Non-contiguous multi-select -> selects first remaining at or after first trashed index
+        #expect(MainWindowController.nextSelectionAfterRemoving([b.url, d.url], from: entries) == c.url)
+
+        // Multi-select at end -> falls back to nearest preceding remaining item
+        #expect(MainWindowController.nextSelectionAfterRemoving([c.url, d.url], from: entries) == b.url)
+
+        // All items removed -> nil (clear selection cleanly)
+        #expect(MainWindowController.nextSelectionAfterRemoving([a.url, b.url, c.url, d.url], from: entries) == nil)
+
+        // Empty inputs -> nil
+        #expect(MainWindowController.nextSelectionAfterRemoving([], from: entries) == nil)
+        #expect(MainWindowController.nextSelectionAfterRemoving([a.url], from: []) == nil)
+    }
+
+    // MARK: - 8. Trash Failure Diagnosis, Unlock-and-Retry & Finder Fallback
+
+    @Test("classifyTrashFailure identifies locked items, read-only folders, security blocks, and other errors")
+    func classifyTrashFailureReasons() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Locked item -> .locked
+        let lockedFile = dir.appendingPathComponent("locked.txt")
+        try Data("locked".utf8).write(to: lockedFile)
+        _ = FileService.setLocked(true, for: [lockedFile])
+        defer { _ = FileService.setLocked(false, for: [lockedFile]) }
+        let eperm = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EPERM.rawValue))
+        #expect(FileService.classifyTrashFailure(for: lockedFile, error: eperm) == .locked)
+
+        // 2. Read-only parent folder -> .readOnlyFolder
+        let readOnlyDir = dir.appendingPathComponent("ReadOnly", isDirectory: true)
+        try FileManager.default.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+        let insideReadOnly = readOnlyDir.appendingPathComponent("file.txt")
+        try Data("ro".utf8).write(to: insideReadOnly)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnlyDir.path)
+        }
+        let eacces = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EACCES.rawValue))
+        #expect(FileService.classifyTrashFailure(for: insideReadOnly, error: eacces) == .readOnlyFolder)
+
+        // 3. Unlocked item in writable folder with EPERM / EACCES / fileWriteNoPermission -> .securityBlocked
+        let normalFile = dir.appendingPathComponent("blocked.txt")
+        try Data("ok".utf8).write(to: normalFile)
+        #expect(FileService.classifyTrashFailure(for: normalFile, error: eperm) == .securityBlocked)
+        #expect(FileService.classifyTrashFailure(for: normalFile, error: eacces) == .securityBlocked)
+        let cocoaNoPerm = NSError(
+            domain: NSCocoaErrorDomain,
+            code: CocoaError.fileWriteNoPermission.rawValue,
+            userInfo: [NSUnderlyingErrorKey: eperm]
+        )
+        #expect(FileService.classifyTrashFailure(for: normalFile, error: cocoaNoPerm) == .securityBlocked)
+
+        // 4. Read-only volume error -> .readOnlyFolder
+        let cocoaReadOnlyVol = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteVolumeReadOnly.rawValue)
+        #expect(FileService.classifyTrashFailure(for: normalFile, error: cocoaReadOnlyVol) == .readOnlyFolder)
+
+        // 5. Other error (e.g. ENOENT) -> .other
+        let enoent = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ENOENT.rawValue))
+        #expect(FileService.classifyTrashFailure(for: normalFile, error: enoent) == .other)
+    }
+
+    @Test("Unlocking a locked file allows Move to Trash retry to succeed cleanly")
+    func unlockAndRetryTrashSucceeds() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let lockedFile = dir.appendingPathComponent("unlock-me.txt")
+        try Data("hello".utf8).write(to: lockedFile)
+        let lockResult = FileService.setLocked(true, for: [lockedFile])
+        if case .failure = lockResult {
+            Issue.record("Failed to lock temporary test file")
+            return
+        }
+        defer {
+            _ = FileService.setLocked(false, for: [lockedFile])
+        }
+
+        #expect(FileService.isLocked(at: lockedFile) == true)
+
+        let unlockResult = FileService.setLocked(false, for: [lockedFile])
+        if case .failure(let err) = unlockResult {
+            Issue.record("Failed to unlock temporary test file: \(err.message)")
+            return
+        }
+        #expect(FileService.isLocked(at: lockedFile) == false)
+
+        let retryResult = FileService.trashURLsReturningPartialResult([lockedFile])
+        defer {
+            for pair in retryResult.trashed {
+                try? FileManager.default.removeItem(at: pair.trashed)
+            }
+        }
+        #expect(retryResult.failures.isEmpty)
+        #expect(retryResult.trashed.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: lockedFile.path))
+    }
+
+    @Test("buildFinderTrashAppleScript rejects control characters, escapes quotes/backslashes, and handles Automation denial")
+    func finderTrashAppleScriptAndAutomationDenial() throws {
+        #expect(FileService.buildFinderTrashAppleScript(for: []) == nil)
+        #expect(FileService.buildFinderTrashAppleScript(for: [URL(fileURLWithPath: "/tmp/bad\nline.txt")]) == nil)
+        #expect(FileService.buildFinderTrashAppleScript(for: [URL(fileURLWithPath: "/tmp/bad\rreturn.txt")]) == nil)
+        #expect(FileService.buildFinderTrashAppleScript(for: [URL(fileURLWithPath: "/tmp/bad\0nul.txt")]) == nil)
+        #expect(FileService.buildFinderTrashAppleScript(for: [URL(fileURLWithPath: "/tmp/bad\u{007F}del.txt")]) == nil)
+        #expect(FileService.buildFinderTrashAppleScript(for: [URL(fileURLWithPath: "/tmp/bad\u{2028}sep.txt")]) == nil)
+        #expect(FileService.buildFinderTrashAppleScript(for: [URL(fileURLWithPath: "/tmp/bad\u{2029}sep.txt")]) == nil)
+
+        let specialA = URL(fileURLWithPath: "/tmp/a\"b\\c.txt")
+        let specialB = URL(fileURLWithPath: "/tmp/plain.txt")
+        let script = try #require(FileService.buildFinderTrashAppleScript(for: [specialA, specialB]))
+        #expect(script.contains("POSIX file \"/tmp/a\\\"b\\\\c.txt\" as alias"))
+        #expect(script.contains("POSIX file \"/tmp/plain.txt\" as alias"))
+        #expect(script.contains("delete targetItems"))
+
+        // Automation denial (-1743 and -1744)
+        let denied1743 = FileService.trashViaFinderAppleEvent([specialB]) { _ in
+            [NSAppleScript.errorNumber: NSNumber(value: -1743)]
+        }
+        #expect(denied1743 == .automationDenied)
+
+        let denied1744 = FileService.trashViaFinderAppleEvent([specialB]) { _ in
+            [NSAppleScript.errorNumber: NSNumber(value: -1744)]
+        }
+        #expect(denied1744 == .automationDenied)
+
+        // Generic error code
+        let failedCode = FileService.trashViaFinderAppleEvent([specialB]) { _ in
+            [NSAppleScript.errorNumber: NSNumber(value: -10004)]
+        }
+        if case .failed(let message) = failedCode {
+            #expect(message.contains("-10004"))
+        } else {
+            Issue.record("Expected .failed for generic AppleScript error")
+        }
+
+        // Control character rejection via trashViaFinderAppleEvent
+        let rejected = FileService.trashViaFinderAppleEvent([URL(fileURLWithPath: "/tmp/evil\nfile.txt")])
+        if case .failed(let message) = rejected {
+            #expect(
+                message.contains(
+                    GotooL10n.text(
+                        "fileOp.error.finderTrashControlChars",
+                        defaultValue: "Path contains unsupported control characters and cannot be moved to Trash via Finder"
+                    )
+                )
+            )
+        } else {
+            Issue.record("Expected .failed when path contains control characters")
+        }
+    }
+
+    @MainActor
+    @Test("presentTrashFailureRecovery offers Unlock + Move with Finder for locked failures and handles Finder Automation denial")
+    func trashFailureRecoverySheetButtonsAndAutomationDenial() async {
+        let savedHandler = WindowSheetCoordinator.alertHandlerForTesting
+        defer { WindowSheetCoordinator.alertHandlerForTesting = savedHandler }
+
+        let controller = MainWindowController()
+        defer { controller.window?.close() }
+
+        let sampleURL = URL(fileURLWithPath: "/tmp/locked-sample.txt")
+        var capturedButtons: [String] = []
+        WindowSheetCoordinator.alertHandlerForTesting = { _, _, buttons, _ in
+            capturedButtons = buttons
+            return .alertThirdButtonReturn
+        }
+
+        await controller.presentTrashFailureRecovery(
+            failures: [
+                FileService.PartialTrashFailure(url: sampleURL, message: "locked-sample.txt：Locked", reason: .locked)
+            ],
+            targetPaneID: nil,
+            paneEntryURLs: [sampleURL]
+        )
+
+        #expect(
+            capturedButtons == [
+                GotooL10n.text("trash.failure.action.unlockAndTrash", defaultValue: "Unlock and Move to Trash"),
+                GotooL10n.text("trash.failure.action.moveWithFinder", defaultValue: "Move with Finder"),
+                GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            ]
+        )
+
+        // Non-locked failure -> offers Move with Finder + Cancel; choosing Finder with Automation denial updates status
+        WindowSheetCoordinator.alertHandlerForTesting = { _, _, buttons, _ in
+            capturedButtons = buttons
+            return .alertFirstButtonReturn
+        }
+
+        await controller.presentTrashFailureRecovery(
+            failures: [
+                FileService.PartialTrashFailure(
+                    url: sampleURL,
+                    message: "locked-sample.txt：Permission denied",
+                    reason: .securityBlocked
+                )
+            ],
+            targetPaneID: nil,
+            paneEntryURLs: [sampleURL],
+            finderTrashExecutor: { _ in .automationDenied }
+        )
+
+        #expect(
+            capturedButtons == [
+                GotooL10n.text("trash.failure.action.moveWithFinder", defaultValue: "Move with Finder"),
+                GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            ]
+        )
+        #expect(
+            AppState.shared.statusMessage
+                == GotooL10n.text(
+                    "trash.failure.finder.automationDenied",
+                    defaultValue: "Allow Gotoo to control Finder in System Settings → Privacy & Security → Automation to move items to Trash with Finder."
+                )
+        )
+    }
 }

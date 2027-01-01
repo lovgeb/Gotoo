@@ -350,6 +350,45 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
     }
 }
 
+/// Persisted layout mode for About This Mac (`Mac Pass` overview + Checkup vs seven-card `Classic` grid).
+public enum AboutMacLayoutMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case macPass
+    case classic
+
+    public var localizedTitle: String {
+        switch self {
+        case .macPass:
+            return GotooL10n.text("aboutMac.layout.macPass", defaultValue: "Mac Pass")
+        case .classic:
+            return GotooL10n.text("aboutMac.layout.classic", defaultValue: "Classic")
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .macPass:
+            return "person.text.rectangle"
+        case .classic:
+            return "square.grid.2x2"
+        }
+    }
+
+    public var tooltip: String {
+        switch self {
+        case .macPass:
+            return GotooL10n.text(
+                "aboutMac.layout.macPass.tooltip",
+                defaultValue: "Show the shareable Mac Pass card and prioritized health checkup"
+            )
+        case .classic:
+            return GotooL10n.text(
+                "aboutMac.layout.classic.tooltip",
+                defaultValue: "Show all seven diagnostic detail cards"
+            )
+        }
+    }
+}
+
 /// Background rendering mode for the opt-in Home start surface.
 public enum HomeBackgroundMode: String, Codable, CaseIterable, Equatable, Sendable {
     case none
@@ -384,6 +423,12 @@ public enum HomeBackgroundPreset: String, Codable, CaseIterable, Equatable, Send
     }
 }
 
+/// Rendering style for a custom Home wallpaper image.
+public enum HomeBackgroundImageStyle: String, Codable, CaseIterable, Equatable, Sendable {
+    case photo
+    case mosaic
+}
+
 /// Persisted background configuration for the Home start surface.
 public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
     public var mode: HomeBackgroundMode = .none
@@ -391,6 +436,8 @@ public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
     public var customImagePath: String = ""
     public var blurRadius: Double = 0
     public var tintOpacity: Double = 0.18
+    public var imageStyle: HomeBackgroundImageStyle = .photo
+    public var matchSidebar: Bool = false
 
     public static func clampBlurRadius(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
@@ -407,17 +454,21 @@ public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
         preset: HomeBackgroundPreset = .aurora,
         customImagePath: String = "",
         blurRadius: Double = 0,
-        tintOpacity: Double = 0.18
+        tintOpacity: Double = 0.18,
+        imageStyle: HomeBackgroundImageStyle = .photo,
+        matchSidebar: Bool = false
     ) {
         self.mode = mode
         self.preset = preset
         self.customImagePath = customImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.blurRadius = Self.clampBlurRadius(blurRadius)
         self.tintOpacity = Self.clampTintOpacity(tintOpacity)
+        self.imageStyle = imageStyle
+        self.matchSidebar = matchSidebar
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, preset, customImagePath, blurRadius, tintOpacity
+        case mode, preset, customImagePath, blurRadius, tintOpacity, imageStyle, matchSidebar
     }
 
     public init(from decoder: Decoder) throws {
@@ -428,6 +479,8 @@ public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         blurRadius = Self.clampBlurRadius(try c.decodeIfPresent(Double.self, forKey: .blurRadius) ?? 0)
         tintOpacity = Self.clampTintOpacity(try c.decodeIfPresent(Double.self, forKey: .tintOpacity) ?? 0.18)
+        imageStyle = (try? c.decodeIfPresent(HomeBackgroundImageStyle.self, forKey: .imageStyle)) ?? .photo
+        matchSidebar = (try? c.decodeIfPresent(Bool.self, forKey: .matchSidebar)) ?? false
     }
 }
 
@@ -439,6 +492,7 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
     public var showPinnedFolder: Bool = true
     public var pinnedFolderPath: String = ""
     public var background: HomeBackgroundConfig = HomeBackgroundConfig()
+    public var colorfulSidebarIcons: Bool = false
 
     public init(
         showSmartRecents: Bool = true,
@@ -446,7 +500,8 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
         showDiskSpace: Bool = true,
         showPinnedFolder: Bool = true,
         pinnedFolderPath: String = "",
-        background: HomeBackgroundConfig = HomeBackgroundConfig()
+        background: HomeBackgroundConfig = HomeBackgroundConfig(),
+        colorfulSidebarIcons: Bool = false
     ) {
         self.showSmartRecents = showSmartRecents
         self.showDownloadsInbox = showDownloadsInbox
@@ -454,6 +509,23 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
         self.showPinnedFolder = showPinnedFolder
         self.pinnedFolderPath = pinnedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.background = background
+        self.colorfulSidebarIcons = colorfulSidebarIcons
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case showSmartRecents, showDownloadsInbox, showDiskSpace, showPinnedFolder, pinnedFolderPath, background, colorfulSidebarIcons
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        showSmartRecents = try c.decodeIfPresent(Bool.self, forKey: .showSmartRecents) ?? true
+        showDownloadsInbox = try c.decodeIfPresent(Bool.self, forKey: .showDownloadsInbox) ?? true
+        showDiskSpace = try c.decodeIfPresent(Bool.self, forKey: .showDiskSpace) ?? true
+        showPinnedFolder = try c.decodeIfPresent(Bool.self, forKey: .showPinnedFolder) ?? true
+        pinnedFolderPath = (try c.decodeIfPresent(String.self, forKey: .pinnedFolderPath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        background = (try? c.decodeIfPresent(HomeBackgroundConfig.self, forKey: .background)) ?? HomeBackgroundConfig()
+        colorfulSidebarIcons = try c.decodeIfPresent(Bool.self, forKey: .colorfulSidebarIcons) ?? false
     }
 
     public static let defaults = HomeCustomizationSettings()
@@ -601,6 +673,7 @@ public struct UserSettings: Codable, Sendable {
     public var tailscaleEmbeddedOutbound: Bool = true
 
     public var defaultViewMode: ViewMode = .list
+    public var aboutMacLayoutMode: AboutMacLayoutMode = .macPass
     public var defaultIconScaleLevel: Int = 0
     public var openHomeOnNewWindow: Bool = false
     public var openHomeOnNewTab: Bool = false
@@ -610,6 +683,7 @@ public struct UserSettings: Codable, Sendable {
     public var homeShowPinnedFolder: Bool = true
     public var homePinnedFolderPath: String = ""
     public var homeBackground: HomeBackgroundConfig = HomeBackgroundConfig()
+    public var colorfulSidebarIcons: Bool = false
 
     public var homeCustomization: HomeCustomizationSettings {
         get {
@@ -619,7 +693,8 @@ public struct UserSettings: Codable, Sendable {
                 showDiskSpace: homeShowDiskSpace,
                 showPinnedFolder: homeShowPinnedFolder,
                 pinnedFolderPath: homePinnedFolderPath,
-                background: homeBackground
+                background: homeBackground,
+                colorfulSidebarIcons: colorfulSidebarIcons
             )
         }
         set {
@@ -629,6 +704,7 @@ public struct UserSettings: Codable, Sendable {
             homeShowPinnedFolder = newValue.showPinnedFolder
             homePinnedFolderPath = newValue.pinnedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
             homeBackground = newValue.background
+            colorfulSidebarIcons = newValue.colorfulSidebarIcons
         }
     }
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
@@ -643,6 +719,9 @@ public struct UserSettings: Codable, Sendable {
 
     public var bookmarks: [SavedBookmark] = []
     public var bookmarkCollections: [BookmarkCollection] = []
+    public var bookmarksLayoutMode: BookmarkLayoutMode = .grid
+    public var bookmarksSortOrder: BookmarkSortOrder = .dateAdded
+    public var enableGlobalBookmarkCapture: Bool = false
     public var projectHubs: [ProjectHub] = []
     public var smartFolders: [SmartFolder] = []
     public var workspaces: [SavedWorkspace] = []
@@ -718,6 +797,10 @@ public struct UserSettings: Codable, Sendable {
     public var contextMenuItemOrder: [String] = []
     public var profileSyncEnabled: Bool = false
     public var profileSyncFolderPath: String = ""
+    public var flatViewMaxDepth: Int = FlatViewOptions.defaultMaxDepth
+    public var flatViewMaxItemCount: Int = FlatViewOptions.defaultMaxItemCount
+    public var peekSizingMode: PeekSizingMode = .fixed
+    public var peekWindowFrame: SavedWindowFrame? = nil
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
@@ -749,12 +832,14 @@ public struct UserSettings: Codable, Sendable {
         case showTailscaleInSidebar, showSSHConfigHosts, sshPromptOnUnknownHostKey, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags,
             tailscaleEmbeddedOutbound
-        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
+        case defaultViewMode, aboutMacLayoutMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview,
+            alwaysShowPaneHeaders,
             bottomAIPanelHeight,
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
-        case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground
-        case bookmarks, bookmarkCollections, projectHubs, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
+        case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground, colorfulSidebarIcons
+        case bookmarks, bookmarkCollections, bookmarksLayoutMode, bookmarksSortOrder, enableGlobalBookmarkCapture, projectHubs, smartFolders, workspaces,
+            activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
             savedServers, shortcutPreset,
             customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
@@ -773,6 +858,8 @@ public struct UserSettings: Codable, Sendable {
         case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
         case pinnedQuickActionIDs, hiddenContextMenuItemIDs, contextMenuItemOrder
         case profileSyncEnabled, profileSyncFolderPath
+        case flatViewMaxDepth, flatViewMaxItemCount
+        case peekSizingMode, peekWindowFrame
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -897,6 +984,7 @@ public struct UserSettings: Codable, Sendable {
         tailscaleEmbeddedOutbound = try c.decodeIfPresent(Bool.self, forKey: .tailscaleEmbeddedOutbound) ?? true
 
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
+        aboutMacLayoutMode = (try? c.decodeIfPresent(AboutMacLayoutMode.self, forKey: .aboutMacLayoutMode)) ?? .macPass
         let decodedIconScale = try c.decodeIfPresent(Int.self, forKey: .defaultIconScaleLevel) ?? 0
         defaultIconScaleLevel = max(-2, min(4, decodedIconScale))
         openHomeOnNewWindow = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewWindow) ?? false
@@ -908,6 +996,7 @@ public struct UserSettings: Codable, Sendable {
         homePinnedFolderPath = (try c.decodeIfPresent(String.self, forKey: .homePinnedFolderPath) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         homeBackground = (try? c.decodeIfPresent(HomeBackgroundConfig.self, forKey: .homeBackground)) ?? HomeBackgroundConfig()
+        colorfulSidebarIcons = try c.decodeIfPresent(Bool.self, forKey: .colorfulSidebarIcons) ?? false
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
@@ -921,6 +1010,9 @@ public struct UserSettings: Codable, Sendable {
 
         bookmarks = try c.decodeIfPresent([SavedBookmark].self, forKey: .bookmarks) ?? []
         bookmarkCollections = try c.decodeIfPresent([BookmarkCollection].self, forKey: .bookmarkCollections) ?? []
+        bookmarksLayoutMode = (try? c.decodeIfPresent(BookmarkLayoutMode.self, forKey: .bookmarksLayoutMode)) ?? .grid
+        bookmarksSortOrder = (try? c.decodeIfPresent(BookmarkSortOrder.self, forKey: .bookmarksSortOrder)) ?? .dateAdded
+        enableGlobalBookmarkCapture = try c.decodeIfPresent(Bool.self, forKey: .enableGlobalBookmarkCapture) ?? false
         projectHubs = try c.decodeIfPresent([ProjectHub].self, forKey: .projectHubs) ?? []
         smartFolders = try c.decodeIfPresent([SmartFolder].self, forKey: .smartFolders) ?? []
         workspaces = try c.decodeIfPresent([SavedWorkspace].self, forKey: .workspaces) ?? []
@@ -1000,6 +1092,13 @@ public struct UserSettings: Codable, Sendable {
         profileSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .profileSyncEnabled) ?? false
         profileSyncFolderPath = (try c.decodeIfPresent(String.self, forKey: .profileSyncFolderPath) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let decodedFlatDepth = try c.decodeIfPresent(Int.self, forKey: .flatViewMaxDepth) ?? FlatViewOptions.defaultMaxDepth
+        let decodedFlatItems = try c.decodeIfPresent(Int.self, forKey: .flatViewMaxItemCount) ?? FlatViewOptions.defaultMaxItemCount
+        let clampedFlat = FlatViewOptions.clamped(maxDepth: decodedFlatDepth, maxItemCount: decodedFlatItems)
+        flatViewMaxDepth = clampedFlat.maxDepth
+        flatViewMaxItemCount = clampedFlat.maxItemCount
+        peekSizingMode = try c.decodeIfPresent(PeekSizingMode.self, forKey: .peekSizingMode) ?? .fixed
+        peekWindowFrame = try c.decodeIfPresent(SavedWindowFrame.self, forKey: .peekWindowFrame)
     }
 
     public static let maxRecentLocationsCount: Int = 50

@@ -371,4 +371,169 @@ struct SidebarAsyncCacheTests {
         #expect(appState.cachedVolumeInfos.contains(where: { $0.isStartupDisk && $0.url.path == "/" }))
         #expect(appState.cachedPathExistsForTesting["/"] == true)
     }
+
+    @Test("SidebarFavoriteHoverPreviewController.fetchNewestItems returns up to 5 visible items sorted by modification date descending")
+    func favoriteHoverPreviewNewestFileSorting() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-hover-preview-sort-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        // Create 7 visible files with staggered modification dates and 1 hidden file that is newest.
+        for idx in 1...7 {
+            let fileURL = dir.appendingPathComponent("file-\(idx).txt")
+            try Data("payload-\(idx)".utf8).write(to: fileURL)
+            try FileManager.default.setAttributes(
+                [.modificationDate: baseDate.addingTimeInterval(Double(idx) * 60)],
+                ofItemAtPath: fileURL.path
+            )
+        }
+        let hiddenURL = dir.appendingPathComponent(".hidden-newest")
+        try Data("secret".utf8).write(to: hiddenURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: baseDate.addingTimeInterval(9999)],
+            ofItemAtPath: hiddenURL.path
+        )
+
+        let items = await SidebarFavoriteHoverPreviewController.fetchNewestItems(atPath: dir.path, maxCount: 5)
+        #expect(items.count == 5)
+        #expect(items.map(\.name) == ["file-7.txt", "file-6.txt", "file-5.txt", "file-4.txt", "file-3.txt"])
+        #expect(!items.contains(where: { $0.name.hasPrefix(".") }))
+    }
+
+    @MainActor
+    @Test("SidebarFavoriteHoverPreviewController cancels pending dwell preview immediately on hover exit")
+    func favoriteHoverPreviewCancelsOnHoverExit() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-hover-preview-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let anchor = NSView(frame: NSRect(x: 10, y: 10, width: 180, height: 24))
+        window.contentView?.addSubview(anchor)
+
+        let controller = SidebarFavoriteHoverPreviewController()
+        controller.dwellDurationForTesting = .milliseconds(80)
+        controller.animatesForTesting = false
+
+        let fetchCounter = LockedTestCounter()
+        controller.fetchItemsOverrideForTesting = { path, _ in
+            fetchCounter.record(isMainThread: true)
+            return [
+                SidebarFavoritePreviewItem(
+                    url: URL(fileURLWithPath: path).appendingPathComponent("recent.txt"),
+                    name: "recent.txt",
+                    modifiedAt: Date(),
+                    isDirectory: false,
+                    symbolName: "doc"
+                )
+            ]
+        }
+
+        let node = SidebarNode(
+            id: "bm-hover-test",
+            kind: .bookmark,
+            title: "Projects",
+            iconName: "bookmark.fill",
+            path: dir.path,
+            bookmark: SavedBookmark(title: "Projects", path: dir.path)
+        )
+
+        controller.schedulePreview(for: node, anchorView: anchor) { _, _ in }
+        #expect(controller.hasPendingScheduleForTesting == true)
+
+        // Exit before the 80ms dwell completes.
+        controller.scheduleHide(for: anchor)
+        #expect(controller.hasPendingScheduleForTesting == false)
+
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(controller.isPopoverShownForTesting == false)
+        #expect(fetchCounter.totalCount == 0)
+    }
+
+    @MainActor
+    @Test("Unavailable favorites show question mark warning badge, Locate context menu, and persist relocateBookmark")
+    func unavailableFavoriteBadgeAndRelocatePersistence() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-relocate-bm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missingURL = dir.appendingPathComponent("MissingFolder", isDirectory: true)
+        let relocatedURL = dir.appendingPathComponent("RelocatedFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: relocatedURL, withIntermediateDirectories: true)
+
+        let settingsURL = dir.appendingPathComponent("settings.json")
+        let probeMap = LockedPathAvailabilityMap([
+            missingURL.path: false,
+            relocatedURL.path: true,
+        ])
+
+        let appState = AppState(
+            settingsURL: settingsURL,
+            initialSettings: UserSettings(),
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+        appState.pathExistsProbeForTesting = { path in
+            probeMap.probe(path, isMainThread: Thread.isMainThread)
+        }
+
+        appState.addBookmark(url: missingURL)
+        let bookmarkID = try #require(appState.settings.bookmarks.first(where: { $0.path == missingURL.path })?.id)
+
+        let becameUnavailable = await waitUntil {
+            let bmNode = appState.sidebarNodes.flatMap(\.children).first(where: { $0.bookmarkID == bookmarkID })
+            return bmNode?.isUnavailable == true
+        }
+        #expect(becameUnavailable == true)
+
+        let missingNode = try #require(appState.sidebarNodes.flatMap(\.children).first(where: { $0.bookmarkID == bookmarkID }))
+        #expect(missingNode.statusSymbolName == "questionmark.circle")
+        #expect(missingNode.statusIndicatorTone == .warning)
+        #expect(!(missingNode.statusTooltip?.isEmpty ?? true))
+
+        // Verify SidebarCellView renders the badge in expanded mode and includes missing status in compact rail tooltip.
+        let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        cell.configure(node: missingNode, selected: false, isCompactRail: false)
+        #expect(cell.statusIndicatorHiddenForTesting == false)
+        #expect(cell.statusIndicatorToneForTesting == .warning)
+        #expect(cell.statusIndicatorSymbolNameForTesting == "questionmark.circle")
+
+        let compactTip = cell.compactTooltipTextForTesting(for: missingNode)
+        #expect(compactTip.contains(missingNode.title))
+        if let tooltip = missingNode.statusTooltip {
+            #expect(compactTip.contains(tooltip))
+        }
+
+        // Verify context menu includes Locate… and omits Reveal in Finder for unavailable bookmarks.
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 360))
+        let menu = NSMenu()
+        sidebar.populateContextMenu(menu, for: missingNode)
+        let locateTitle = GotooL10n.text("sidebar.menu.locateBookmark", defaultValue: "Locate…")
+        let revealTitle = GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder")
+        #expect(menu.items.contains(where: { $0.title == locateTitle }))
+        #expect(!menu.items.contains(where: { $0.title == revealTitle }))
+
+        // Relocate bookmark and verify state, sidebar node, and persisted settings JSON.
+        let updated = appState.relocateBookmark(id: bookmarkID, to: relocatedURL)
+        #expect(updated?.path == relocatedURL.standardizedFileURL.path)
+        #expect(appState.settings.bookmarks.first(where: { $0.id == bookmarkID })?.path == relocatedURL.standardizedFileURL.path)
+
+        let relocatedNode = try #require(appState.sidebarNodes.flatMap(\.children).first(where: { $0.bookmarkID == bookmarkID }))
+        #expect(relocatedNode.isUnavailable == false)
+        #expect(relocatedNode.statusSymbolName == nil)
+        #expect(relocatedNode.statusIndicatorTone == nil)
+
+        let reloadedData = try Data(contentsOf: settingsURL)
+        let decodedSettings = try JSONDecoder().decode(UserSettings.self, from: reloadedData)
+        #expect(decodedSettings.bookmarks.first(where: { $0.id == bookmarkID })?.path == relocatedURL.standardizedFileURL.path)
+    }
 }

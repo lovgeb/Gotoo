@@ -18,6 +18,24 @@
 
       <div class="toolbar-actions">
         <button
+          id="launch-agent-btn"
+          type="button"
+          class="tool-btn"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-controls="launcher-popover"
+          data-i18n-title="action.launchAgent.title"
+          data-i18n-aria-label="action.launchAgent.ariaLabel"
+          title="Start an agent in the active folder…"
+          aria-label="Start Agent — launch an AI coding agent in the active folder"
+        >
+          <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 4.2L6.8 8 3 11.8M8.2 11.8h4.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="btn-label" data-i18n="action.launchAgent.label">Start Agent</span>
+        </button>
+
+        <button
           id="copy-setup-btn"
           type="button"
           class="tool-btn"
@@ -38,7 +56,7 @@
           class="tool-btn"
           data-i18n-title="action.refresh.title"
           data-i18n-aria-label="action.refresh.ariaLabel"
-          title="Refresh localhost servers, MCP cards, and agent configs"
+          title="Refresh usage, localhost servers, MCP cards, and agent configs"
           aria-label="Refresh AI Agents panel"
         >
           <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
@@ -49,7 +67,49 @@
       </div>
     </header>
 
+    <div id="launcher-popover" class="launcher-popover" role="dialog" aria-labelledby="launcher-heading" hidden>
+      <div class="launcher-header">
+        <span id="launcher-heading" class="launcher-title" data-i18n="launcher.heading">Start an Agent Here</span>
+        <button
+          id="launcher-close-btn"
+          type="button"
+          class="mini-btn has-icon"
+          data-i18n-title="launcher.close"
+          data-i18n-aria-label="launcher.close"
+          title="Close"
+          aria-label="Close"
+        >
+          <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div id="launcher-list" class="launcher-list" role="menu"></div>
+      <div id="launcher-install-box" class="launcher-install-box" hidden></div>
+    </div>
+
     <main id="content-scroll" class="content-scroll">
+      <section id="usage-section" class="panel-section" aria-labelledby="usage-heading">
+        <div class="section-header">
+          <h2 id="usage-heading" class="section-title" data-i18n="section.usage">Usage</h2>
+          <div id="usage-range-bar" class="range-switcher" role="tablist" aria-label="Usage range">
+            <button type="button" class="range-pill is-active" role="tab" aria-selected="true" data-range="today">
+              <span class="range-full" data-i18n="usage.range.today">Today</span>
+              <span class="range-short" data-i18n="usage.range.todayShort">1D</span>
+            </button>
+            <button type="button" class="range-pill" role="tab" aria-selected="false" data-range="week">
+              <span class="range-full" data-i18n="usage.range.week">Week</span>
+              <span class="range-short" data-i18n="usage.range.weekShort">7D</span>
+            </button>
+            <button type="button" class="range-pill" role="tab" aria-selected="false" data-range="month">
+              <span class="range-full" data-i18n="usage.range.month">Month</span>
+              <span class="range-short" data-i18n="usage.range.monthShort">30D</span>
+            </button>
+          </div>
+        </div>
+        <div id="usage-body" class="card-stack"></div>
+      </section>
+
       <section class="panel-section" aria-labelledby="localhost-heading">
         <div class="section-header">
           <h2 id="localhost-heading" class="section-title" data-i18n="section.localhost">Localhost Servers</h2>
@@ -75,7 +135,10 @@
       </section>
     </main>
 
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+      <span id="toast-message" class="toast-message"></span>
+      <button id="toast-action-btn" type="button" class="mini-btn toast-action-btn" hidden></button>
+    </div>
   </div>
 
   <script src="i18n.js"></script>

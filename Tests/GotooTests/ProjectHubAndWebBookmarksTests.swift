@@ -1016,4 +1016,287 @@ struct ProjectHubAndWebBookmarksTests {
         view.stopActivityMonitoring()
         #expect(view.activeFolderWatcherCountForTesting == 0)
     }
+
+    // MARK: - 13. Explicit ProjectHubActivityRailState Modeling & Volume Rescans
+
+    @MainActor
+    private func waitForActivityScanCompletion(
+        in view: ProjectHubView,
+        maxAttempts: Int = 100
+    ) async {
+        for _ in 0..<maxAttempts {
+            if view.activityRailState != .loading {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @MainActor
+    @Test("ProjectHubView classifies empty, non-folder, missing folder, and offline volume activity rail states")
+    func projectHubActivityRailStateClassification() {
+        _ = NSApplication.shared
+
+        let mountedInternal = ProjectHubMountedVolumeSnapshot(uuid: "INTERNAL-UUID", name: "Macintosh HD", path: "/")
+        let view = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 820, height: 540))
+        view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal]
+        defer { view.stopActivityMonitoring() }
+
+        // 1. Empty hub -> .noLocalFolders
+        let emptyHub = ProjectHub(name: "Empty Hub", items: [])
+        view.update(hub: emptyHub)
+        #expect(view.activityRailState == .noLocalFolders)
+        #expect(view.activityRailViewForTesting.stateForTesting == .noLocalFolders)
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                == ProjectHubActivityRailView.statusMessage(for: .noLocalFolders)
+        )
+
+        // 2. Non-folder hub (pinned files, remote folder, web link) -> .nonFolderItemsOnly
+        let nonFolderHub = ProjectHub(
+            name: "Links & Files",
+            items: [
+                ProjectHubItem(kind: .document, title: "Notes.md", target: "/tmp/Notes.md", isDirectory: false),
+                ProjectHubItem(kind: .remoteItem, title: "Server Share", target: "sftp://example.com/share", isDirectory: true),
+                ProjectHubItem(kind: .webLink, title: "Swift Docs", target: "https://swift.org", isDirectory: false),
+            ]
+        )
+        view.update(hub: nonFolderHub)
+        #expect(view.activityRailState == .nonFolderItemsOnly)
+        #expect(view.activityRailViewForTesting.stateForTesting == .nonFolderItemsOnly)
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                == ProjectHubActivityRailView.statusMessage(for: .nonFolderItemsOnly)
+        )
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                != ProjectHubActivityRailView.statusMessage(for: .noLocalFolders)
+        )
+
+        // 3. Missing/moved local folder on mounted volume -> .missingLocalFolders
+        let missingFolderHub = ProjectHub(
+            name: "Missing Folder Hub",
+            items: [
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "Old Project",
+                    target: "/tmp/gotoo-missing-folder-\(UUID().uuidString)",
+                    isDirectory: true,
+                    volumeUUID: "INTERNAL-UUID",
+                    volumeName: "Macintosh HD"
+                )
+            ]
+        )
+        view.update(hub: missingFolderHub)
+        #expect(view.activityRailState == .missingLocalFolders)
+        #expect(view.activityRailViewForTesting.stateForTesting == .missingLocalFolders)
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                == ProjectHubActivityRailView.statusMessage(for: .missingLocalFolders)
+        )
+
+        // 4. Disconnected external volumes -> .offlineVolumes naming deduplicated volumes
+        let offlineHub = ProjectHub(
+            name: "External Drive Hub",
+            items: [
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "Footage",
+                    target: "/Volumes/StudioSSD/Footage",
+                    isDirectory: true,
+                    volumeUUID: "STUDIO-SSD-UUID",
+                    volumeName: "StudioSSD"
+                ),
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "Exports",
+                    target: "/Volumes/StudioSSD/Exports",
+                    isDirectory: true,
+                    volumeUUID: "STUDIO-SSD-UUID",
+                    volumeName: "StudioSSD"
+                ),
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "Backups",
+                    target: "/Volumes/ArchiveDrive/Backups",
+                    isDirectory: true,
+                    volumeUUID: "ARCHIVE-UUID",
+                    volumeName: "ArchiveDrive"
+                ),
+            ]
+        )
+        view.update(hub: offlineHub)
+        #expect(view.activityRailState == .offlineVolumes(["StudioSSD", "ArchiveDrive"]))
+        #expect(view.activityRailViewForTesting.stateForTesting == .offlineVolumes(["StudioSSD", "ArchiveDrive"]))
+        let offlineMessage = view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+        #expect(offlineMessage.contains("StudioSSD"))
+        #expect(offlineMessage.contains("ArchiveDrive"))
+        #expect(offlineMessage != ProjectHubActivityRailView.statusMessage(for: .noLocalFolders))
+    }
+
+    @MainActor
+    @Test("ProjectHubView enters loading state immediately during scan and resolves to loaded or noRecentChanges without flashing noLocalFolders")
+    func projectHubActivityRailLoadingTransitions() async throws {
+        _ = NSApplication.shared
+
+        let populatedFolder = try makeTempDir()
+        let emptyFolder = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: populatedFolder)
+            try? FileManager.default.removeItem(at: emptyFolder)
+        }
+
+        let recentFile = populatedFolder.appendingPathComponent("design-notes.md")
+        try "hello".write(to: recentFile, atomically: true, encoding: .utf8)
+
+        let view = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 820, height: 540))
+        defer { view.stopActivityMonitoring() }
+
+        let populatedHub = ProjectHub(
+            name: "Active Hub",
+            items: [
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "Workspace",
+                    target: populatedFolder.path,
+                    isDirectory: true
+                )
+            ]
+        )
+
+        // Immediately after update(hub:), state must be .loading — never .noLocalFolders
+        view.update(hub: populatedHub)
+        #expect(view.activityRailState == .loading)
+        #expect(view.activityRailViewForTesting.stateForTesting == .loading)
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                == ProjectHubActivityRailView.statusMessage(for: .loading)
+        )
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                != ProjectHubActivityRailView.statusMessage(for: .noLocalFolders)
+        )
+
+        await waitForActivityScanCompletion(in: view)
+
+        #expect(view.activityItems.map(\.fileName) == ["design-notes.md"])
+        #expect(view.activityRailState == .loaded(view.activityItems))
+        #expect(view.activityRailViewForTesting.rowViewsForTesting.count == 1)
+        #expect(view.activityRailViewForTesting.emptyLabelForTesting.isHidden == true)
+
+        // Switching to a hub with an empty mounted folder transitions directly to .loading then .noRecentChanges
+        let emptyFolderHub = ProjectHub(
+            name: "Quiet Hub",
+            items: [
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "Empty Dir",
+                    target: emptyFolder.path,
+                    isDirectory: true
+                )
+            ]
+        )
+        view.update(hub: emptyFolderHub)
+        #expect(view.activityRailState == .loading)
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                == ProjectHubActivityRailView.statusMessage(for: .loading)
+        )
+
+        await waitForActivityScanCompletion(in: view)
+
+        #expect(view.activityItems.isEmpty)
+        #expect(view.activityRailState == .noRecentChanges)
+        #expect(view.activityRailViewForTesting.stateForTesting == .noRecentChanges)
+        #expect(
+            view.activityRailViewForTesting.emptyLabelForTesting.stringValue
+                == ProjectHubActivityRailView.statusMessage(for: .noRecentChanges)
+        )
+    }
+
+    @MainActor
+    @Test("ProjectHubView syncs popover with activityRailState and rescans both rail and popover on refreshAvailability()")
+    func projectHubActivityPopoverSyncAndVolumeRescan() async throws {
+        _ = NSApplication.shared
+
+        let sandboxRoot = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: sandboxRoot) }
+
+        let simulatedVolumeFolder = sandboxRoot.appendingPathComponent("StudioProject", isDirectory: true)
+        let mountedInternal = ProjectHubMountedVolumeSnapshot(uuid: "INTERNAL-UUID", name: "Macintosh HD", path: "/")
+        let mountedExternal = ProjectHubMountedVolumeSnapshot(
+            uuid: "STUDIO-VOL-UUID",
+            name: "StudioSSD",
+            path: sandboxRoot.path
+        )
+
+        let hub = ProjectHub(
+            name: "Video Production",
+            items: [
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "StudioProject",
+                    target: simulatedVolumeFolder.path,
+                    isDirectory: true,
+                    volumeUUID: "STUDIO-VOL-UUID",
+                    volumeName: "StudioSSD"
+                )
+            ]
+        )
+
+        let view = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 640, height: 520))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        defer { view.stopActivityMonitoring() }
+
+        // Start with external volume unmounted
+        view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal]
+        view.update(hub: hub)
+        view.layoutSubtreeIfNeeded()
+
+        #expect(view.isActivityRailDockedForTesting == false)
+        #expect(view.activityRailState == .offlineVolumes(["StudioSSD"]))
+
+        // Open popover while offline -> popover inherits stored activityRailState
+        view.triggerToggleActivityPopoverForTesting()
+        let popoverRail = try #require(view.popoverRailViewForTesting)
+        #expect(popoverRail.stateForTesting == .offlineVolumes(["StudioSSD"]))
+        #expect(popoverRail.emptyLabelForTesting.stringValue.contains("StudioSSD"))
+
+        // Simulate volume mount + file present -> refreshAvailability() rescans docked rail and open popover
+        try FileManager.default.createDirectory(at: simulatedVolumeFolder, withIntermediateDirectories: true)
+        let mountedFile = simulatedVolumeFolder.appendingPathComponent("timeline.fcpxml")
+        try "timeline".write(to: mountedFile, atomically: true, encoding: .utf8)
+        view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal, mountedExternal]
+
+        view.refreshAvailability()
+        #expect(view.activityRailState == .loading)
+        #expect(view.activityRailViewForTesting.stateForTesting == .loading)
+        #expect(popoverRail.stateForTesting == .loading)
+        #expect(view.activeFolderWatcherCountForTesting == 1)
+
+        await waitForActivityScanCompletion(in: view)
+
+        #expect(view.activityItems.map(\.fileName) == ["timeline.fcpxml"])
+        #expect(view.activityRailState == .loaded(view.activityItems))
+        #expect(view.activityRailViewForTesting.stateForTesting == .loaded(view.activityItems))
+        #expect(popoverRail.stateForTesting == .loaded(view.activityItems))
+        #expect(popoverRail.rowViewsForTesting.count == 1)
+
+        // Simulate volume unmount -> refreshAvailability() immediately reverts both rail and popover to .offlineVolumes
+        try FileManager.default.removeItem(at: simulatedVolumeFolder)
+        view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal]
+
+        view.refreshAvailability()
+        #expect(view.activityRailState == .offlineVolumes(["StudioSSD"]))
+        #expect(view.activityRailViewForTesting.stateForTesting == .offlineVolumes(["StudioSSD"]))
+        #expect(popoverRail.stateForTesting == .offlineVolumes(["StudioSSD"]))
+        #expect(popoverRail.emptyLabelForTesting.stringValue.contains("StudioSSD"))
+        #expect(view.activeFolderWatcherCountForTesting == 0)
+    }
 }

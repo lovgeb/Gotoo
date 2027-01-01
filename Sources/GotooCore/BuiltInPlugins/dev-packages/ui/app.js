@@ -1,5 +1,77 @@
-(function () {
+(function (root) {
   "use strict";
+
+  function filterPackages(packages, options) {
+    if (!Array.isArray(packages)) return [];
+    const opts = options || {};
+    const selectedManager = opts.selectedManager || "all";
+    const selectedTidy = opts.selectedTidy || null;
+    const sortBy = opts.sortBy || "size";
+    const q = String(opts.searchQuery || "").trim().toLowerCase();
+
+    const list = packages.filter(function (pkg) {
+      if (!pkg) return false;
+      if (selectedManager !== "all" && pkg.manager !== selectedManager) {
+        return false;
+      }
+      if (selectedTidy === "orphan" && !pkg.isOrphanDependency) {
+        return false;
+      }
+      if (selectedTidy === "duplicate" && !pkg.duplicateGroupKey) {
+        return false;
+      }
+      if (selectedTidy === "unused" && !pkg.isUnused) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(pkg.name || "").toLowerCase().includes(q) ||
+        String(pkg.managerDisplayName || pkg.manager || "").toLowerCase().includes(q) ||
+        String(pkg.description || "").toLowerCase().includes(q) ||
+        String(pkg.duplicateGroupKey || "").toLowerCase().includes(q)
+      );
+    });
+
+    list.sort(function (a, b) {
+      if (sortBy === "size") {
+        const sa = typeof a.sizeBytes === "number" ? a.sizeBytes : -1;
+        const sb = typeof b.sizeBytes === "number" ? b.sizeBytes : -1;
+        if (sa !== sb) return sb - sa;
+      }
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+    return list;
+  }
+
+  function computeTidyCounts(packages, selectedManager) {
+    const counts = { orphan: 0, duplicate: 0, unused: 0 };
+    if (!Array.isArray(packages)) return counts;
+    const manager = selectedManager || "all";
+    packages.forEach(function (pkg) {
+      if (!pkg) return;
+      if (manager !== "all" && pkg.manager !== manager) return;
+      if (pkg.isOrphanDependency) counts.orphan += 1;
+      if (pkg.duplicateGroupKey) counts.duplicate += 1;
+      if (pkg.isUnused) counts.unused += 1;
+    });
+    return counts;
+  }
+
+  const exportedHelpers = {
+    filterPackages: filterPackages,
+    computeTidyCounts: computeTidyCounts
+  };
+
+  if (typeof module === "object" && module.exports) {
+    module.exports = exportedHelpers;
+  }
+  if (root && typeof root === "object") {
+    root.GotooPackagesLogic = exportedHelpers;
+  }
+
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return;
+  }
 
   const i18n = window.GotooPackagesI18n;
   if (!i18n) {
@@ -11,9 +83,14 @@
     searchInput: document.getElementById("search-input"),
     sortBtn: document.getElementById("sort-btn"),
     sortLabel: document.getElementById("sort-label"),
+    saveListBtn: document.getElementById("save-list-btn"),
+    copyListBtn: document.getElementById("copy-list-btn"),
     refreshBtn: document.getElementById("refresh-btn"),
     summaryStrip: document.getElementById("summary-strip"),
     managerChips: document.getElementById("manager-chips"),
+    tidySection: document.getElementById("tidy-section"),
+    tidyChips: document.getElementById("tidy-chips"),
+    tidyActionBar: document.getElementById("tidy-action-bar"),
     cacheSection: document.getElementById("cache-section"),
     cacheChips: document.getElementById("cache-chips"),
     packageList: document.getElementById("package-list"),
@@ -22,9 +99,11 @@
 
   const state = {
     loading: false,
+    exporting: false,
     error: null,
     report: null,
     selectedManager: "all",
+    selectedTidy: null,
     searchQuery: "",
     sortBy: "size",
     toastTimer: null
@@ -53,18 +132,36 @@
     return (value >= 100 ? Math.round(value) : value.toFixed(1)) + " " + units[idx];
   }
 
-  function showToast(message, isError) {
+  function showToast(message, isError, revealTargetPath) {
     if (!els.toast) return;
     if (state.toastTimer) {
       clearTimeout(state.toastTimer);
       state.toastTimer = null;
     }
-    els.toast.textContent = message;
+    els.toast.replaceChildren();
+    const textSpan = document.createElement("span");
+    textSpan.className = "toast-text";
+    textSpan.textContent = message;
+    els.toast.appendChild(textSpan);
+
+    if (revealTargetPath) {
+      const revealBtn = document.createElement("button");
+      revealBtn.type = "button";
+      revealBtn.className = "toast-reveal-btn";
+      revealBtn.textContent = t("export.reveal");
+      revealBtn.title = t("export.revealTitle");
+      revealBtn.setAttribute("aria-label", t("export.revealTitle"));
+      revealBtn.addEventListener("click", function () {
+        revealPath(revealTargetPath);
+      });
+      els.toast.appendChild(revealBtn);
+    }
+
     els.toast.classList.toggle("is-error", Boolean(isError));
     els.toast.hidden = false;
     state.toastTimer = setTimeout(function () {
       els.toast.hidden = true;
-    }, 2600);
+    }, revealTargetPath ? 4500 : 2600);
   }
 
   async function copyCommand(command) {
@@ -205,6 +302,66 @@
     });
   }
 
+  function renderTidyChips() {
+    if (!els.tidySection || !els.tidyChips || !els.tidyActionBar) return;
+    els.tidyChips.replaceChildren();
+    els.tidyActionBar.replaceChildren();
+    els.tidyActionBar.hidden = true;
+
+    if (!state.report || !Array.isArray(state.report.packages)) {
+      els.tidySection.hidden = true;
+      return;
+    }
+
+    const counts = computeTidyCounts(state.report.packages, state.selectedManager);
+    const totalSignals = counts.orphan + counts.duplicate + counts.unused;
+    if (totalSignals === 0 && !state.selectedTidy) {
+      els.tidySection.hidden = true;
+      return;
+    }
+    els.tidySection.hidden = false;
+
+    const specs = [
+      { id: "orphan", labelKey: "tidy.orphan", titleKey: "tidy.orphanTitle", count: counts.orphan },
+      { id: "duplicate", labelKey: "tidy.duplicate", titleKey: "tidy.duplicateTitle", count: counts.duplicate },
+      { id: "unused", labelKey: "tidy.unused", titleKey: "tidy.unusedTitle", count: counts.unused }
+    ];
+
+    specs.forEach(function (spec) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn" + (state.selectedTidy === spec.id ? " is-active" : "");
+      btn.dataset.tidyFilter = spec.id;
+      btn.textContent = t(spec.labelKey) + " (" + spec.count + ")";
+      btn.title = t(spec.titleKey);
+      btn.setAttribute("aria-pressed", state.selectedTidy === spec.id ? "true" : "false");
+      btn.addEventListener("click", function () {
+        state.selectedTidy = state.selectedTidy === spec.id ? null : spec.id;
+        renderAll();
+      });
+      els.tidyChips.appendChild(btn);
+    });
+
+    if (state.selectedTidy === "orphan" && counts.orphan > 0) {
+      const autoremoveBtn = document.createElement("button");
+      autoremoveBtn.id = "copy-autoremove-btn";
+      autoremoveBtn.type = "button";
+      autoremoveBtn.className = "row-action-btn";
+      autoremoveBtn.title = t("tidy.autoremoveTitle");
+      autoremoveBtn.setAttribute("aria-label", t("tidy.autoremoveTitle"));
+      autoremoveBtn.appendChild(createCopyIconSVG());
+      const lbl = document.createElement("span");
+      lbl.className = "btn-label";
+      lbl.textContent = t("tidy.autoremoveLabel");
+      autoremoveBtn.appendChild(lbl);
+      autoremoveBtn.addEventListener("click", function () {
+        copyCommand("brew autoremove");
+      });
+      els.tidyActionBar.appendChild(autoremoveBtn);
+      els.tidyActionBar.hidden = false;
+    }
+  }
+
   function renderCaches() {
     els.cacheChips.replaceChildren();
     if (!state.report || !Array.isArray(state.report.managers)) {
@@ -234,27 +391,12 @@
 
   function filteredPackages() {
     if (!state.report || !Array.isArray(state.report.packages)) return [];
-    const q = state.searchQuery.trim().toLowerCase();
-    const list = state.report.packages.filter(function (pkg) {
-      if (state.selectedManager !== "all" && pkg.manager !== state.selectedManager) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        String(pkg.name || "").toLowerCase().includes(q) ||
-        String(pkg.managerDisplayName || pkg.manager || "").toLowerCase().includes(q) ||
-        String(pkg.description || "").toLowerCase().includes(q)
-      );
+    return filterPackages(state.report.packages, {
+      selectedManager: state.selectedManager,
+      selectedTidy: state.selectedTidy,
+      searchQuery: state.searchQuery,
+      sortBy: state.sortBy
     });
-    list.sort(function (a, b) {
-      if (state.sortBy === "size") {
-        const sa = typeof a.sizeBytes === "number" ? a.sizeBytes : -1;
-        const sb = typeof b.sizeBytes === "number" ? b.sizeBytes : -1;
-        if (sa !== sb) return sb - sa;
-      }
-      return String(a.name || "").localeCompare(String(b.name || ""));
-    });
-    return list;
   }
 
   function createCopyIconSVG() {
@@ -457,6 +599,35 @@
         badges.appendChild(reasonBadge);
       }
 
+      if (pkg.isOrphanDependency) {
+        const orphanBadge = document.createElement("span");
+        orphanBadge.className = "meta-badge is-tidy-orphan";
+        orphanBadge.textContent = t("tidy.badge.orphan");
+        orphanBadge.title = t("tidy.orphanTitle");
+        badges.appendChild(orphanBadge);
+      }
+
+      if (pkg.duplicateGroupKey) {
+        const dupBadge = document.createElement("span");
+        dupBadge.className = "meta-badge is-tidy-duplicate";
+        dupBadge.textContent = t("tidy.badge.duplicate", { group: pkg.duplicateGroupKey });
+        dupBadge.title = t("tidy.duplicateTitle");
+        badges.appendChild(dupBadge);
+      }
+
+      if (pkg.isUnused) {
+        const unusedBadge = document.createElement("span");
+        unusedBadge.className = "meta-badge is-tidy-unused";
+        unusedBadge.textContent = t("tidy.badge.unused");
+        if (pkg.lastUsedAt) {
+          const shortDate = String(pkg.lastUsedAt).slice(0, 10);
+          unusedBadge.title = t("tidy.badge.unusedTitle", { date: shortDate });
+        } else {
+          unusedBadge.title = t("tidy.unusedTitle");
+        }
+        badges.appendChild(unusedBadge);
+      }
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "row-action-btn";
@@ -492,6 +663,19 @@
     els.packageList.appendChild(frag);
   }
 
+  function updateExportButtonsDisabled() {
+    const hasPackages = Boolean(
+      state.report && Array.isArray(state.report.packages) && state.report.packages.length > 0
+    );
+    const disabled = state.loading || state.exporting || !hasPackages;
+    if (els.saveListBtn) {
+      els.saveListBtn.disabled = disabled;
+    }
+    if (els.copyListBtn) {
+      els.copyListBtn.disabled = disabled;
+    }
+  }
+
   function renderAll() {
     const isSizeSort = state.sortBy === "size";
     if (els.sortLabel) {
@@ -503,10 +687,78 @@
         isSizeSort ? t("sort.ariaLabel.size") : t("sort.ariaLabel.name")
       );
     }
+    updateExportButtonsDisabled();
     renderSummary();
     renderManagerChips();
+    renderTidyChips();
     renderCaches();
     renderPackageList();
+  }
+
+  async function savePackageList() {
+    if (state.loading || state.exporting) return;
+    const bridge = getBridge();
+    if (!bridge || !bridge.packages || typeof bridge.packages.exportList !== "function") {
+      showToast(t("export.failedToast", { detail: t("error.unknown") }), true);
+      return;
+    }
+    state.exporting = true;
+    updateExportButtonsDisabled();
+    try {
+      const result = await bridge.packages.exportList({});
+      if (result && result.cancelled) {
+        return;
+      }
+      if (result && result.saved) {
+        const fileName = result.fileName || "Brewfile";
+        const savedPath = result.path || "";
+        showToast(t("export.savedToast", { fileName: fileName }), false, savedPath || null);
+        if (bridge.ui && typeof bridge.ui.showStatus === "function") {
+          bridge.ui
+            .showStatus(t("export.savedStatus", { path: savedPath || fileName }), "success")
+            .catch(function () {});
+        }
+      }
+    } catch (err) {
+      const detail = err && err.message ? err.message : String(err);
+      showToast(t("export.failedToast", { detail: detail }), true);
+    } finally {
+      state.exporting = false;
+      updateExportButtonsDisabled();
+    }
+  }
+
+  async function copyPackageList() {
+    if (state.loading || state.exporting) return;
+    const bridge = getBridge();
+    if (!bridge || !bridge.packages || typeof bridge.packages.exportList !== "function") {
+      showToast(t("export.copyFailedToast"), true);
+      return;
+    }
+    state.exporting = true;
+    updateExportButtonsDisabled();
+    try {
+      const result = await bridge.packages.exportList({ action: "format" });
+      const content = result && typeof result.content === "string" ? result.content : "";
+      if (!content) {
+        showToast(t("export.copyFailedToast"), true);
+        return;
+      }
+      if (bridge.clipboard && typeof bridge.clipboard.writeText === "function") {
+        await bridge.clipboard.writeText(content);
+      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(content);
+      }
+      showToast(t("export.copiedToast"), false);
+      if (bridge.ui && typeof bridge.ui.showStatus === "function") {
+        bridge.ui.showStatus(t("export.copiedStatus"), "success").catch(function () {});
+      }
+    } catch (_) {
+      showToast(t("export.copyFailedToast"), true);
+    } finally {
+      state.exporting = false;
+      updateExportButtonsDisabled();
+    }
   }
 
   async function refreshPackages() {
@@ -592,6 +844,16 @@
         renderAll();
       });
     }
+    if (els.saveListBtn) {
+      els.saveListBtn.addEventListener("click", function () {
+        savePackageList();
+      });
+    }
+    if (els.copyListBtn) {
+      els.copyListBtn.addEventListener("click", function () {
+        copyPackageList();
+      });
+    }
     if (els.refreshBtn) {
       els.refreshBtn.addEventListener("click", function () {
         refreshPackages();
@@ -615,4 +877,4 @@
   } else {
     init();
   }
-})();
+})(typeof globalThis !== "undefined" ? globalThis : this);

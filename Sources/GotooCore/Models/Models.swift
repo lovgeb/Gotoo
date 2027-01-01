@@ -1073,6 +1073,89 @@ public enum HomeLocationURL {
     }
 }
 
+public enum BookmarksLocationURL {
+    public static let scheme = "gotoo-bookmarks"
+    public static let allHost = "all"
+    public static let favouritesHost = "favourites"
+    public static let collectionHost = "collection"
+
+    public enum Target: Hashable, Sendable {
+        case all
+        case favourites
+        case collection(UUID)
+    }
+
+    public static let allURL: URL = make(.all)
+    public static let favouritesURL: URL = make(.favourites)
+
+    public static func make(_ target: Target) -> URL {
+        var comps = URLComponents()
+        comps.scheme = scheme
+        switch target {
+        case .all:
+            comps.host = allHost
+        case .favourites:
+            comps.host = favouritesHost
+        case .collection(let id):
+            comps.host = collectionHost
+            comps.path = "/\(id.uuidString.lowercased())"
+        }
+        if let url = comps.url {
+            return url
+        }
+        switch target {
+        case .all:
+            return URL(string: "\(scheme)://\(allHost)") ?? URL(fileURLWithPath: "/")
+        case .favourites:
+            return URL(string: "\(scheme)://\(favouritesHost)") ?? URL(fileURLWithPath: "/")
+        case .collection(let id):
+            return URL(string: "\(scheme)://\(collectionHost)/\(id.uuidString.lowercased())") ?? URL(fileURLWithPath: "/")
+        }
+    }
+
+    public static func make(collectionID: UUID) -> URL {
+        make(.collection(collectionID))
+    }
+
+    public static func collectionURL(id: UUID) -> URL {
+        make(collectionID: id)
+    }
+
+    public static func parse(_ url: URL) -> Target? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch host {
+        case allHost, "":
+            return host.isEmpty ? nil : .all
+        case favouritesHost, "favorites":
+            return .favourites
+        case collectionHost:
+            let comps = url.pathComponents.filter { $0 != "/" }
+            if let first = comps.first, let id = UUID(uuidString: first) {
+                return .collection(id)
+            }
+            return nil
+        default:
+            if let id = UUID(uuidString: host) {
+                return .collection(id)
+            }
+            return nil
+        }
+    }
+
+    public static func isBookmarksURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+
+    public static var localizedTitle: String {
+        GotooL10n.text("bookmarks.title", defaultValue: "Bookmarks")
+    }
+
+    public static var localizedFavouritesTitle: String {
+        GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites")
+    }
+}
+
 public enum AboutMacLocationURL {
     public static let scheme = "gotoo-about-mac"
     public static let overviewHost = "overview"
@@ -1691,6 +1774,35 @@ public struct HashTarget: Identifiable, Hashable, Sendable {
 
 // MARK: - 持久化收藏 / 工作区 / 标签页组 / 服务器
 
+public enum BookmarkContentType: String, CaseIterable, Codable, Hashable, Sendable {
+    case article
+    case video
+    case image
+    case file
+}
+
+public enum BookmarkLayoutMode: String, CaseIterable, Codable, Hashable, Sendable {
+    case grid
+    case headlines
+    case masonry
+    case list
+}
+
+public enum BookmarkSortOrder: String, CaseIterable, Codable, Hashable, Sendable {
+    case dateAdded
+    case title
+    case domain
+}
+
+public enum BookmarkFilterKind: String, CaseIterable, Codable, Hashable, Sendable {
+    case all
+    case articles
+    case videos
+    case images
+    case files
+    case favourites
+}
+
 public struct WebLinkMetadata: Codable, Hashable, Sendable {
     public var urlString: String
     public var title: String?
@@ -1698,6 +1810,8 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
     public var host: String?
     public var previewImagePath: String?
     public var fetchedAt: Date?
+    public var descriptionText: String?
+    public var contentType: BookmarkContentType?
 
     public init(
         urlString: String,
@@ -1705,7 +1819,9 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
         siteName: String? = nil,
         host: String? = nil,
         previewImagePath: String? = nil,
-        fetchedAt: Date? = nil
+        fetchedAt: Date? = nil,
+        descriptionText: String? = nil,
+        contentType: BookmarkContentType? = nil
     ) {
         self.urlString = urlString
         self.title = title
@@ -1713,10 +1829,12 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
         self.host = host ?? URL(string: urlString)?.host
         self.previewImagePath = previewImagePath
         self.fetchedAt = fetchedAt
+        self.descriptionText = descriptionText
+        self.contentType = contentType
     }
 
     private enum CodingKeys: String, CodingKey {
-        case urlString, title, siteName, host, previewImagePath, fetchedAt
+        case urlString, title, siteName, host, previewImagePath, fetchedAt, descriptionText, contentType
     }
 
     public init(from decoder: Decoder) throws {
@@ -1727,6 +1845,8 @@ public struct WebLinkMetadata: Codable, Hashable, Sendable {
         host = try c.decodeIfPresent(String.self, forKey: .host) ?? URL(string: urlString)?.host
         previewImagePath = try c.decodeIfPresent(String.self, forKey: .previewImagePath)
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt)
+        descriptionText = try c.decodeIfPresent(String.self, forKey: .descriptionText)
+        contentType = try c.decodeIfPresent(BookmarkContentType.self, forKey: .contentType)
     }
 
     public var displayTitle: String {
@@ -1812,6 +1932,7 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var tags: [String]
     public var linkMetadata: WebLinkMetadata?
     public var linkedHubID: UUID?
+    public var createdAt: Date?
     public var updatedAt: Date?
 
     public init(
@@ -1826,6 +1947,7 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         tags: [String] = [],
         linkMetadata: WebLinkMetadata? = nil,
         linkedHubID: UUID? = nil,
+        createdAt: Date? = nil,
         updatedAt: Date? = nil
     ) {
         self.id = id
@@ -1839,11 +1961,12 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         self.tags = tags
         self.linkMetadata = linkMetadata
         self.linkedHubID = linkedHubID
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, updatedAt
+        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1867,7 +1990,22 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
         linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    public var effectiveContentType: BookmarkContentType {
+        if let explicit = linkMetadata?.contentType {
+            return explicit
+        }
+        if let url = resolvedWebURL {
+            return LinkMetadataService.classifyContentType(url: url, ogType: nil, mimeType: nil)
+        }
+        return .file
+    }
+
+    public var effectiveCreatedAt: Date {
+        createdAt ?? updatedAt ?? .distantPast
     }
 
     public var isWebLink: Bool {
@@ -2521,6 +2659,12 @@ public struct SavedWindowFrame: Codable, Hashable, Sendable {
     }
 }
 
+/// Sizing behavior for the standalone Peek window.
+public enum PeekSizingMode: String, Codable, CaseIterable, Sendable {
+    case fixed
+    case perFile
+}
+
 public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     public var windowFrame: SavedWindowFrame?
     public var showSidebar: Bool
@@ -3014,6 +3158,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var disabledSkipPresetKeys: [String]
     public var customSkipRules: [TransferSkipRule]
     public var updatedAt: Date?
+    public var webURL: String?
+    public var webRootPath: String?
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3023,6 +3169,117 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public static func parseGroupPath(_ raw: String) -> [String] {
         let separators = CharacterSet(charactersIn: "/>\\")
         return normalizeGroupPath(raw.components(separatedBy: separators))
+    }
+
+    public static func normalizedWebURL(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            var components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !host.isEmpty
+        else {
+            return nil
+        }
+        components.scheme = scheme
+        return components.url?.absoluteString
+    }
+
+    public static func normalizedWebRootPath(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let segments = normalizedPathSegments(trimmed) else { return nil }
+        if segments.isEmpty {
+            return "/"
+        }
+        return "/" + segments.joined(separator: "/")
+    }
+
+    private static func normalizedPathSegments(_ path: String) -> [String]? {
+        var resolved: [String] = []
+        for rawSegment in path.split(separator: "/", omittingEmptySubsequences: true) {
+            let segment = String(rawSegment)
+            if segment == "." {
+                continue
+            }
+            if segment == ".." {
+                if resolved.isEmpty {
+                    return nil
+                }
+                resolved.removeLast()
+                continue
+            }
+            resolved.append(segment)
+        }
+        return resolved
+    }
+
+    public var hasValidWebURL: Bool {
+        Self.normalizedWebURL(webURL) != nil
+    }
+
+    public func mappedWebURL(forRemotePath remotePath: String, isDirectory: Bool = false) -> URL? {
+        guard let normalizedBase = Self.normalizedWebURL(webURL),
+            var components = URLComponents(string: normalizedBase),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !host.isEmpty
+        else {
+            return nil
+        }
+
+        let effectiveRoot = Self.normalizedWebRootPath(webRootPath) ?? Self.normalizedWebRootPath(basePath) ?? "/"
+        guard let rootSegments = Self.normalizedPathSegments(effectiveRoot),
+            let targetSegments = Self.normalizedPathSegments(remotePath)
+        else {
+            return nil
+        }
+
+        guard targetSegments.count >= rootSegments.count,
+            Array(targetSegments.prefix(rootSegments.count)) == rootSegments
+        else {
+            return nil
+        }
+
+        let relativeSegments = targetSegments.dropFirst(rootSegments.count)
+        var segmentAllowed = CharacterSet.urlPathAllowed
+        segmentAllowed.remove(charactersIn: "/?#%")
+
+        var encodedRelative: [String] = []
+        encodedRelative.reserveCapacity(relativeSegments.count)
+        for segment in relativeSegments {
+            guard let encoded = segment.addingPercentEncoding(withAllowedCharacters: segmentAllowed) else {
+                return nil
+            }
+            encodedRelative.append(encoded)
+        }
+
+        var baseEncodedPath = components.percentEncodedPath
+        while baseEncodedPath.hasSuffix("/") {
+            baseEncodedPath.removeLast()
+        }
+
+        var joinedPath = baseEncodedPath
+        for segment in encodedRelative {
+            joinedPath += "/\(segment)"
+        }
+        if isDirectory {
+            if !joinedPath.hasSuffix("/") {
+                joinedPath += "/"
+            }
+        } else if joinedPath.isEmpty {
+            joinedPath = "/"
+        }
+
+        components.scheme = scheme
+        components.percentEncodedPath = joinedPath
+        components.query = nil
+        components.fragment = nil
+        return components.url
     }
 
     public var groupPathDisplayString: String {
@@ -3046,7 +3303,9 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         skipRuleOverrideMode: ServerSkipRuleOverrideMode = .inherit,
         disabledSkipPresetKeys: [String] = [],
         customSkipRules: [TransferSkipRule] = [],
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        webURL: String? = nil,
+        webRootPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -3065,6 +3324,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.disabledSkipPresetKeys = disabledSkipPresetKeys
         self.customSkipRules = customSkipRules
         self.updatedAt = updatedAt
+        self.webURL = Self.normalizedWebURL(webURL)
+        self.webRootPath = Self.normalizedWebRootPath(webRootPath)
     }
 
     public init(from decoder: Decoder) throws {
@@ -3087,6 +3348,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         disabledSkipPresetKeys = try c.decodeIfPresent([String].self, forKey: .disabledSkipPresetKeys) ?? []
         customSkipRules = try c.decodeIfPresent([TransferSkipRule].self, forKey: .customSkipRules) ?? []
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
+        webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
     }
 
     public var displayURL: String {
@@ -3150,6 +3413,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case section
     case location
     case bookmark
+    case bookmarkCollection
     case smartFolder
     case volume
     case cloud
@@ -3193,6 +3457,7 @@ public final class SidebarNode: Identifiable {
     public var syncPreset: SyncPreset?
     public var bookmarkID: UUID?
     public var bookmark: SavedBookmark?
+    public var bookmarkCollectionID: UUID?
     public var smartFolderID: UUID?
     public var smartFolder: SmartFolder?
     public var serverID: UUID?
@@ -3230,6 +3495,7 @@ public final class SidebarNode: Identifiable {
         syncPreset: SyncPreset? = nil,
         bookmarkID: UUID? = nil,
         bookmark: SavedBookmark? = nil,
+        bookmarkCollectionID: UUID? = nil,
         smartFolderID: UUID? = nil,
         smartFolder: SmartFolder? = nil,
         serverID: UUID? = nil,
@@ -3266,6 +3532,7 @@ public final class SidebarNode: Identifiable {
         self.syncPreset = syncPreset
         self.bookmarkID = bookmarkID
         self.bookmark = bookmark
+        self.bookmarkCollectionID = bookmarkCollectionID
         self.smartFolderID = smartFolderID
         self.smartFolder = smartFolder
         self.serverID = serverID
@@ -3340,6 +3607,7 @@ public final class SidebarNode: Identifiable {
 
 public enum PaneLoadSource: Equatable, Sendable {
     case localDirectory(DirectoryLoadError)
+    case localFlatView
     case cloudDirectory(accountID: UUID, folderID: String)
     case cloudSearch(accountID: UUID, query: String)
     case webdav(serverID: UUID, path: String)
@@ -3347,6 +3615,116 @@ public enum PaneLoadSource: Equatable, Sendable {
     case ftp(serverID: UUID, path: String)
     case archiveDirectory(archiveURL: URL, internalPath: String)
     case archiveSearch(archiveURL: URL, internalPath: String, query: String)
+}
+
+public enum FlatViewScope: Equatable, Hashable, Sendable {
+    case currentFolder
+    case selectedFolders([URL])
+
+    public var isSelectedFolders: Bool {
+        if case .selectedFolders = self { return true }
+        return false
+    }
+
+    public var selectedFolderCount: Int {
+        if case .selectedFolders(let urls) = self { return urls.count }
+        return 0
+    }
+
+    public func rootURLs(paneRoot: URL) -> [URL] {
+        switch self {
+        case .currentFolder:
+            return [paneRoot]
+        case .selectedFolders(let urls):
+            return urls
+        }
+    }
+}
+
+public enum FlatViewTruncationReason: Equatable, Hashable, Sendable {
+    case maxItems(limit: Int)
+    case maxDepth(limit: Int)
+    case both(maxItems: Int, maxDepth: Int)
+
+    public var localizedMessage: String {
+        switch self {
+        case .maxItems(let limit):
+            return String(
+                format: GotooL10n.text(
+                    "flatView.truncated.maxItems",
+                    defaultValue: "Showing the first %lld items (flat view item limit reached)."
+                ),
+                Int64(limit)
+            )
+        case .maxDepth(let limit):
+            return String(
+                format: GotooL10n.text(
+                    "flatView.truncated.maxDepth",
+                    defaultValue: "Subfolders deeper than %lld levels were skipped."
+                ),
+                Int64(limit)
+            )
+        case .both(let maxItems, let maxDepth):
+            return String(
+                format: GotooL10n.text(
+                    "flatView.truncated.both",
+                    defaultValue: "Showing up to %lld items within %lld folder levels (flat view limits reached)."
+                ),
+                Int64(maxItems),
+                Int64(maxDepth)
+            )
+        }
+    }
+}
+
+public struct FlatViewOptions: Equatable, Hashable, Sendable {
+    public static let defaultMaxDepth: Int = 32
+    public static let defaultMaxItemCount: Int = 20_000
+    public static let minMaxDepth: Int = 1
+    public static let maxAllowedDepth: Int = 128
+    public static let minMaxItemCount: Int = 100
+    public static let maxAllowedItemCount: Int = 200_000
+
+    public var maxDepth: Int
+    public var maxItemCount: Int
+
+    public init(
+        maxDepth: Int = Self.defaultMaxDepth,
+        maxItemCount: Int = Self.defaultMaxItemCount
+    ) {
+        self.maxDepth = max(0, maxDepth)
+        self.maxItemCount = max(0, maxItemCount)
+    }
+
+    public static func clamped(maxDepth: Int, maxItemCount: Int) -> FlatViewOptions {
+        FlatViewOptions(
+            maxDepth: min(maxAllowedDepth, max(minMaxDepth, maxDepth)),
+            maxItemCount: min(maxAllowedItemCount, max(minMaxItemCount, maxItemCount))
+        )
+    }
+}
+
+public struct FlatViewState: Equatable, Hashable, Sendable {
+    public var scope: FlatViewScope
+    public var maxDepth: Int
+    public var maxItemCount: Int
+    public var truncationReason: FlatViewTruncationReason?
+
+    public init(
+        scope: FlatViewScope = .currentFolder,
+        maxDepth: Int = FlatViewOptions.defaultMaxDepth,
+        maxItemCount: Int = FlatViewOptions.defaultMaxItemCount,
+        truncationReason: FlatViewTruncationReason? = nil
+    ) {
+        self.scope = scope
+        self.maxDepth = max(0, maxDepth)
+        self.maxItemCount = max(0, maxItemCount)
+        self.truncationReason = truncationReason
+    }
+
+    public var options: FlatViewOptions {
+        FlatViewOptions(maxDepth: maxDepth, maxItemCount: maxItemCount)
+    }
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -3475,6 +3853,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public var cloudBreadcrumbs: [CloudBreadcrumb]
     public var activeArchiveURL: URL?
     public var archiveInternalPath: String
+    public var flatViewState: FlatViewState?
     public var isPinned: Bool
     public var isLocked: Bool
 
@@ -3496,6 +3875,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
         activeArchiveURL: URL? = nil,
         archiveInternalPath: String = "",
+        flatViewState: FlatViewState? = nil,
         isPinned: Bool = false,
         isLocked: Bool = false
     ) {
@@ -3512,6 +3892,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         self.cloudBreadcrumbs = cloudBreadcrumbs
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
+        self.flatViewState = flatViewState
         self.isPinned = isPinned
         self.isLocked = isLocked
     }
@@ -3526,6 +3907,9 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         }
         if AboutMacLocationURL.isAboutMacURL(currentURL) {
             return AboutMacLocationURL.localizedTitle
+        }
+        if BookmarksLocationURL.isBookmarksURL(currentURL) {
+            return BookmarksLocationURL.localizedTitle
         }
         if activeCloudAccountID != nil {
             return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
@@ -3962,6 +4346,41 @@ public struct PaneState: Identifiable, Sendable {
         set { mutateActivePaneTab { $0.archiveInternalPath = newValue } }
     }
 
+    public var flatViewState: FlatViewState? {
+        get { activePaneTab.flatViewState }
+        set { mutateActivePaneTab { $0.flatViewState = newValue } }
+    }
+
+    public var isLocalDirectoryPane: Bool {
+        activeServerID == nil
+            && activeCloudAccountID == nil
+            && !isBrowsingArchive
+            && !isShowingHome
+            && !isShowingAboutMac
+            && !ProjectHubLocationURL.isHubURL(currentURL)
+            && currentURL.isFileURL
+    }
+
+    public var isFlatViewActive: Bool {
+        flatViewState != nil && isLocalDirectoryPane && !isSearching && activeSmartFolderID == nil
+    }
+
+    public mutating func resetFlatViewState() {
+        flatViewState = nil
+        switch loadState {
+        case .loading(let source, _):
+            if case .localFlatView = source {
+                loadState = .idle
+            }
+        case .failed(let source, _, _, _):
+            if case .localFlatView = source {
+                loadState = .idle
+            }
+        case .idle:
+            break
+        }
+    }
+
     public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
         var actions: [PaneLoadAction] = []
         if error.showsPrivacySettingsAction {
@@ -3989,6 +4408,10 @@ public struct PaneState: Identifiable, Sendable {
 
     public var isShowingAboutMac: Bool {
         AboutMacLocationURL.isAboutMacURL(currentURL)
+    }
+
+    public var isShowingBookmarks: Bool {
+        BookmarksLocationURL.isBookmarksURL(currentURL)
     }
 
     public var searchBackend: PaneSearchBackend {
@@ -4040,7 +4463,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .localDirectory, .archiveDirectory, .archiveSearch:
+            case .localDirectory, .localFlatView, .archiveDirectory, .archiveSearch:
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
@@ -4070,7 +4493,7 @@ public struct PaneState: Identifiable, Sendable {
             switch source {
             case .webdav, .sftp, .ftp:
                 return message
-            case .localDirectory, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
+            case .localDirectory, .localFlatView, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
                 return nil
             }
         }
@@ -4436,6 +4859,12 @@ public struct WindowTab: Identifiable, Sendable {
         if AboutMacLocationURL.isAboutMacURL(active.currentURL) {
             return AboutMacLocationURL.localizedTitle
         }
+        if BookmarksLocationURL.isBookmarksURL(active.currentURL) {
+            if let title = active.activePaneTab.customTitle, !title.isEmpty {
+                return title
+            }
+            return BookmarksLocationURL.localizedTitle
+        }
         if active.activeCloudAccountID != nil {
             return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent
         }
@@ -4460,7 +4889,101 @@ public extension Array {
     }
 }
 
-// MARK: - 新建文件模板 / 快捷启动 / 文件规则着色
+// MARK: - 新建文件格式预设 / 模板 / 快捷启动 / 文件规则着色
+
+/// 行内新建文件快速格式预设（Text / Markdown / Rich Text / HTML / JSON / CSV）。
+public enum NewFileFormatPreset: String, CaseIterable, Hashable, Sendable {
+    case txt
+    case md
+    case rtf
+    case html
+    case json
+    case csv
+
+    public var fileExtension: String { rawValue }
+
+    public var localizedTitle: String {
+        switch self {
+        case .txt:
+            return GotooL10n.text("newFile.format.txt", defaultValue: "Text")
+        case .md:
+            return GotooL10n.text("newFile.format.md", defaultValue: "Markdown")
+        case .rtf:
+            return GotooL10n.text("newFile.format.rtf", defaultValue: "Rich Text")
+        case .html:
+            return GotooL10n.text("newFile.format.html", defaultValue: "HTML")
+        case .json:
+            return GotooL10n.text("newFile.format.json", defaultValue: "JSON")
+        case .csv:
+            return GotooL10n.text("newFile.format.csv", defaultValue: "CSV")
+        }
+    }
+
+    public var toolTip: String {
+        "\(localizedTitle) (.\(fileExtension))"
+    }
+
+    /// 空白新建文件在提交为该格式时需要写入的最小头部字节（仅 `.rtf` 需要最小 RTF 头）。
+    public var emptyFileStarterData: Data? {
+        switch self {
+        case .rtf:
+            return Data("{\\rtf1\\ansi\\deff0\n}".utf8)
+        case .txt, .md, .html, .json, .csv:
+            return nil
+        }
+    }
+
+    public static func matching(fileExtension: String) -> NewFileFormatPreset? {
+        let normalized =
+            fileExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        guard !normalized.isEmpty else { return nil }
+        return NewFileFormatPreset(rawValue: normalized)
+    }
+
+    public static func matching(fileName: String) -> NewFileFormatPreset? {
+        let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let ext = (trimmed as NSString).pathExtension
+        return matching(fileExtension: ext)
+    }
+
+    /// 仅替换末尾扩展名并保留已输入的主文件名；若输入为空则回退为 `untitled.<ext>`。
+    public static func replacingExtension(in fileName: String, with preset: NewFileFormatPreset) -> String {
+        let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "untitled.\(preset.fileExtension)"
+        }
+        let ns = trimmed as NSString
+        let ext = ns.pathExtension
+        var stem: String
+        if !ext.isEmpty {
+            stem = ns.deletingPathExtension
+        } else {
+            stem = trimmed
+            while stem.count > 1 && stem.hasSuffix(".") {
+                stem.removeLast()
+            }
+        }
+        if stem.isEmpty || stem == "." {
+            stem = "untitled"
+        }
+        return "\(stem).\(preset.fileExtension)"
+    }
+
+    /// 返回新文件名的 UTF-16 主文件名选区范围（不含扩展名）。
+    public static func stemSelectionRange(for fileName: String) -> NSRange {
+        InlineRenameOverlayField.stemSelectionRange(for: fileName, isDirectory: false)
+    }
+
+    /// 应用格式预设并同时返回更新后的文件名与 UTF-16 主文件名选区范围。
+    public static func applying(_ preset: NewFileFormatPreset, to fileName: String) -> (fileName: String, stemRange: NSRange) {
+        let updated = replacingExtension(in: fileName, with: preset)
+        return (updated, stemSelectionRange(for: updated))
+    }
+}
 
 public struct NewFileTemplate: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID

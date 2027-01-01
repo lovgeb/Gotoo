@@ -1601,6 +1601,22 @@
         }
       }
     },
+    "mcp.action.writePendingQueue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write pending approval queue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入待审队列"
+          }
+        }
+      }
+    },
     "mcp.policy.outOfScopeDirectory": {
       "localizations": {
         "en": {

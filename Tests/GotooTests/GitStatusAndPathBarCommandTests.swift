@@ -434,8 +434,10 @@ struct GitStatusAndPathBarCommandTests {
 
         var openedTerminalURL: URL?
         var copiedBranch: String?
+        var selectedGitFileURL: URL?
         statusPath.onOpenGitTerminal = { openedTerminalURL = $0 }
         statusPath.onCopyGitBranch = { copiedBranch = $0 }
+        statusPath.onSelectGitFile = { selectedGitFileURL = $0 }
         statusPath.toggleGitStatusPopover()
 
         let controller = statusPath.gitPopoverPresenterForTesting.activeController
@@ -443,6 +445,7 @@ struct GitStatusAndPathBarCommandTests {
         #expect(controller?.displayedModifiedCountForTesting == 1)
         #expect(controller?.displayedUntrackedCountForTesting == 1)
         #expect(controller?.displayedDeletedCountForTesting == 1)
+        #expect(controller?.fileRowViewsForTesting.count == 3)
 
         controller?.copyBranchName()
         #expect(copiedBranch == "main")
@@ -451,6 +454,12 @@ struct GitStatusAndPathBarCommandTests {
         statusPath.toggleGitStatusPopover()
         statusPath.gitPopoverPresenterForTesting.activeController?.openInTerminal()
         #expect(openedTerminalURL == repoRoot)
+
+        statusPath.toggleGitStatusPopover()
+        let firstRow = statusPath.gitPopoverPresenterForTesting.activeController?.fileRowViewsForTesting.first
+        #expect(firstRow?.handleKeyboardPrimaryAction() == true)
+        #expect(selectedGitFileURL == repoRoot.appendingPathComponent("Sources/App.swift").standardizedFileURL)
+        #expect(statusPath.gitPopoverPresenterForTesting.activeController == nil)
 
         // Switching to archive immediately hides chip
         let archiveURL = ArchiveLocationURL.make(archiveURL: URL(fileURLWithPath: "/tmp/test.zip"), internalPath: "")
@@ -468,10 +477,18 @@ struct GitStatusAndPathBarCommandTests {
 
         // PathBarView
         let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        var pathBarSelectedGitFileURL: URL?
+        pathBar.onSelectGitFile = { pathBarSelectedGitFileURL = $0 }
         pathBar.setURL(repoRoot)
         pathBar.setGitStatus(sampleStatus)
         pathBar.layoutSubtreeIfNeeded()
         #expect(pathBar.isShowingGitStatusChip)
+
+        pathBar.toggleGitStatusPopover()
+        let pathBarRow = pathBar.gitPopoverPresenterForTesting.activeController?.fileRowViewsForTesting.first
+        #expect(pathBarRow?.accessibilityPerformPress() == true)
+        #expect(pathBarSelectedGitFileURL == repoRoot.appendingPathComponent("Sources/App.swift").standardizedFileURL)
+        #expect(pathBar.gitPopoverPresenterForTesting.activeController == nil)
 
         pathBar.frame = NSRect(x: 0, y: 0, width: 160, height: 28)
         pathBar.layoutSubtreeIfNeeded()
@@ -481,6 +498,155 @@ struct GitStatusAndPathBarCommandTests {
         pathBar.setURL(CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root"))
         pathBar.layoutSubtreeIfNeeded()
         #expect(!pathBar.isShowingGitStatusChip)
+    }
+
+    @Test("GitStatusPopoverController file rows activate modified, renamed, untracked, and deleted entries and close the popover")
+    func popoverFileRowsActivateAndDismiss() throws {
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-repo-rows")
+        let modified = GitChangedFile(path: "Sources/App.swift", kind: .modified, statusCode: "M")
+        let renamed = GitChangedFile(
+            path: "Sources/Renamed.swift",
+            originalPath: "Sources/Legacy.swift",
+            kind: .modified,
+            statusCode: "R"
+        )
+        let untracked = GitChangedFile(path: "Sources/New.swift", kind: .untracked, statusCode: "?")
+        let deleted = GitChangedFile(path: "Docs/Old.md", kind: .deleted, statusCode: "D")
+
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "feature/clickable-rows",
+            modifiedFiles: [modified, renamed],
+            untrackedFiles: [untracked],
+            deletedFiles: [deleted]
+        )
+
+        let controller = GitStatusPopoverController(status: status)
+        var selectedURLs: [URL] = []
+        var closeCount = 0
+        controller.onSelectFile = { selectedURLs.append($0) }
+        controller.onRequestClose = { closeCount += 1 }
+        _ = controller.view
+
+        let rows = controller.fileRowViewsForTesting
+        try #require(rows.count == 4)
+
+        for row in rows {
+            #expect(row.accessibilityRole() == .button)
+            let label = row.accessibilityLabel() ?? ""
+            #expect(!label.isEmpty)
+            let tip = row.toolTip ?? ""
+            #expect(!tip.isEmpty)
+        }
+
+        #expect(rows[0].handleKeyboardPrimaryAction() == true)
+        #expect(rows[1].accessibilityPerformPress() == true)
+        #expect(rows[2].handleKeyboardPrimaryAction() == true)
+        #expect(rows[3].accessibilityPerformPress() == true)
+
+        let expectedURLs = [
+            repoRoot.appendingPathComponent("Sources/App.swift").standardizedFileURL,
+            repoRoot.appendingPathComponent("Sources/Renamed.swift").standardizedFileURL,
+            repoRoot.appendingPathComponent("Sources/New.swift").standardizedFileURL,
+            repoRoot.appendingPathComponent("Docs/Old.md").standardizedFileURL,
+        ]
+        #expect(selectedURLs == expectedURLs)
+        #expect(closeCount == 4)
+    }
+
+    @Test("GitStatusPopoverController rejects file paths that escape repositoryRoot")
+    func popoverRejectsPathsEscapingRepositoryRoot() {
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-repo")
+        let escapingFiles = [
+            GitChangedFile(path: "../outside.txt", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: "Sources/../../outside.txt", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: "../demo-git-repo-evil/secret.txt", kind: .untracked, statusCode: "?"),
+            GitChangedFile(path: "/etc/passwd", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: ".", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: "", kind: .deleted, statusCode: "D"),
+        ]
+
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "main",
+            modifiedFiles: escapingFiles
+        )
+        let controller = GitStatusPopoverController(status: status)
+        var selectedCount = 0
+        var closeCount = 0
+        controller.onSelectFile = { _ in selectedCount += 1 }
+        controller.onRequestClose = { closeCount += 1 }
+
+        for file in escapingFiles {
+            #expect(GitStatusPopoverController.resolvedFileURL(for: file, in: repoRoot) == nil)
+            controller.selectFile(file)
+        }
+
+        #expect(selectedCount == 0)
+        #expect(closeCount == 0)
+    }
+
+    @Test("MainWindowController.resolveGitRevealTarget falls back to nearest existing ancestor inside repositoryRoot")
+    func resolveGitRevealTargetAncestorFallback() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-reveal-\(UUID().uuidString)", isDirectory: true)
+        let repoRoot = tempRoot.appendingPathComponent("repo", isDirectory: true)
+        let sourcesDir = repoRoot.appendingPathComponent("Sources", isDirectory: true)
+        let docsNestedDir = repoRoot.appendingPathComponent("Docs/Nested", isDirectory: true)
+        try fm.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: docsNestedDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let existingFile = sourcesDir.appendingPathComponent("App.swift")
+        try "// app\n".write(to: existingFile, atomically: true, encoding: .utf8)
+
+        // Existing file reveals itself in parent folder
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: existingFile, repositoryRoot: repoRoot)
+                == .revealFile(existingFile.standardizedFileURL)
+        )
+
+        // Deleted file whose immediate parent still exists reveals in that parent folder
+        let deletedInExistingParent = docsNestedDir.appendingPathComponent("Old.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: deletedInExistingParent, repositoryRoot: repoRoot)
+                == .revealFile(deletedInExistingParent.standardizedFileURL)
+        )
+
+        // Deleted file whose nested parent folders were removed falls back to nearest existing ancestor inside repo
+        let deletedInRemovedNestedDir =
+            docsNestedDir
+            .appendingPathComponent("RemovedA", isDirectory: true)
+            .appendingPathComponent("RemovedB", isDirectory: true)
+            .appendingPathComponent("Gone.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: deletedInRemovedNestedDir, repositoryRoot: repoRoot)
+                == .openFolder(docsNestedDir.standardizedFileURL)
+        )
+
+        // Deleted file whose entire top-level folder was removed falls back to repositoryRoot
+        let deletedInRemovedTopDir =
+            repoRoot
+            .appendingPathComponent("VanishedDir", isDirectory: true)
+            .appendingPathComponent("Sub", isDirectory: true)
+            .appendingPathComponent("Gone.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: deletedInRemovedTopDir, repositoryRoot: repoRoot)
+                == .openFolder(repoRoot.standardizedFileURL)
+        )
+
+        // Escaping path outside repositoryRoot is rejected
+        let escapingFile = tempRoot.appendingPathComponent("outside.txt")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: escapingFile, repositoryRoot: repoRoot) == nil
+        )
+
+        // Missing repositoryRoot never walks above repositoryRoot
+        let missingRepoRoot = tempRoot.appendingPathComponent("nonexistent-repo", isDirectory: true)
+        let fileInMissingRepo = missingRepoRoot.appendingPathComponent("Sub/Gone.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: fileInMissingRepo, repositoryRoot: missingRepoRoot) == nil
+        )
     }
 
     // MARK: - 5. Untrusted Config & Quarantine Hardening
@@ -843,6 +1009,132 @@ struct GitStatusAndPathBarCommandTests {
             #expect(liveStatus?.uncommittedCount == 1)
             #expect(liveStatus?.untrackedFiles.map(\.path) == ["README.md"])
         }
+    }
+
+    // MARK: - 6. PathBarView & StatusBarPathView Inline Path Recovery
+
+    @Test("PathBarView keeps editing open on missing local path, suggests fuzzy match, creates folder, and bypasses non-local URLs")
+    func pathBarInlineRecoveryAndNonLocalBypass() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-pathbar-recovery-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = tempRoot.appendingPathComponent("Documents", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        pathBar.homeDirectoryProvider = { tempRoot }
+        pathBar.setURL(tempRoot)
+
+        var routes: [PathBarCommandRoute] = []
+        pathBar.onCommandRoute = { routes.append($0) }
+
+        // 1. Typo in local path keeps editing open and presents recovery popover
+        pathBar.beginEditing()
+        pathBar.submitEditedInput(tempRoot.appendingPathComponent("Docuemnts").path)
+        await pathBar.waitForPendingPathValidationForTesting()
+
+        #expect(pathBar.isEditingForTesting == true)
+        let controller = try #require(pathBar.recoveryPopoverPresenterForTesting.activeController)
+        #expect(controller.diagnosis.missingSegment == "Docuemnts")
+        #expect(controller.hasSuggestionButtonForTesting == true)
+        #expect(controller.hasCreateFolderButtonForTesting == true)
+
+        // Triggering suggestion jumps to Documents and exits editing
+        controller.triggerSuggestionForTesting()
+        await pathBar.waitForPendingPathValidationForTesting()
+        #expect(pathBar.isEditingForTesting == false)
+        #expect(routes.last == .navigate(docsDir.standardizedFileURL))
+
+        // 2. Missing path creation creates directory on disk and navigates to it
+        let createdTarget = tempRoot.appendingPathComponent("FreshFolder/Nested", isDirectory: true)
+        pathBar.beginEditing()
+        pathBar.submitEditedInput(createdTarget.path)
+        await pathBar.waitForPendingPathValidationForTesting()
+
+        let createController = try #require(pathBar.recoveryPopoverPresenterForTesting.activeController)
+        #expect(createController.hasCreateFolderButtonForTesting == true)
+        createController.triggerCreateFolderForTesting()
+        await pathBar.waitForPendingPathValidationForTesting()
+
+        var isDir: ObjCBool = false
+        #expect(fm.fileExists(atPath: createdTarget.path, isDirectory: &isDir) && isDir.boolValue)
+        #expect(pathBar.isEditingForTesting == false)
+        #expect(routes.last == .navigate(createdTarget.standardizedFileURL))
+
+        // 3. Non-local URL schemes bypass local missing-path validation immediately
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "folder-9")
+        let remoteURL = RemoteLocationURL.make(serverID: UUID(), remotePath: "/srv/data")
+        let archiveURL = ArchiveLocationURL.make(archiveURL: tempRoot.appendingPathComponent("demo.zip"), internalPath: "src")
+        let homeURL = HomeLocationURL.startURL
+
+        for nonLocal in [cloudURL, remoteURL, archiveURL, homeURL] {
+            pathBar.beginEditing()
+            pathBar.submitEditedInput(nonLocal.absoluteString)
+            #expect(pathBar.isEditingForTesting == false)
+            #expect(pathBar.recoveryPopoverPresenterForTesting.activeController == nil)
+            #expect(routes.last == .navigate(nonLocal))
+        }
+    }
+
+    @Test("StatusBarPathView keeps editing open on missing local path, supports recovery actions, and bypasses non-local URLs")
+    func statusBarPathInlineRecoveryAndNonLocalBypass() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-statusbar-recovery-\(UUID().uuidString)", isDirectory: true)
+        let projectsDir = tempRoot.appendingPathComponent("Projects", isDirectory: true)
+        try fm.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        statusPath.homeDirectoryProvider = { tempRoot }
+        statusPath.configure(
+            with: PanePathDisplayInfo(
+                url: tempRoot,
+                displayPath: tempRoot.path,
+                editablePath: tempRoot.path,
+                locationSymbol: "folder"
+            )
+        )
+
+        var routes: [PathBarCommandRoute] = []
+        statusPath.onCommandRoute = { routes.append($0) }
+
+        // 1. Typo keeps editing open and offers fuzzy suggestion
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath(tempRoot.appendingPathComponent("Porjects").path)
+        await statusPath.waitForPendingPathValidationForTesting()
+
+        #expect(statusPath.isEditingPath == true)
+        let controller = try #require(statusPath.recoveryPopoverPresenterForTesting.activeController)
+        #expect(controller.diagnosis.missingSegment == "Porjects")
+        #expect(controller.diagnosis.suggestedMatchURL?.standardizedFileURL == projectsDir.standardizedFileURL)
+
+        controller.triggerSuggestionForTesting()
+        await statusPath.waitForPendingPathValidationForTesting()
+        #expect(statusPath.isEditingPath == false)
+        #expect(routes.last == .navigate(projectsDir.standardizedFileURL))
+
+        // 2. Create This Folder creates directory and navigates
+        let newFolder = tempRoot.appendingPathComponent("CreatedFromStatusBar", isDirectory: true)
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath(newFolder.path)
+        await statusPath.waitForPendingPathValidationForTesting()
+
+        let createController = try #require(statusPath.recoveryPopoverPresenterForTesting.activeController)
+        createController.triggerCreateFolderForTesting()
+        await statusPath.waitForPendingPathValidationForTesting()
+
+        var isDir: ObjCBool = false
+        #expect(fm.fileExists(atPath: newFolder.path, isDirectory: &isDir) && isDir.boolValue)
+        #expect(statusPath.isEditingPath == false)
+        #expect(routes.last == .navigate(newFolder.standardizedFileURL))
+
+        // 3. Non-local URL bypasses local validation
+        let remoteURL = RemoteLocationURL.make(serverID: UUID(), remotePath: "/var/log")
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath(remoteURL.absoluteString)
+        #expect(statusPath.isEditingPath == false)
+        #expect(statusPath.recoveryPopoverPresenterForTesting.activeController == nil)
+        #expect(routes.last == .navigate(remoteURL))
     }
 
     // MARK: - Hardening Test Helpers

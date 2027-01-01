@@ -587,6 +587,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"
             ),
             (
+                GotooL10n.text("commandPalette.action.toggleFlatView.title", defaultValue: "Toggle Flat View"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleFlatView.subtitle",
+                    defaultValue: "List all descendant files in the current folder without moving them"
+                ),
+                "list.bullet.indent", sc(.toggleFlatView), "toggleFlatView"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.toggleFlatViewSelected.title", defaultValue: "Flat View for Selected Folders"),
+                GotooL10n.text(
+                    "commandPalette.action.toggleFlatViewSelected.subtitle",
+                    defaultValue: "List descendant files from only the selected subfolders without moving them"
+                ),
+                "list.bullet.indent", sc(.toggleFlatViewSelected), "toggleFlatViewSelected"
+            ),
+            (
                 GotooL10n.text("commandPalette.action.syncSelect.title", defaultValue: "Compare & Select Differences…"),
                 GotooL10n.text("commandPalette.action.syncSelect.subtitle", defaultValue: "Compare left and right panes and select differing items"),
                 "square.split.2x1", "", "syncSelect"
@@ -603,6 +619,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     defaultValue: "Browse archive entries read-only inline with search, Quick Look, and extraction"
                 ),
                 "archivebox", "", "browseArchive"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.splitFile.title", defaultValue: "Split File…"),
+                GotooL10n.text(
+                    "commandPalette.action.splitFile.subtitle",
+                    defaultValue: "Split a local file into raw numbered parts (.001) with optional CRC32 checksum"
+                ),
+                "scissors", "", "splitFile"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.combineFiles.title", defaultValue: "Combine Files…"),
+                GotooL10n.text(
+                    "commandPalette.action.combineFiles.subtitle",
+                    defaultValue: "Recombine numbered part files (.001) with optional CRC32 verification"
+                ),
+                "doc.on.doc.fill", "", "combineFiles"
             ),
             (
                 GotooL10n.text("commandPalette.action.matchSelect.title", defaultValue: "Select by Criteria…"),
@@ -720,6 +752,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 GotooL10n.text("commandPalette.action.connectServer.title", defaultValue: "Connect to Server…"),
                 GotooL10n.text("commandPalette.action.connectServer.subtitle", defaultValue: "Connect via WebDAV / SFTP / SMB / FTP"),
                 "server.rack", sc(.connectServer), "connectServer"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.importServerBookmarks.title", defaultValue: "Import Server Bookmarks…"),
+                GotooL10n.text(
+                    "commandPalette.action.importServerBookmarks.subtitle",
+                    defaultValue: "Import from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
+                ),
+                "square.and.arrow.down", "", "importServerBookmarks"
             ),
             (
                 GotooL10n.text("commandPalette.action.connectCloudDrive.title", defaultValue: "Connect Cloud Drive (Google Drive / 123Pan)…"),
@@ -1128,19 +1168,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     payload: .action("tailscaleSSH:\(node.id)")
                 ))
         }
-        for srv in state.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
-            list.append(
-                Command(
-                    title: String(
-                        format: GotooL10n.text("commandPalette.ssh.savedTitle", defaultValue: "SSH Connect: %@"),
-                        srv.name
-                    ),
-                    subtitle: "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)",
-                    icon: "network",
-                    shortcut: "",
-                    payload: .action("sshSavedServer:\(srv.id.uuidString)")
-                ))
-        }
+        list.append(contentsOf: Self.savedServerCommands(for: state.settings.savedServers))
         if state.settings.showSSHConfigHosts {
             for entry in state.sshConfigHosts where !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: entry) {
                 list.append(
@@ -1429,6 +1457,51 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ))
 
         allCommands = list
+    }
+
+    internal static func savedServerCommands(for servers: [ServerConnectionConfig]) -> [Command] {
+        var commands: [Command] = []
+        for srv in servers {
+            let endpoint = "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)"
+            var subtitleParts: [String] = [srv.kind.rawValue, endpoint]
+            let groupDisplay = srv.groupPathDisplayString
+            if !groupDisplay.isEmpty {
+                subtitleParts.append(groupDisplay)
+            }
+            let subtitle = subtitleParts.joined(separator: " · ")
+
+            if srv.kind != .ssh {
+                commands.append(
+                    Command(
+                        title: String(
+                            format: GotooL10n.text(
+                                "commandPalette.remote.savedServerTitle",
+                                defaultValue: "Open Server: %@"
+                            ),
+                            srv.name
+                        ),
+                        subtitle: subtitle,
+                        icon: "server.rack",
+                        shortcut: "",
+                        payload: .action("connectSavedServer:\(srv.id.uuidString)")
+                    ))
+            }
+
+            if srv.kind == .ssh || srv.kind == .sftp {
+                commands.append(
+                    Command(
+                        title: String(
+                            format: GotooL10n.text("commandPalette.ssh.savedTitle", defaultValue: "SSH Connect: %@"),
+                            srv.name
+                        ),
+                        subtitle: subtitle,
+                        icon: "terminal",
+                        shortcut: "",
+                        payload: .action("sshSavedServer:\(srv.id.uuidString)")
+                    ))
+            }
+        }
+        return commands
     }
 
     private func setSemanticLoading(_ loading: Bool) {
