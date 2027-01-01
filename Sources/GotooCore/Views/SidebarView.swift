@@ -530,7 +530,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private let hoverPreviewController = SidebarFavoriteHoverPreviewController()
-    internal var hoverPreviewControllerForTesting: SidebarFavoriteHoverPreviewController { hoverPreviewController }
 
     public func dismissHoverPreview() {
         hoverPreviewController.dismissImmediately()
@@ -4874,7 +4873,6 @@ public struct SidebarFavoritePreviewItem: Sendable, Equatable {
 public final class SidebarFavoriteHoverPreviewController: NSObject, NSPopoverDelegate {
 
     internal var dwellDurationForTesting: Duration = .milliseconds(400)
-    internal var hideGraceDurationForTesting: Duration = .milliseconds(140)
     internal var animatesForTesting: Bool = true
     internal var fetchItemsOverrideForTesting: ((String, Int) async -> [SidebarFavoritePreviewItem])?
 
@@ -5083,10 +5081,9 @@ public final class SidebarFavoriteHoverPreviewController: NSObject, NSPopoverDel
         }
         guard popover?.isShown == true else { return }
         hoverHideTask?.cancel()
-        let grace = hideGraceDurationForTesting
         hoverHideTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: grace)
+                try await Task.sleep(for: .milliseconds(140))
             } catch {
                 return
             }

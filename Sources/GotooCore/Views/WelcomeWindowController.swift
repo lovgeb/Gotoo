@@ -368,7 +368,6 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var mcpClientRowsForTesting: [MCPClientStatusRowView] { mcpClientRows }
     internal var mcpCardForTesting: NSView { mcpCard }
     internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
-    internal var bookmarkCardForTesting: NSView { bookmarkCard }
     internal var bookmarkCountBadgeForTesting: GotooStatusBadge { bookmarkCountBadge }
     internal var detectedBookmarkSourcesForTesting: [DetectedBookmarkSource] { detectedBookmarkSources }
     internal var bookmarkSourceButtonsForTesting: [BookmarkImportSourceFormat: GotooPillButton] {

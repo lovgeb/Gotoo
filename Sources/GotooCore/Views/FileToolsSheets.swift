@@ -1118,7 +1118,6 @@ public final class FileHashWindowController:
     internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
     internal var batchTableViewForTesting: NSTableView { batchTableView }
     internal var statusTextForTesting: String { statusLabel.stringValue }
-    internal var fileNameLabelForTesting: NSTextField { fileNameLabel }
     internal var statusLabelForTesting: NSTextField { statusLabel }
     internal var selectedDetailLabelForTesting: NSTextField { selectedDetailLabel }
     internal var algorithmLabelForTesting: NSTextField { algorithmLabel }
@@ -1131,9 +1130,7 @@ public final class FileHashWindowController:
     internal var streamFallbackBtnForTesting: GotooPillButton { streamFallbackBtn }
     internal var remoteResultForTesting: RemoteChecksumService.RemoteChecksumResult? { remoteResult }
     internal private(set) var batchTableReloadCountForTesting: Int = 0
-    internal var remoteChecksumResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
     internal var sftpBatchChecksumResolverForTesting: (@Sendable ([HashTarget], [ChecksumAlgorithm]) async -> [RemoteChecksumService.RemoteChecksumResolution])?
-    internal var streamingFallbackResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
     internal var batchRowCountForTesting: Int { batchRows.count }
     internal var computedBatchRowCountForTesting: Int {
         batchRows.filter {
@@ -1195,7 +1192,6 @@ public final class FileHashWindowController:
         let target = singleTarget
         let generation = hashGeneration
         let token = ToolOperationCancelToken()
-        let customResolver = remoteChecksumResolverForTesting
         hashCancelToken = token
         streamFallbackBtn.isHidden = true
 
@@ -1208,15 +1204,10 @@ public final class FileHashWindowController:
         operationBar.startIndeterminate(status: queryStatus)
 
         hashTask = Task { @MainActor [weak self] in
-            let resolution: RemoteChecksumService.RemoteChecksumResolution
-            if let customResolver {
-                resolution = await customResolver(target)
-            } else {
-                resolution = await RemoteChecksumService.resolveChecksums(
-                    for: target,
-                    isCancelled: token.isCancelledClosure
-                )
-            }
+            let resolution = await RemoteChecksumService.resolveChecksums(
+                for: target,
+                isCancelled: token.isCancelledClosure
+            )
             guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
             self.hashTask = nil
             self.hashCancelToken = nil
@@ -1232,7 +1223,6 @@ public final class FileHashWindowController:
         let generation = hashGeneration
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
-        let customFallback = streamingFallbackResolverForTesting
         hashCancelToken = token
         streamFallbackBtn.isHidden = true
 
@@ -1245,30 +1235,25 @@ public final class FileHashWindowController:
         operationBar.startDeterminate(status: streamingStatus, fraction: 0.0)
 
         hashTask = Task { @MainActor [weak self] in
-            let resolution: RemoteChecksumService.RemoteChecksumResolution
-            if let customFallback {
-                resolution = await customFallback(target)
-            } else {
-                resolution = await RemoteChecksumService.computeViaStreamingFallback(
-                    for: target,
-                    isCancelled: token.isCancelledClosure,
-                    onProgress: { completedBytes, totalBytes in
-                        let progressText =
-                            totalBytes > 0
-                            ? "\(FileSizeFormatter.formatCompact(completedBytes)) / \(FileSizeFormatter.formatCompact(totalBytes))"
-                            : FileSizeFormatter.formatCompact(completedBytes)
-                        let snapshot = ToolOperationProgress.determinate(
-                            completed: completedBytes,
-                            total: totalBytes,
-                            message: progressText
-                        )
-                        throttler.emit(snapshot) { progress in
-                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                            self.operationBar.update(progress: progress)
-                        }
+            let resolution = await RemoteChecksumService.computeViaStreamingFallback(
+                for: target,
+                isCancelled: token.isCancelledClosure,
+                onProgress: { completedBytes, totalBytes in
+                    let progressText =
+                        totalBytes > 0
+                        ? "\(FileSizeFormatter.formatCompact(completedBytes)) / \(FileSizeFormatter.formatCompact(totalBytes))"
+                        : FileSizeFormatter.formatCompact(completedBytes)
+                    let snapshot = ToolOperationProgress.determinate(
+                        completed: completedBytes,
+                        total: totalBytes,
+                        message: progressText
+                    )
+                    throttler.emit(snapshot) { progress in
+                        guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                        self.operationBar.update(progress: progress)
                     }
-                )
-            }
+                }
+            )
             guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
             self.hashTask = nil
             self.hashCancelToken = nil
@@ -1621,7 +1606,6 @@ public final class FileHashWindowController:
 
             if !remoteTargets.isEmpty {
                 let totalRemote = remoteTargets.count
-                let customRemoteResolver = self.remoteChecksumResolverForTesting
                 self.operationBar.startDeterminate(
                     status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
                     fraction: 0.0
@@ -1674,41 +1658,37 @@ public final class FileHashWindowController:
                 var ftpGroups: [FTPBatchServerGroupKey: FTPBatchServerGroup] = [:]
                 var individualRemoteTargets: [(remoteIndex: Int, target: HashTarget)] = []
 
-                if customRemoteResolver != nil {
-                    individualRemoteTargets = remoteTargets.enumerated().map { (remoteIndex: $0.offset, target: $0.element) }
-                } else {
-                    for (idx, target) in remoteTargets.enumerated() {
-                        switch target.location {
-                        case .sftp:
-                            sftpEntries.append((remoteIndex: idx, rowIndex: remoteRowStartIndex + idx, target: target))
-                        case .ftp(let config, let remotePath, let password, let tailscaleRoute):
-                            let groupKey = FTPBatchServerGroupKey(
-                                capabilityKey: RemoteChecksumService.FTPServerCapabilityKey(
-                                    config: config,
-                                    tailscaleRoute: tailscaleRoute
-                                ),
-                                password: password
+                for (idx, target) in remoteTargets.enumerated() {
+                    switch target.location {
+                    case .sftp:
+                        sftpEntries.append((remoteIndex: idx, rowIndex: remoteRowStartIndex + idx, target: target))
+                    case .ftp(let config, let remotePath, let password, let tailscaleRoute):
+                        let groupKey = FTPBatchServerGroupKey(
+                            capabilityKey: RemoteChecksumService.FTPServerCapabilityKey(
+                                config: config,
+                                tailscaleRoute: tailscaleRoute
+                            ),
+                            password: password
+                        )
+                        let item = RemoteChecksumService.FTPBatchChecksumItem(
+                            remotePath: remotePath,
+                            displayName: target.displayName,
+                            byteCount: target.byteCount
+                        )
+                        let entry = FTPBatchEntry(remoteIndex: idx, item: item, displayName: target.displayName)
+                        if ftpGroups[groupKey] == nil {
+                            ftpGroupOrder.append(groupKey)
+                            ftpGroups[groupKey] = FTPBatchServerGroup(
+                                config: config,
+                                password: password,
+                                tailscaleRoute: tailscaleRoute,
+                                entries: [entry]
                             )
-                            let item = RemoteChecksumService.FTPBatchChecksumItem(
-                                remotePath: remotePath,
-                                displayName: target.displayName,
-                                byteCount: target.byteCount
-                            )
-                            let entry = FTPBatchEntry(remoteIndex: idx, item: item, displayName: target.displayName)
-                            if ftpGroups[groupKey] == nil {
-                                ftpGroupOrder.append(groupKey)
-                                ftpGroups[groupKey] = FTPBatchServerGroup(
-                                    config: config,
-                                    password: password,
-                                    tailscaleRoute: tailscaleRoute,
-                                    entries: [entry]
-                                )
-                            } else {
-                                ftpGroups[groupKey]?.entries.append(entry)
-                            }
-                        default:
-                            individualRemoteTargets.append((remoteIndex: idx, target: target))
+                        } else {
+                            ftpGroups[groupKey]?.entries.append(entry)
                         }
+                    default:
+                        individualRemoteTargets.append((remoteIndex: idx, target: target))
                     }
                 }
 
@@ -1809,16 +1789,11 @@ public final class FileHashWindowController:
                             let entry = individualRemoteTargets[nextIndex]
                             nextIndex += 1
                             group.addTask {
-                                let res: RemoteChecksumService.RemoteChecksumResolution
-                                if let customRemoteResolver {
-                                    res = await customRemoteResolver(entry.target)
-                                } else {
-                                    res = await RemoteChecksumService.resolveChecksums(
-                                        for: entry.target,
-                                        algorithms: [activeAlgorithm],
-                                        isCancelled: token.isCancelledClosure
-                                    )
-                                }
+                                let res = await RemoteChecksumService.resolveChecksums(
+                                    for: entry.target,
+                                    algorithms: [activeAlgorithm],
+                                    isCancelled: token.isCancelledClosure
+                                )
                                 return (entry.remoteIndex, res)
                             }
                         }
@@ -1837,16 +1812,11 @@ public final class FileHashWindowController:
                                 let nextEntry = individualRemoteTargets[nextIndex]
                                 nextIndex += 1
                                 group.addTask {
-                                    let res: RemoteChecksumService.RemoteChecksumResolution
-                                    if let customRemoteResolver {
-                                        res = await customRemoteResolver(nextEntry.target)
-                                    } else {
-                                        res = await RemoteChecksumService.resolveChecksums(
-                                            for: nextEntry.target,
-                                            algorithms: [activeAlgorithm],
-                                            isCancelled: token.isCancelledClosure
-                                        )
-                                    }
+                                    let res = await RemoteChecksumService.resolveChecksums(
+                                        for: nextEntry.target,
+                                        algorithms: [activeAlgorithm],
+                                        isCancelled: token.isCancelledClosure
+                                    )
                                     return (nextEntry.remoteIndex, res)
                                 }
                             }
@@ -5041,7 +5011,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         saveServerCheck.isChecked = save
     }
 
-    public var isSaveToSavedServersCheckedForTesting: Bool { saveServerCheck.isChecked }
     public var currentProtocolForTesting: ServerProtocolKind { kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav }
     public var currentHostInputForTesting: String { hostField.stringValue }
     public var currentPortInputForTesting: String { portField.stringValue }
@@ -5073,10 +5042,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         nameField.stringValue = name
     }
 
-    internal func setGroupInputForTesting(_ group: String) {
-        groupField.stringValue = group
-    }
-
     internal func setUsernameInputForTesting(_ username: String) {
         userField.stringValue = username
     }
@@ -5095,10 +5060,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     internal func setWebRootPathInputForTesting(_ value: String) {
         webRootPathField.stringValue = value
-    }
-
-    internal func setProxyJumpInputForTesting(_ jump: String) {
-        proxyJumpField.stringValue = jump
     }
 
     internal func setSkipRulesForTesting(mode: ServerSkipRuleOverrideMode, custom: String) {

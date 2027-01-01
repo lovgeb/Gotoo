@@ -72,7 +72,6 @@ public final class HomeStartView: NSView {
     internal var inlineSearchHandlerForTesting: ((String, Int, @escaping @MainActor ([FileEntry]) -> Void) -> Void)?
 
     internal static let defaultCustomBackgroundBlurDebounce: Duration = .milliseconds(60)
-    internal var customBackgroundBlurDebounceForTesting: Duration = defaultCustomBackgroundBlurDebounce
 
     private var customBackgroundLoadTask: Task<Void, Never>?
     private var pinnedFolderLoadTask: Task<Void, Never>?
@@ -676,7 +675,7 @@ public final class HomeStartView: NSView {
         let blur = Double(roundedBlur)
         let style = bg.imageStyle
         let shouldDebounce = loadedCustomBackgroundImage != nil && loadedCustomBackgroundPath == path
-        let debounceDuration = shouldDebounce ? customBackgroundBlurDebounceForTesting : .zero
+        let debounceDuration = shouldDebounce ? Self.defaultCustomBackgroundBlurDebounce : .zero
         pendingCustomBackgroundCacheKey = cacheKey
         customBackgroundLoadTask = Task { @MainActor [weak self] in
             if debounceDuration > .zero {

@@ -1266,7 +1266,6 @@ internal final class SmartCleanTierHeaderCell: NSTableCellView {
     internal var isShowingWarningTriangleForTesting: Bool { !warningIcon.isHidden }
     internal var titleLabelForTesting: NSTextField { titleLabel }
     internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
-    internal var sizeLabelForTesting: NSTextField { sizeLabel }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1349,7 +1348,6 @@ internal final class SmartCleanCategoryCell: NSTableCellView {
     internal var expandButtonForTesting: GotooPillButton { expandBtn }
     internal var checkBoxForTesting: GotooCheckBox { checkBox }
     internal var titleLabelForTesting: NSTextField { titleLabel }
-    internal var sizeLabelForTesting: NSTextField { sizeLabel }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1495,7 +1493,6 @@ internal final class SmartCleanItemCell: NSTableCellView {
     internal var checkBoxForTesting: GotooCheckBox { checkBox }
     internal var nameLabelForTesting: NSTextField { nameLabel }
     internal var detailLabelForTesting: NSTextField { detailLabel }
-    internal var sizeLabelForTesting: NSTextField { sizeLabel }
     internal var quickLookButtonForTesting: GotooPillButton { quickLookButton }
     internal var revealButtonForTesting: GotooPillButton { revealButton }
 

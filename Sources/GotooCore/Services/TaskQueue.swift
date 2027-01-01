@@ -836,8 +836,6 @@ public final class TaskQueue {
         return try body()
     }
 
-    public var hasPendingAutoRetryForTesting: Bool { !pendingRetryTasks.isEmpty }
-
     public func hasPendingAutoRetry(for taskID: UUID) -> Bool {
         pendingRetryTasks[taskID] != nil
     }
@@ -3015,10 +3013,6 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     public var tableRowHeightForTesting: CGFloat { table.rowHeight }
     public var isCopyFeedbackVisibleForTesting: Bool { !copyFeedbackLabel.isHidden }
     public var copyFeedbackTextForTesting: String { copyFeedbackLabel.stringValue }
-    public var summaryTextForTesting: String {
-        flushScheduledRefreshIfNeeded()
-        return summaryLabel.stringValue
-    }
     public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
     public var footerButtonTitlesForTesting: [String] {
         [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton].map(\.title)
@@ -3036,7 +3030,6 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         completionActionPopUp.selectItem(at: idx)
         completionActionPopUp.onSelect?(idx, action.localizedTitle)
     }
-    public var speedLimitButtonForTesting: GotooPillButton { speedLimitButton }
     public var speedLimitButtonTitleForTesting: String {
         flushScheduledRefreshIfNeeded()
         return speedLimitButton.title

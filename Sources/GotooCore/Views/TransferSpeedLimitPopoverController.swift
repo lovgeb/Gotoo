@@ -222,11 +222,6 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
     nonisolated(unsafe) private var customInputDebounce: DispatchWorkItem?
     private var isProgrammaticFieldUpdate = false
 
-    internal var presetButtonsForTesting: [TransferSpeedLimitPreset: GotooPillButton] { presetButtons }
-    internal var uploadFieldForTesting: GotooCapsuleTextField { uploadField }
-    internal var downloadFieldForTesting: GotooCapsuleTextField { downloadField }
-    internal var subprocessNoteLabelForTesting: NSTextField { subprocessNoteLabel }
-
     public init(uploadKBps: Int, downloadKBps: Int, hasActiveSubprocessTransfers: Bool) {
         self.uploadKBps = max(0, uploadKBps)
         self.downloadKBps = max(0, downloadKBps)
