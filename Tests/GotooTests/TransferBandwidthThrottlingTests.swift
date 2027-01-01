@@ -515,17 +515,16 @@ struct TransferBandwidthThrottlingTests {
 
         let executorChecks = ThreadSafeFlagBox()
         let unlimitedLimiter = TransferBandwidthLimiter { _ in 0 }
-        let fileStream = try #require(
-            ThrottledUploadStream(
-                source: .file(fileURL),
-                chunkSize: 32 * 1024,
-                bufferSize: 64 * 1024,
-                limiter: unlimitedLimiter,
-                onFileReadForTesting: {
-                    executorChecks.append(BlockingIOExecutor.isRunningOnExecutorForTesting)
-                }
-            )
+        let createdFileStream = ThrottledUploadStream(
+            source: .file(fileURL),
+            chunkSize: 32 * 1024,
+            bufferSize: 64 * 1024,
+            limiter: unlimitedLimiter,
+            onFileReadForTesting: {
+                executorChecks.append(BlockingIOExecutor.isRunningOnExecutorForTesting)
+            }
         )
+        let fileStream = try #require(createdFileStream)
         defer { fileStream.cancel() }
 
         let input = fileStream.inputStream
