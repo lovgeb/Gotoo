@@ -120,7 +120,7 @@ struct AccessoryFormScaleAccessibilityTests {
 
         let rule = TransferSkipRule(
             name: "Build Artifacts",
-            target: .both,
+            target: .any,
             matchField: .name,
             matchMode: .glob,
             patterns: ["*.tmp", "node_modules"],
