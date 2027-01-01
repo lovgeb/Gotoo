@@ -337,30 +337,32 @@ struct FileDiffTests {
         let leftMeta = FileDiffService.FileMetadata(url: leftURL, fileSizeBytes: 200)
         let rightMeta = FileDiffService.FileMetadata(url: rightURL, fileSizeBytes: 210)
 
-        let leftText = [
-            "header1",
-            "header2",
-            "let greeting = \"Hello 👋 world\"",
-            "oldLine",
-            "middle",
-            "removeFirst = 1",
-            "removeSecond = 2",
-            "removeThird = 3",
-            "footer1",
-            "footer2",
-        ].joined(separator: "\n") + "\n"
+        let leftText =
+            [
+                "header1",
+                "header2",
+                "let greeting = \"Hello 👋 world\"",
+                "oldLine",
+                "middle",
+                "removeFirst = 1",
+                "removeSecond = 2",
+                "removeThird = 3",
+                "footer1",
+                "footer2",
+            ].joined(separator: "\n") + "\n"
 
-        let rightText = [
-            "header1",
-            "header2",
-            "let greeting = \"Hello 🌍 world\"",
-            "newLineA",
-            "newLineB",
-            "middle",
-            "removeFirst = 9",
-            "footer1",
-            "footer2",
-        ].joined(separator: "\n") + "\n"
+        let rightText =
+            [
+                "header1",
+                "header2",
+                "let greeting = \"Hello 🌍 world\"",
+                "newLineA",
+                "newLineB",
+                "middle",
+                "removeFirst = 9",
+                "footer1",
+                "footer2",
+            ].joined(separator: "\n") + "\n"
 
         let eagerDoc = FileDiffService.computeTextDiff(
             leftText: leftText,
