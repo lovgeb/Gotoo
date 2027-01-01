@@ -113,29 +113,15 @@ public enum AIPlanExecutor {
             case .createDirectory:
                 guard let dst = op.destinationURL else { continue }
                 guard
-                    let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                    let canonicalDst = validatedCanonicalURL(
                         dst,
-                        settings: settings,
-                        allowedRoots: effectiveRoots
-                    )
-                else {
-                    recordFailure(
-                        op: op,
+                        for: op,
                         fileName: dst.lastPathComponent,
-                        reason: GotooL10n.text(
-                            "ghostDiff.error.pathSecurityReason",
-                            defaultValue: "Path security check failed"
-                        ),
-                        legacyError: String(
-                            format: GotooL10n.text(
-                                "ghostDiff.error.pathSecurityLegacy",
-                                defaultValue: "Path security check failed: %@"
-                            ),
-                            dst.lastPathComponent
-                        )
+                        settings: settings,
+                        allowedRoots: effectiveRoots,
+                        recordFailure: recordFailure
                     )
-                    continue
-                }
+                else { continue }
                 var isExistingDir: ObjCBool = false
                 if !fm.fileExists(atPath: canonicalDst.path, isDirectory: &isExistingDir) {
                     do {
@@ -147,16 +133,11 @@ public enum AIPlanExecutor {
                         succeededOperationIDs.insert(op.id)
                         seq += 1
                     } catch {
-                        let reason = UserFacingErrorMapper.map(error).message
-                        recordFailure(
-                            op: op,
+                        recordMappedError(
+                            error,
+                            for: op,
                             fileName: dst.lastPathComponent,
-                            reason: reason,
-                            legacyError: String(
-                                format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
-                                dst.lastPathComponent,
-                                reason
-                            )
+                            recordFailure: recordFailure
                         )
                     }
                 } else if isExistingDir.boolValue {
@@ -184,52 +165,32 @@ public enum AIPlanExecutor {
                     continue
                 }
                 guard
-                    let canonicalSrc = PrivacyGuard.validatedCanonicalURL(
+                    let canonicalSrc = validatedCanonicalURL(
                         src,
-                        settings: settings,
-                        allowedRoots: effectiveRoots
-                    ),
-                    let canonicalDst = PrivacyGuard.validatedCanonicalURL(
-                        dst,
-                        settings: settings,
-                        allowedRoots: effectiveRoots
-                    )
-                else {
-                    recordFailure(
-                        op: op,
+                        for: op,
                         fileName: dst.lastPathComponent,
-                        reason: GotooL10n.text(
-                            "ghostDiff.error.pathSecurityReason",
-                            defaultValue: "Path security check failed"
-                        ),
-                        legacyError: String(
-                            format: GotooL10n.text(
-                                "ghostDiff.error.pathSecurityLegacy",
-                                defaultValue: "Path security check failed: %@"
-                            ),
-                            dst.lastPathComponent
-                        )
+                        settings: settings,
+                        allowedRoots: effectiveRoots,
+                        recordFailure: recordFailure
+                    ),
+                    let canonicalDst = validatedCanonicalURL(
+                        dst,
+                        for: op,
+                        fileName: dst.lastPathComponent,
+                        settings: settings,
+                        allowedRoots: effectiveRoots,
+                        recordFailure: recordFailure
                     )
-                    continue
-                }
-                guard fm.fileExists(atPath: canonicalSrc.path) else {
-                    recordFailure(
-                        op: op,
+                else { continue }
+                guard
+                    ensureSourceExists(
+                        at: canonicalSrc.path,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: GotooL10n.text(
-                            "ghostDiff.error.sourceMissingReason",
-                            defaultValue: "Source file not found"
-                        ),
-                        legacyError: String(
-                            format: GotooL10n.text(
-                                "ghostDiff.error.sourceMissingLegacy",
-                                defaultValue: "Source file not found: %@"
-                            ),
-                            src.lastPathComponent
-                        )
+                        fileManager: fm,
+                        recordFailure: recordFailure
                     )
-                    continue
-                }
+                else { continue }
                 if fm.fileExists(atPath: canonicalDst.path) && canonicalSrc.path.lowercased() != canonicalDst.path.lowercased() {
                     recordFailure(
                         op: op,
@@ -251,59 +212,36 @@ public enum AIPlanExecutor {
                 do {
                     let parentDir = canonicalDst.deletingLastPathComponent()
                     guard
-                        PrivacyGuard.validatedCanonicalURL(
+                        validatedCanonicalURL(
                             parentDir,
-                            settings: settings,
-                            allowedRoots: effectiveRoots
-                        ) != nil
-                    else {
-                        recordFailure(
-                            op: op,
+                            for: op,
                             fileName: dst.lastPathComponent,
-                            reason: GotooL10n.text(
-                                "ghostDiff.error.destDirSecurityReason",
-                                defaultValue: "Destination folder security check failed"
-                            ),
-                            legacyError: String(
-                                format: GotooL10n.text(
-                                    "ghostDiff.error.pathSecurityLegacy",
-                                    defaultValue: "Path security check failed: %@"
-                                ),
-                                dst.lastPathComponent
-                            )
-                        )
-                        continue
-                    }
+                            settings: settings,
+                            allowedRoots: effectiveRoots,
+                            reasonKey: "ghostDiff.error.destDirSecurityReason",
+                            reasonDefault: "Destination folder security check failed",
+                            recordFailure: recordFailure
+                        ) != nil
+                    else { continue }
                     try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
                     guard
-                        let finalSrc = PrivacyGuard.validatedCanonicalURL(
+                        let finalSrc = validatedCanonicalURL(
                             src,
-                            settings: settings,
-                            allowedRoots: effectiveRoots
-                        ),
-                        let finalDst = PrivacyGuard.validatedCanonicalURL(
-                            dst,
-                            settings: settings,
-                            allowedRoots: effectiveRoots
-                        )
-                    else {
-                        recordFailure(
-                            op: op,
+                            for: op,
                             fileName: dst.lastPathComponent,
-                            reason: GotooL10n.text(
-                                "ghostDiff.error.pathSecurityReason",
-                                defaultValue: "Path security check failed"
-                            ),
-                            legacyError: String(
-                                format: GotooL10n.text(
-                                    "ghostDiff.error.pathSecurityLegacy",
-                                    defaultValue: "Path security check failed: %@"
-                                ),
-                                dst.lastPathComponent
-                            )
+                            settings: settings,
+                            allowedRoots: effectiveRoots,
+                            recordFailure: recordFailure
+                        ),
+                        let finalDst = validatedCanonicalURL(
+                            dst,
+                            for: op,
+                            fileName: dst.lastPathComponent,
+                            settings: settings,
+                            allowedRoots: effectiveRoots,
+                            recordFailure: recordFailure
                         )
-                        continue
-                    }
+                    else { continue }
                     try fm.moveItem(at: finalSrc, to: finalDst)
                     executedRecords.append(
                         TransactionOpRecord(
@@ -312,39 +250,25 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
-                    let reason = UserFacingErrorMapper.map(error).message
-                    recordFailure(
-                        op: op,
+                    recordMappedError(
+                        error,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: reason,
-                        legacyError: String(
-                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
-                            src.lastPathComponent,
-                            reason
-                        )
+                        recordFailure: recordFailure
                     )
                 }
 
             case .moveToTrash:
                 guard let src = op.sourceURL else { continue }
-                guard fm.fileExists(atPath: src.path) else {
-                    recordFailure(
-                        op: op,
+                guard
+                    ensureSourceExists(
+                        at: src.path,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: GotooL10n.text(
-                            "ghostDiff.error.sourceMissingReason",
-                            defaultValue: "Source file not found"
-                        ),
-                        legacyError: String(
-                            format: GotooL10n.text(
-                                "ghostDiff.error.sourceMissingLegacy",
-                                defaultValue: "Source file not found: %@"
-                            ),
-                            src.lastPathComponent
-                        )
+                        fileManager: fm,
+                        recordFailure: recordFailure
                     )
-                    continue
-                }
+                else { continue }
                 do {
                     var resulting: NSURL?
                     try fm.trashItem(at: src, resultingItemURL: &resulting)
@@ -356,39 +280,25 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
-                    let reason = UserFacingErrorMapper.map(error).message
-                    recordFailure(
-                        op: op,
+                    recordMappedError(
+                        error,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: reason,
-                        legacyError: String(
-                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
-                            src.lastPathComponent,
-                            reason
-                        )
+                        recordFailure: recordFailure
                     )
                 }
 
             case .updateFinderTags:
                 guard let src = op.sourceURL else { continue }
-                guard fm.fileExists(atPath: src.path) else {
-                    recordFailure(
-                        op: op,
+                guard
+                    ensureSourceExists(
+                        at: src.path,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: GotooL10n.text(
-                            "ghostDiff.error.sourceMissingReason",
-                            defaultValue: "Source file not found"
-                        ),
-                        legacyError: String(
-                            format: GotooL10n.text(
-                                "ghostDiff.error.sourceMissingLegacy",
-                                defaultValue: "Source file not found: %@"
-                            ),
-                            src.lastPathComponent
-                        )
+                        fileManager: fm,
+                        recordFailure: recordFailure
                     )
-                    continue
-                }
+                else { continue }
                 let oldTags = (try? src.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
                 let prevJSON = (try? String(data: JSONEncoder().encode(oldTags), encoding: .utf8)) ?? "[]"
                 let merged = Array(Set(oldTags + op.commentOrTags)).sorted()
@@ -401,39 +311,25 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
-                    let reason = UserFacingErrorMapper.map(error).message
-                    recordFailure(
-                        op: op,
+                    recordMappedError(
+                        error,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: reason,
-                        legacyError: String(
-                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
-                            src.lastPathComponent,
-                            reason
-                        )
+                        recordFailure: recordFailure
                     )
                 }
 
             case .updateFinderComment:
                 guard let src = op.sourceURL else { continue }
-                guard fm.fileExists(atPath: src.path) else {
-                    recordFailure(
-                        op: op,
+                guard
+                    ensureSourceExists(
+                        at: src.path,
+                        for: op,
                         fileName: src.lastPathComponent,
-                        reason: GotooL10n.text(
-                            "ghostDiff.error.sourceMissingReason",
-                            defaultValue: "Source file not found"
-                        ),
-                        legacyError: String(
-                            format: GotooL10n.text(
-                                "ghostDiff.error.sourceMissingLegacy",
-                                defaultValue: "Source file not found: %@"
-                            ),
-                            src.lastPathComponent
-                        )
+                        fileManager: fm,
+                        recordFailure: recordFailure
                     )
-                    continue
-                }
+                else { continue }
                 let oldComment = FileService.readFinderComment(for: src)
                 let newComment = op.commentOrTags.joined(separator: " ")
                 switch FileService.writeFinderComment(newComment, for: src) {
@@ -445,15 +341,11 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 case .failure(let err):
-                    recordFailure(
+                    recordFormattedFailure(
                         op: op,
                         fileName: src.lastPathComponent,
                         reason: err.message,
-                        legacyError: String(
-                            format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
-                            src.lastPathComponent,
-                            err.message
-                        )
+                        recordFailure: recordFailure
                     )
                 }
             }
@@ -478,6 +370,100 @@ public enum AIPlanExecutor {
             errors: errors,
             succeededOperationIDs: succeededOperationIDs,
             failedOperations: failedOperations
+        )
+    }
+
+    private static func validatedCanonicalURL(
+        _ url: URL,
+        for op: AIFileOperation,
+        fileName: String,
+        settings: AISettings,
+        allowedRoots: [URL]?,
+        reasonKey: StaticString = "ghostDiff.error.pathSecurityReason",
+        reasonDefault: String.LocalizationValue = "Path security check failed",
+        recordFailure: (AIFileOperation, String, String, String) -> Void
+    ) -> URL? {
+        guard
+            let canonical = PrivacyGuard.validatedCanonicalURL(
+                url,
+                settings: settings,
+                allowedRoots: allowedRoots
+            )
+        else {
+            recordFailure(
+                op,
+                fileName,
+                GotooL10n.text(reasonKey, defaultValue: reasonDefault),
+                String(
+                    format: GotooL10n.text(
+                        "ghostDiff.error.pathSecurityLegacy",
+                        defaultValue: "Path security check failed: %@"
+                    ),
+                    fileName
+                )
+            )
+            return nil
+        }
+        return canonical
+    }
+
+    private static func ensureSourceExists(
+        at path: String,
+        for op: AIFileOperation,
+        fileName: String,
+        fileManager: FileManager,
+        recordFailure: (AIFileOperation, String, String, String) -> Void
+    ) -> Bool {
+        guard fileManager.fileExists(atPath: path) else {
+            recordFailure(
+                op,
+                fileName,
+                GotooL10n.text(
+                    "ghostDiff.error.sourceMissingReason",
+                    defaultValue: "Source file not found"
+                ),
+                String(
+                    format: GotooL10n.text(
+                        "ghostDiff.error.sourceMissingLegacy",
+                        defaultValue: "Source file not found: %@"
+                    ),
+                    fileName
+                )
+            )
+            return false
+        }
+        return true
+    }
+
+    private static func recordFormattedFailure(
+        op: AIFileOperation,
+        fileName: String,
+        reason: String,
+        recordFailure: (AIFileOperation, String, String, String) -> Void
+    ) {
+        recordFailure(
+            op,
+            fileName,
+            reason,
+            String(
+                format: GotooL10n.text("ghostDiff.error.fileReasonLegacy", defaultValue: "%@: %@"),
+                fileName,
+                reason
+            )
+        )
+    }
+
+    private static func recordMappedError(
+        _ error: Error,
+        for op: AIFileOperation,
+        fileName: String,
+        recordFailure: (AIFileOperation, String, String, String) -> Void
+    ) {
+        recordFormattedFailure(
+            op: op,
+            fileName: fileName,
+            reason: UserFacingErrorMapper.map(error).message,
+            recordFailure: recordFailure
         )
     }
 }
