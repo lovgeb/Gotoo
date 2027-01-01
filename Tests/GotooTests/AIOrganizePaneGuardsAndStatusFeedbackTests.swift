@@ -301,6 +301,10 @@ struct AIOrganizePaneGuardsAndStatusTests {
             summary: String
         ) throws -> MainWindowController {
             let controller = MainWindowController()
+            defer {
+                controller.activeGhostDiffWindowForTesting?.close()
+                controller.window?.close()
+            }
             let activeSrc = try makeTempFile(in: dir, name: "active-\(UUID().uuidString).txt")
             let activeDst = dir.appendingPathComponent("active-renamed-\(UUID().uuidString).txt")
             let queuedSrc = try makeTempFile(in: dir, name: "queued-\(UUID().uuidString).txt")
@@ -361,6 +365,7 @@ struct AIOrganizePaneGuardsAndStatusTests {
         let action = try #require(state.statusAction)
         action.handler()
         #expect(fallbackController.currentPreferencesWindow?.selectedPageID == .ai)
+        fallbackController.currentPreferencesWindow?.close()
 
         // 2. privacySkippedCount > 0 -> .info reporting skipped count
         _ = try runQueuedEmptyScenario(

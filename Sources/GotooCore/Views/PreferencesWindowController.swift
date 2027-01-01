@@ -4956,9 +4956,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(mcpRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
-        probeEnginesAsync()
-        probeMCPAsync()
-        if showsOllamaConfig && !hasCompletedInitialLocalRuntimeDetect && !isDetectingLocalRuntimes {
+        if !shouldSkipAutomaticLiveProbes {
+            probeEnginesAsync()
+        }
+        if !shouldSkipAutomaticLiveProbes || mcpProbeRunnerForTesting != nil {
+            probeMCPAsync()
+        }
+        if showsOllamaConfig && !hasCompletedInitialLocalRuntimeDetect && !isDetectingLocalRuntimes
+            && (!shouldSkipAutomaticLiveProbes || localRuntimeDetectorForTesting != nil)
+        {
             detectLocalRuntimesAsync(force: false)
         }
         return y
@@ -7628,6 +7634,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cancelActiveOllamaPullForClose()
         mcpStatusRefreshTask?.cancel()
         mcpStatusRefreshTask = nil
+        mcpStatusRefreshGeneration &+= 1
+        engineProbeGeneration &+= 1
+        mcpProbeGeneration &+= 1
+        localRuntimeDetectGeneration &+= 1
+        isDetectingLocalRuntimes = false
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -8837,7 +8848,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func probeEnginesAsync() {
+    private var shouldSkipAutomaticLiveProbes: Bool {
+        ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil || SettingsStore.isRunningUnitTests
+    }
+
+    private func probeEnginesAsync(force: Bool = false) {
+        if shouldSkipAutomaticLiveProbes && !force {
+            return
+        }
         engineProbeGeneration &+= 1
         let gen = engineProbeGeneration
         probeEnginesBtn?.isEnabled = false
@@ -8859,7 +8877,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func probeEnginesClicked(_ sender: NSButton) {
-        probeEnginesAsync()
+        probeEnginesAsync(force: true)
     }
 
     @objc private func rebuildIndexClicked() {
@@ -10216,7 +10234,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func probeMCPAsync(force: Bool = false) {
-        if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil && mcpProbeRunnerForTesting == nil && !force {
+        if shouldSkipAutomaticLiveProbes && mcpProbeRunnerForTesting == nil && !force {
             return
         }
         mcpProbeGeneration &+= 1
@@ -11468,7 +11486,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func detectLocalRuntimesAsync(force: Bool = false) {
-        if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil && localRuntimeDetectorForTesting == nil && !force {
+        if shouldSkipAutomaticLiveProbes && localRuntimeDetectorForTesting == nil && !force {
             return
         }
         if !force && isDetectingLocalRuntimes {

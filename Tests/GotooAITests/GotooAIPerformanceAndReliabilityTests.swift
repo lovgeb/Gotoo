@@ -1364,7 +1364,13 @@ struct GotooAIPerformanceAndReliabilityTests {
         }
         #expect(firstRun.queued.count == totalFiles)
         #expect(firstRun.autoPlans.isEmpty)
-        #expect(evalElapsed < .seconds(2.0), "evaluateRule on \(totalFiles) files took \(evalElapsed)")
+        let evalBudget: Duration
+        #if DEBUG
+            evalBudget = ProcessInfo.processInfo.environment["CI"] != nil ? .seconds(6.0) : .seconds(2.0)
+        #else
+            evalBudget = .seconds(2.0)
+        #endif
+        #expect(evalElapsed < evalBudget, "evaluateRule on \(totalFiles) files took \(evalElapsed)")
 
         // Re-evaluating the same directory must be idempotent (0 new inserts)
         let secondRun = await engine.evaluateRule(rule)

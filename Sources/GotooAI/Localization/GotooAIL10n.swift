@@ -10,12 +10,52 @@ public enum GotooAIL10n: Sendable {
         String(localized: key, defaultValue: defaultValue, bundle: .module, comment: comment)
     }
 
+    private struct XCStringsCatalog: Decodable {
+        struct Entry: Decodable {
+            let localizations: [String: Localization]?
+        }
+
+        struct Localization: Decodable {
+            let stringUnit: StringUnit?
+        }
+
+        struct StringUnit: Decodable {
+            let value: String?
+        }
+
+        let strings: [String: Entry]
+    }
+
+    private static let xcstringsTable: [String: [String: String]] = loadXCStringsTable()
+
+    private static func loadXCStringsTable() -> [String: [String: String]] {
+        guard let url = Bundle.module.url(forResource: "Localizable", withExtension: "xcstrings"),
+            let data = try? Data(contentsOf: url),
+            let catalog = try? JSONDecoder().decode(XCStringsCatalog.self, from: data)
+        else {
+            return [:]
+        }
+        var tablesByLocale: [String: [String: String]] = [:]
+        for (key, entry) in catalog.strings {
+            guard let localizations = entry.localizations else { continue }
+            for (locale, localization) in localizations {
+                if let value = localization.stringUnit?.value {
+                    tablesByLocale[locale, default: [:]][key] = value
+                }
+            }
+        }
+        return tablesByLocale
+    }
+
     /// Resolves a localization key against a specific language `.lproj` bundle (e.g. `"en"` or `"zh-Hans"`).
     public static func text(_ key: String, localeIdentifier: String) -> String {
         if let path = Bundle.module.path(forResource: localeIdentifier, ofType: "lproj"),
             let langBundle = Bundle(path: path)
         {
             return langBundle.localizedString(forKey: key, value: nil, table: "Localizable")
+        }
+        if let value = xcstringsTable[localeIdentifier]?[key] {
+            return value
         }
         return Bundle.module.localizedString(forKey: key, value: nil, table: "Localizable")
     }
