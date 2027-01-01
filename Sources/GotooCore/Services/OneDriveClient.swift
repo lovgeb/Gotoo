@@ -177,8 +177,12 @@ public final class OneDriveClient: Sendable {
                 )
             )
         }
-        let endpoint = account.customBaseURL.map { "\($0.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/oauth2/v2.0/token" }
-            ?? Self.defaultTokenEndpoint
+        let endpoint: String
+        if let customBase = account.customBaseURL?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !customBase.isEmpty {
+            endpoint = "\(customBase)/oauth2/v2.0/token"
+        } else {
+            endpoint = Self.defaultTokenEndpoint
+        }
         let url = try validatedURL(endpoint, purpose: "Microsoft OAuth Token Endpoint")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

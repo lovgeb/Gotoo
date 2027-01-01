@@ -37,10 +37,8 @@ private final class StubCloudTransport: CloudHTTPTransport, @unchecked Sendable 
     private var _requests: [Captured] = []
 
     var sendHandler: (@Sendable (URLRequest, Int) async throws -> (Data, HTTPURLResponse))?
-    var downloadHandler:
-        (@Sendable (URLRequest, URL, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)?
-    var uploadHandler:
-        (@Sendable (URLRequest, Data?, URL?, Int) async -> Result<(Data, HTTPURLResponse), FileOpError>)?
+    var downloadHandler: (@Sendable (URLRequest, URL, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)?
+    var uploadHandler: (@Sendable (URLRequest, Data?, URL?, Int) async -> Result<(Data, HTTPURLResponse), FileOpError>)?
 
     var requests: [Captured] {
         lock.withLock { _requests }

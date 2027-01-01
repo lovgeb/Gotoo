@@ -15748,7 +15748,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return res
             }
 
-        case .s3(let config, let remotePath, let password):
+        case .s3(let config, let remotePath, let password, let tailscaleRoute):
             let destURL = RemoteLocationURL.make(serverID: config.id, remotePath: remotePath)
             let saveBackTitle = String(
                 format: GotooL10n.text("remoteEdit.autoSaveBackTitle", defaultValue: "Auto-upload %@"),
@@ -15765,6 +15765,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     password: password,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress
                 )
                 let cancelled = item.isCancelled
@@ -17132,7 +17133,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     editTarget = .s3(
                         config: config,
                         remotePath: remotePath,
-                        password: pwd
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
                     )
                 default:
                     editTarget = nil
@@ -20710,7 +20712,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 location = .s3(
                     config: cfg,
                     remotePath: remotePath,
-                    password: password
+                    password: password,
+                    tailscaleRoute: route
                 )
             case .smb:
                 return nil
