@@ -284,6 +284,118 @@ public enum HomeBackgroundRenderer {
         }
     }
 
+    private struct BackdropLuminanceMetrics {
+        let backdropLuminance: Double
+        let isDarkBackdrop: Bool
+        let worstCaseBackdropRGB: HomeBackgroundRGB
+        let luminanceSpread: Double
+    }
+
+    private struct ResolvedBackdropInks {
+        let inkPrimary: NSColor
+        let inkSecondary: NSColor
+        let inkTertiary: NSColor
+        let polarityTheme: ResolvedTheme
+        let accent: NSColor
+    }
+
+    private static func backdropLuminanceMetrics(
+        backdropRGB: HomeBackgroundRGB,
+        config: HomeBackgroundConfig,
+        customImageLoaded: Bool,
+        customAverageRGB: HomeBackgroundRGB?,
+        customBrightestRGB: HomeBackgroundRGB?,
+        customDarkestRGB: HomeBackgroundRGB?
+    ) -> BackdropLuminanceMetrics {
+        let backdropLum = relativeLuminance(of: backdropRGB)
+        let isDarkBackdrop = backdropLum < 0.42
+        let extremes = effectiveBackdropExtremes(
+            for: config,
+            customImageLoaded: customImageLoaded,
+            customAverageRGB: customAverageRGB,
+            customBrightestRGB: customBrightestRGB,
+            customDarkestRGB: customDarkestRGB
+        )
+        let brightestBackdropRGB = extremes?.brightest ?? backdropRGB
+        let darkestBackdropRGB = extremes?.darkest ?? backdropRGB
+        let worstCaseBackdropRGB = isDarkBackdrop ? brightestBackdropRGB : darkestBackdropRGB
+        let luminanceSpread = max(
+            0.0,
+            relativeLuminance(of: brightestBackdropRGB) - relativeLuminance(of: darkestBackdropRGB)
+        )
+        return BackdropLuminanceMetrics(
+            backdropLuminance: backdropLum,
+            isDarkBackdrop: isDarkBackdrop,
+            worstCaseBackdropRGB: worstCaseBackdropRGB,
+            luminanceSpread: luminanceSpread
+        )
+    }
+
+    private static func backdropTintAlpha(
+        isDarkBackdrop: Bool,
+        isIncreasedContrast: Bool,
+        luminanceSpread: Double,
+        darkBaseAlpha: CGFloat,
+        darkMaxVarianceBoost: CGFloat
+    ) -> CGFloat {
+        if isIncreasedContrast {
+            return isDarkBackdrop ? 0.88 : 0.90
+        }
+        let baseAlpha: CGFloat = isDarkBackdrop ? darkBaseAlpha : 0.76
+        let maxVarianceBoost: CGFloat = isDarkBackdrop ? darkMaxVarianceBoost : 0.12
+        let normalizedSpread = min(1.0, max(0.0, (luminanceSpread - 0.20) / 0.65))
+        return min(
+            isDarkBackdrop ? 0.86 : 0.88,
+            baseAlpha + CGFloat(normalizedSpread) * maxVarianceBoost
+        )
+    }
+
+    private static func resolveBackdropInks(
+        baseTheme: ResolvedTheme,
+        isDarkBackdrop: Bool,
+        effectiveSurface: NSColor
+    ) -> ResolvedBackdropInks {
+        let targetInk = isDarkBackdrop ? NSColor(hex: 0xF8FAFC) : NSColor(hex: 0x111827)
+        let primarySeed = isDarkBackdrop ? NSColor(hex: 0xF3F6FA) : NSColor(hex: 0x131922)
+        let secondarySeed = isDarkBackdrop ? NSColor(hex: 0xCBD5E1) : NSColor(hex: 0x374151)
+        let tertiarySeed = isDarkBackdrop ? NSColor(hex: 0x9CA3AF) : NSColor(hex: 0x4B5563)
+
+        let minPrimaryRatio = baseTheme.isIncreasedContrast ? 7.0 : 4.5
+        let inkPrimary = primarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: minPrimaryRatio,
+            target: targetInk
+        )
+        let inkSecondary = secondarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 4.5,
+            target: targetInk
+        )
+        let inkTertiary = tertiarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 4.5,
+            target: targetInk
+        )
+        let polarityTheme = ResolvedTheme.resolve(
+            preset: baseTheme.preset,
+            isDark: isDarkBackdrop,
+            increasedContrast: baseTheme.isIncreasedContrast,
+            differentiateWithoutColor: baseTheme.differentiateWithoutColor
+        )
+        let accent = polarityTheme.accent.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 3.0,
+            target: targetInk
+        )
+        return ResolvedBackdropInks(
+            inkPrimary: inkPrimary,
+            inkSecondary: inkSecondary,
+            inkTertiary: inkTertiary,
+            polarityTheme: polarityTheme,
+            accent: accent
+        )
+    }
+
     /// Resolves frosted card materials, contrast-safe ink colors, and hairline/increased-contrast borders.
     public static func resolveSurfaceStyle(
         baseTheme: ResolvedTheme,
@@ -321,153 +433,61 @@ public enum HomeBackgroundRenderer {
             )
         }
 
-        let backdropLum = relativeLuminance(of: backdropRGB)
-        let isDarkBackdrop = backdropLum < 0.42
-        let backdropColor = backdropRGB.nsColor
-
-        let extremes = effectiveBackdropExtremes(
-            for: config,
+        let metrics = backdropLuminanceMetrics(
+            backdropRGB: backdropRGB,
+            config: config,
             customImageLoaded: customImageLoaded,
             customAverageRGB: customAverageRGB,
             customBrightestRGB: customBrightestRGB,
             customDarkestRGB: customDarkestRGB
         )
-        let brightestBackdropRGB = extremes?.brightest ?? backdropRGB
-        let darkestBackdropRGB = extremes?.darkest ?? backdropRGB
-        let worstCaseBackdropRGB = isDarkBackdrop ? brightestBackdropRGB : darkestBackdropRGB
-        let luminanceSpread = max(
-            0.0,
-            relativeLuminance(of: brightestBackdropRGB) - relativeLuminance(of: darkestBackdropRGB)
+        let backdropColor = backdropRGB.nsColor
+        let cardAlpha = backdropTintAlpha(
+            isDarkBackdrop: metrics.isDarkBackdrop,
+            isIncreasedContrast: baseTheme.isIncreasedContrast,
+            luminanceSpread: metrics.luminanceSpread,
+            darkBaseAlpha: 0.68,
+            darkMaxVarianceBoost: 0.16
         )
 
-        let cardAlpha: CGFloat
-        if baseTheme.isIncreasedContrast {
-            cardAlpha = isDarkBackdrop ? 0.88 : 0.90
-        } else {
-            let baseAlpha: CGFloat = isDarkBackdrop ? 0.68 : 0.76
-            let maxVarianceBoost: CGFloat = isDarkBackdrop ? 0.16 : 0.12
-            let normalizedSpread = min(1.0, max(0.0, (luminanceSpread - 0.20) / 0.65))
-            cardAlpha = min(
-                isDarkBackdrop ? 0.86 : 0.88,
-                baseAlpha + CGFloat(normalizedSpread) * maxVarianceBoost
-            )
-        }
-
-        let cardTintBase = isDarkBackdrop ? NSColor(hex: 0x151A24) : NSColor(hex: 0xFFFFFF)
+        let cardTintBase = metrics.isDarkBackdrop ? NSColor(hex: 0x151A24) : NSColor(hex: 0xFFFFFF)
         let cardTintColor = cardTintBase.withAlphaComponent(cardAlpha)
-        let effectiveCardBg = cardTintColor.composited(over: worstCaseBackdropRGB.nsColor)
+        let effectiveCardBg = cardTintColor.composited(over: metrics.worstCaseBackdropRGB.nsColor)
 
-        let targetInk = isDarkBackdrop ? NSColor(hex: 0xF8FAFC) : NSColor(hex: 0x111827)
-        let primarySeed = isDarkBackdrop ? NSColor(hex: 0xF3F6FA) : NSColor(hex: 0x131922)
-        let secondarySeed = isDarkBackdrop ? NSColor(hex: 0xCBD5E1) : NSColor(hex: 0x374151)
-        let tertiarySeed = isDarkBackdrop ? NSColor(hex: 0x9CA3AF) : NSColor(hex: 0x4B5563)
-
-        let minPrimaryRatio = baseTheme.isIncreasedContrast ? 7.0 : 4.5
-        let minSecondaryRatio = baseTheme.isIncreasedContrast ? 4.5 : 4.5
-        let inkPrimary = primarySeed.blendedToEnsureContrast(
-            over: effectiveCardBg,
-            minimumRatio: minPrimaryRatio,
-            target: targetInk
+        let inks = resolveBackdropInks(
+            baseTheme: baseTheme,
+            isDarkBackdrop: metrics.isDarkBackdrop,
+            effectiveSurface: effectiveCardBg
         )
-        let inkSecondary = secondarySeed.blendedToEnsureContrast(
-            over: effectiveCardBg,
-            minimumRatio: minSecondaryRatio,
-            target: targetInk
-        )
-        let inkTertiary = tertiarySeed.blendedToEnsureContrast(
-            over: effectiveCardBg,
-            minimumRatio: 4.5,
-            target: targetInk
-        )
-        let polarityTheme = ResolvedTheme.resolve(
-            preset: baseTheme.preset,
-            isDark: isDarkBackdrop,
-            increasedContrast: baseTheme.isIncreasedContrast,
-            differentiateWithoutColor: baseTheme.differentiateWithoutColor
-        )
-        let accent = polarityTheme.accent.blendedToEnsureContrast(
-            over: effectiveCardBg,
-            minimumRatio: 3.0,
-            target: targetInk
-        )
-        let surfaceTheme = ResolvedTheme(
-            preset: polarityTheme.preset,
-            isDark: polarityTheme.isDark,
-            isIncreasedContrast: polarityTheme.isIncreasedContrast,
-            differentiateWithoutColor: polarityTheme.differentiateWithoutColor,
-            windowBackground: polarityTheme.windowBackground,
-            sidebarBackground: polarityTheme.sidebarBackground,
-            sidebarBackgroundInactive: polarityTheme.sidebarBackgroundInactive,
-            canvasBackground: polarityTheme.canvasBackground,
-            surfaceBackground: polarityTheme.surfaceBackground,
-            surfaceRaised: polarityTheme.surfaceRaised,
-            inputBackground: polarityTheme.inputBackground,
-            toolbarBackground: polarityTheme.toolbarBackground,
-            tabBarBackground: polarityTheme.tabBarBackground,
-            statusBarBackground: polarityTheme.statusBarBackground,
-            hairline: polarityTheme.hairline,
-            strokeStrong: polarityTheme.strokeStrong,
-            sheetInnerStroke: polarityTheme.sheetInnerStroke,
-            sheetOuterStroke: polarityTheme.sheetOuterStroke,
-            paneInactiveDim: polarityTheme.paneInactiveDim,
-            paneBorderOuter: polarityTheme.paneBorderOuter,
-            paneInnerRim: polarityTheme.paneInnerRim,
-            paneShadowOpacity: polarityTheme.paneShadowOpacity,
-            tabTrackBackground: polarityTheme.tabTrackBackground,
-            tabActiveBorder: polarityTheme.tabActiveBorder,
-            inkPrimary: inkPrimary,
-            inkSecondary: inkSecondary,
-            inkTertiary: inkTertiary,
-            sidebarSectionTitle: polarityTheme.sidebarSectionTitle,
-            accent: accent,
-            accentSoft: polarityTheme.accentSoft,
-            accentForeground: polarityTheme.accentForeground,
-            controlBg: polarityTheme.controlBg,
-            controlHover: polarityTheme.controlHover,
-            controlPressed: polarityTheme.controlPressed,
-            controlBorder: polarityTheme.controlBorder,
-            controlBorderHover: polarityTheme.controlBorderHover,
-            controlBorderDisabled: polarityTheme.controlBorderDisabled,
-            sliderTrack: polarityTheme.sliderTrack,
-            sliderTrackDisabled: polarityTheme.sliderTrackDisabled,
-            progressTrack: polarityTheme.progressTrack,
-            sliderKnobFill: polarityTheme.sliderKnobFill,
-            sliderKnobFillDisabled: polarityTheme.sliderKnobFillDisabled,
-            sliderKnobStroke: polarityTheme.sliderKnobStroke,
-            shadowColor: polarityTheme.shadowColor,
-            rowHover: polarityTheme.rowHover,
-            rowSelected: polarityTheme.rowSelected,
-            rowSelectedUnfocused: polarityTheme.rowSelectedUnfocused,
-            sidebarSelected: polarityTheme.sidebarSelected,
-            danger: polarityTheme.danger,
-            dangerForeground: polarityTheme.dangerForeground,
-            success: polarityTheme.success,
-            warning: polarityTheme.warning,
-            searchHit: polarityTheme.searchHit
+        let surfaceTheme = inks.polarityTheme.overriding(
+            inkPrimary: inks.inkPrimary,
+            inkSecondary: inks.inkSecondary,
+            inkTertiary: inks.inkTertiary,
+            accent: inks.accent
         )
 
         let borderColor: NSColor
         if baseTheme.isIncreasedContrast {
-            borderColor = (isDarkBackdrop ? NSColor.white : NSColor.black).withAlphaComponent(0.65)
+            borderColor = (metrics.isDarkBackdrop ? NSColor.white : NSColor.black).withAlphaComponent(0.65)
         } else {
-            borderColor = (isDarkBackdrop ? NSColor.white : NSColor.black).withAlphaComponent(isDarkBackdrop ? 0.16 : 0.11)
+            borderColor = (metrics.isDarkBackdrop ? NSColor.white : NSColor.black).withAlphaComponent(metrics.isDarkBackdrop ? 0.16 : 0.11)
         }
 
         return HomeSurfaceStyle(
             usesFrostedCards: true,
-            isDarkBackdrop: isDarkBackdrop,
-            backdropLuminance: backdropLum,
+            isDarkBackdrop: metrics.isDarkBackdrop,
+            backdropLuminance: metrics.backdropLuminance,
             backdropRepresentativeColor: backdropColor,
             cardTintColor: cardTintColor,
             cardEffectiveSurfaceColor: effectiveCardBg,
             cardBorderColor: borderColor,
             cardBorderWidth: cardBorderWidth,
-            inkPrimary: inkPrimary,
-            inkSecondary: inkSecondary,
-            inkTertiary: inkTertiary,
-            accent: accent,
-            visualEffectMaterial: isDarkBackdrop ? .hudWindow : .popover,
-            visualEffectAppearanceName: isDarkBackdrop ? .darkAqua : .aqua,
+            inkPrimary: inks.inkPrimary,
+            inkSecondary: inks.inkSecondary,
+            inkTertiary: inks.inkTertiary,
+            accent: inks.accent,
+            visualEffectMaterial: metrics.isDarkBackdrop ? .hudWindow : .popover,
+            visualEffectAppearanceName: metrics.isDarkBackdrop ? .darkAqua : .aqua,
             surfaceTheme: surfaceTheme
         )
     }
@@ -511,150 +531,58 @@ public enum HomeBackgroundRenderer {
             )
         }
 
-        let backdropLum = relativeLuminance(of: backdropRGB)
-        let isDarkBackdrop = backdropLum < 0.42
-        let extremes = effectiveBackdropExtremes(
-            for: config,
+        let metrics = backdropLuminanceMetrics(
+            backdropRGB: backdropRGB,
+            config: config,
             customImageLoaded: customImageLoaded,
             customAverageRGB: customAverageRGB,
             customBrightestRGB: customBrightestRGB,
             customDarkestRGB: customDarkestRGB
         )
-        let brightestBackdropRGB = extremes?.brightest ?? backdropRGB
-        let darkestBackdropRGB = extremes?.darkest ?? backdropRGB
-        let worstCaseBackdropRGB = isDarkBackdrop ? brightestBackdropRGB : darkestBackdropRGB
-        let luminanceSpread = max(
-            0.0,
-            relativeLuminance(of: brightestBackdropRGB) - relativeLuminance(of: darkestBackdropRGB)
+        let tintAlpha = backdropTintAlpha(
+            isDarkBackdrop: metrics.isDarkBackdrop,
+            isIncreasedContrast: baseTheme.isIncreasedContrast,
+            luminanceSpread: metrics.luminanceSpread,
+            darkBaseAlpha: 0.70,
+            darkMaxVarianceBoost: 0.14
         )
 
-        let tintAlpha: CGFloat
-        if baseTheme.isIncreasedContrast {
-            tintAlpha = isDarkBackdrop ? 0.88 : 0.90
-        } else {
-            let baseAlpha: CGFloat = isDarkBackdrop ? 0.70 : 0.76
-            let maxVarianceBoost: CGFloat = isDarkBackdrop ? 0.14 : 0.12
-            let normalizedSpread = min(1.0, max(0.0, (luminanceSpread - 0.20) / 0.65))
-            tintAlpha = min(
-                isDarkBackdrop ? 0.86 : 0.88,
-                baseAlpha + CGFloat(normalizedSpread) * maxVarianceBoost
-            )
-        }
-
-        let surfaceAnchor = isDarkBackdrop ? HomeBackgroundRGB(hex: 0x111621) : HomeBackgroundRGB(hex: 0xF7F9FC)
-        let tintBaseRGB = backdropRGB.blended(with: surfaceAnchor, fraction: isDarkBackdrop ? 0.56 : 0.62)
+        let surfaceAnchor = metrics.isDarkBackdrop ? HomeBackgroundRGB(hex: 0x111621) : HomeBackgroundRGB(hex: 0xF7F9FC)
+        let tintBaseRGB = backdropRGB.blended(with: surfaceAnchor, fraction: metrics.isDarkBackdrop ? 0.56 : 0.62)
         let tintColor = tintBaseRGB.nsColor.withAlphaComponent(tintAlpha)
-        let effectiveSurface = tintColor.composited(over: worstCaseBackdropRGB.nsColor)
+        let effectiveSurface = tintColor.composited(over: metrics.worstCaseBackdropRGB.nsColor)
         let bottomFadeScrimColor = tintColor.composited(over: backdropRGB.nsColor)
 
-        let targetInk = isDarkBackdrop ? NSColor(hex: 0xF8FAFC) : NSColor(hex: 0x111827)
-        let primarySeed = isDarkBackdrop ? NSColor(hex: 0xF3F6FA) : NSColor(hex: 0x131922)
-        let secondarySeed = isDarkBackdrop ? NSColor(hex: 0xCBD5E1) : NSColor(hex: 0x374151)
-        let tertiarySeed = isDarkBackdrop ? NSColor(hex: 0x9CA3AF) : NSColor(hex: 0x4B5563)
-
-        let minPrimaryRatio = baseTheme.isIncreasedContrast ? 7.0 : 4.5
-        let inkPrimary = primarySeed.blendedToEnsureContrast(
-            over: effectiveSurface,
-            minimumRatio: minPrimaryRatio,
-            target: targetInk
+        let inks = resolveBackdropInks(
+            baseTheme: baseTheme,
+            isDarkBackdrop: metrics.isDarkBackdrop,
+            effectiveSurface: effectiveSurface
         )
-        let inkSecondary = secondarySeed.blendedToEnsureContrast(
-            over: effectiveSurface,
-            minimumRatio: 4.5,
-            target: targetInk
-        )
-        let inkTertiary = tertiarySeed.blendedToEnsureContrast(
-            over: effectiveSurface,
-            minimumRatio: 4.5,
-            target: targetInk
-        )
-        let sectionTitleColor = tertiarySeed.blendedToEnsureContrast(
-            over: effectiveSurface,
-            minimumRatio: 4.5,
-            target: targetInk
-        )
-
-        let polarityTheme = ResolvedTheme.resolve(
-            preset: baseTheme.preset,
-            isDark: isDarkBackdrop,
-            increasedContrast: baseTheme.isIncreasedContrast,
-            differentiateWithoutColor: baseTheme.differentiateWithoutColor
-        )
-        let accent = polarityTheme.accent.blendedToEnsureContrast(
-            over: effectiveSurface,
-            minimumRatio: 3.0,
-            target: targetInk
-        )
-        let surfaceTheme = ResolvedTheme(
-            preset: polarityTheme.preset,
-            isDark: polarityTheme.isDark,
-            isIncreasedContrast: polarityTheme.isIncreasedContrast,
-            differentiateWithoutColor: polarityTheme.differentiateWithoutColor,
-            windowBackground: polarityTheme.windowBackground,
+        let sectionTitleColor = inks.inkTertiary
+        let surfaceTheme = inks.polarityTheme.overriding(
             sidebarBackground: effectiveSurface,
             sidebarBackgroundInactive: effectiveSurface,
-            canvasBackground: polarityTheme.canvasBackground,
-            surfaceBackground: polarityTheme.surfaceBackground,
-            surfaceRaised: polarityTheme.surfaceRaised,
-            inputBackground: polarityTheme.inputBackground,
-            toolbarBackground: polarityTheme.toolbarBackground,
-            tabBarBackground: polarityTheme.tabBarBackground,
-            statusBarBackground: polarityTheme.statusBarBackground,
-            hairline: polarityTheme.hairline,
-            strokeStrong: polarityTheme.strokeStrong,
-            sheetInnerStroke: polarityTheme.sheetInnerStroke,
-            sheetOuterStroke: polarityTheme.sheetOuterStroke,
-            paneInactiveDim: polarityTheme.paneInactiveDim,
-            paneBorderOuter: polarityTheme.paneBorderOuter,
-            paneInnerRim: polarityTheme.paneInnerRim,
-            paneShadowOpacity: polarityTheme.paneShadowOpacity,
-            tabTrackBackground: polarityTheme.tabTrackBackground,
-            tabActiveBorder: polarityTheme.tabActiveBorder,
-            inkPrimary: inkPrimary,
-            inkSecondary: inkSecondary,
-            inkTertiary: inkTertiary,
+            inkPrimary: inks.inkPrimary,
+            inkSecondary: inks.inkSecondary,
+            inkTertiary: inks.inkTertiary,
             sidebarSectionTitle: sectionTitleColor,
-            accent: accent,
-            accentSoft: polarityTheme.accentSoft,
-            accentForeground: polarityTheme.accentForeground,
-            controlBg: polarityTheme.controlBg,
-            controlHover: polarityTheme.controlHover,
-            controlPressed: polarityTheme.controlPressed,
-            controlBorder: polarityTheme.controlBorder,
-            controlBorderHover: polarityTheme.controlBorderHover,
-            controlBorderDisabled: polarityTheme.controlBorderDisabled,
-            sliderTrack: polarityTheme.sliderTrack,
-            sliderTrackDisabled: polarityTheme.sliderTrackDisabled,
-            progressTrack: polarityTheme.progressTrack,
-            sliderKnobFill: polarityTheme.sliderKnobFill,
-            sliderKnobFillDisabled: polarityTheme.sliderKnobFillDisabled,
-            sliderKnobStroke: polarityTheme.sliderKnobStroke,
-            shadowColor: polarityTheme.shadowColor,
-            rowHover: polarityTheme.rowHover,
-            rowSelected: polarityTheme.rowSelected,
-            rowSelectedUnfocused: polarityTheme.rowSelectedUnfocused,
-            sidebarSelected: polarityTheme.sidebarSelected,
-            danger: polarityTheme.danger,
-            dangerForeground: polarityTheme.dangerForeground,
-            success: polarityTheme.success,
-            warning: polarityTheme.warning,
-            searchHit: polarityTheme.searchHit
+            accent: inks.accent
         )
 
         return SidebarBackdropStyle(
             isMatched: true,
-            isDarkBackdrop: isDarkBackdrop,
-            backdropLuminance: backdropLum,
-            visualEffectMaterial: isDarkBackdrop ? .hudWindow : .popover,
-            visualEffectAppearanceName: isDarkBackdrop ? .darkAqua : .aqua,
+            isDarkBackdrop: metrics.isDarkBackdrop,
+            backdropLuminance: metrics.backdropLuminance,
+            visualEffectMaterial: metrics.isDarkBackdrop ? .hudWindow : .popover,
+            visualEffectAppearanceName: metrics.isDarkBackdrop ? .darkAqua : .aqua,
             tintColor: tintColor,
             effectiveSurfaceColor: effectiveSurface,
             bottomFadeScrimColor: bottomFadeScrimColor,
-            inkPrimary: inkPrimary,
-            inkSecondary: inkSecondary,
-            inkTertiary: inkTertiary,
+            inkPrimary: inks.inkPrimary,
+            inkSecondary: inks.inkSecondary,
+            inkTertiary: inks.inkTertiary,
             sectionTitleColor: sectionTitleColor,
-            accent: accent,
+            accent: inks.accent,
             surfaceTheme: surfaceTheme
         )
     }
