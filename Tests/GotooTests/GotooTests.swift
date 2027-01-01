@@ -11774,6 +11774,118 @@ struct GotooTests {
         #expect(zeroErrorReport.makeRetryPlan(from: plan) == nil)
     }
 
+    @Test("AIPlanExecutor records exact localized error strings across missing-source and mapped-error branches")
+    func aiPlanExecutorGuardedBranchErrorStrings() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missingMove = dir.appendingPathComponent("missing_move.txt")
+        let missingTrash = dir.appendingPathComponent("missing_trash.txt")
+        let missingTags = dir.appendingPathComponent("missing_tags.txt")
+        let missingComment = dir.appendingPathComponent("missing_comment.txt")
+        let blockingFile = dir.appendingPathComponent("blocking_file")
+        let existingMoveSrc = dir.appendingPathComponent("existing_move_src.txt")
+        try Data("block".utf8).write(to: blockingFile)
+        try Data("payload".utf8).write(to: existingMoveSrc)
+
+        let blockedDirDst = blockingFile.appendingPathComponent("SubDir", isDirectory: true)
+        let blockedMoveDst = blockingFile.appendingPathComponent("moved.txt")
+
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "Guarded branch error strings",
+            summary: "Verify missing-source and mapped-error reporting across branches",
+            operations: [
+                AIFileOperation(
+                    kind: .move,
+                    sourceURL: missingMove,
+                    destinationURL: dir.appendingPathComponent("moved_missing.txt"),
+                    rationale: "missing move source",
+                    isApproved: true
+                ),
+                AIFileOperation(
+                    kind: .moveToTrash,
+                    sourceURL: missingTrash,
+                    rationale: "missing trash source",
+                    isApproved: true
+                ),
+                AIFileOperation(
+                    kind: .updateFinderTags,
+                    sourceURL: missingTags,
+                    commentOrTags: ["Work"],
+                    rationale: "missing tags source",
+                    isApproved: true
+                ),
+                AIFileOperation(
+                    kind: .updateFinderComment,
+                    sourceURL: missingComment,
+                    commentOrTags: ["note"],
+                    rationale: "missing comment source",
+                    isApproved: true
+                ),
+                AIFileOperation(
+                    kind: .createDirectory,
+                    destinationURL: blockedDirDst,
+                    rationale: "blocked createDirectory",
+                    isApproved: true
+                ),
+                AIFileOperation(
+                    kind: .move,
+                    sourceURL: existingMoveSrc,
+                    destinationURL: blockedMoveDst,
+                    rationale: "blocked move parent createDirectory",
+                    isApproved: true
+                ),
+            ]
+        )
+
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+        let report = AIPlanExecutor.execute(plan: plan, journal: nil, settings: settings, allowedRoot: dir)
+
+        let expectedMissingReason = GotooL10n.text(
+            "ghostDiff.error.sourceMissingReason",
+            defaultValue: "Source file not found"
+        )
+        let expectedMissingLegacyFormat = GotooL10n.text(
+            "ghostDiff.error.sourceMissingLegacy",
+            defaultValue: "Source file not found: %@"
+        )
+        let expectedFileReasonFormat = GotooL10n.text(
+            "ghostDiff.error.fileReasonLegacy",
+            defaultValue: "%@: %@"
+        )
+
+        #expect(report.succeededCount == 0)
+        #expect(report.failedOperations.count == 6)
+        #expect(report.errors.count == 6)
+
+        let expectedMissingNames = [
+            "missing_move.txt",
+            "missing_trash.txt",
+            "missing_tags.txt",
+            "missing_comment.txt",
+        ]
+        for (idx, fileName) in expectedMissingNames.enumerated() {
+            #expect(report.failedOperations[idx].fileName == fileName)
+            #expect(report.failedOperations[idx].reason == expectedMissingReason)
+            #expect(report.errors[idx] == String(format: expectedMissingLegacyFormat, fileName))
+        }
+
+        // .createDirectory catch records dst.lastPathComponent
+        #expect(report.failedOperations[4].fileName == "SubDir")
+        #expect(!report.failedOperations[4].reason.isEmpty)
+        #expect(report.errors[4] == String(format: expectedFileReasonFormat, "SubDir", report.failedOperations[4].reason))
+
+        // .move catch records src.lastPathComponent
+        #expect(report.failedOperations[5].fileName == "existing_move_src.txt")
+        #expect(!report.failedOperations[5].reason.isEmpty)
+        #expect(
+            report.errors[5]
+                == String(format: expectedFileReasonFormat, "existing_move_src.txt", report.failedOperations[5].reason)
+        )
+    }
+
     @MainActor
     @Test("AIWorkspaceCoordinator reports degraded storage health and recovers on retryStorageInitialization")
     func aiWorkspaceCoordinatorStorageHealthAndRetry() throws {
