@@ -516,28 +516,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-            urls.count == 1,
-            let first = urls.first
-        else {
-            return []
-        }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir), isDir.boolValue else {
-            return []
-        }
-        return .link
+        PathBarBreadcrumbHelper.validateSingleFolderNavigationDrop(sender)
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-            urls.count == 1,
-            let dir = urls.first
-        else {
-            return false
-        }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+        guard let dir = PathBarBreadcrumbHelper.singleFolderNavigationTarget(from: sender) else {
             return false
         }
         onNavigate?(dir)
@@ -561,26 +544,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         if let activeCloudID {
             let provider = cloudProvider ?? parsedCloud?.provider
             let fallbackName = provider?.localizedTitle ?? "云端存储"
-            let fallbackID = parsedCloud?.remoteID ?? provider?.rootFolderID ?? "root"
-            var crumbs = cloudBreadcrumbs
-            if crumbs.isEmpty {
-                crumbs = [CloudBreadcrumb(id: fallbackID, name: fallbackName)]
-            }
-            if crumbs.count > 5 {
-                let dropped = crumbs.prefix(crumbs.count - 5)
-                truncatedAncestors = dropped.map { crumb in
-                    let targetURL =
-                        provider.map { CloudLocationURL.make(provider: $0, accountID: activeCloudID, remoteID: crumb.id) }
-                        ?? url
-                    return AncestorItem(
-                        title: crumb.name,
-                        url: targetURL,
-                        cloudAccountID: activeCloudID,
-                        cloudFolderID: crumb.id
-                    )
-                }
-                crumbs = Array(crumbs.suffix(5))
-            }
+            let chain = PathBarBreadcrumbHelper.resolveCloudChain(
+                url: url,
+                accountID: activeCloudID,
+                provider: provider,
+                breadcrumbs: cloudBreadcrumbs,
+                fallbackTitle: fallbackName
+            )
+            truncatedAncestors = chain.truncatedAncestors.map(\.ancestorItem)
 
             let iconView = NSImageView(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
             iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -598,27 +569,21 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             scrollContainer.addSubview(iconView)
             segmentViews.append(iconView)
 
-            for (i, crumb) in crumbs.enumerated() {
-                let isLast = (i == crumbs.count - 1)
-                let targetURL: URL
-                if let provider {
-                    targetURL = CloudLocationURL.make(provider: provider, accountID: activeCloudID, remoteID: crumb.id)
-                } else {
-                    targetURL = url
-                }
+            for (i, segment) in chain.visibleSegments.enumerated() {
+                let isLast = (i == chain.visibleSegments.count - 1)
                 let btn = SegmentButton(
-                    title: crumb.name,
-                    url: targetURL,
+                    title: segment.title,
+                    url: segment.url,
                     isLast: isLast,
                     hasSiblingMenu: false,
-                    cloudAccountID: activeCloudID,
-                    cloudFolderID: crumb.id
+                    cloudAccountID: segment.cloudAccountID,
+                    cloudFolderID: segment.cloudFolderID
                 )
                 btn.typographyTier = typographyTier
-                let crumbID = crumb.id
+                let crumbID = segment.cloudFolderID ?? ""
                 btn.onClick = { [weak self] target in
                     guard let self else { return }
-                    if let onSelectCloudFolder = self.onSelectCloudFolder {
+                    if let onSelectCloudFolder = self.onSelectCloudFolder, !crumbID.isEmpty {
                         onSelectCloudFolder(activeCloudID, crumbID)
                     } else {
                         self.onNavigate?(target)
@@ -646,24 +611,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             scrollContainer.addSubview(iconView)
             segmentViews.append(iconView)
 
-            var chain: [(title: String, url: URL)] = [
-                (serverTitle, RemoteLocationURL.make(serverID: parsedRemote.serverID, remotePath: "/"))
-            ]
-            let cleanPath = parsedRemote.remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !cleanPath.isEmpty {
-                var running = ""
-                for comp in cleanPath.split(separator: "/") {
-                    running += "/\(comp)"
-                    chain.append((String(comp), RemoteLocationURL.make(serverID: parsedRemote.serverID, remotePath: running)))
-                }
-            }
-            if chain.count > 5 {
-                let dropped = chain.prefix(chain.count - 5)
-                truncatedAncestors = dropped.map { AncestorItem(title: $0.title, url: $0.url) }
-                chain = Array(chain.suffix(5))
-            }
-            for (i, item) in chain.enumerated() {
-                let isLast = (i == chain.count - 1)
+            let chain = PathBarBreadcrumbHelper.resolveRemoteChain(
+                serverID: parsedRemote.serverID,
+                serverTitle: serverTitle,
+                remotePath: parsedRemote.remotePath
+            )
+            truncatedAncestors = chain.truncatedAncestors.map(\.ancestorItem)
+            for (i, item) in chain.visibleSegments.enumerated() {
+                let isLast = (i == chain.visibleSegments.count - 1)
                 let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: false)
                 btn.typographyTier = typographyTier
                 btn.onClick = { [weak self] target in self?.onNavigate?(target) }
@@ -762,78 +717,25 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
 
         if let parsedArchive = ArchiveLocationURL.parse(url) {
-            let parentDir = parsedArchive.archiveURL.deletingLastPathComponent().standardizedFileURL
-            let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
-            var hostChain: [(title: String, url: URL)] = []
-            if parentDir.path == home.path || parentDir.path.hasPrefix(home.path + "/") {
-                hostChain.append(("主目录", home))
-                let rel = String(parentDir.path.dropFirst(home.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                if !rel.isEmpty {
-                    var running = home
-                    for comp in rel.split(separator: "/") {
-                        running = running.appendingPathComponent(String(comp))
-                        hostChain.append((String(comp), running))
-                    }
-                }
-            } else {
-                var running = URL(fileURLWithPath: "/")
-                for (i, comp) in parentDir.pathComponents.enumerated() {
-                    if i == 0 {
-                        hostChain.append(("Macintosh HD", running))
-                    } else {
-                        running = running.appendingPathComponent(comp)
-                        hostChain.append((comp, running))
-                    }
-                }
-            }
-            if hostChain.count > 2 {
-                hostChain = Array(hostChain.suffix(2))
-            }
-
-            let internalComps = parsedArchive.internalPath
-                .split(separator: "/")
-                .map(String.init)
-                .filter { !$0.isEmpty }
-            var internalChain: [(title: String, url: URL)] = []
-            var runningInternal = ""
-            for comp in internalComps {
-                runningInternal = runningInternal.isEmpty ? comp : "\(runningInternal)/\(comp)"
-                internalChain.append((comp, ArchiveLocationURL.make(archiveURL: parsedArchive.archiveURL, internalPath: runningInternal)))
-            }
-            if internalChain.count > 3 {
-                internalChain = Array(internalChain.suffix(3))
-            }
-
-            let archiveRootURL = ArchiveLocationURL.make(archiveURL: parsedArchive.archiveURL, internalPath: "")
-            let archiveTitle = parsedArchive.archiveURL.lastPathComponent
+            let chain = PathBarBreadcrumbHelper.resolveArchiveChain(
+                archiveURL: parsedArchive.archiveURL,
+                internalPath: parsedArchive.internalPath,
+                homeTitle: "主目录"
+            )
             let isWritableArchive = ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL)
             let theme = AppState.shared.resolvedTheme
             let archiveTint = isWritableArchive ? theme.accent : theme.warning
 
-            for item in hostChain {
-                let btn = SegmentButton(title: item.title, url: item.url, isLast: false, hasSiblingMenu: false)
-                btn.typographyTier = typographyTier
-                btn.onClick = { [weak self] target in self?.onNavigate?(target) }
-                scrollContainer.addSubview(btn)
-                segmentViews.append(btn)
-            }
-
-            let archiveBtn = SegmentButton(
-                title: archiveTitle,
-                url: archiveRootURL,
-                isLast: internalChain.isEmpty,
-                hasSiblingMenu: false,
-                leadingSymbol: "doc.zipper",
-                leadingSymbolTint: archiveTint
-            )
-            archiveBtn.typographyTier = typographyTier
-            archiveBtn.onClick = { [weak self] target in self?.onNavigate?(target) }
-            scrollContainer.addSubview(archiveBtn)
-            segmentViews.append(archiveBtn)
-
-            for (i, item) in internalChain.enumerated() {
-                let isLast = (i == internalChain.count - 1)
-                let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: false)
+            for (i, item) in chain.visibleSegments.enumerated() {
+                let isLast = (i == chain.visibleSegments.count - 1)
+                let btn = SegmentButton(
+                    title: item.title,
+                    url: item.url,
+                    isLast: isLast,
+                    hasSiblingMenu: false,
+                    leadingSymbol: item.leadingSymbol,
+                    leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil
+                )
                 btn.typographyTier = typographyTier
                 btn.onClick = { [weak self] target in self?.onNavigate?(target) }
                 scrollContainer.addSubview(btn)
@@ -857,43 +759,15 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             return
         }
 
-        let std = url.standardizedFileURL
-        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
-        var chain: [(title: String, url: URL)] = []
+        let localChain = PathBarBreadcrumbHelper.resolveLocalChain(
+            for: url,
+            homeTitle: "主目录"
+        )
+        truncatedAncestors = localChain.truncatedAncestors.map(\.ancestorItem)
 
-        if std.path == home.path || std.path.hasPrefix(home.path + "/") {
-            chain.append(("主目录", home))
-            let rel = String(std.path.dropFirst(home.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !rel.isEmpty {
-                var running = home
-                for comp in rel.split(separator: "/") {
-                    running = running.appendingPathComponent(String(comp))
-                    chain.append((String(comp), running))
-                }
-            }
-        } else {
-            let comps = std.pathComponents
-            var running = URL(fileURLWithPath: "/")
-            for (i, comp) in comps.enumerated() {
-                if i == 0 {
-                    chain.append(("Macintosh HD", running))
-                } else {
-                    running = running.appendingPathComponent(comp)
-                    chain.append((comp, running))
-                }
-            }
-        }
-
-        // 保留末尾最多 5 段显示，超出的祖先路径收纳至省略号菜单
-        if chain.count > 5 {
-            let dropped = chain.prefix(chain.count - 5)
-            truncatedAncestors = dropped.map { AncestorItem(title: $0.title, url: $0.url) }
-            chain = Array(chain.suffix(5))
-        }
-
-        for (i, item) in chain.enumerated() {
-            let isLast = (i == chain.count - 1)
-            let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast)
+        for (i, item) in localChain.visibleSegments.enumerated() {
+            let isLast = (i == localChain.visibleSegments.count - 1)
+            let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: item.hasSiblingMenu)
             btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
             btn.onShowSiblings = { [weak self] target, anchor in
@@ -1262,23 +1136,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     private func droppableAncestors(for urls: [URL], isCopy: Bool) -> [AncestorItem] {
-        guard !urls.isEmpty else { return [] }
-        return hiddenAncestors.filter { ancestor in
-            guard ancestor.url.isFileURL else { return false }
-            return !FileDragDrop.resolveDropOperation(urls: urls, destination: ancestor.url, forceCopy: isCopy).isEmpty
-        }
+        PathBarBreadcrumbHelper.droppableAncestors(from: hiddenAncestors, urls: urls, isCopy: isCopy)
     }
 
     private func validateAncestorDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: sender)
         let isCopy = FileDragDrop.isCopyForced(info: sender)
-        for ancestor in droppableAncestors(for: urls, isCopy: isCopy) {
-            let op = FileDragDrop.resolveDropOperation(urls: urls, destination: ancestor.url, forceCopy: isCopy)
-            if !op.isEmpty {
-                return op
-            }
-        }
-        return []
+        return PathBarBreadcrumbHelper.validateOverflowAncestorDrop(ancestors: hiddenAncestors, urls: urls, isCopy: isCopy)
     }
 
     private func showAncestorDropMenu(urls: [URL], isCopy: Bool, anchor: NSView) {

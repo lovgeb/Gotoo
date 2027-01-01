@@ -4481,7 +4481,7 @@ struct ComprehensiveOptimizationTests {
         statusBar.layoutSubtreeIfNeeded()
         #expect(statusBar.currentDisplayPath == subB.standardizedFileURL.path)
 
-        // 5. Clicking any region of StatusBarPathView (hitTest returns pathBarViewForTesting) enters edit mode, Tab completes, Enter navigates, Esc cancels
+        // 5. Clicking trailing empty area of StatusBarPathView enters edit mode, Tab completes, Enter navigates, Esc cancels
         let hostWin = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1000, height: 120),
             styleMask: [.titled, .closable],
@@ -4499,13 +4499,15 @@ struct ComprehensiveOptimizationTests {
         }
 
         let pathBar = statusBar.pathBarViewForTesting
-        let centerPt = statusBar.convert(NSPoint(x: pathBar.bounds.midX, y: pathBar.bounds.midY), from: pathBar)
-        #expect(pathBar.hitTest(centerPt) === pathBar)
+        let editRect = pathBar.trailingEditRectForTesting
+        let editLocalPt = NSPoint(x: editRect.width > 0 ? editRect.midX : 10, y: pathBar.bounds.midY)
+        let editSuperPt = statusBar.convert(editLocalPt, from: pathBar)
+        #expect(pathBar.hitTest(editSuperPt) === pathBar)
 
         let clickEvt = try #require(
             NSEvent.mouseEvent(
                 with: .leftMouseDown,
-                location: pathBar.convert(NSPoint(x: min(80, pathBar.bounds.midX), y: pathBar.bounds.midY), to: nil),
+                location: pathBar.convert(editLocalPt, to: nil),
                 modifierFlags: [],
                 timestamp: 0,
                 windowNumber: hostWin.windowNumber,

@@ -77933,6 +77933,22 @@
         }
       }
     },
+    "statusBar.path.cloudStorage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud Storage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端存储"
+          }
+        }
+      }
+    },
     "statusBar.path.editA11y": {
       "localizations": {
         "en": {
@@ -77981,6 +77997,22 @@
         }
       }
     },
+    "statusBar.path.home": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Home"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主目录"
+          }
+        }
+      }
+    },
     "statusBar.path.iconA11y": {
       "localizations": {
         "en": {
@@ -78009,6 +78041,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前工作路径"
+          }
+        }
+      }
+    },
+    "statusBar.path.moreAncestorsA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Parent Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多上层路径"
+          }
+        }
+      }
+    },
+    "statusBar.path.moreAncestorsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Hidden Parent Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看隐藏的上层路径"
+          }
+        }
+      }
+    },
+    "statusBar.path.remoteServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程服务器"
+          }
+        }
+      }
+    },
+    "statusBar.path.siblingMenuError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load sibling folders: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载同级目录：%@"
           }
         }
       }
