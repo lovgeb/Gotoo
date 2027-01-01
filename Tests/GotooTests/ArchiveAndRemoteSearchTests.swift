@@ -251,6 +251,11 @@ struct ArchiveAndRemoteSearchTests {
         controller.remoteSearchPageHandlerForTesting = { request in
             await coordinator.handle(request)
         }
+        defer {
+            controller.remoteSearchPageHandlerForTesting = nil
+            _ = controller.beginPaneLoadForTesting(for: paneID)
+            Task { await coordinator.releaseGate() }
+        }
 
         // 1. Starting remote search clears stale entries/selection and enters .loading with .remoteSearch.
         controller.performSearch(query: "report", scope: .spotlight, paneID: paneID)
@@ -324,12 +329,17 @@ struct ArchiveAndRemoteSearchTests {
         #expect(invocations[2].limit == 500)
         #expect(invocations[2].maxDepth == 8)
 
-        // 5. Invoking .clearSearch exits search cleanly.
+        // 5. Invoking .clearSearch exits search cleanly and transitions out of .remoteSearch into the normal SFTP directory reload.
         controller.handlePaneLoadAction(.clearSearch, inPane: paneID)
         let clearedPane = try #require(isolatedState.activePane)
         #expect(clearedPane.isSearching == false)
         #expect(clearedPane.searchQuery.isEmpty)
-        #expect(clearedPane.loadState == .idle)
+        #expect(clearedPane.loadState.isFailed == false)
+        if case .loading(let source, _) = clearedPane.loadState {
+            #expect(source == .sftp(serverID: serverID, path: "/srv"))
+        } else {
+            Issue.record("Expected .loading state with .sftp directory reload after clearSearch, got \(clearedPane.loadState)")
+        }
     }
 
     @MainActor
@@ -360,6 +370,9 @@ struct ArchiveAndRemoteSearchTests {
         var spotlightInvoked = false
         controller.spotlightSearchPageHandlerForTesting = { _, _ in
             spotlightInvoked = true
+        }
+        defer {
+            controller.spotlightSearchPageHandlerForTesting = nil
         }
 
         let tab = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
