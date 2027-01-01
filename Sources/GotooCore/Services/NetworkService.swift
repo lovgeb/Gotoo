@@ -6094,20 +6094,6 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
     }
 
-    func registerTask(
-        _ taskIdentifier: Int,
-        destinationURL: URL?,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
-        onComplete: @escaping @Sendable (OpResult) -> Void
-    ) {
-        registerDownloadTask(
-            taskIdentifier,
-            destinationURL: destinationURL,
-            onProgress: onProgress,
-            onComplete: onComplete
-        )
-    }
-
     func registerDownloadTask(
         _ taskIdentifier: Int,
         destinationURL: URL?,

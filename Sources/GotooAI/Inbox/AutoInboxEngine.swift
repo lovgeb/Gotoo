@@ -497,17 +497,6 @@ public final class AutoInboxEngine: Sendable {
         return (queued, autoPlans)
     }
 
-    public func matchesFile(_ url: URL, values: URLResourceValues? = nil, ast: WatchRuleAST) async -> Bool {
-        switch evaluateMetadataPredicates(url, values: values, ast: ast) {
-        case .rejected:
-            return false
-        case .matched:
-            return true
-        case .needsContentCheck:
-            return await matchesContentKeywords(url, keywords: ast.contentKeywords)
-        }
-    }
-
     private func evaluateMetadataPredicates(_ url: URL, values: URLResourceValues?, ast: WatchRuleAST) -> MetadataMatchDecision {
         // 拒绝没有任何过滤条件的空 AST 误匹配目录中的全部文件
         if ast.extensions.isEmpty && ast.nameKeywords.isEmpty && ast.contentKeywords.isEmpty && ast.minAgeDays == nil && ast.minSizeBytes == nil {

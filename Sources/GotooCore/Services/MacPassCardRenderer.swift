@@ -101,14 +101,6 @@ public enum MacPassCardRenderer {
         render(snapshot: snapshot, hideNames: hideNames, theme: theme)?.pngData
     }
 
-    public static func renderImage(
-        snapshot: SystemDiagnosticsSnapshot,
-        hideNames: Bool,
-        theme: ResolvedTheme
-    ) -> NSImage? {
-        render(snapshot: snapshot, hideNames: hideNames, theme: theme)?.image
-    }
-
     /// Draws the Mac Pass card into the current graphics context, scaling smoothly to `rect`
     /// while preserving the canonical `680 × 420` layout proportions.
     public static func drawPass(

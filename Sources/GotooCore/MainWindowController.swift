@@ -163,7 +163,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
     private var markdownEditorWindow: MarkdownEditorWindowController?
     private var fileDiffWindows: [FileDiffWindowController] = []
-    public var currentFileDiffWindow: FileDiffWindowController? { fileDiffWindows.last }
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
     private var splitFileWindow: SplitFileWindowController?

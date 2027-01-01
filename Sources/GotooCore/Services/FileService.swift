@@ -2724,19 +2724,6 @@ public enum FileService {
         public var errorMessage: String? { failures.isEmpty ? nil : failures.joined(separator: "\n") }
     }
 
-    public static func touchModificationDate(_ entries: [FileEntry], date: Date = Date()) -> OpResult {
-        let fm = FileManager.default
-        var failures: [String] = []
-        for entry in entries {
-            do {
-                try fm.setAttributes([.modificationDate: date], ofItemAtPath: entry.url.path)
-            } catch {
-                failures.append(formatItemFailure(name: entry.name, reason: UserFacingErrorMapper.map(error).message))
-            }
-        }
-        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
-    }
-
     /// Updates creation and/or modification timestamps on local file URLs, returning per-item undo records and mapped errors.
     public static func setTimestamps(
         _ urls: [URL],
