@@ -1148,7 +1148,12 @@ struct WelcomeWindowControllerTests {
         // Failed launch displays inline fallback instructions and posts .high announcement immediately
         controller.triggerOpenFullDiskAccessSettingsForTesting()
         let feedback = try #require(controller.fullDiskAccessFeedbackTextForTesting)
-        #expect(feedback == GotooL10n.text("welcome.fda.openSettingsFailed", defaultValue: feedback))
+        let expectedFeedback = GotooL10n.text(
+            "welcome.fda.openSettingsFailed",
+            defaultValue:
+                "Could not open System Settings automatically. Open System Settings > Privacy & Security > Full Disk Access and enable Gotoo."
+        )
+        #expect(feedback == expectedFeedback)
         #expect(controller.fdaFeedbackLabelForTesting.isHidden == false)
         #expect(harness.poster.posted.count == 1)
         #expect(harness.poster.posted.last?.priority == .high)
