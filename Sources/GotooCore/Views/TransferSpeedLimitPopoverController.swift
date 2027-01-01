@@ -25,6 +25,12 @@ public enum TransferSpeedLimitPreset: Int, CaseIterable, Sendable {
     }
 }
 
+/// Validation result for user-entered custom bandwidth limit text.
+public enum TransferSpeedLimitValidationResult: Equatable, Sendable {
+    case valid(Int)
+    case invalid
+}
+
 /// Formatting and parsing helpers shared between the Transfer Queue footer button and speed limit popover.
 public enum TransferSpeedLimitFormatter: Sendable {
 
@@ -32,6 +38,18 @@ public enum TransferSpeedLimitFormatter: Sendable {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let parsed = Int(trimmed) else { return 0 }
         return max(0, parsed)
+    }
+
+    /// Strictly validates user-entered custom speed limit text without coercing invalid input to 0 (empty maps to 0).
+    public static func validateLimitKBps(from rawText: String) -> TransferSpeedLimitValidationResult {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .valid(0)
+        }
+        guard let parsed = Int(trimmed), parsed >= 0 else {
+            return .invalid
+        }
+        return .valid(parsed)
     }
 
     public static func formattedRate(kbps: Int) -> String {
@@ -88,6 +106,7 @@ public final class TransferSpeedLimitPopoverPresenter: NSObject, NSPopoverDelega
 
     public private(set) var activePopover: NSPopover?
     public private(set) var activeController: TransferSpeedLimitPopoverController?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var animatesForTesting: Bool = true
     private weak var lastAnchorView: NSView?
 
@@ -127,7 +146,8 @@ public final class TransferSpeedLimitPopoverPresenter: NSObject, NSPopoverDelega
         let controller = TransferSpeedLimitPopoverController(
             uploadKBps: uploadKBps,
             downloadKBps: downloadKBps,
-            hasActiveSubprocessTransfers: hasActiveSubprocessTransfers
+            hasActiveSubprocessTransfers: hasActiveSubprocessTransfers,
+            announcementService: announcementService
         )
         controller.onLimitsChanged = onLimitsChanged
 
@@ -143,6 +163,13 @@ public final class TransferSpeedLimitPopoverPresenter: NSObject, NSPopoverDelega
 
         if anchorView.window != nil {
             popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
+            if let popoverWindow = controller.view.window {
+                popoverWindow.autorecalculatesKeyViewLoop = false
+                if let initialControl = controller.preferredInitialFirstResponderView {
+                    popoverWindow.initialFirstResponder = initialControl
+                    _ = popoverWindow.makeFirstResponder(initialControl)
+                }
+            }
         } else {
             _ = controller.view
         }
@@ -196,6 +223,7 @@ public final class TransferSpeedLimitPopoverPresenter: NSObject, NSPopoverDelega
 public final class TransferSpeedLimitPopoverController: NSViewController, GotooThemeable, TextScaleResponsive {
 
     public var onLimitsChanged: ((Int, Int) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService
     internal var onPreferredSizeChanged: ((NSSize) -> Void)?
 
     public private(set) var uploadKBps: Int
@@ -216,16 +244,23 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
     private let downloadField = GotooCapsuleTextField(frame: .zero)
     private let downloadUnitLabel = NSTextField.gotooOpticallyCenteredLabel("KB/s", alignment: .right)
 
+    private let validationErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let noteDividerView = BackgroundView(frame: .zero)
     private let subprocessNoteLabel = NSTextField(wrappingLabelWithString: "")
 
     nonisolated(unsafe) private var customInputDebounce: DispatchWorkItem?
     private var isProgrammaticFieldUpdate = false
 
-    public init(uploadKBps: Int, downloadKBps: Int, hasActiveSubprocessTransfers: Bool) {
+    public init(
+        uploadKBps: Int,
+        downloadKBps: Int,
+        hasActiveSubprocessTransfers: Bool,
+        announcementService: AccessibilityAnnouncementService = .shared
+    ) {
         self.uploadKBps = max(0, uploadKBps)
         self.downloadKBps = max(0, downloadKBps)
         self.hasActiveSubprocessTransfers = hasActiveSubprocessTransfers
+        self.announcementService = announcementService
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -251,8 +286,27 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         self.downloadKBps = max(0, downloadKBps)
         self.hasActiveSubprocessTransfers = hasActiveSubprocessTransfers
         guard isViewLoaded else { return }
+        if !isEditing(uploadField) && !isEditing(downloadField) {
+            clearValidationError()
+        }
         syncControlsFromState()
     }
+
+    internal var preferredInitialFirstResponderView: NSView? {
+        let matchingPreset: TransferSpeedLimitPreset? =
+            (uploadKBps == downloadKBps) ? TransferSpeedLimitPreset(rawValue: uploadKBps) : nil
+        if let matchingPreset, let activeButton = presetButtons[matchingPreset] {
+            return activeButton
+        }
+        return presetButtons[.unlimited] ?? uploadField.textField
+    }
+
+    internal var presetButtonsForTesting: [TransferSpeedLimitPreset: GotooPillButton] { presetButtons }
+    internal var uploadTextFieldForTesting: NSTextField { uploadField.textField }
+    internal var downloadTextFieldForTesting: NSTextField { downloadField.textField }
+    internal var isValidationErrorVisibleForTesting: Bool { !validationErrorLabel.isHidden }
+    internal var validationErrorTextForTesting: String { validationErrorLabel.stringValue }
+    internal var subprocessNoteLabelForTesting: NSTextField { subprocessNoteLabel }
 
     internal func selectPresetForTesting(_ preset: TransferSpeedLimitPreset) {
         applyPreset(preset)
@@ -273,6 +327,7 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
 
         for preset in TransferSpeedLimitPreset.allCases {
             let btn = GotooPillButton(title: preset.title, style: .neutral)
+            btn.isToggleable = true
             btn.tag = preset.rawValue
             btn.target = self
             btn.action = #selector(presetClicked(_:))
@@ -323,11 +378,30 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         rootView.addSubview(downloadField)
         rootView.addSubview(downloadUnitLabel)
 
+        validationErrorLabel.maximumNumberOfLines = 0
+        validationErrorLabel.lineBreakMode = .byWordWrapping
+        validationErrorLabel.isHidden = true
+        validationErrorLabel.setAccessibilityRole(.staticText)
+        rootView.addSubview(validationErrorLabel)
+
         rootView.addSubview(noteDividerView)
 
-        subprocessNoteLabel.maximumNumberOfLines = 3
+        subprocessNoteLabel.maximumNumberOfLines = 0
         subprocessNoteLabel.lineBreakMode = .byWordWrapping
         rootView.addSubview(subprocessNoteLabel)
+
+        wireKeyViewLoop()
+    }
+
+    private func wireKeyViewLoop() {
+        let orderedControls: [NSView] =
+            TransferSpeedLimitPreset.allCases.compactMap { presetButtons[$0] }
+            + [uploadField.textField, downloadField.textField]
+        guard !orderedControls.isEmpty else { return }
+        for idx in orderedControls.indices {
+            let nextIdx = (idx + 1) % orderedControls.count
+            orderedControls[idx].nextKeyView = orderedControls[nextIdx]
+        }
     }
 
     private func applyLocalizedStrings() {
@@ -385,7 +459,9 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
             (uploadKBps == downloadKBps) ? TransferSpeedLimitPreset(rawValue: uploadKBps) : nil
         for preset in TransferSpeedLimitPreset.allCases {
             guard let btn = presetButtons[preset] else { continue }
-            btn.style = (preset == matchingPreset) ? .accent : .neutral
+            let isSelected = preset == matchingPreset
+            btn.style = isSelected ? .accent : .neutral
+            btn.isToggledOn = isSelected
         }
 
         let isEditingUpload = isEditing(uploadField)
@@ -421,6 +497,7 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         downloadLabel.textColor = theme.inkPrimary
         uploadUnitLabel.textColor = theme.inkTertiary
         downloadUnitLabel.textColor = theme.inkTertiary
+        validationErrorLabel.textColor = theme.danger
         subprocessNoteLabel.textColor = theme.inkSecondary
         for button in presetButtons.values {
             button.applyTheme()
@@ -436,6 +513,7 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         downloadLabel.font = DesignTokens.fontSmall()
         uploadUnitLabel.font = DesignTokens.fontSmall()
         downloadUnitLabel.font = DesignTokens.fontSmall()
+        validationErrorLabel.font = DesignTokens.fontSmall()
         subprocessNoteLabel.font = DesignTokens.fontMicro()
         uploadField.applyTextScale()
         downloadField.applyTextScale()
@@ -485,13 +563,24 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         downloadLabel.frame = NSRect(x: pad, y: y, width: labelW, height: rowH)
         downloadField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: rowH)
         downloadUnitLabel.frame = NSRect(x: fieldX + fieldW + 8, y: y, width: unitW, height: rowH)
-        y += rowH + 10
+        y += rowH + 8
+
+        if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+            validationErrorLabel.preferredMaxLayoutWidth = contentW
+            let errorSize = validationErrorLabel.sizeThatFits(NSSize(width: contentW, height: .greatestFiniteMagnitude))
+            let errorH = max(16, ceil(errorSize.height))
+            validationErrorLabel.frame = NSRect(x: pad, y: y, width: contentW, height: errorH)
+            y += errorH + 8
+        } else {
+            validationErrorLabel.frame = .zero
+            y += 2
+        }
 
         noteDividerView.frame = NSRect(x: pad, y: y, width: contentW, height: DesignTokens.strokeHairline)
         y += 8
 
         subprocessNoteLabel.preferredMaxLayoutWidth = contentW
-        let noteSize = subprocessNoteLabel.sizeThatFits(NSSize(width: contentW, height: 120))
+        let noteSize = subprocessNoteLabel.sizeThatFits(NSSize(width: contentW, height: .greatestFiniteMagnitude))
         let noteH = max(28, ceil(noteSize.height))
         subprocessNoteLabel.frame = NSRect(x: pad, y: y, width: contentW, height: noteH)
         y += noteH + pad
@@ -529,10 +618,12 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
     private func applyPreset(_ preset: TransferSpeedLimitPreset) {
         customInputDebounce?.cancel()
         customInputDebounce = nil
+        clearValidationError()
         uploadKBps = preset.rawValue
         downloadKBps = preset.rawValue
         syncControlsFromState()
         onLimitsChanged?(uploadKBps, downloadKBps)
+        announceAppliedSpeedLimits()
     }
 
     private func scheduleCustomFieldCommit() {
@@ -546,11 +637,57 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
     }
 
     private func commitCustomFields() {
-        let newUpload = TransferSpeedLimitFormatter.parsedLimitKBps(from: uploadField.stringValue)
-        let newDownload = TransferSpeedLimitFormatter.parsedLimitKBps(from: downloadField.stringValue)
-        uploadKBps = newUpload
-        downloadKBps = newDownload
-        syncControlsFromState()
-        onLimitsChanged?(newUpload, newDownload)
+        let uploadValidation = TransferSpeedLimitFormatter.validateLimitKBps(from: uploadField.stringValue)
+        let downloadValidation = TransferSpeedLimitFormatter.validateLimitKBps(from: downloadField.stringValue)
+
+        switch (uploadValidation, downloadValidation) {
+        case (.valid(let newUpload), .valid(let newDownload)):
+            let hadValidationError = !validationErrorLabel.isHidden
+            let didChange = newUpload != uploadKBps || newDownload != downloadKBps
+            clearValidationError()
+            uploadKBps = newUpload
+            downloadKBps = newDownload
+            syncControlsFromState()
+            onLimitsChanged?(newUpload, newDownload)
+            if didChange || hadValidationError {
+                announceAppliedSpeedLimits()
+            }
+        case (.invalid, .invalid):
+            showValidationError("Enter whole numbers of 0 or greater for upload and download speed limits.")
+        case (.invalid, .valid):
+            showValidationError("Upload speed limit must be a whole number of 0 or greater.")
+        case (.valid, .invalid):
+            showValidationError("Download speed limit must be a whole number of 0 or greater.")
+        }
+    }
+
+    private func showValidationError(_ message: String) {
+        validationErrorLabel.stringValue = message
+        validationErrorLabel.isHidden = false
+        layoutControls()
+        announcementService.announce(
+            message,
+            priority: .high,
+            channel: .tasks,
+            element: view.window ?? view
+        )
+    }
+
+    private func clearValidationError() {
+        validationErrorLabel.stringValue = ""
+        validationErrorLabel.isHidden = true
+    }
+
+    private func announceAppliedSpeedLimits() {
+        let message = TransferSpeedLimitFormatter.tooltipText(
+            uploadKBps: uploadKBps,
+            downloadKBps: downloadKBps
+        )
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .tasks,
+            element: view.window ?? view
+        )
     }
 }
