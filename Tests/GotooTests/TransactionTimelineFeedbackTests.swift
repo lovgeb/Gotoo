@@ -264,17 +264,23 @@ struct TransactionTimelineFeedbackTests {
         GotooKeyboardNavigation.currentEventOverrideForTesting = tabEvent
         #expect(win.makeFirstResponder(txTable))
         #expect(txTable.selectedRow == 0)
+        #expect(txTable.showsKeyboardFocusRing)
         #expect(txTable.isKeyboardFocused)
         let txRow = try #require(txTable.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
         #expect(txRow.drawsSelectionBackground == true)
         #expect(txRow.focusRingInset == NSSize(width: 4, height: 2))
         #expect(txRow.shouldDrawKeyboardFocusRing == true)
 
+        // Ensure opsTable reflects txTable selection before focusing it
+        ctrl.rootView.layoutSubtreeIfNeeded()
+        #expect(opsTable.numberOfRows == 1)
+
         // opsTable omits selection background pill while drawing keyboard focus ring on keyboard navigation
         opsTable.deselectAll(nil)
         GotooKeyboardNavigation.currentEventOverrideForTesting = tabEvent
         #expect(win.makeFirstResponder(opsTable))
         #expect(opsTable.selectedRow == 0)
+        #expect(opsTable.showsKeyboardFocusRing)
         #expect(opsTable.isKeyboardFocused)
         let opsRow = try #require(opsTable.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
         #expect(opsRow.drawsSelectionBackground == false)
@@ -298,6 +304,34 @@ struct TransactionTimelineFeedbackTests {
         GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
         #expect(win.makeFirstResponder(nil))
         #expect(win.makeFirstResponder(opsTable))
+        #expect(opsTable.showsKeyboardFocusRing == false)
+        #expect(opsTable.isKeyboardFocused == false)
+        #expect(opsRow.shouldDrawKeyboardFocusRing == false)
+
+        // Keyboard navigation while first responder restores focus ring
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        let downArrowEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: 125
+            )
+        )
+        opsTable.keyDown(with: downArrowEvent)
+        #expect(opsTable.showsKeyboardFocusRing == true)
+        #expect(opsTable.isKeyboardFocused == true)
+        #expect(opsRow.shouldDrawKeyboardFocusRing == true)
+
+        // Resigning first responder clears keyboard focus ring
+        #expect(win.makeFirstResponder(nil))
+        #expect(opsTable.showsKeyboardFocusRing == false)
         #expect(opsTable.isKeyboardFocused == false)
         #expect(opsRow.shouldDrawKeyboardFocusRing == false)
     }
@@ -324,10 +358,15 @@ struct TransactionTimelineFeedbackTests {
         DesignTokens.configureTextScale(1.0)
         let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
         ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 680, height: 320)
-        ctrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 420, height: 48)
+        ctrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 520, height: 48)
         ctrl.applyRollbackFailureForTesting("Error line 1\nError line 2\nError line 3")
+        ctrl.rootView.updateConstraintsForSubtreeIfNeeded()
         ctrl.rootView.layoutSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.updateConstraintsForSubtreeIfNeeded()
         ctrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+
+        #expect(ctrl.inlineStatusLabelForTesting.isHidden == false)
+        #expect(!ctrl.inlineStatusTextForTesting.isEmpty)
 
         let baseOpsHeaderTitlePt = ctrl.opsHeaderTitleForTesting.font?.pointSize ?? 0
         let baseSummaryPt = ctrl.summaryCountLabelForTesting.font?.pointSize ?? 0
@@ -339,7 +378,9 @@ struct TransactionTimelineFeedbackTests {
 
         DesignTokens.configureTextScale(2.0)
         ctrl.applyTextScale()
+        ctrl.rootView.updateConstraintsForSubtreeIfNeeded()
         ctrl.rootView.layoutSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.updateConstraintsForSubtreeIfNeeded()
         ctrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
 
         // Fonts refresh in both timelineRoot and embeddedHeaderAccessoryView (including cells)
@@ -356,6 +397,8 @@ struct TransactionTimelineFeedbackTests {
         #expect(ctrl.rollbackErrorBannerScrollHeightForTesting > baseBannerScrollH)
 
         // Header controls grow beyond fixed 16pt/22pt/24pt bounds without clipping
+        let opsPane = try #require(ctrl.opsHeaderTitleForTesting.superview)
+        #expect(opsPane.isFlipped == false)
         let opsTitleFrame = ctrl.opsHeaderTitleForTesting.frame
         let opsMetaFrame = ctrl.opsHeaderMetaForTesting.frame
         let opsDividerFrame = ctrl.opsHeaderDividerForTesting.frame
@@ -363,9 +406,11 @@ struct TransactionTimelineFeedbackTests {
         #expect(opsDividerFrame.maxY <= opsTitleFrame.minY + 0.5)
         #expect(opsDividerFrame.maxY <= opsMetaFrame.minY + 0.5)
 
+        #expect(ctrl.inlineStatusLabelForTesting.isHidden == false)
         #expect(ctrl.summaryCountLabelForTesting.frame.height >= ceil(ctrl.summaryCountLabelForTesting.intrinsicContentSize.height) - 1)
         #expect(ctrl.inlineStatusLabelForTesting.frame.height >= ceil(ctrl.inlineStatusLabelForTesting.intrinsicContentSize.height) - 1)
         #expect(ctrl.rollbackButtonForTesting.frame.height >= DesignTokens.minPointerTargetSize)
+        #expect(ctrl.rollbackButtonForTesting.frame.height >= ceil(ctrl.rollbackButtonForTesting.intrinsicContentSize.height) - 1)
     }
 
     @MainActor

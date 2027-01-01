@@ -408,6 +408,12 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     public func applyTextScale() {
         DesignTokens.refreshFonts(in: timelineRoot)
         DesignTokens.refreshFonts(in: embeddedHeaderAccessoryView)
+        if inlineStatusLabel.superview == nil {
+            DesignTokens.refreshFonts(in: inlineStatusLabel)
+        }
+        if rollbackBtn.superview == nil {
+            DesignTokens.refreshFonts(in: rollbackBtn)
+        }
         txTable.rowHeight = DesignTokens.scaledRowHeight(38)
         opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
         if txTable.numberOfRows > 0 {
@@ -419,6 +425,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         txTable.reloadData()
         opsTable.reloadData()
         timelineRoot.needsLayout = true
+        embeddedHeaderAccessoryView.needsUpdateConstraints = true
         embeddedHeaderAccessoryView.needsLayout = true
     }
 
