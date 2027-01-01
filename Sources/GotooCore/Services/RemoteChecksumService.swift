@@ -224,7 +224,7 @@ public enum RemoteChecksumService {
 
             let task = Task<FTPFeatProbeOutcome, Never> {
                 let outcome = await probe()
-                await self.finishProbe(for: key, outcome: outcome)
+                self.finishProbe(for: key, outcome: outcome)
                 return outcome
             }
             inFlight[key] = task

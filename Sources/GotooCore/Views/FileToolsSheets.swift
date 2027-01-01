@@ -1723,9 +1723,10 @@ public final class FileHashWindowController:
                         token: token
                     )
                     guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+                    let sftpRemoteIndices = sftpEntries.map(\.remoteIndex)
                     completedRemoteIndices.withLock { indices in
-                        for entry in sftpEntries {
-                            indices.insert(entry.remoteIndex)
+                        for remoteIndex in sftpRemoteIndices {
+                            indices.insert(remoteIndex)
                         }
                     }
                 }
