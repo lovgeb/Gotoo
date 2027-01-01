@@ -3040,7 +3040,9 @@ public enum GotooKeyViewLoop {
         if view is NSTextField || view is NSButton || view is NSSlider || view is NSTableView || view is NSCollectionView {
             return true
         }
-        if view is GotooToggleSwitch || view is GotooCheckBox || view is GotooSegmentedPill || view is GotooPopUpButton || view is GotooFontPickerButton {
+        if view is GotooToggleSwitch || view is GotooCheckBox || view is GotooSegmentedPill || view is GotooPopUpButton || view is GotooFontPickerButton
+            || view is GotooFocusableScrollContainer
+        {
             return true
         }
         return false
@@ -4322,12 +4324,14 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
     }
 
     private var storedPlaceholderString: String?
+    private var explicitAccessibilityLabel: String?
 
     public var placeholderString: String? {
         get { storedPlaceholderString ?? textField.placeholderString ?? textField.placeholderAttributedString?.string }
         set {
             storedPlaceholderString = newValue
             updatePlaceholderAppearance(with: themeOverride ?? AppState.shared.resolvedTheme)
+            syncAccessibilityLabel()
         }
     }
 
@@ -4375,6 +4379,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
         clearBtn.isHidden = true
         bgView.addSubview(clearBtn)
 
+        syncAccessibilityLabel()
         applyResolvedTheme()
     }
 
@@ -4481,6 +4486,47 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
         textField.stringValue = ""
         updateClearButtonVisibility()
         onTextChanged?("")
+    }
+
+    private func resolvedAccessibilityLabel() -> String {
+        if let explicit = explicitAccessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        if let placeholder = placeholderString?.trimmingCharacters(in: .whitespacesAndNewlines), !placeholder.isEmpty {
+            return placeholder
+        }
+        return GotooL10n.text("commandPalette.search.iconA11y", defaultValue: "Search")
+    }
+
+    private func syncAccessibilityLabel() {
+        textField.setAccessibilityLabel(resolvedAccessibilityLabel())
+    }
+
+    public override func isAccessibilityElement() -> Bool { false }
+
+    public override func accessibilityLabel() -> String? {
+        textField.accessibilityLabel() ?? resolvedAccessibilityLabel()
+    }
+
+    public override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        explicitAccessibilityLabel = accessibilityLabel
+        syncAccessibilityLabel()
+    }
+
+    public override func accessibilityTitleUIElement() -> Any? {
+        textField.accessibilityTitleUIElement()
+    }
+
+    public override func setAccessibilityTitleUIElement(_ accessibilityTitleUIElement: Any?) {
+        textField.setAccessibilityTitleUIElement(accessibilityTitleUIElement)
+    }
+
+    public override func accessibilityHelp() -> String? {
+        textField.accessibilityHelp()
+    }
+
+    public override func setAccessibilityHelp(_ accessibilityHelp: String?) {
+        textField.setAccessibilityHelp(accessibilityHelp)
     }
 }
 
@@ -6505,6 +6551,164 @@ public class GotooScrollView: NSScrollView {
         scroller.hoveredKnobThickness = compact ? 4.5 : 5.5
         scroller.edgeInset = compact ? 1.5 : 2.0
     }
+}
+
+/// 键盘可聚焦的只读滚动预览容器：纳入 Key-View Loop、绘制 1.5pt `theme.accent` 焦点环，并支持方向键/翻页/首尾滚动（WCAG 2.2 SC 2.1.1 / SC 2.4.7）。
+@MainActor
+open class GotooFocusableScrollContainer: GotooFocusableView {
+
+    public let scrollView: GotooScrollView
+    public var allowsKeyboardFocus: Bool = true
+    public var contentInset: CGFloat = 2 {
+        didSet {
+            if contentInset != oldValue {
+                needsLayout = true
+            }
+        }
+    }
+    public var focusRingLineWidth: CGFloat = 1.5
+    public var customFocusRingCornerRadius: CGFloat = DesignTokens.radiusControl
+
+    open override var isKeyboardFocusable: Bool { allowsKeyboardFocus }
+    open override var requiresFullKeyboardAccess: Bool { false }
+    open override var focusRingCornerRadius: CGFloat { customFocusRingCornerRadius }
+
+    public init(scrollView: GotooScrollView = GotooScrollView(frame: .zero), frame frameRect: NSRect = .zero) {
+        self.scrollView = scrollView
+        super.init(frame: frameRect)
+        configureScrollView()
+    }
+
+    public required init?(coder: NSCoder) {
+        self.scrollView = GotooScrollView(frame: .zero)
+        super.init(coder: coder)
+        configureScrollView()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func configureScrollView() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = true
+        scrollView.autoresizingMask = []
+        addSubview(scrollView)
+        setAccessibilityRole(.scrollArea)
+    }
+
+    open override func layout() {
+        super.layout()
+        let inset = max(0, contentInset)
+        let target = bounds.insetBy(dx: inset, dy: inset)
+        if target.width > 0, target.height > 0 {
+            scrollView.frame = target
+        } else {
+            scrollView.frame = bounds
+        }
+    }
+
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let win = window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didBecomeKeyNotification,
+                object: win
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didResignKeyNotification,
+                object: win
+            )
+        } else {
+            clearKeyboardFocusRing()
+        }
+        needsDisplay = true
+    }
+
+    @objc private func handleWindowKeyStateChanged() {
+        needsDisplay = true
+    }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard isKeyboardFocused else { return }
+        let targetRect = focusRingRect
+        guard targetRect.width > 1, targetRect.height > 1 else { return }
+        GotooFocusableView.drawFocusRing(
+            in: targetRect,
+            cornerRadius: max(1, focusRingCornerRadius),
+            lineWidth: focusRingLineWidth
+        )
+    }
+
+    open override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let lineStep = max(24, scrollView.verticalLineScroll * 3)
+        let pageStep = max(24, scrollView.contentView.bounds.height - 24)
+        switch event.keyCode {
+        case 126 where mods.isEmpty:
+            scrollVertically(by: -lineStep)
+            return
+        case 125 where mods.isEmpty:
+            scrollVertically(by: lineStep)
+            return
+        case 116 where mods.isEmpty:
+            scrollVertically(by: -pageStep)
+            return
+        case 121 where mods.isEmpty:
+            scrollVertically(by: pageStep)
+            return
+        case 115 where mods.isEmpty, 126 where mods == .command:
+            scrollToTop()
+            return
+        case 119 where mods.isEmpty, 125 where mods == .command:
+            scrollToBottom()
+            return
+        case 53 where mods.isEmpty:
+            doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            return
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    public func scrollVertically(by deltaY: CGFloat) {
+        guard let documentView = scrollView.documentView else { return }
+        let clipView = scrollView.contentView
+        let docHeight = documentView.bounds.height
+        let visibleHeight = clipView.bounds.height
+        let maxY = max(0, docHeight - visibleHeight)
+        let currentOrigin = clipView.bounds.origin
+        let signedDelta = documentView.isFlipped ? deltaY : -deltaY
+        let targetY = min(max(0, currentOrigin.y + signedDelta), maxY)
+        clipView.scroll(to: NSPoint(x: currentOrigin.x, y: targetY))
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    public func scrollToTop() {
+        guard let documentView = scrollView.documentView else { return }
+        let clipView = scrollView.contentView
+        let maxY = max(0, documentView.bounds.height - clipView.bounds.height)
+        let targetY: CGFloat = documentView.isFlipped ? 0 : maxY
+        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: targetY))
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    public func scrollToBottom() {
+        guard let documentView = scrollView.documentView else { return }
+        let clipView = scrollView.contentView
+        let maxY = max(0, documentView.bounds.height - clipView.bounds.height)
+        let targetY: CGFloat = documentView.isFlipped ? maxY : 0
+        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: targetY))
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    open override func isAccessibilityElement() -> Bool { false }
 }
 
 /// 窗格底边柔和渐隐遮罩：吸收滚动区域底边 1–5pt 截断行的亮色图标与文字边缘，不拦截任何鼠标事件。

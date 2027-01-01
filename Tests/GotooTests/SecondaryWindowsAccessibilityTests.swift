@@ -608,21 +608,37 @@ struct SecondaryWindowsAccessibilityTests {
         let countAfterLoad = harness.poster.posted.count
         #expect(countAfterLoad == 1)
 
-        // Non-search navigation reloads must not emit filter announcements.
+        // Entering a directory and navigating back up each post a VoiceOver status announcement
+        // with the updated folder path and item count (without announcing during initial load).
         let table = controller.tableViewForTesting
         let docsRow = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "docs"))
         table.selectRowIndexes(IndexSet(integer: docsRow), byExtendingSelection: false)
         table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        harness.scheduler.advance(by: 0.30)
+        #expect(harness.poster.posted.count == countAfterLoad + 1)
+        let enterDirAnnouncement = try #require(harness.poster.posted.last)
+        #expect(enterDirAnnouncement.priority == .medium)
+        #expect(enterDirAnnouncement.message.contains("docs"))
+        #expect(enterDirAnnouncement.message.contains("1"))
+        #expect((enterDirAnnouncement.element as AnyObject?) === controller.window)
+
         table.keyDown(with: try makeKeyEvent(keyCode: 51))
         harness.scheduler.advance(by: 0.30)
-        #expect(harness.poster.posted.count == countAfterLoad)
+        #expect(harness.poster.posted.count == countAfterLoad + 2)
+        let goUpAnnouncement = try #require(harness.poster.posted.last)
+        #expect(goUpAnnouncement.priority == .medium)
+        #expect(goUpAnnouncement.message.contains("fixture.zip"))
+        #expect(goUpAnnouncement.message.contains("4"))
+        #expect((goUpAnnouncement.element as AnyObject?) === controller.window)
+
+        let countAfterNav = harness.poster.posted.count
 
         // Search filter announces debounced match count on .fileTools with element == window.
         controller.setSearchQueryForTesting("readme")
         harness.scheduler.advance(by: 0.10)
-        #expect(harness.poster.posted.count == countAfterLoad)
+        #expect(harness.poster.posted.count == countAfterNav)
         harness.scheduler.advance(by: 0.20)
-        #expect(harness.poster.posted.count == countAfterLoad + 1)
+        #expect(harness.poster.posted.count == countAfterNav + 1)
         let filterAnnouncement = try #require(harness.poster.posted.last)
         #expect(filterAnnouncement.priority == .medium)
         #expect(filterAnnouncement.message == "匹配 1 项")
@@ -631,7 +647,7 @@ struct SecondaryWindowsAccessibilityTests {
         // Clearing search back to non-search view does not emit an extra filter announcement.
         controller.setSearchQueryForTesting("")
         harness.scheduler.advance(by: 0.30)
-        #expect(harness.poster.posted.count == countAfterLoad + 1)
+        #expect(harness.poster.posted.count == countAfterNav + 1)
 
         // ArchiveRowCell marks iconView ignored and exposes item type, display name, size, and date.
         let col = try #require(table.tableColumns.first)
@@ -688,5 +704,277 @@ struct SecondaryWindowsAccessibilityTests {
         #expect(extractAnnouncement.priority == .medium)
         #expect(extractAnnouncement.message == "已将全量解压加入任务队列")
         #expect((extractAnnouncement.element as AnyObject?) === controller.window)
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController table uses GotooAccessibleTableView and auto-selects row 0 with keyboard focus ring")
+    func archiveInspectorTableFocusRingAndAutoSelection() async throws {
+        _ = NSApplication.shared
+        let prevEvent = GotooKeyboardNavigation.currentEventOverrideForTesting
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = prevEvent }
+
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-focus")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        let table = try #require(controller.tableViewForTesting as? GotooAccessibleTableView)
+        let rowView = try #require(controller.tableView(table, rowViewForRow: 0) as? GotooAccessibleTableRowView)
+        #expect(rowView.drawsSelectionBackground == true)
+
+        let window = try #require(controller.window)
+        table.deselectAll(nil)
+        #expect(table.selectedRow == -1)
+
+        // Keyboard focus activates focus ring and auto-selects row 0.
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(window.makeFirstResponder(table) == true)
+        #expect(table.showsKeyboardFocusRing == true)
+        #expect(table.selectedRow == 0)
+
+        // Mouse click suppresses keyboard focus ring.
+        let mouseEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 12, y: 12),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        #expect(window.makeFirstResponder(nil) == true)
+        #expect(window.makeFirstResponder(table) == true)
+        #expect(table.showsKeyboardFocusRing == false)
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController includes GotooFocusableScrollContainer in key-view loop and scrolls via keyboard")
+    func archiveInspectorFocusablePreviewScrollContainer() async throws {
+        _ = NSApplication.shared
+        let prevEvent = GotooKeyboardNavigation.currentEventOverrideForTesting
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = prevEvent }
+
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-preview-scroll")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        let window = try #require(controller.window)
+        let contentView = try #require(window.contentView)
+        let previewContainer = controller.previewTextContainerForTesting
+        let previewScroll = controller.previewTextScrollForTesting
+
+        // Preview scroll container must be part of the window's key-view loop.
+        let focusables = GotooKeyViewLoop.focusableViews(in: contentView)
+        #expect(focusables.contains(where: { $0 === previewContainer }))
+
+        // Keyboard focus shows focus ring on preview container.
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(window.makeFirstResponder(previewContainer) == true)
+        #expect(previewContainer.showsKeyboardFocusRing == true)
+
+        // Populate tall preview text and verify Arrow, Page Up/Down, Home, and End scrolling.
+        let longText = (1...120).map { "Line \($0): Archive preview scrollable content" }.joined(separator: "\n")
+        controller.previewTextLabelForTesting.stringValue = longText
+        contentView.layoutSubtreeIfNeeded()
+        previewScroll.layoutSubtreeIfNeeded()
+        if let docView = previewScroll.documentView, docView.bounds.height <= previewScroll.contentView.bounds.height {
+            docView.setFrameSize(NSSize(width: previewScroll.contentView.bounds.width, height: 1200))
+        }
+
+        let clipView = previewScroll.contentView
+        previewContainer.scrollToTop()
+        #expect(clipView.bounds.origin.y == 0)
+
+        previewContainer.keyDown(with: try makeKeyEvent(keyCode: 125))
+        let afterDown = clipView.bounds.origin.y
+        #expect(afterDown > 0)
+
+        previewContainer.keyDown(with: try makeKeyEvent(keyCode: 121))
+        let afterPageDown = clipView.bounds.origin.y
+        #expect(afterPageDown > afterDown)
+
+        previewContainer.keyDown(with: try makeKeyEvent(keyCode: 116))
+        let afterPageUp = clipView.bounds.origin.y
+        #expect(afterPageUp < afterPageDown)
+
+        previewContainer.keyDown(with: try makeKeyEvent(keyCode: 126))
+        let afterUp = clipView.bounds.origin.y
+        #expect(afterUp <= afterPageUp)
+
+        previewContainer.keyDown(with: try makeKeyEvent(keyCode: 119))
+        let atBottom = clipView.bounds.origin.y
+        #expect(atBottom > afterDown)
+
+        previewContainer.keyDown(with: try makeKeyEvent(keyCode: 115))
+        #expect(clipView.bounds.origin.y == 0)
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController Escape clears search query first and closes window when empty or elsewhere")
+    func archiveInspectorEscapeClearsSearchThenClosesWindow() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-esc")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        let window = try #require(controller.window)
+        controller.showWindow(nil)
+        #expect(window.isVisible == true)
+
+        // First Escape while searchField has non-empty text clears the query without closing.
+        let searchField = controller.searchFieldForTesting
+        controller.setSearchQueryForTesting("readme")
+        #expect(controller.displayedEntryNamesForTesting == ["readme.txt"])
+        let dummyEditor = NSTextView(frame: .zero)
+        let handledFirst = searchField.control(
+            searchField.textField,
+            textView: dummyEditor,
+            doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        )
+        #expect(handledFirst == true)
+        #expect(searchField.stringValue.isEmpty)
+        #expect(controller.displayedEntryNamesForTesting.count == 4)
+        #expect(window.isVisible == true)
+
+        // Second Escape while searchField is empty closes the window.
+        let handledSecond = searchField.control(
+            searchField.textField,
+            textView: dummyEditor,
+            doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        )
+        #expect(handledSecond == true)
+        #expect(window.isVisible == false)
+
+        // Direct cancelOperation(_:) when focus is elsewhere closes the window.
+        let secondController = ArchiveInspectorWindowController(archiveURL: zipURL)
+        defer { secondController.close() }
+        let secondWindow = try #require(secondController.window)
+        secondController.showWindow(nil)
+        #expect(secondWindow.isVisible == true)
+        secondController.cancelOperation(nil)
+        #expect(secondWindow.isVisible == false)
+    }
+
+    @MainActor
+    @Test("GotooCapsuleSearchField forwards accessibilityLabel to inner textField with localized fallback")
+    func capsuleSearchFieldAccessibilityLabelForwarding() async throws {
+        _ = NSApplication.shared
+        let field = GotooCapsuleSearchField(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        let defaultFallback = GotooL10n.text("commandPalette.search.iconA11y", defaultValue: "Search")
+
+        #expect(field.isAccessibilityElement() == false)
+        #expect(field.accessibilityLabel() == defaultFallback)
+        #expect(field.textField.accessibilityLabel() == defaultFallback)
+
+        // Placeholder provides a fallback when no explicit label is set.
+        field.placeholderString = "Filter items…"
+        #expect(field.accessibilityLabel() == "Filter items…")
+        #expect(field.textField.accessibilityLabel() == "Filter items…")
+        field.stringValue = "query"
+        #expect(field.textField.accessibilityLabel() == "Filter items…")
+
+        // Explicit label takes precedence over placeholder and persists with typed text.
+        field.setAccessibilityLabel("Archive Filter")
+        #expect(field.accessibilityLabel() == "Archive Filter")
+        #expect(field.textField.accessibilityLabel() == "Archive Filter")
+        field.placeholderString = "Changed placeholder"
+        #expect(field.textField.accessibilityLabel() == "Archive Filter")
+
+        // Clearing explicit label falls back cleanly.
+        field.setAccessibilityLabel(nil)
+        #expect(field.textField.accessibilityLabel() == "Changed placeholder")
+
+        // ArchiveInspectorWindowController assigns an explicit localized label to searchField.
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-search-label")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let zipURL = try makeArchiveFixture(in: dir)
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL)
+        defer { controller.close() }
+        let expectedSearchLabel = GotooL10n.text("sidebar.search.accessibilityLabel", defaultValue: "Search Files")
+        #expect(controller.searchFieldForTesting.accessibilityLabel() == expectedSearchLabel)
+        #expect(controller.searchFieldForTesting.textField.accessibilityLabel() == expectedSearchLabel)
+        controller.setSearchQueryForTesting("readme")
+        #expect(controller.searchFieldForTesting.textField.accessibilityLabel() == expectedSearchLabel)
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController adapts header, split, footer, and narrow cells cleanly at 200% scale and 700x440")
+    func archiveInspectorAdaptiveLayoutAt200PercentMinSize() async throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(2.0)
+
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-200-min")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        let window = try #require(controller.window)
+        window.setContentSize(NSSize(width: 700, height: 440))
+        controller.applyTextScale()
+        let contentView = try #require(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+
+        let rootBounds = contentView.bounds
+        let upFrame = controller.upButtonForTesting.frame
+        let statsFrame = controller.statsLabelForTesting.frame
+        let searchFrame = controller.searchFieldForTesting.frame
+        let mainCardFrame = controller.mainCardForTesting.frame
+        let summaryFrame = controller.selectionSummaryLabelForTesting.frame
+        let extractToFrame = controller.extractToButtonForTesting.frame
+        let extractPrimaryFrame = controller.extractPrimaryButtonForTesting.frame
+        let previewContainerFrame = controller.previewTextContainerForTesting.frame
+
+        // Header wraps searchField to a full-width second row without clipping or overlap.
+        #expect(searchFrame.width >= 600)
+        #expect(searchFrame.maxY <= statsFrame.minY)
+        #expect(searchFrame.maxY <= upFrame.minY)
+        #expect(mainCardFrame.maxY <= searchFrame.minY)
+
+        // Footer wraps action buttons below selectionSummaryLabel inside the 700x440 bounds.
+        #expect(extractPrimaryFrame.maxY <= summaryFrame.minY)
+        #expect(extractToFrame.maxX <= extractPrimaryFrame.minX)
+        #expect(extractToFrame.minX >= rootBounds.minX)
+        #expect(extractPrimaryFrame.maxX <= rootBounds.maxX)
+        #expect(extractPrimaryFrame.minY >= rootBounds.minY)
+
+        // Preview pane keeps readable width and height inside mainCard.
+        #expect(previewContainerFrame.width >= 240)
+        #expect(previewContainerFrame.height > 40)
+
+        // Narrow ArchiveRowCell stacks name above metadata cleanly without horizontal crowding.
+        let table = controller.tableViewForTesting
+        let col = try #require(table.tableColumns.first)
+        let fileRow = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "readme.txt"))
+        let narrowCell = try #require(controller.tableView(table, viewFor: col, row: fileRow))
+        narrowCell.frame = NSRect(x: 0, y: 0, width: 340, height: table.rowHeight)
+        narrowCell.layoutSubtreeIfNeeded()
+        let labels = narrowCell.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minY < $1.frame.minY }
+        #expect(labels.count == 2)
+        let metaFrame = labels[0].frame
+        let nameFrame = labels[1].frame
+        #expect(metaFrame.maxY <= nameFrame.minY)
+        #expect(nameFrame.width >= 250)
+        #expect(metaFrame.width >= 250)
     }
 }
