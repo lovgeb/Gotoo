@@ -604,7 +604,7 @@ struct CloudProvidersUnitTests {
             do {
                 try Data("hello-dbx".utf8).write(to: destination)
                 progress(1.0, 9, 9)
-                return .success
+                return .success(())
             } catch {
                 return .failure(FileOpError(message: error.localizedDescription))
             }
@@ -778,7 +778,7 @@ struct CloudProvidersUnitTests {
             do {
                 try Data("hello-od".utf8).write(to: destination)
                 progress(1.0, 8, 8)
-                return .success
+                return .success(())
             } catch {
                 return .failure(FileOpError(message: error.localizedDescription))
             }

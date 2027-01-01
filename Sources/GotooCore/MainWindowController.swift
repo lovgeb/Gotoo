@@ -15529,10 +15529,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             transferResult = await NetworkService.downloadS3(
                                 config: config,
                                 remotePath: remotePath,
-                                isDirectory: false,
-                                secretKey: password,
+                                password: password,
                                 to: destURL,
-                                isCancelled: { item.isCancelled },
                                 onProgress: onProgress
                             )
                         default:
@@ -15766,8 +15764,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     localURL: session.localURL,
                     config: config,
                     remotePath: remotePath,
-                    secretKey: password,
-                    isCancelled: { item.isCancelled },
+                    password: password,
                     onProgress: onProgress
                 )
                 let cancelled = item.isCancelled
@@ -16474,7 +16471,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             let res = await NetworkService.listS3(
                                 config: cfg,
                                 remotePath: targetPath,
-                                secretKey: pwd
+                                password: pwd
                             )
                             if case .success = res {
                                 exists = true
@@ -16760,7 +16757,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let res = await NetworkService.listS3(
                         config: config,
                         remotePath: requestedPath,
-                        secretKey: pwd
+                        password: pwd
                     )
                     guard let self else { return }
                     switch res {
@@ -17442,10 +17439,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 res = await NetworkService.downloadS3(
                     config: config,
                     remotePath: remotePath,
-                    isDirectory: isDirectory,
-                    secretKey: password,
+                    password: password,
                     to: destination,
-                    isCancelled: { taskItem.isCancelled },
                     onProgress: onProgress
                 )
             case .webdav:
@@ -17732,7 +17727,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let res = await NetworkService.createS3Directory(
                     config: config,
                     remotePath: remoteTarget,
-                    secretKey: pwd
+                    password: pwd
                 )
                 guard let self else { return }
                 switch res {
@@ -17814,9 +17809,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else if cfg.kind == .s3 {
                 let res = await NetworkService.renameS3(
                     config: cfg,
-                    fromPath: fromPath,
-                    toPath: toPath,
-                    secretKey: pwd
+                    sourcePath: fromPath,
+                    destinationPath: toPath,
+                    password: pwd
                 )
                 switch res {
                 case .success:
@@ -17910,8 +17905,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         res = await NetworkService.deleteS3(
                             config: cfg,
                             remotePath: spec.path,
-                            isDirectory: spec.isDirectory,
-                            secretKey: pwd
+                            password: pwd
                         )
                     } else {
                         res = await NetworkService.deleteWebDAV(
@@ -20902,7 +20896,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case .ftp:
                 return FTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             case .s3:
-                return S3SyncEndpoint(config: cfg, basePath: remotePath, secretKey: pwd)
+                return S3SyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             default:
                 break
             }
@@ -23587,10 +23581,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         res = await NetworkService.downloadS3(
                             config: cfg,
                             remotePath: remotePath,
-                            isDirectory: false,
-                            secretKey: pwd,
+                            password: pwd,
                             to: destURL,
-                            isCancelled: { taskItem.isCancelled },
                             onProgress: wrappedProgress
                         )
                     case .webdav:

@@ -2333,10 +2333,8 @@ public final class TaskQueue {
                 return await NetworkService.downloadS3(
                     config: config,
                     remotePath: remotePath,
-                    isDirectory: spec.isRemoteDirectory,
-                    secretKey: password,
+                    password: password,
                     to: localDest,
-                    isCancelled: { taskItem.isCancelled },
                     onProgress: report
                 )
             case .smb:
@@ -2439,8 +2437,7 @@ public final class TaskQueue {
                     localURL: localURL,
                     config: config,
                     remotePath: targetRemotePath,
-                    secretKey: password,
-                    isCancelled: { taskItem.isCancelled },
+                    password: password,
                     onProgress: report
                 )
             case .smb:
