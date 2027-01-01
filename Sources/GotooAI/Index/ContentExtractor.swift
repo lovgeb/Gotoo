@@ -451,8 +451,10 @@ public enum ContentExtractor {
         }
     }
 
-    /// 轻量视觉指纹提取（不执行耗时 OCR，专为去重工作室优化）。
-    public static func extractVisualFeaturePrintOnly(url: URL) -> (printData: Data, pixelWidth: Int, pixelHeight: Int)? {
+    /// Direct Vision feature-print observation extraction without archiving or OCR.
+    public static func extractVisualFeaturePrintObservation(
+        url: URL
+    ) -> (observation: VNFeaturePrintObservation, pixelWidth: Int, pixelHeight: Int)? {
         autoreleasepool {
             let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
             guard let src = CGImageSourceCreateWithURL(url as CFURL, opts as CFDictionary) else { return nil }
@@ -465,11 +467,26 @@ public enum ContentExtractor {
                 (pw, ph) = (orient >= 5 && orient <= 8) ? (rawH, rawW) : (rawW, rawH)
             }
             guard let cg = loadBoundedCGImage(from: src, maxPixelSize: 1024),
-                let data = featurePrintData(for: cg)
+                let observation = featurePrintObservation(for: cg)
             else {
                 return nil
             }
-            return (data, pw > 0 ? pw : cg.width, ph > 0 ? ph : cg.height)
+            return (observation, pw > 0 ? pw : cg.width, ph > 0 ? ph : cg.height)
+        }
+    }
+
+    /// 轻量视觉指纹提取（不执行耗时 OCR，专为去重工作室优化）。
+    public static func extractVisualFeaturePrintOnly(url: URL) -> (printData: Data, pixelWidth: Int, pixelHeight: Int)? {
+        autoreleasepool {
+            guard let extracted = extractVisualFeaturePrintObservation(url: url),
+                let data = try? NSKeyedArchiver.archivedData(
+                    withRootObject: extracted.observation,
+                    requiringSecureCoding: true
+                )
+            else {
+                return nil
+            }
+            return (data, extracted.pixelWidth, extracted.pixelHeight)
         }
     }
 
@@ -566,26 +583,33 @@ public enum ContentExtractor {
             )) ?? ""
     }
 
-    private static func performFeaturePrint(for cgImage: CGImage, forceCPU: Bool) throws -> Data? {
+    private static func performFeaturePrintObservation(
+        for cgImage: CGImage,
+        forceCPU: Bool
+    ) throws -> VNFeaturePrintObservation? {
         let request = VNGenerateImageFeaturePrintRequest()
         if forceCPU {
             configureCPUComputeDevice(on: request)
         }
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         try handler.perform([request])
-        guard let obs = request.results?.first else { return nil }
-        return try NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
+        return request.results?.first
     }
 
-    public static func featurePrintData(for cgImage: CGImage) -> Data? {
+    public static func featurePrintObservation(for cgImage: CGImage) -> VNFeaturePrintObservation? {
         if !isRunningInVirtualMachine {
             do {
-                return try performFeaturePrint(for: cgImage, forceCPU: false)
+                return try performFeaturePrintObservation(for: cgImage, forceCPU: false)
             } catch {
                 // Fall back to CPU compute device below.
             }
         }
-        return try? performFeaturePrint(for: cgImage, forceCPU: true)
+        return try? performFeaturePrintObservation(for: cgImage, forceCPU: true)
+    }
+
+    public static func featurePrintData(for cgImage: CGImage) -> Data? {
+        guard let obs = featurePrintObservation(for: cgImage) else { return nil }
+        return try? NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
     }
 
     public static func unarchiveFeaturePrint(_ data: Data) -> VNFeaturePrintObservation? {

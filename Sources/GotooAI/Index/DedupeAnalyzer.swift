@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 import Vision
+import os
 
 /// 结构化去重扫描结果：除重复组外，显式暴露扫描规模、跳过不可读路径数、根目录读取错误及上限截断标记。
 public struct DedupeScanResult: Sendable, Equatable {
@@ -46,6 +47,14 @@ public enum DedupeAnalyzer {
 
     public static let defaultMaxVisualImages = 100
 
+    internal static var defaultHashConcurrency: Int {
+        max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
+    }
+
+    internal static var defaultVisionConcurrency: Int {
+        max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
+    }
+
     public static func analyze(
         directory: URL,
         recursive: Bool = false,
@@ -74,6 +83,32 @@ public enum DedupeAnalyzer {
         maxFiles: Int = 500,
         maxImages: Int = defaultMaxVisualImages,
         customIgnorePatterns: [String] = [],
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
+    ) -> DedupeScanResult {
+        analyzeWithReportInternal(
+            directory: directory,
+            recursive: recursive,
+            visualSimilarityThreshold: visualSimilarityThreshold,
+            maxFiles: maxFiles,
+            maxImages: maxImages,
+            customIgnorePatterns: customIgnorePatterns,
+            hashConcurrency: defaultHashConcurrency,
+            visionConcurrency: defaultVisionConcurrency,
+            isCancelled: isCancelled,
+            onProgress: onProgress
+        )
+    }
+
+    internal static func analyzeWithReportInternal(
+        directory: URL,
+        recursive: Bool = false,
+        visualSimilarityThreshold: Double = 0.86,
+        maxFiles: Int = 500,
+        maxImages: Int = defaultMaxVisualImages,
+        customIgnorePatterns: [String] = [],
+        hashConcurrency: Int = defaultHashConcurrency,
+        visionConcurrency: Int = defaultVisionConcurrency,
         isCancelled: @Sendable () -> Bool = { false },
         onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
     ) -> DedupeScanResult {
@@ -193,10 +228,18 @@ public enum DedupeAnalyzer {
         var exactDuplicatesPaths = Set<String>()
 
         // 1. 按大小桶初筛再算 SHA-256
-        struct FileMeta {
+        struct FileMeta: Sendable {
             let url: URL
             let size: Int64
             let created: Date
+        }
+        struct SizeEdgeKey: Hashable {
+            let size: Int64
+            let edgeHash: String
+        }
+        struct SizeDigestKey: Hashable {
+            let size: Int64
+            let digest: String
         }
         var bySize: [Int64: [FileMeta]] = [:]
         var metaByPath: [String: FileMeta] = [:]
@@ -212,48 +255,98 @@ public enum DedupeAnalyzer {
             bySize[size, default: []].append(meta)
         }
 
-        let candidateSizeBuckets = bySize.filter { $0.value.count >= 2 }
-        let totalHashFiles = candidateSizeBuckets.values.reduce(0) { $0 + $1.count }
+        let sortedSizeBuckets = bySize.filter { $0.value.count >= 2 }.sorted { $0.key < $1.key }
+        let totalHashFiles = sortedSizeBuckets.reduce(0) { $0 + $1.value.count }
         var hashedFiles = 0
 
         let partialHashCutoff: Int64 = 16 * 1024
-        for (bucketSize, sameSize) in candidateSizeBuckets {
-            if isCancelled() || Task.isCancelled { return cancelledResult }
-            let hashCandidates: [[FileMeta]]
+        var smallBucketItems: [FileMeta] = []
+        var largeBucketItems: [FileMeta] = []
+        for (bucketSize, sameSize) in sortedSizeBuckets {
             if bucketSize > partialHashCutoff {
-                var byPartial: [String: [FileMeta]] = [:]
-                for item in sameSize {
-                    if isCancelled() || Task.isCancelled { return cancelledResult }
-                    if let edge = partialEdgeHash(url: item.url, size: bucketSize) {
-                        byPartial[edge, default: []].append(item)
-                    }
-                }
-                hashCandidates = Array(byPartial.values.filter { $0.count >= 2 })
-                let skippedCount = sameSize.count - hashCandidates.reduce(0) { $0 + $1.count }
-                hashedFiles += max(0, skippedCount)
+                largeBucketItems.append(contentsOf: sameSize)
             } else {
-                hashCandidates = [sameSize]
+                smallBucketItems.append(contentsOf: sameSize)
             }
+        }
 
-            var byHash: [String: [FileMeta]] = [:]
-            for candidateBucket in hashCandidates {
-                for item in candidateBucket {
-                    if isCancelled() || Task.isCancelled { return cancelledResult }
-                    if let digest = sha256Hex(url: item.url, isCancelled: isCancelled) {
-                        byHash[digest, default: []].append(item)
-                    }
-                    hashedFiles += 1
+        var fullHashItems: [FileMeta] = smallBucketItems
+        if !largeBucketItems.isEmpty {
+            if isCancelled() || Task.isCancelled { return cancelledResult }
+            let partialEdges = runBoundedParallel(
+                items: largeBucketItems,
+                maxWorkers: hashConcurrency,
+                queueLabel: "com.gotoo.ai.dedupe.partial-hash",
+                isCancelled: isCancelled
+            ) { _, item in
+                partialEdgeHash(url: item.url, size: item.size)
+            }
+            if isCancelled() || Task.isCancelled { return cancelledResult }
+
+            var orderedEdgeKeys: [SizeEdgeKey] = []
+            var byPartial: [SizeEdgeKey: [FileMeta]] = [:]
+            for idx in largeBucketItems.indices {
+                guard let edge = partialEdges[idx] else { continue }
+                let item = largeBucketItems[idx]
+                let key = SizeEdgeKey(size: item.size, edgeHash: edge)
+                if byPartial[key] == nil {
+                    orderedEdgeKeys.append(key)
+                }
+                byPartial[key, default: []].append(item)
+            }
+            var survivingLargeItems: [FileMeta] = []
+            for key in orderedEdgeKeys {
+                guard let bucket = byPartial[key], bucket.count >= 2 else { continue }
+                survivingLargeItems.append(contentsOf: bucket)
+            }
+            let skippedCount = largeBucketItems.count - survivingLargeItems.count
+            hashedFiles += max(0, skippedCount)
+            fullHashItems.append(contentsOf: survivingLargeItems)
+        }
+
+        if !fullHashItems.isEmpty {
+            if isCancelled() || Task.isCancelled { return cancelledResult }
+            let hashProgressLock = OSAllocatedUnfairLock(initialState: hashedFiles)
+            let fullDigests = withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
+                runBoundedParallel(
+                    items: fullHashItems,
+                    maxWorkers: hashConcurrency,
+                    queueLabel: "com.gotoo.ai.dedupe.sha256",
+                    isCancelled: escapingIsCancelled
+                ) { _, item in
+                    let digest = sha256Hex(url: item.url, isCancelled: escapingIsCancelled)
+                    if escapingIsCancelled() || Task.isCancelled { return nil }
                     if totalHashFiles > 0 {
+                        let completed = hashProgressLock.withLock { count -> Int in
+                            count += 1
+                            return count
+                        }
                         onProgress?(
                             .determinate(
-                                completed: Int64(hashedFiles),
+                                completed: Int64(completed),
                                 total: Int64(totalHashFiles),
-                                message: "校验哈希 \(hashedFiles)/\(totalHashFiles)"
+                                message: "校验哈希 \(completed)/\(totalHashFiles)"
                             ))
                     }
+                    return digest
                 }
             }
-            for (_, dups) in byHash where dups.count >= 2 {
+            if isCancelled() || Task.isCancelled { return cancelledResult }
+
+            var orderedDigestKeys: [SizeDigestKey] = []
+            var byHash: [SizeDigestKey: [FileMeta]] = [:]
+            for idx in fullHashItems.indices {
+                guard let digest = fullDigests[idx] else { continue }
+                let item = fullHashItems[idx]
+                let key = SizeDigestKey(size: item.size, digest: digest)
+                if byHash[key] == nil {
+                    orderedDigestKeys.append(key)
+                }
+                byHash[key, default: []].append(item)
+            }
+
+            for key in orderedDigestKeys {
+                guard let dups = byHash[key], dups.count >= 2 else { continue }
                 if isCancelled() || Task.isCancelled { return cancelledResult }
                 let sorted = dups.sorted { $0.created < $1.created }
                 let items = sorted.enumerated().map { idx, m in
@@ -281,7 +374,11 @@ public enum DedupeAnalyzer {
 
         if isCancelled() || Task.isCancelled { return cancelledResult }
 
-        // 2. 视觉近似图片聚簇（仅计算轻量特征指纹，不执行 OCR，且预先反序列化）
+        // 2. 视觉近似图片聚簇（仅计算轻量特征指纹，不执行 OCR，直接使用特征观测对象）
+        struct ImageCandidate: Sendable {
+            let url: URL
+            let cachedMeta: FileMeta?
+        }
         struct ImgFeature {
             let url: URL
             let size: Int64
@@ -297,37 +394,56 @@ public enum DedupeAnalyzer {
         let imageLimitHit = allImageCandidates.count > effectiveMaxImages
         let imageCandidates = Array(allImageCandidates.prefix(effectiveMaxImages))
 
-        var features: [ImgFeature] = []
-        let totalImages = imageCandidates.count
-        for (idx, u) in imageCandidates.enumerated() {
-            if isCancelled() || Task.isCancelled { return cancelledResult }
-            if let ex = ContentExtractor.extractVisualFeaturePrintOnly(url: u),
-                let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData)
-            {
-                let cachedMeta = metaByPath[u.standardizedFileURL.path]
-                let vals = cachedMeta == nil ? (try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])) : nil
-                features.append(
-                    ImgFeature(
-                        url: u,
-                        size: cachedMeta?.size ?? Int64(vals?.fileSize ?? 0),
-                        pw: ex.pixelWidth,
-                        ph: ex.pixelHeight,
-                        created: cachedMeta?.created ?? vals?.creationDate ?? Date.distantFuture,
-                        observation: obs
-                    ))
-            }
-            if totalImages > 0 {
-                let completed = idx + 1
-                onProgress?(
-                    .determinate(
-                        completed: Int64(completed),
-                        total: Int64(totalImages),
-                        message: "视觉特征 \(completed)/\(totalImages)"
-                    ))
+        let imageWorkItems = imageCandidates.map { url in
+            ImageCandidate(url: url, cachedMeta: metaByPath[url.standardizedFileURL.path])
+        }
+        let totalImages = imageWorkItems.count
+        let imageProgressLock = OSAllocatedUnfairLock(initialState: 0)
+        let featureSlots = withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
+            runBoundedParallel(
+                items: imageWorkItems,
+                maxWorkers: visionConcurrency,
+                queueLabel: "com.gotoo.ai.dedupe.vision",
+                isCancelled: escapingIsCancelled
+            ) { _, candidate -> ImgFeature? in
+                let extracted = ContentExtractor.extractVisualFeaturePrintObservation(url: candidate.url)
+                if escapingIsCancelled() || Task.isCancelled { return nil }
+                let feature: ImgFeature?
+                if let extracted {
+                    let vals =
+                        candidate.cachedMeta == nil
+                        ? (try? candidate.url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey]))
+                        : nil
+                    feature = ImgFeature(
+                        url: candidate.url,
+                        size: candidate.cachedMeta?.size ?? Int64(vals?.fileSize ?? 0),
+                        pw: extracted.pixelWidth,
+                        ph: extracted.pixelHeight,
+                        created: candidate.cachedMeta?.created ?? vals?.creationDate ?? Date.distantFuture,
+                        observation: extracted.observation
+                    )
+                } else {
+                    feature = nil
+                }
+                if totalImages > 0 {
+                    let completed = imageProgressLock.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    onProgress?(
+                        .determinate(
+                            completed: Int64(completed),
+                            total: Int64(totalImages),
+                            message: "视觉特征 \(completed)/\(totalImages)"
+                        ))
+                }
+                return feature
             }
         }
 
         if isCancelled() || Task.isCancelled { return cancelledResult }
+
+        let features = featureSlots.compactMap { $0 }
 
         // Vision VNFeaturePrint 欧氏距离通常在 0.0~1.5 区间，映射到 [0, 1] 相似度
         let maxDistance = Float(max(0.03, (1.0 - visualSimilarityThreshold) * 1.5))
@@ -471,6 +587,75 @@ public enum DedupeAnalyzer {
             return hasher.finalize().map { String(format: "%02x", $0) }.joined()
         } catch {
             return nil
+        }
+    }
+
+    internal static func runBoundedParallel<Input: Sendable, Output>(
+        items: [Input],
+        maxWorkers: Int,
+        queueLabel: String,
+        isCancelled: @Sendable () -> Bool = { false },
+        transform: @Sendable (Int, Input) -> Output?
+    ) -> [Output?] {
+        guard !items.isEmpty else { return [] }
+        let count = items.count
+        if isCancelled() || Task.isCancelled {
+            return Array(repeating: nil, count: count)
+        }
+
+        let workerCount = max(1, min(maxWorkers, count))
+        if workerCount == 1 {
+            var results = Array<Output?>(repeating: nil, count: count)
+            for idx in 0..<count {
+                if isCancelled() || Task.isCancelled { break }
+                let value = autoreleasepool {
+                    transform(idx, items[idx])
+                }
+                if isCancelled() || Task.isCancelled { break }
+                results[idx] = value
+            }
+            return results
+        }
+
+        return withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
+            withoutActuallyEscaping(transform) { escapingTransform in
+                let queue = DispatchQueue(label: queueLabel, qos: .userInitiated, attributes: .concurrent)
+                let group = DispatchGroup()
+                let nextIndexLock = OSAllocatedUnfairLock(initialState: 0)
+                let resultsLock = OSAllocatedUnfairLock<[Output?]>(
+                    uncheckedState: Array(repeating: nil, count: count)
+                )
+
+                for _ in 0..<workerCount {
+                    group.enter()
+                    queue.async {
+                        defer { group.leave() }
+                        while true {
+                            if escapingIsCancelled() || Task.isCancelled { return }
+                            let idx = nextIndexLock.withLock { current -> Int in
+                                let claimed = current
+                                if claimed < count {
+                                    current += 1
+                                }
+                                return claimed
+                            }
+                            guard idx < count else { return }
+                            let value = autoreleasepool {
+                                escapingTransform(idx, items[idx])
+                            }
+                            if escapingIsCancelled() || Task.isCancelled { return }
+                            if let value {
+                                resultsLock.withLockUnchecked { slots in
+                                    slots[idx] = value
+                                }
+                            }
+                        }
+                    }
+                }
+
+                group.wait()
+                return resultsLock.withLockUnchecked { $0 }
+            }
         }
     }
 
