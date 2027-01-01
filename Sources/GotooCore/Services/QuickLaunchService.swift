@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Result of resolving which external editor app should open a file.
 public struct ExternalEditorResolution: Equatable, Sendable {
@@ -195,44 +196,145 @@ public enum QuickLaunchService {
         ("文本编辑 (TextEdit)", "/System/Applications/TextEdit.app"),
     ]
 
+    private struct CachedEditor: Sendable {
+        let name: String
+        let path: String
+    }
+
+    private struct InstalledEditorsCacheEntry: Sendable {
+        let timestamp: TimeInterval
+        let editors: [CachedEditor]
+    }
+
+    private struct DisplayNameCacheEntry: Sendable {
+        let timestamp: TimeInterval
+        let name: String
+    }
+
+    private struct CacheState: Sendable {
+        var installedEditors: [String: InstalledEditorsCacheEntry] = [:]
+        var displayNames: [String: DisplayNameCacheEntry] = [:]
+        var detectInstalledEditorsCallCount = 0
+        var detectInstalledEditorsCacheMissCount = 0
+        var displayNameCacheMissCount = 0
+    }
+
+    private static let installedEditorsCacheTTL: TimeInterval = 30
+    private static let displayNameCacheTTL: TimeInterval = 60
+    private static let maxInstalledEditorsCacheEntries = 32
+    private static let maxDisplayNameCacheEntries = 128
+    private static let cacheState = OSAllocatedUnfairLock(initialState: CacheState())
+
+    /// Clears all in-memory editor discovery and app display-name caches.
+    public static func resetCaches() {
+        cacheState.withLock { state in
+            state = CacheState()
+        }
+    }
+
+    public static var detectInstalledEditorsCallCountForTesting: Int {
+        cacheState.withLock { $0.detectInstalledEditorsCallCount }
+    }
+
+    public static var detectInstalledEditorsCacheMissCountForTesting: Int {
+        cacheState.withLock { $0.detectInstalledEditorsCacheMissCount }
+    }
+
+    public static var displayNameCacheMissCountForTesting: Int {
+        cacheState.withLock { $0.displayNameCacheMissCount }
+    }
+
     public static func displayNameForApp(at path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded)
-        if let bundle = Bundle(url: url) {
-            if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-                !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                return displayName
+        let cacheKey = url.standardizedFileURL.path
+        let now = ProcessInfo.processInfo.systemUptime
+
+        if let cached = cacheState.withLock({ state -> String? in
+            if let hit = state.displayNames[cacheKey], (now - hit.timestamp) < displayNameCacheTTL {
+                return hit.name
             }
-            if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
-                !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                return bundleName
-            }
+            return nil
+        }) {
+            return cached
         }
-        let base = url.deletingPathExtension().lastPathComponent
-        return base.isEmpty ? url.lastPathComponent : base
+
+        let resolvedName: String = {
+            if let bundle = Bundle(url: url) {
+                if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+                    !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    return displayName
+                }
+                if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
+                    !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    return bundleName
+                }
+            }
+            let base = url.deletingPathExtension().lastPathComponent
+            return base.isEmpty ? url.lastPathComponent : base
+        }()
+
+        cacheState.withLock { state in
+            state.displayNameCacheMissCount += 1
+            if state.displayNames.count >= maxDisplayNameCacheEntries {
+                state.displayNames = state.displayNames.filter { (now - $0.value.timestamp) < displayNameCacheTTL }
+                if state.displayNames.count >= maxDisplayNameCacheEntries,
+                    let oldestKey = state.displayNames.min(by: { $0.value.timestamp < $1.value.timestamp })?.key
+                {
+                    state.displayNames.removeValue(forKey: oldestKey)
+                }
+            }
+            state.displayNames[cacheKey] = DisplayNameCacheEntry(timestamp: now, name: resolvedName)
+        }
+        return resolvedName
     }
 
     public static func detectInstalledEditors(including customPath: String? = nil) -> [(name: String, path: String)] {
+        let trimmedCustom = customPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expandedCustom = trimmedCustom.isEmpty ? "" : (trimmedCustom as NSString).expandingTildeInPath
+        let cacheKey = expandedCustom.isEmpty ? "" : URL(fileURLWithPath: expandedCustom).standardizedFileURL.path
+        let now = ProcessInfo.processInfo.systemUptime
+
+        if let cached = cacheState.withLock({ state -> [CachedEditor]? in
+            state.detectInstalledEditorsCallCount += 1
+            if let hit = state.installedEditors[cacheKey], (now - hit.timestamp) < installedEditorsCacheTTL {
+                return hit.editors
+            }
+            return nil
+        }) {
+            return cached.map { ($0.name, $0.path) }
+        }
+
         let fm = FileManager.default
         var found = candidateEditors.filter { fm.fileExists(atPath: $0.path) }
         if found.isEmpty {
             found.append(("文本编辑 (TextEdit)", "/System/Applications/TextEdit.app"))
         }
-        if let customPath {
-            let expanded = (customPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            if !expanded.isEmpty,
-                fm.fileExists(atPath: expanded)
-            {
-                let stdExpanded = URL(fileURLWithPath: expanded).standardizedFileURL.path
-                let alreadyIncluded = found.contains {
-                    URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdExpanded
-                }
-                if !alreadyIncluded {
-                    found.append(("\(displayNameForApp(at: expanded)) (自定义)", expanded))
+        if !expandedCustom.isEmpty,
+            fm.fileExists(atPath: expandedCustom)
+        {
+            let alreadyIncluded = found.contains {
+                URL(fileURLWithPath: $0.path).standardizedFileURL.path == cacheKey
+            }
+            if !alreadyIncluded {
+                found.append(("\(displayNameForApp(at: expandedCustom)) (自定义)", expandedCustom))
+            }
+        }
+
+        let cachedEntries = found.map { CachedEditor(name: $0.name, path: $0.path) }
+        cacheState.withLock { state in
+            state.detectInstalledEditorsCacheMissCount += 1
+            if state.installedEditors.count >= maxInstalledEditorsCacheEntries {
+                state.installedEditors = state.installedEditors.filter { (now - $0.value.timestamp) < installedEditorsCacheTTL }
+                if state.installedEditors.count >= maxInstalledEditorsCacheEntries,
+                    let oldestKey = state.installedEditors.min(by: { $0.value.timestamp < $1.value.timestamp })?.key
+                {
+                    state.installedEditors.removeValue(forKey: oldestKey)
                 }
             }
+            state.installedEditors[cacheKey] = InstalledEditorsCacheEntry(timestamp: now, editors: cachedEntries)
         }
         return found
     }

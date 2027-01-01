@@ -6587,6 +6587,7 @@ struct GotooTests {
             Issue.record("Expected More Actions submenu for multi-file selection")
         }
         if let openWithSub = multiMenu.items.first(where: { $0.title == openWithTitle })?.submenu {
+            openWithSub.delegate?.menuNeedsUpdate?(openWithSub)
             #expect(openWithSub.items.contains { $0.title == GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…") })
         } else {
             Issue.record("Expected Open With submenu for multi-file selection")
@@ -7030,6 +7031,7 @@ struct GotooTests {
         )
         let remoteOpenWithItem = try #require(remoteMenu.items.first { $0.title == openWithTitle })
         let remoteOpenWithSub = try #require(remoteOpenWithItem.submenu)
+        remoteOpenWithSub.delegate?.menuNeedsUpdate?(remoteOpenWithSub)
         let remoteOtherItem = try #require(remoteOpenWithSub.items.first { $0.title == otherTitle })
         #expect(remoteOtherItem.isEnabled)
         let remoteAppItems = remoteOpenWithSub.items.filter { $0.representedObject is URL }
@@ -7065,6 +7067,7 @@ struct GotooTests {
             isRemoteDirectory: true
         )
         let noExtOpenWithSub = try #require(remoteNoExtMenu.items.first { $0.title == openWithTitle }?.submenu)
+        noExtOpenWithSub.delegate?.menuNeedsUpdate?(noExtOpenWithSub)
         #expect(noExtOpenWithSub.items.contains { $0.representedObject is URL })
         #expect(noExtOpenWithSub.items.contains { $0.title == otherTitle })
 
@@ -7104,6 +7107,7 @@ struct GotooTests {
             isCloudDirectory: true
         )
         let cloudOpenWithSub = try #require(cloudFileMenu.items.first { $0.title == openWithTitle }?.submenu)
+        cloudOpenWithSub.delegate?.menuNeedsUpdate?(cloudOpenWithSub)
         #expect(cloudOpenWithSub.items.contains { $0.representedObject is URL })
         #expect(cloudOpenWithSub.items.contains { $0.title == otherTitle })
         #expect(cloudFileMenu.items.contains { $0.title == openInEditorTitle })
@@ -13663,8 +13667,10 @@ struct GotooTests {
         )
         let openWithItem = try #require(menu.items.first(where: { $0.title == openWithTitle }))
         let openWithSub = try #require(openWithItem.submenu)
+        openWithSub.delegate?.menuNeedsUpdate?(openWithSub)
         let pinItem = try #require(openWithSub.items.first(where: { $0.title == expectedPinTitle }))
         let pinSub = try #require(pinItem.submenu)
+        pinSub.delegate?.menuNeedsUpdate?(pinSub)
 
         let firstAppItem = try #require(pinSub.items.first(where: { !$0.isSeparatorItem && $0.title != otherTitle }))
         let appAction = try #require(firstAppItem.action)
@@ -13692,6 +13698,231 @@ struct GotooTests {
             isRemoteDirectory: true
         )
         let mixedOpenWithSub = try #require(mixedMenu.items.first(where: { $0.title == openWithTitle })?.submenu)
-        #expect(mixedOpenWithSub.items.contains(where: { $0.title == expectedPinTitle }) == false)
+        mixedOpenWithSub.delegate?.menuNeedsUpdate?(mixedOpenWithSub)
+        let hasPinTitle = mixedOpenWithSub.items.contains(where: { $0.title == expectedPinTitle })
+        #expect(hasPinTitle == false)
+    }
+
+    @MainActor
+    @Test("FileContextMenu defers Open With and editor pinning population until menuNeedsUpdate across local, remote, and cloud selections")
+    func fileContextMenuLazyOpenWithSubmenuDefersWorkUntilMenuNeedsUpdate() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let swiftFileURL = dir.appendingPathComponent("sample.swift")
+        try Data("let x = 1\n".utf8).write(to: swiftFileURL)
+        let localEntry = FileService.makeEntry(for: swiftFileURL)
+
+        let openWithTitle = GotooL10n.text("contextMenu.openWith", defaultValue: "Open With")
+        let otherTitle = GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…")
+        let expectedPinTitle = String(
+            format: GotooL10n.text(
+                "contextMenu.alwaysOpenExtensionInEditorWith",
+                defaultValue: "Always Open \".%@\" in Editor With"
+            ),
+            "swift"
+        )
+
+        let state = AppState.shared
+        let origRules = state.settings.fileTypeEditorRules
+        let textEditPath = "/System/Applications/TextEdit.app"
+        defer {
+            state.updateSettings { $0.fileTypeEditorRules = origRules }
+            FileContextMenu.resetOpenWithCachesForTesting()
+            QuickLaunchService.resetCaches()
+        }
+        state.updateSettings {
+            $0.fileTypeEditorRules = [
+                FileTypeEditorRule(extensions: ["swift"], applicationPath: textEditPath, isEnabled: true)
+            ]
+        }
+
+        FileContextMenu.resetOpenWithCachesForTesting()
+        QuickLaunchService.resetCaches()
+
+        let menuBuilder = FileContextMenu()
+        let built = menuBuilder.buildMenu(for: [localEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+
+        // Transfer into a host NSMenu (matching FileListView/FileIconsView/FileColumnsView/FileGalleryView)
+        let hostMenu = NSMenu()
+        _ = FileContextMenu.transferItems(from: built, to: hostMenu)
+
+        let openWithItem = try #require(hostMenu.items.first(where: { $0.title == openWithTitle }))
+        let openWithSub = try #require(openWithItem.submenu)
+        #expect(openWithSub.items.isEmpty)
+        #expect(openWithSub.delegate != nil)
+        #expect(QuickLaunchService.detectInstalledEditorsCallCountForTesting == 0)
+
+        // Opening "Open With" populates recommended apps + Other… + nested lazy pinning item,
+        // without eagerly populating the pinning submenu or calling detectInstalledEditors.
+        openWithSub.delegate?.menuNeedsUpdate?(openWithSub)
+        let openWithItemCount = openWithSub.items.count
+        let hasOtherItem = openWithSub.items.contains(where: { $0.title == otherTitle })
+        #expect(hasOtherItem)
+        #expect(QuickLaunchService.detectInstalledEditorsCallCountForTesting == 0)
+
+        let pinItem = try #require(openWithSub.items.first(where: { $0.title == expectedPinTitle }))
+        let pinSub = try #require(pinItem.submenu)
+        #expect(pinSub.items.isEmpty)
+        #expect(pinSub.delegate != nil)
+
+        // Repeated menuNeedsUpdate on Open With is idempotent
+        openWithSub.delegate?.menuNeedsUpdate?(openWithSub)
+        #expect(openWithSub.items.count == openWithItemCount)
+
+        // Opening the pinning submenu populates candidates, sets .on for pinned editor, and includes Other…
+        pinSub.delegate?.menuNeedsUpdate?(pinSub)
+        let pinItemCount = pinSub.items.count
+        #expect(QuickLaunchService.detectInstalledEditorsCallCountForTesting >= 1)
+        let hasPinOther = pinSub.items.contains(where: { $0.title == otherTitle })
+        #expect(hasPinOther)
+        let hasCheckedPinnedEditor = pinSub.items.contains(where: { $0.state == .on })
+        #expect(hasCheckedPinnedEditor)
+
+        // Repeated menuNeedsUpdate on pinning submenu is idempotent
+        pinSub.delegate?.menuNeedsUpdate?(pinSub)
+        #expect(pinSub.items.count == pinItemCount)
+
+        // Remote and cloud buildMenu calls also leave Open With empty and skip detectInstalledEditors
+        QuickLaunchService.resetCaches()
+        let serverID = UUID()
+        let remoteDir = RemoteLocationURL.make(serverID: serverID, remotePath: "/srv")
+        let remoteFile = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/app.log"),
+            name: "app.log",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteMenu = menuBuilder.buildMenu(
+            for: [remoteFile],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        let remoteOpenWithSub = try #require(remoteMenu.items.first(where: { $0.title == openWithTitle })?.submenu)
+        #expect(remoteOpenWithSub.items.isEmpty)
+        #expect(QuickLaunchService.detectInstalledEditorsCallCountForTesting == 0)
+
+        let accountID = UUID()
+        let cloudDir = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "root")
+        let cloudFile = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "f-1"),
+            name: "notes.md",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "f-1",
+            cloudSyncState: .cloudOnly
+        )
+        let cloudMenu = menuBuilder.buildMenu(
+            for: [cloudFile],
+            directory: cloudDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isCloudDirectory: true
+        )
+        let cloudOpenWithSub = try #require(cloudMenu.items.first(where: { $0.title == openWithTitle })?.submenu)
+        #expect(cloudOpenWithSub.items.isEmpty)
+        #expect(QuickLaunchService.detectInstalledEditorsCallCountForTesting == 0)
+    }
+
+    @Test("QuickLaunchService caches installed editors and app display names within TTL and honors resetCaches")
+    func quickLaunchServiceTTLCachesAndReset() throws {
+        let dir = try makeTempDir()
+        defer {
+            QuickLaunchService.resetCaches()
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let customApp = dir.appendingPathComponent("CacheProbeEditor.app", isDirectory: true)
+        let contentsDir = customApp.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let infoPlistURL = contentsDir.appendingPathComponent("Info.plist")
+
+        func writeDisplayName(_ name: String) throws {
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": "com.gotoo.test.cacheprobe",
+                "CFBundleDisplayName": name,
+                "CFBundleName": name,
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: infoPlistURL)
+        }
+
+        try writeDisplayName("CacheProbeAlpha")
+        QuickLaunchService.resetCaches()
+
+        // 1. displayNameForApp caches result within TTL without re-reading Bundle Info.plist
+        let firstDisplayName = QuickLaunchService.displayNameForApp(at: customApp.path)
+        #expect(firstDisplayName == "CacheProbeAlpha")
+        #expect(QuickLaunchService.displayNameCacheMissCountForTesting == 1)
+
+        try writeDisplayName("CacheProbeBeta")
+        let cachedDisplayName = QuickLaunchService.displayNameForApp(at: customApp.path)
+        #expect(cachedDisplayName == "CacheProbeAlpha")
+        #expect(QuickLaunchService.displayNameCacheMissCountForTesting == 1)
+
+        // 2. detectInstalledEditors caches result within TTL without re-running fileExists
+        let firstEditors = QuickLaunchService.detectInstalledEditors(including: customApp.path)
+        let firstHasCustom = firstEditors.contains(where: { $0.path == customApp.path && $0.name.contains("(自定义)") })
+        #expect(firstHasCustom)
+        #expect(QuickLaunchService.detectInstalledEditorsCacheMissCountForTesting == 1)
+
+        try FileManager.default.removeItem(at: customApp)
+        let cachedEditors = QuickLaunchService.detectInstalledEditors(including: customApp.path)
+        let cachedHasCustom = cachedEditors.contains(where: { $0.path == customApp.path && $0.name.contains("(自定义)") })
+        #expect(cachedHasCustom)
+        #expect(QuickLaunchService.detectInstalledEditorsCacheMissCountForTesting == 1)
+
+        // 3. resetCaches invalidates both caches
+        QuickLaunchService.resetCaches()
+        let refreshedEditors = QuickLaunchService.detectInstalledEditors(including: customApp.path)
+        let refreshedHasCustom = refreshedEditors.contains(where: { $0.path == customApp.path })
+        #expect(refreshedHasCustom == false)
+        #expect(QuickLaunchService.detectInstalledEditorsCacheMissCountForTesting == 1)
+
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        try writeDisplayName("CacheProbeBeta")
+        let refreshedDisplayName = QuickLaunchService.displayNameForApp(at: customApp.path)
+        #expect(refreshedDisplayName == "CacheProbeBeta")
+        #expect(QuickLaunchService.displayNameCacheMissCountForTesting == 1)
+    }
+
+    @MainActor
+    @Test("FileContextMenu buildMenu cold-cache micro-benchmark stays fast across 50 mixed-extension iterations")
+    func fileContextMenuBuildMenuLazyOpenWithBenchmark() throws {
+        let dir = try makeTempDir()
+        defer {
+            FileContextMenu.resetOpenWithCachesForTesting()
+            QuickLaunchService.resetCaches()
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let filenames = ["a.txt", "b.swift", "c.json", "d.md", "e.png"]
+        var entries: [FileEntry] = []
+        for name in filenames {
+            let url = dir.appendingPathComponent(name)
+            try Data("payload".utf8).write(to: url)
+            entries.append(FileService.makeEntry(for: url))
+        }
+
+        let openWithTitle = GotooL10n.text("contextMenu.openWith", defaultValue: "Open With")
+        let menuBuilder = FileContextMenu()
+        let clock = ContinuousClock()
+        var totalDuration: Duration = .zero
+
+        for _ in 0..<50 {
+            FileContextMenu.resetOpenWithCachesForTesting()
+            QuickLaunchService.resetCaches()
+            let start = clock.now
+            let menu = menuBuilder.buildMenu(for: entries, directory: dir, hasClipboard: false, hasOtherPane: false)
+            totalDuration += start.duration(to: clock.now)
+
+            let openWithSub = try #require(menu.items.first(where: { $0.title == openWithTitle })?.submenu)
+            #expect(openWithSub.items.isEmpty)
+            #expect(QuickLaunchService.detectInstalledEditorsCallCountForTesting == 0)
+        }
+
+        #expect(totalDuration < .seconds(5))
     }
 }
