@@ -929,6 +929,26 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.goToFolder),
                 "goToFolder"
             ),
+            (
+                GotooL10n.text("commandPalette.action.copyFileDetails.title", defaultValue: "Copy File Details"),
+                GotooL10n.text(
+                    "commandPalette.action.copyFileDetails.subtitle",
+                    defaultValue: "Copy selected items or current folder listing to the clipboard as TSV"
+                ),
+                "doc.on.clipboard",
+                "",
+                "copyFileDetails"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.exportDirectoryListing.title", defaultValue: "Export Directory Listing…"),
+                GotooL10n.text(
+                    "commandPalette.action.exportDirectoryListing.subtitle",
+                    defaultValue: "Save selected items or current folder listing as TSV, CSV, Markdown, or plain text"
+                ),
+                "square.and.arrow.up",
+                "",
+                "exportDirectoryListing"
+            ),
         ]
         for (title, sub, icon, shortcutText, key) in actions {
             list.append(Command(title: title, subtitle: sub, icon: icon, shortcut: shortcutText, payload: .action(key)))
