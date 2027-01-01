@@ -26,9 +26,20 @@ public final class FileListView: NSView {
 
     public static let maxExpansionDepth: Int = 8
     public static let maxExpandedRows: Int = 5_000
+    private static let defaultMaxConcurrentFolderLoads: Int = 6
     public var announcementService: AccessibilityAnnouncementService = .shared
+    internal typealias FolderEntriesLoader = @Sendable (
+        URL,
+        Bool,
+        SortKey,
+        Bool,
+        FolderPlacement,
+        [String]
+    ) async -> Result<[FileEntry], DirectoryLoadError>
     internal var maxExpansionDepthForTesting: Int?
     internal var maxExpandedRowsForTesting: Int?
+    internal var maxConcurrentFolderLoadsForTesting: Int?
+    internal var folderEntriesLoaderForTesting: FolderEntriesLoader?
     internal private(set) var postedRowAccessibilityNotificationsForTesting: [NSAccessibility.Notification] = []
 
     private var effectiveMaxExpansionDepth: Int {
@@ -37,6 +48,14 @@ public final class FileListView: NSView {
 
     private var effectiveMaxExpandedRows: Int {
         maxExpandedRowsForTesting ?? Self.maxExpandedRows
+    }
+
+    private var effectiveMaxConcurrentFolderLoads: Int {
+        max(1, maxConcurrentFolderLoadsForTesting ?? Self.defaultMaxConcurrentFolderLoads)
+    }
+
+    private var currentDirectoryKey: String? {
+        currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
     }
 
     public var currentDirectory: URL? {
@@ -1062,6 +1081,137 @@ public final class FileListView: NSView {
         }
     }
 
+    private struct FolderTraversalNode: Sendable {
+        let entry: FileEntry
+        let depth: Int
+    }
+
+    private enum FolderLevelStepAction {
+        case continueTraversal(nextChildren: [FolderTraversalNode])
+        case stopTraversal
+    }
+
+    private func makeFolderDirectoryLoader(
+        showHidden: Bool,
+        sortKey: SortKey,
+        ascending: Bool,
+        folderPlacement: FolderPlacement,
+        customHiddenPatterns: [String]
+    ) -> @Sendable (URL) async -> Result<[FileEntry], DirectoryLoadError> {
+        if let customLoader = folderEntriesLoaderForTesting {
+            return { url in
+                await customLoader(
+                    url,
+                    showHidden,
+                    sortKey,
+                    ascending,
+                    folderPlacement,
+                    customHiddenPatterns
+                )
+            }
+        }
+        return { url in
+            await FileService.loadEntriesResultAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: folderPlacement,
+                customHiddenPatterns: customHiddenPatterns
+            )
+        }
+    }
+
+    private func loadFolderLevelsBreadthFirst(
+        initialFrontier: [FolderTraversalNode],
+        maxConcurrentLoads: Int,
+        shouldContinue: () -> Bool,
+        filterNodeBeforeLoad: (FolderTraversalNode) -> Bool,
+        loadDirectory: @escaping @Sendable (URL) async -> Result<[FileEntry], DirectoryLoadError>,
+        handleResult: (FolderTraversalNode, Result<[FileEntry], DirectoryLoadError>) -> FolderLevelStepAction
+    ) async -> (completed: Bool, remainingFrontier: [FolderTraversalNode]) {
+        var currentLevel = initialFrontier
+        let boundedLimit = max(1, maxConcurrentLoads)
+
+        while !currentLevel.isEmpty {
+            guard !Task.isCancelled, shouldContinue() else {
+                return (false, currentLevel)
+            }
+
+            let eligibleNodes = currentLevel.filter(filterNodeBeforeLoad)
+            guard !eligibleNodes.isEmpty else {
+                currentLevel.removeAll()
+                break
+            }
+
+            let levelResults: [Result<[FileEntry], DirectoryLoadError>?] = await withTaskGroup(
+                of: (Int, Result<[FileEntry], DirectoryLoadError>).self
+            ) { group in
+                var results = Array<Result<[FileEntry], DirectoryLoadError>?>(
+                    repeating: nil,
+                    count: eligibleNodes.count
+                )
+                var nextIndex = 0
+                let initialBatch = min(boundedLimit, eligibleNodes.count)
+
+                while nextIndex < initialBatch {
+                    let index = nextIndex
+                    let url = eligibleNodes[index].entry.url
+                    nextIndex += 1
+                    group.addTask {
+                        let result = await loadDirectory(url)
+                        return (index, result)
+                    }
+                }
+
+                for await (index, result) in group {
+                    guard !Task.isCancelled, shouldContinue() else {
+                        group.cancelAll()
+                        return results
+                    }
+                    results[index] = result
+                    if nextIndex < eligibleNodes.count {
+                        let indexToLoad = nextIndex
+                        let url = eligibleNodes[indexToLoad].entry.url
+                        nextIndex += 1
+                        group.addTask {
+                            let nextResult = await loadDirectory(url)
+                            return (indexToLoad, nextResult)
+                        }
+                    }
+                }
+
+                return results
+            }
+
+            guard !Task.isCancelled, shouldContinue() else {
+                return (false, currentLevel)
+            }
+
+            var nextLevel: [FolderTraversalNode] = []
+            for (index, node) in eligibleNodes.enumerated() {
+                guard !Task.isCancelled, shouldContinue() else {
+                    let remaining = Array(eligibleNodes[index...]) + nextLevel
+                    return (false, remaining)
+                }
+                guard let result = levelResults[index] else {
+                    continue
+                }
+                switch handleResult(node, result) {
+                case .continueTraversal(let nextChildren):
+                    nextLevel.append(contentsOf: nextChildren)
+                case .stopTraversal:
+                    let trailingNodes = index + 1 < eligibleNodes.count ? Array(eligibleNodes[(index + 1)...]) : []
+                    return (true, trailingNodes + nextLevel)
+                }
+            }
+
+            currentLevel = nextLevel
+        }
+
+        return (true, [])
+    }
+
     public func reloadExpandedFolders() {
         expandedReloadToken = UUID()
         let reloadToken = expandedReloadToken
@@ -1080,7 +1230,7 @@ public final class FileListView: NSView {
             return
         }
 
-        let expectedDirectoryKey = currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+        let expectedDirectoryKey = currentDirectoryKey
         let initialExpandedIDs = expandedFolderIDs
         let settings = AppState.shared.settings
         let showHidden = settings.showHiddenFiles
@@ -1090,6 +1240,14 @@ public final class FileListView: NSView {
         let currentPlacement = folderPlacement
         let depthCap = effectiveMaxExpansionDepth
         let rowCap = effectiveMaxExpandedRows
+        let maxConcurrentLoads = effectiveMaxConcurrentFolderLoads
+        let directoryLoader = makeFolderDirectoryLoader(
+            showHidden: showHidden,
+            sortKey: currentSortKey,
+            ascending: currentSortAsc,
+            folderPlacement: currentPlacement,
+            customHiddenPatterns: customPatterns
+        )
 
         expandedReloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1099,12 +1257,12 @@ public final class FileListView: NSView {
                 }
             }
 
-            var queue: [(entry: FileEntry, depth: Int)] = []
+            var initialFrontier: [FolderTraversalNode] = []
             var visitedPaths: Set<String> = []
             for root in self.lastInputEntries where Self.isExpandableDirectory(root) && self.expandedFolderIDs.contains(root.id) {
                 let stdPath = root.url.standardizedFileURL.path
                 if visitedPaths.insert(stdPath).inserted {
-                    queue.append((root, 0))
+                    initialFrontier.append(FolderTraversalNode(entry: root, depth: 0))
                 }
             }
 
@@ -1112,47 +1270,62 @@ public final class FileListView: NSView {
             var survivingExpandedIDs: Set<String> = []
             var totalExpandedRows = 0
 
-            while !queue.isEmpty, !Task.isCancelled, totalExpandedRows < rowCap {
-                let current = queue.removeFirst()
-                guard current.depth < depthCap, self.expandedFolderIDs.contains(current.entry.id) else {
-                    continue
-                }
-                let result = await FileService.loadEntriesResultAsync(
-                    at: current.entry.url,
-                    showHidden: showHidden,
-                    sortKey: currentSortKey,
-                    ascending: currentSortAsc,
-                    folderPlacement: currentPlacement,
-                    customHiddenPatterns: customPatterns
-                )
-                guard !Task.isCancelled, self.expandedReloadToken == reloadToken else { return }
-                let currentDirKey = self.currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
-                guard currentDirKey == expectedDirectoryKey else { return }
-                guard self.expandedFolderIDs.contains(current.entry.id) else { continue }
+            let completed: Bool
+            if totalExpandedRows < rowCap {
+                let traversal = await self.loadFolderLevelsBreadthFirst(
+                    initialFrontier: initialFrontier,
+                    maxConcurrentLoads: maxConcurrentLoads,
+                    shouldContinue: {
+                        self.expandedReloadToken == reloadToken
+                            && self.currentDirectoryKey == expectedDirectoryKey
+                    },
+                    filterNodeBeforeLoad: { node in
+                        node.depth < depthCap && self.expandedFolderIDs.contains(node.entry.id)
+                    },
+                    loadDirectory: directoryLoader,
+                    handleResult: { current, result in
+                        guard self.expandedFolderIDs.contains(current.entry.id) else {
+                            return .continueTraversal(nextChildren: [])
+                        }
 
-                switch result {
-                case .success(let loaded):
-                    survivingExpandedIDs.insert(current.entry.id)
-                    updatedChildrenByParentID[current.entry.id] = loaded
-                    let remainingBudget = max(0, rowCap - totalExpandedRows)
-                    totalExpandedRows += min(loaded.count, remainingBudget)
+                        switch result {
+                        case .success(let loaded):
+                            survivingExpandedIDs.insert(current.entry.id)
+                            updatedChildrenByParentID[current.entry.id] = loaded
+                            let remainingBudget = max(0, rowCap - totalExpandedRows)
+                            totalExpandedRows += min(loaded.count, remainingBudget)
 
-                    if current.depth + 1 < depthCap, totalExpandedRows < rowCap {
-                        for child in loaded where Self.isExpandableDirectory(child) && self.expandedFolderIDs.contains(child.id) {
-                            let stdPath = child.url.standardizedFileURL.path
-                            if visitedPaths.insert(stdPath).inserted {
-                                queue.append((child, current.depth + 1))
+                            guard totalExpandedRows < rowCap else {
+                                return .stopTraversal
                             }
+
+                            var nextChildren: [FolderTraversalNode] = []
+                            if current.depth + 1 < depthCap {
+                                for child in loaded where Self.isExpandableDirectory(child) && self.expandedFolderIDs.contains(child.id) {
+                                    let stdPath = child.url.standardizedFileURL.path
+                                    if visitedPaths.insert(stdPath).inserted {
+                                        nextChildren.append(FolderTraversalNode(entry: child, depth: current.depth + 1))
+                                    }
+                                }
+                            }
+                            return .continueTraversal(nextChildren: nextChildren)
+                        case .failure:
+                            return .continueTraversal(nextChildren: [])
                         }
                     }
-                case .failure:
-                    break
-                }
+                )
+                completed = traversal.completed
+            } else {
+                completed = true
             }
 
-            guard !Task.isCancelled, self.expandedReloadToken == reloadToken else { return }
-            let currentDirKey = self.currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
-            guard currentDirKey == expectedDirectoryKey else { return }
+            guard completed,
+                !Task.isCancelled,
+                self.expandedReloadToken == reloadToken,
+                self.currentDirectoryKey == expectedDirectoryKey
+            else {
+                return
+            }
 
             for staleID in initialExpandedIDs where !survivingExpandedIDs.contains(staleID) {
                 self.expandedFolderIDs.remove(staleID)
@@ -1326,12 +1499,21 @@ public final class FileListView: NSView {
             syncFolderSizeCalculationsWithSettings()
             return
         }
+        let expectedDirectoryKey = currentDirectoryKey
         let settings = AppState.shared.settings
         let showHidden = settings.showHiddenFiles
         let customPatterns = settings.customHiddenPatterns
         let currentSortKey = sortKey
         let currentSortAsc = sortAscending
         let currentPlacement = folderPlacement
+        let maxConcurrentLoads = effectiveMaxConcurrentFolderLoads
+        let directoryLoader = makeFolderDirectoryLoader(
+            showHidden: showHidden,
+            sortKey: currentSortKey,
+            ascending: currentSortAsc,
+            folderPlacement: currentPlacement,
+            customHiddenPatterns: customPatterns
+        )
 
         loadingFolderIDs.insert(targetID)
         rebuildDisplayRows(preserveSelection: true)
@@ -1354,81 +1536,110 @@ public final class FileListView: NSView {
                 }
             }
 
-            var queue: [(entry: FileEntry, depth: Int)] = [(entry, depth)]
             var totalInserted = self.currentExpandedRowCount()
             var visitedPaths: Set<String> = [entry.url.standardizedFileURL.path]
             var hitDepthCap = false
             var hitRowCap = false
+            var rootFailed = false
 
-            while !queue.isEmpty, !Task.isCancelled, totalInserted < rowCap {
-                let current = queue.removeFirst()
-                guard current.depth < depthCap else {
-                    if recursive {
-                        hitDepthCap = true
-                    }
-                    continue
-                }
-                let result = await FileService.loadEntriesResultAsync(
-                    at: current.entry.url,
-                    showHidden: showHidden,
-                    sortKey: currentSortKey,
-                    ascending: currentSortAsc,
-                    folderPlacement: currentPlacement,
-                    customHiddenPatterns: customPatterns
-                )
-                guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken else { return }
-
-                switch result {
-                case .success(let loaded):
-                    guard self.expandedFolderIDs.contains(targetID) else { return }
-                    self.expandedChildrenByParentID[current.entry.id] = loaded
-
-                    let remainingBudget = max(0, rowCap - totalInserted)
-                    let counted = min(loaded.count, remainingBudget)
-                    if loaded.count > remainingBudget {
-                        hitRowCap = true
-                    }
-                    totalInserted += counted
-
-                    let expandableChildren = loaded.filter { child in
-                        Self.isExpandableDirectory(child) && (recursive || self.expandedFolderIDs.contains(child.id))
-                    }
-                    if current.depth + 1 >= depthCap {
-                        if recursive && !expandableChildren.isEmpty {
+            let traversal = await self.loadFolderLevelsBreadthFirst(
+                initialFrontier: [FolderTraversalNode(entry: entry, depth: depth)],
+                maxConcurrentLoads: maxConcurrentLoads,
+                shouldContinue: {
+                    self.childLoadTaskTokens[targetID] == loadToken
+                        && self.currentDirectoryKey == expectedDirectoryKey
+                        && self.expandedFolderIDs.contains(targetID)
+                },
+                filterNodeBeforeLoad: { node in
+                    guard node.depth < depthCap else {
+                        if recursive {
                             hitDepthCap = true
                         }
-                    } else if totalInserted >= rowCap {
-                        if !expandableChildren.isEmpty {
+                        return false
+                    }
+                    return true
+                },
+                loadDirectory: directoryLoader,
+                handleResult: { current, result in
+                    switch result {
+                    case .success(let loaded):
+                        guard self.expandedFolderIDs.contains(targetID) else {
+                            return .stopTraversal
+                        }
+                        self.expandedChildrenByParentID[current.entry.id] = loaded
+
+                        let remainingBudget = max(0, rowCap - totalInserted)
+                        let counted = min(loaded.count, remainingBudget)
+                        if loaded.count > remainingBudget {
                             hitRowCap = true
                         }
-                    } else {
-                        for child in expandableChildren {
-                            let stdPath = child.url.standardizedFileURL.path
-                            if visitedPaths.insert(stdPath).inserted {
-                                if recursive {
-                                    self.expandedFolderIDs.insert(child.id)
+                        totalInserted += counted
+
+                        let expandableChildren = loaded.filter { child in
+                            Self.isExpandableDirectory(child) && (recursive || self.expandedFolderIDs.contains(child.id))
+                        }
+                        var nextChildren: [FolderTraversalNode] = []
+                        if current.depth + 1 >= depthCap {
+                            if recursive && !expandableChildren.isEmpty {
+                                hitDepthCap = true
+                            }
+                        } else if totalInserted >= rowCap {
+                            if !expandableChildren.isEmpty {
+                                hitRowCap = true
+                            }
+                        } else {
+                            for child in expandableChildren {
+                                let stdPath = child.url.standardizedFileURL.path
+                                if visitedPaths.insert(stdPath).inserted {
+                                    if recursive {
+                                        self.expandedFolderIDs.insert(child.id)
+                                    }
+                                    nextChildren.append(FolderTraversalNode(entry: child, depth: current.depth + 1))
                                 }
-                                queue.append((child, current.depth + 1))
                             }
                         }
-                    }
-                case .failure:
-                    self.expandedFolderIDs.remove(current.entry.id)
-                    self.expandedChildrenByParentID.removeValue(forKey: current.entry.id)
-                    if current.entry.id == targetID {
-                        self.loadingFolderIDs.remove(targetID)
-                        self.rebuildDisplayRows(preserveSelection: true)
-                        self.syncFolderSizeCalculationsWithSettings()
-                        return
+
+                        if totalInserted >= rowCap {
+                            return .stopTraversal
+                        }
+                        return .continueTraversal(nextChildren: nextChildren)
+                    case .failure:
+                        self.expandedFolderIDs.remove(current.entry.id)
+                        self.expandedChildrenByParentID.removeValue(forKey: current.entry.id)
+                        if current.entry.id == targetID {
+                            rootFailed = true
+                            return .stopTraversal
+                        }
+                        return .continueTraversal(nextChildren: [])
                     }
                 }
+            )
+
+            if rootFailed {
+                guard !Task.isCancelled,
+                    self.childLoadTaskTokens[targetID] == loadToken,
+                    self.currentDirectoryKey == expectedDirectoryKey
+                else {
+                    return
+                }
+                self.loadingFolderIDs.remove(targetID)
+                self.rebuildDisplayRows(preserveSelection: true)
+                self.syncFolderSizeCalculationsWithSettings()
+                return
             }
 
-            if !queue.isEmpty, totalInserted >= rowCap {
+            if !traversal.remainingFrontier.isEmpty, totalInserted >= rowCap {
                 hitRowCap = true
             }
 
-            guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken, self.expandedFolderIDs.contains(targetID) else { return }
+            guard traversal.completed,
+                !Task.isCancelled,
+                self.childLoadTaskTokens[targetID] == loadToken,
+                self.currentDirectoryKey == expectedDirectoryKey,
+                self.expandedFolderIDs.contains(targetID)
+            else {
+                return
+            }
             self.loadingFolderIDs.remove(targetID)
             self.rebuildDisplayRows(preserveSelection: true)
             self.postRowAccessibilityNotification(.rowExpanded)
