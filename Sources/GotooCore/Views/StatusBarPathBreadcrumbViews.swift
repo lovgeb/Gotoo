@@ -1,11 +1,13 @@
 import AppKit
 
 /// Draws breadcrumb text in flipped coordinates with half-up pixel rounding matching
-/// `GotooTextMetrics.drawOpticallyCenteredText`, keeping status bar breadcrumbs optically
-/// aligned with sibling labels, icons, and pill buttons at Retina @2x.
+/// `GotooTextMetrics.drawOpticallyCenteredText`, using a row-shared optical reference string
+/// so all segments in the breadcrumb bar share a single baseline and stay optically aligned
+/// with sibling labels, icons, and pill buttons at Retina @2x.
 @MainActor
 private func drawStatusBarBreadcrumbText(
     _ text: String,
+    opticalReferenceText: String?,
     font: NSFont,
     color: NSColor,
     in rect: NSRect,
@@ -22,7 +24,12 @@ private func drawStatusBarBreadcrumbText(
         .paragraphStyle: paragraph,
     ]
     let textSize = (text as NSString).size(withAttributes: attrs)
-    let optOff = GotooTextMetrics.opticalCenterOffsetFromTop(for: font, text: text)
+    let optOff: CGFloat
+    if let reference = opticalReferenceText, !reference.isEmpty {
+        optOff = GotooTextMetrics.opticalCenterOffsetFromTop(for: font, text: reference)
+    } else {
+        optOff = GotooTextMetrics.opticalCenterOffsetFromTop(for: font)
+    }
     let drawH = textSize.height + 1
     let topFromTop = round((rect.height / 2 - optOff) * scale) / scale
 
@@ -76,6 +83,7 @@ internal final class StatusBarBreadcrumbEllipsisButton: GotooFocusableView, NSSp
     var onDragHoverTriggered: (([URL], Bool, NSView) -> Void)?
     var onPerformDrop: (([URL], Bool, NSView) -> Bool)?
     var typographyTier: TypographyTier = .standard
+    var opticalReferenceText: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -225,6 +233,7 @@ internal final class StatusBarBreadcrumbEllipsisButton: GotooFocusableView, NSSp
         let textW = max(8, bounds.width - 16)
         drawStatusBarBreadcrumbText(
             "…",
+            opticalReferenceText: opticalReferenceText,
             font: font,
             color: theme.inkSecondary,
             in: NSRect(x: 4, y: 0, width: textW, height: bounds.height),
@@ -356,6 +365,7 @@ internal final class StatusBarBreadcrumbSegmentView: GotooFocusableView, NSSprin
     var onMoveFocus: ((Int) -> Void)?
     var segmentTitle: String { title }
     var typographyTier: TypographyTier = .standard
+    var opticalReferenceText: String?
 
     private var canAcceptFileDrops: Bool {
         url.isFileURL || CloudLocationURL.parse(url) != nil || FileDragDrop.isWritableArchiveDestination(url)
@@ -552,6 +562,7 @@ internal final class StatusBarBreadcrumbSegmentView: GotooFocusableView, NSSprin
         let leadingReserve: CGFloat = leadingSymbol != nil ? 15 : 0
         drawStatusBarBreadcrumbText(
             title,
+            opticalReferenceText: opticalReferenceText,
             font: font,
             color: color,
             in: NSRect(x: 5 + leadingReserve, y: 0, width: max(10, textW - leadingReserve), height: bounds.height),

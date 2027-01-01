@@ -466,6 +466,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         ellipsisButton.removeFromSuperview()
 
         truncatedAncestors = chain.truncatedAncestors.map(\.ancestorItem)
+        let initialOpticalRef = PathBarBreadcrumbHelper.opticalReferenceText(for: chain.visibleSegments.map(\.title))
+        ellipsisButton.opticalReferenceText = initialOpticalRef
         let theme = AppState.shared.resolvedTheme
         let archiveTint = isWritableArchive ? theme.accent : theme.warning
 
@@ -482,6 +484,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                 leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil
             )
             segmentView.typographyTier = typographyTier
+            segmentView.opticalReferenceText = initialOpticalRef
             let cloudID = item.cloudAccountID
             let folderID = item.cloudFolderID
             segmentView.onClick = { [weak self] targetURL in
@@ -1280,6 +1283,12 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         } else if !placedEllipsis {
             needsEllipsis = true
             placeEllipsisIfNeeded()
+        }
+
+        let visibleOpticalRef = PathBarBreadcrumbHelper.opticalReferenceText(for: visibleSegmentTitles)
+        ellipsisButton.opticalReferenceText = visibleOpticalRef
+        for seg in segmentViews where !seg.isHidden {
+            seg.opticalReferenceText = visibleOpticalRef
         }
 
         let focusables = focusableBreadcrumbViews()

@@ -341,4 +341,30 @@ public enum PathBarBreadcrumbHelper {
         let urls = FileDragDrop.fileURLs(from: sender)
         return validateSingleFolderNavigationDrop(urls: urls, isDirectoryCheck: isExistingLocalDirectory)
     }
+
+    // MARK: - Optical Alignment
+
+    /// Builds a deduplicated, <= 32-character reference string across all visible breadcrumb titles
+    /// so every segment in a row shares the same vertical baseline instead of shifting per-segment
+    /// when one segment has descenders (e.g. `tmp` / `Reports`) and another has capitals (`Macintosh HD`).
+    /// Returns `nil` when any title contains CJK characters or all titles are empty, signaling callers
+    /// to use the shared font-level reference (`GotooTextMetrics.opticalCenterOffsetFromTop(for: font)`).
+    public static func opticalReferenceText(for titles: [String]) -> String? {
+        var unique = ""
+        var seen: Set<Character> = []
+        for title in titles {
+            if title.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) {
+                return nil
+            }
+            for ch in title where !ch.isWhitespace {
+                if seen.insert(ch).inserted {
+                    unique.append(ch)
+                    if unique.count >= 32 {
+                        return unique
+                    }
+                }
+            }
+        }
+        return unique.isEmpty ? nil : unique
+    }
 }

@@ -107,6 +107,24 @@ struct StatusBarPathBreadcrumbsTests {
         #expect(allHaveSibling)
     }
 
+    @Test("PathBarBreadcrumbHelper computes shared row optical reference text across visible segments")
+    func helperComputesSharedRowOpticalReferenceText() {
+        let tmpRef = PathBarBreadcrumbHelper.opticalReferenceText(for: ["Macintosh HD", "tmp"])
+        #expect(tmpRef == "MacintoshHDmp")
+
+        let reportsRef = PathBarBreadcrumbHelper.opticalReferenceText(for: ["Macintosh HD", "Users", "tester", "Documents", "Reports"])
+        #expect(reportsRef != nil)
+        if let reportsRef {
+            #expect(reportsRef.count <= 32)
+            #expect(reportsRef.contains("M"))
+            #expect(reportsRef.contains("R"))
+            #expect(reportsRef.contains("p"))
+        }
+
+        #expect(PathBarBreadcrumbHelper.opticalReferenceText(for: ["Home", "文档工作区"]) == nil)
+        #expect(PathBarBreadcrumbHelper.opticalReferenceText(for: []) == nil)
+    }
+
     @Test("PathBarBreadcrumbHelper resolves cloud, remote, and archive chains accurately")
     func helperResolvesCloudRemoteAndArchiveChains() {
         let accountID = UUID()
