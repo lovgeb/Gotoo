@@ -104,7 +104,7 @@ public enum PasteRoutePlan: Equatable, Sendable {
 /// 统一的多后端粘贴路由、剪贴板媒体落盘、临时中转目录管理与剪切状态安全判定服务。
 public enum PasteRoutingService {
     public static func isSupportedRemotePasteProtocol(_ kind: ServerProtocolKind) -> Bool {
-        kind == .sftp || kind == .webdav || kind == .ftp
+        kind == .sftp || kind == .webdav || kind == .ftp || kind == .s3
     }
 
     public static func plan(
@@ -473,7 +473,7 @@ public enum PasteRoutingService {
 
     public static func defaultBatchConcurrency(for kind: ServerProtocolKind) -> Int {
         switch kind {
-        case .webdav:
+        case .webdav, .s3:
             return 4
         case .ftp, .sftp:
             return 3
@@ -594,6 +594,13 @@ public enum PasteRoutingService {
                 )
             }
             return (try? res.get()) ?? []
+        case .s3:
+            let res = await NetworkService.listS3(
+                config: config,
+                remotePath: remotePath,
+                secretKey: password
+            )
+            return (try? res.get()) ?? []
         default:
             return []
         }
@@ -627,6 +634,14 @@ public enum PasteRoutingService {
                 password: password,
                 tailscaleRoute: tailscaleRoute,
                 isCancelled: isCancelled
+            )
+        case .s3:
+            return await NetworkService.copyS3(
+                config: config,
+                fromPath: fromPath,
+                toPath: toPath,
+                secretKey: password,
+                overwrite: overwrite
             )
         case .ftp:
             return .failure(
@@ -685,6 +700,13 @@ public enum PasteRoutingService {
                     tailscaleRoute: tailscaleRoute
                 )
             }
+        case .s3:
+            return await NetworkService.renameS3(
+                config: config,
+                fromPath: fromPath,
+                toPath: toPath,
+                secretKey: password
+            )
         default:
             return .failure(
                 FileOpError(
@@ -765,7 +787,7 @@ public enum PasteRoutingService {
             onProgress?(1.0, Int64(total), Int64(total))
             return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: false)
 
-        case .webdav, .sftp:
+        case .webdav, .sftp, .s3:
             let limit = max(1, min(maxConcurrency ?? defaultBatchConcurrency(for: config.kind), targets.count))
             let completedCounter = LockedCompletedCounter()
             var outcomes: [(index: Int, result: OpResult)] = []
@@ -909,6 +931,14 @@ public enum PasteRoutingService {
                     isCancelled: isCancelled
                 )
             }
+        case .s3:
+            return await NetworkService.deleteS3(
+                config: config,
+                remotePath: remotePath,
+                isDirectory: isDirectory,
+                secretKey: password,
+                isCancelled: isCancelled
+            )
         default:
             return .failure(
                 FileOpError(
@@ -975,7 +1005,7 @@ public enum PasteRoutingService {
             }
             return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: false)
 
-        case .webdav, .sftp:
+        case .webdav, .sftp, .s3:
             let limit = max(1, min(maxConcurrency ?? defaultBatchConcurrency(for: config.kind), targets.count))
             var outcomes: [(index: Int, result: OpResult)] = []
             outcomes.reserveCapacity(targets.count)
@@ -1174,6 +1204,16 @@ public enum PasteRoutingService {
                     onProcessCreated: onProcessCreated
                 )
             }
+        case .s3:
+            return await NetworkService.downloadS3(
+                config: config,
+                remotePath: remotePath,
+                isDirectory: isDirectory,
+                secretKey: password,
+                to: destination,
+                isCancelled: { taskItem.isCancelled },
+                onProgress: onProgress
+            )
         default:
             return .failure(
                 FileOpError(

@@ -19,7 +19,7 @@ struct CloudDriveAccessibilityTests {
         #expect(segmented.accessibilityRole() == .radioGroup)
 
         let children = try #require(segmented.accessibilityChildren() as? [NSAccessibilityElement])
-        #expect(children.count == 2)
+        #expect(children.count == CloudProviderKind.allCases.count)
         for child in children {
             #expect(child.accessibilityRole() == .radioButton)
         }

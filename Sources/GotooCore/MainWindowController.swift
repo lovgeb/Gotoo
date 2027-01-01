@@ -4778,6 +4778,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 case .ssh: userInfo["protocol"] = ProtocolTranscriptProtocol.ssh.rawValue
                 case .ftp: userInfo["protocol"] = ProtocolTranscriptProtocol.ftp.rawValue
                 case .webdav: userInfo["protocol"] = ProtocolTranscriptProtocol.webdav.rawValue
+                case .s3: userInfo["protocol"] = ProtocolTranscriptProtocol.s3.rawValue
                 case .smb: break
                 }
             } else if pane.activeCloudAccountID != nil {
@@ -7735,7 +7736,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if effectiveScope == .remote,
             let serverID = pane.activeServerID,
             let cfg = resolveServerConfig(id: serverID),
-            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3
         {
             let activeLimit = min(
                 max(1, limitOverride ?? SearchPaginationDefaults.remoteInitialLimit),
@@ -15180,7 +15181,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             target = .cloud(entry: entry, account: account)
         } else if let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
-            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3
         {
             if let size = entry.fileSize, size > maxAutoBytes {
                 state.setStatus("文件「\(entry.name)」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
@@ -15302,7 +15303,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 uncachedTargets.append(.cloud(entry: entry, account: account))
             } else if entry.isRemote, let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
-                cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+                cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3
             {
                 let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
                 if RemotePreviewCache.shared.cachedFileURL(key: key) != nil {
@@ -15524,6 +15525,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 }
                                 return downloadRes
                             }
+                        case .s3:
+                            transferResult = await NetworkService.downloadS3(
+                                config: config,
+                                remotePath: remotePath,
+                                isDirectory: false,
+                                secretKey: password,
+                                to: destURL,
+                                isCancelled: { item.isCancelled },
+                                onProgress: onProgress
+                            )
                         default:
                             transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
                         }
@@ -15731,6 +15742,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     onTaskCreated: { urlTask in
                         item.bindURLSessionTask(urlTask)
                     }
+                )
+                let cancelled = item.isCancelled
+                Task { @MainActor in
+                    finishSaveBack(res, cancelled)
+                }
+                return res
+            }
+
+        case .s3(let config, let remotePath, let password):
+            let destURL = RemoteLocationURL.make(serverID: config.id, remotePath: remotePath)
+            let saveBackTitle = String(
+                format: GotooL10n.text("remoteEdit.autoSaveBackTitle", defaultValue: "Auto-upload %@"),
+                session.displayName
+            )
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .upload,
+                title: saveBackTitle,
+                destination: destURL,
+                isSilentAutoSaveBack: true
+            ) { item, onProgress in
+                let res = await NetworkService.uploadS3(
+                    localURL: session.localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    secretKey: password,
+                    isCancelled: { item.isCancelled },
+                    onProgress: onProgress
                 )
                 let cancelled = item.isCancelled
                 Task { @MainActor in
@@ -16181,7 +16219,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             let hasUser = !(parsed.username?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             return !hasUser || !hasAvailableSSHIdentity
-        case .ftp, .webdav:
+        case .ftp, .webdav, .s3:
             let hasUser = !(parsed.username?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             return hasUser
         }
@@ -16334,7 +16372,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case .remote:
                 guard let resolved = otherAnchor.applyingRemote(delta),
                     let cfg = resolveServerConfig(id: resolved.serverID),
-                    cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+                    cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3
                 else { continue }
                 if other.activeServerID == cfg.id,
                     SyncBrowseAnchor.normalizeRemotePath(other.remotePath ?? "/") == resolved.path
@@ -16426,6 +16464,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 remotePath: targetPath,
                                 password: pwd,
                                 tailscaleRoute: route
+                            )
+                            if case .success = res {
+                                exists = true
+                            } else {
+                                exists = false
+                            }
+                        case .s3:
+                            let res = await NetworkService.listS3(
+                                config: cfg,
+                                remotePath: targetPath,
+                                secretKey: pwd
                             )
                             if case .success = res {
                                 exists = true
@@ -16587,7 +16636,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("已通过系统挂载：\(config.name)", severity: .info, category: .remoteServer)
             }
 
-        case .ftp, .webdav, .sftp:
+        case .ftp, .webdav, .sftp, .s3:
             let pwd = resolveServerPassword(for: config.id)
             let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
@@ -16703,6 +16752,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 error: err
                             )
                         }
+                    }
+                }
+
+            case .s3:
+                Task { [weak self] in
+                    let res = await NetworkService.listS3(
+                        config: config,
+                        remotePath: requestedPath,
+                        secretKey: pwd
+                    )
+                    guard let self else { return }
+                    switch res {
+                    case .success(let items):
+                        self.completeRemoteDirectoryLoadSuccess(
+                            descriptor: descriptor,
+                            config: config,
+                            paneID: paneID,
+                            reqToken: reqToken,
+                            resolvedPath: requestedPath,
+                            resolvedURL: targetURL,
+                            items: items,
+                            propagateSync: propagateSync
+                        )
+                    case .failure(let err):
+                        self.completeRemoteDirectoryLoadFailure(
+                            descriptor: descriptor,
+                            config: config,
+                            paneID: paneID,
+                            reqToken: reqToken,
+                            error: err
+                        )
                     }
                 }
 
@@ -17051,6 +17131,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         password: pwd,
                         tailscaleRoute: tailscaleRoute
                     )
+                case .s3:
+                    editTarget = .s3(
+                        config: config,
+                        remotePath: remotePath,
+                        password: pwd
+                    )
                 default:
                     editTarget = nil
                 }
@@ -17352,6 +17438,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ) { taskItem, onProgress in
             let res: OpResult
             switch config.kind {
+            case .s3:
+                res = await NetworkService.downloadS3(
+                    config: config,
+                    remotePath: remotePath,
+                    isDirectory: isDirectory,
+                    secretKey: password,
+                    to: destination,
+                    isCancelled: { taskItem.isCancelled },
+                    onProgress: onProgress
+                )
             case .webdav:
                 res = await NetworkService.downloadWebDAVStreamingAsync(
                     config: config,
@@ -17434,7 +17530,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let (pane, cfg) = activeRemoteContext() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = (cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp)
+        panel.canChooseDirectories = (cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3)
         panel.allowsMultipleSelection = true
         panel.prompt = "上传"
 
@@ -17583,7 +17679,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             self.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
                         }
                     case .failure(let err):
-                        if cfg.kind == .webdav {
+                        if cfg.kind == .webdav || cfg.kind == .s3 {
                             await MainActor.run { [weak self] in
                                 if !taskItem.isCancelled {
                                     self?.state.setStatus(err.message, severity: .error)
@@ -17629,6 +17725,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     case .success: self.state.setStatus("已创建远程文件夹：\(name)", severity: .success); self.reloadPane(paneID)
                     case .failure(let err): self.state.setStatus(err.message, severity: .error)
                     }
+                }
+            }
+        } else if config.kind == .s3 {
+            Task { [weak self] in
+                let res = await NetworkService.createS3Directory(
+                    config: config,
+                    remotePath: remoteTarget,
+                    secretKey: pwd
+                )
+                guard let self else { return }
+                switch res {
+                case .success:
+                    self.state.setStatus(
+                        String(
+                            format: GotooL10n.text("remote.status.folderCreated", defaultValue: "Created remote folder: %@"),
+                            name
+                        ),
+                        severity: .success
+                    )
+                    self.reloadPane(paneID)
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
                 }
             }
         } else if config.kind == .ftp {
@@ -17692,6 +17810,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         case .failure(let err): self.state.setStatus(err.message, severity: .error)
                         }
                     }
+                }
+            } else if cfg.kind == .s3 {
+                let res = await NetworkService.renameS3(
+                    config: cfg,
+                    fromPath: fromPath,
+                    toPath: toPath,
+                    secretKey: pwd
+                )
+                switch res {
+                case .success:
+                    self.state.setStatus(
+                        String(
+                            format: GotooL10n.text("remote.status.renamed", defaultValue: "Renamed: %@"),
+                            newName
+                        ),
+                        severity: .success
+                    )
+                    self.reloadPane(pid)
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
                 }
             } else if cfg.kind == .ftp {
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -17763,16 +17901,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
             guard confirmed else { return }
 
-            if cfg.kind == .webdav {
+            if cfg.kind == .webdav || cfg.kind == .s3 {
                 var succeeded = 0
                 var lastError: FileOpError?
                 for spec in itemSpecs {
-                    let res = await NetworkService.deleteWebDAV(
-                        config: cfg,
-                        remotePath: spec.path,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
+                    let res: OpResult
+                    if cfg.kind == .s3 {
+                        res = await NetworkService.deleteS3(
+                            config: cfg,
+                            remotePath: spec.path,
+                            isDirectory: spec.isDirectory,
+                            secretKey: pwd
+                        )
+                    } else {
+                        res = await NetworkService.deleteWebDAV(
+                            config: cfg,
+                            remotePath: spec.path,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                    }
                     switch res {
                     case .success: succeeded += 1
                     case .failure(let err): lastError = err
@@ -20411,7 +20559,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 resolvedConfig = nil
                 parentPath = "/"
             }
-            guard let cfg = resolvedConfig, cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp else {
+            guard let cfg = resolvedConfig, cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3 else {
                 state.setStatus(
                     GotooL10n.text(
                         "batchRename.error.unsupportedProtocol",
@@ -20563,6 +20711,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     remotePath: remotePath,
                     password: password,
                     tailscaleRoute: route
+                )
+            case .s3:
+                location = .s3(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: password
                 )
             case .smb:
                 return nil
@@ -20747,6 +20901,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return SFTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             case .ftp:
                 return FTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
+            case .s3:
+                return S3SyncEndpoint(config: cfg, basePath: remotePath, secretKey: pwd)
             default:
                 break
             }
@@ -23206,6 +23362,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return URL(string: GoogleDriveClient.defaultBaseURL) ?? entry.url
         case .cloud123:
             return URL(string: Pan123Client.defaultBaseURL) ?? entry.url
+        case .dropbox:
+            return URL(string: "https://api.dropboxapi.com") ?? entry.url
+        case .oneDrive:
+            return URL(string: "https://graph.microsoft.com") ?? entry.url
         }
     }
 
@@ -23366,7 +23526,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             !ArchiveLocationURL.isArchiveURL(entry.url),
             let pane = state.activePane,
             let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
-            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp || cfg.kind == .s3
         {
             guard (entry.fileSize ?? 0) <= maxPreviewBytes else {
                 previewPanel.clearRemoteDownloadState(for: downloadKey)
@@ -23423,6 +23583,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     res = await serverOverride(entry, cfg, remotePath, destURL, wrappedProgress, taskItem)
                 } else {
                     switch cfg.kind {
+                    case .s3:
+                        res = await NetworkService.downloadS3(
+                            config: cfg,
+                            remotePath: remotePath,
+                            isDirectory: false,
+                            secretKey: pwd,
+                            to: destURL,
+                            isCancelled: { taskItem.isCancelled },
+                            onProgress: wrappedProgress
+                        )
                     case .webdav:
                         res = await NetworkService.downloadWebDAVStreamingAsync(
                             config: cfg,
@@ -26005,6 +26175,24 @@ internal struct RemoteDirectoryLoadDescriptor: Equatable, Sendable {
                 setsRemoteSearchScope: true,
                 checksCurrentURLForFolderChange: false,
                 propagatesSyncBeforeFetch: false
+            )
+
+        case .s3:
+            let loadingMessage = String(
+                format: GotooL10n.text("s3.status.connecting", defaultValue: "Connecting to S3: %@…"),
+                config.name
+            )
+            let failureTitle = GotooL10n.text("s3.status.connectionFailed", defaultValue: "S3 Connection Failed")
+            return RemoteDirectoryLoadDescriptor(
+                source: .s3(serverID: config.id, path: requestedPath),
+                protocolDisplayName: "S3",
+                loadingOverlayMessage: loadingMessage,
+                loadingStatusMessage: loadingMessage,
+                failureOverlayTitle: failureTitle,
+                failureNotificationTitle: failureTitle,
+                setsRemoteSearchScope: true,
+                checksCurrentURLForFolderChange: true,
+                propagatesSyncBeforeFetch: true
             )
 
         case .ssh, .smb:

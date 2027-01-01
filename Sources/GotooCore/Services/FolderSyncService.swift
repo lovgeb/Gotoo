@@ -970,6 +970,80 @@ public struct WebDAVSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
     }
 }
 
+public struct S3SyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
+    public let config: ServerConnectionConfig
+    public let basePath: String
+    public let password: String?
+    public let tailscaleRoute: TailscaleDialRoute?
+
+    public init(
+        config: ServerConnectionConfig,
+        basePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) {
+        self.config = config
+        let trimmed = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.basePath = trimmed.isEmpty ? "/" : trimmed
+        self.password = password
+        self.tailscaleRoute = tailscaleRoute
+    }
+
+    public var maxConcurrentOperations: Int { 4 }
+
+    var urlScheme: String { "s3" }
+    var tempDirPrefix: String { "gotoo-s3-sync-" }
+    var skipSymlinks: Bool { false }
+
+    func listRemoteDirectory(remotePath: String) async throws -> [FileEntry] {
+        try await NetworkService.listS3(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+
+    func downloadRemoteFile(remotePath: String, to destinationURL: URL) async throws {
+        try await NetworkService.downloadS3(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            to: destinationURL,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+
+    func createRemoteDirectory(remotePath: String) async {
+        _ = await NetworkService.createS3Directory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    func uploadRemoteFile(localURL: URL, remotePath: String) async throws {
+        try await NetworkService.uploadS3(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+
+    func deleteRemoteFile(remotePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+        _ = isCancelled
+        try await NetworkService.deleteS3(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).get()
+    }
+}
+
 internal struct SFTPSyncBatchOptions: Sendable {
     let executableURL: URL
     let sshExecutableURL: URL

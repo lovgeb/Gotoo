@@ -195,7 +195,7 @@ public enum BatchRenameService {
     /// 返回指定云盘提供商的并发重命名上限。
     public static func concurrencyLimit(for provider: CloudProviderKind) -> Int {
         switch provider {
-        case .googleDrive:
+        case .googleDrive, .dropbox, .oneDrive:
             return googleDriveRenameConcurrency
         case .cloud123:
             return cloud123RenameConcurrency
@@ -622,6 +622,27 @@ public enum BatchRenameService {
                                 config: config,
                                 fromPath: fromPath,
                                 toPath: toPath,
+                                password: password,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        },
+                        hooks: hooks,
+                        onProgress: onProgress
+                    )
+                case .s3:
+                    return await executeRemote(
+                        plan: plan,
+                        origin: origin,
+                        protocolLabel: "S3",
+                        maxConcurrency: webDAVRenameConcurrency,
+                        makeTargetURL: { item in
+                            RemoteLocationURL.make(serverID: config.id, remotePath: item.targetPath)
+                        },
+                        moveStep: { fromPath, toPath in
+                            await NetworkService.renameS3(
+                                config: config,
+                                sourcePath: fromPath,
+                                destinationPath: toPath,
                                 password: password,
                                 tailscaleRoute: tailscaleRoute
                             )

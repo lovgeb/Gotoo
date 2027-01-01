@@ -716,16 +716,22 @@ public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
 public enum CloudProviderKind: String, CaseIterable, LegacyRawValueDecodable {
     case googleDrive
     case cloud123
+    case dropbox
+    case oneDrive
 
     public static let legacyRawValues: [String: Self] = [
         "Google Drive": .googleDrive,
         "123云盘": .cloud123,
+        "Dropbox": .dropbox,
+        "OneDrive": .oneDrive,
     ]
 
     public var localizedTitle: String {
         switch self {
         case .googleDrive: return GotooL10n.text("enum.cloudProvider.googleDrive", defaultValue: "Google Drive")
         case .cloud123: return GotooL10n.text("enum.cloudProvider.cloud123", defaultValue: "123 Pan")
+        case .dropbox: return GotooL10n.text("enum.cloudProvider.dropbox", defaultValue: "Dropbox")
+        case .oneDrive: return GotooL10n.text("enum.cloudProvider.oneDrive", defaultValue: "OneDrive")
         }
     }
 
@@ -735,6 +741,8 @@ public enum CloudProviderKind: String, CaseIterable, LegacyRawValueDecodable {
         switch self {
         case .googleDrive: return "gdrive"
         case .cloud123: return "123pan"
+        case .dropbox: return "dropbox"
+        case .oneDrive: return "onedrive"
         }
     }
 
@@ -742,6 +750,8 @@ public enum CloudProviderKind: String, CaseIterable, LegacyRawValueDecodable {
         switch self {
         case .googleDrive: return "externaldrive.badge.icloud"
         case .cloud123: return "icloud.and.arrow.up.fill"
+        case .dropbox: return "shippingbox.fill"
+        case .oneDrive: return "cloud.fill"
         }
     }
 
@@ -749,6 +759,8 @@ public enum CloudProviderKind: String, CaseIterable, LegacyRawValueDecodable {
         switch self {
         case .googleDrive: return "root"
         case .cloud123: return "0"
+        case .dropbox: return "root"
+        case .oneDrive: return "root"
         }
     }
 }
@@ -1694,6 +1706,12 @@ public struct HashTarget: Identifiable, Hashable, Sendable {
             password: String?,
             tailscaleRoute: TailscaleDialRoute?
         )
+        case s3(
+            config: ServerConnectionConfig,
+            remotePath: String,
+            password: String?,
+            tailscaleRoute: TailscaleDialRoute?
+        )
         case cloud(
             account: CloudDriveAccount,
             remoteID: String,
@@ -1738,7 +1756,7 @@ public struct HashTarget: Identifiable, Hashable, Sendable {
         switch location {
         case .local:
             return false
-        case .sftp, .ftp, .webdav, .cloud:
+        case .sftp, .ftp, .webdav, .s3, .cloud:
             return true
         }
     }
@@ -1756,7 +1774,7 @@ public struct HashTarget: Identifiable, Hashable, Sendable {
             return url
         case .cloud(_, _, _, _, let materializedLocalURL):
             return materializedLocalURL
-        case .sftp, .ftp, .webdav:
+        case .sftp, .ftp, .webdav, .s3:
             return nil
         }
     }
@@ -1771,6 +1789,8 @@ public struct HashTarget: Identifiable, Hashable, Sendable {
             return config.useTLS ? "FTPS" : "FTP"
         case .webdav:
             return "WebDAV"
+        case .s3:
+            return "S3"
         case .cloud(let account, _, _, _, _):
             return account.provider.displayName
         }
@@ -3134,10 +3154,11 @@ public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
     case ssh = "SSH"
     case smb = "SMB"
     case ftp = "FTP"
+    case s3 = "S3"
 
     public var defaultPort: Int {
         switch self {
-        case .webdav: return 443
+        case .webdav, .s3: return 443
         case .sftp, .ssh: return 22
         case .smb: return 445
         case .ftp: return 21
@@ -3166,6 +3187,10 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var webURL: String?
     public var webRootPath: String?
     public var conflictPolicyOverride: ConflictPolicyOption?
+    public var s3Region: String?
+    public var s3Bucket: String?
+    public var s3UsePathStyle: Bool
+    public var s3SessionTokenKeychainKey: String?
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3312,7 +3337,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         updatedAt: Date? = nil,
         webURL: String? = nil,
         webRootPath: String? = nil,
-        conflictPolicyOverride: ConflictPolicyOption? = nil
+        conflictPolicyOverride: ConflictPolicyOption? = nil,
+        s3Region: String? = nil,
+        s3Bucket: String? = nil,
+        s3UsePathStyle: Bool = false,
+        s3SessionTokenKeychainKey: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -3334,6 +3363,23 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.webURL = Self.normalizedWebURL(webURL)
         self.webRootPath = Self.normalizedWebRootPath(webRootPath)
         self.conflictPolicyOverride = conflictPolicyOverride
+        let trimmedRegion = s3Region?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.s3Region = (trimmedRegion?.isEmpty == false) ? trimmedRegion : nil
+        let trimmedBucket = s3Bucket?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.s3Bucket = (trimmedBucket?.isEmpty == false) ? trimmedBucket : nil
+        self.s3UsePathStyle = s3UsePathStyle
+        let trimmedTokenKey = s3SessionTokenKeychainKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.s3SessionTokenKeychainKey = (trimmedTokenKey?.isEmpty == false) ? trimmedTokenKey : nil
+    }
+
+    public var effectiveS3Region: String {
+        let trimmed = s3Region?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "us-east-1" : trimmed
+    }
+
+    public var effectiveS3SessionTokenAccountKey: String {
+        let trimmed = s3SessionTokenKeychainKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "\(id.uuidString):s3-session-token" : trimmed
     }
 
     public func effectiveConflictPolicy(globalDefault: ConflictPolicyOption) -> ConflictPolicyOption {
@@ -3363,6 +3409,13 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
         webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
         conflictPolicyOverride = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .conflictPolicyOverride)
+        let decodedRegion = try c.decodeIfPresent(String.self, forKey: .s3Region)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        s3Region = (decodedRegion?.isEmpty == false) ? decodedRegion : nil
+        let decodedBucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        s3Bucket = (decodedBucket?.isEmpty == false) ? decodedBucket : nil
+        s3UsePathStyle = try c.decodeIfPresent(Bool.self, forKey: .s3UsePathStyle) ?? false
+        let decodedTokenKey = try c.decodeIfPresent(String.self, forKey: .s3SessionTokenKeychainKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        s3SessionTokenKeychainKey = (decodedTokenKey?.isEmpty == false) ? decodedTokenKey : nil
     }
 
     public var displayURL: String {
@@ -3379,6 +3432,15 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         case .ftp:
             let scheme = useTLS ? "ftps" : "ftp"
             return "\(scheme)://\(host):\(port)\(basePath)"
+        case .s3:
+            if let bucket = s3Bucket, !bucket.isEmpty {
+                let prefix = basePath == "/" ? "" : basePath
+                return "s3://\(bucket)\(prefix)"
+            }
+            let scheme = useTLS ? "https" : "http"
+            let isDefaultPort = (useTLS && port == 443) || (!useTLS && port == 80)
+            let portPart = isDefaultPort ? "" : ":\(port)"
+            return "\(scheme)://\(host)\(portPart)\(basePath)"
         }
     }
 }
@@ -3626,6 +3688,7 @@ public enum PaneLoadSource: Equatable, Sendable {
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
     case ftp(serverID: UUID, path: String)
+    case s3(serverID: UUID, path: String)
     case remoteSearch(serverID: UUID, path: String, query: String)
     case archiveDirectory(archiveURL: URL, internalPath: String)
     case archiveSearch(archiveURL: URL, internalPath: String, query: String)
@@ -4487,7 +4550,7 @@ public struct PaneState: Identifiable, Sendable {
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
-            case .webdav, .sftp, .ftp, .remoteSearch:
+            case .webdav, .sftp, .ftp, .s3, .remoteSearch:
                 return activeCloudAccountID != nil ? message : nil
             }
         }
@@ -4511,7 +4574,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .webdav, .sftp, .ftp, .remoteSearch:
+            case .webdav, .sftp, .ftp, .s3, .remoteSearch:
                 return message
             case .localDirectory, .localFlatView, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
                 return nil
@@ -4533,6 +4596,8 @@ public struct PaneState: Identifiable, Sendable {
                 } else if case .sftp = source {
                     loadState = .idle
                 } else if case .ftp = source {
+                    loadState = .idle
+                } else if case .s3 = source {
                     loadState = .idle
                 } else if case .remoteSearch = source {
                     loadState = .idle

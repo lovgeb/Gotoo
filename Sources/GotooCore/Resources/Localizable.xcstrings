@@ -9035,6 +9035,1014 @@
         }
       }
     },
+    "cloud.dropbox.appKeyPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox App Key (OAuth2 PKCE)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox App Key（OAuth2 PKCE）"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.appSecretPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional: App Secret (stored in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选：App Secret（存系统钥匙串）"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.defaultName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My Dropbox"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 Dropbox"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.error.encodeArgFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to encode Dropbox API header argument"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编码 Dropbox API 请求头参数失败"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.error.invalidAuthEndpoint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Dropbox OAuth authorization endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 Dropbox OAuth 授权地址"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.error.missingClientID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox App Key (Client ID) is required to sign in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录需要填写 Dropbox App Key（Client ID）。"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.error.missingRefreshToken": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox session expired and no refresh token is available. Please sign in again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox 会话已过期且无刷新令牌，请重新登录。"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.error.notAuthenticated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox account is not authenticated. Please sign in or provide an access token."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox 账号未认证，请先登录或填写访问令牌。"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.setupGuideBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Dropbox App Console ↗"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Dropbox 开发者控制台 ↗"
+          }
+        }
+      }
+    },
+    "cloud.error.invalidURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid URL for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的地址无效"
+          }
+        }
+      }
+    },
+    "cloud.error.serverCopyUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server-side copy is not supported directly by this provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前云盘提供商不支持服务端直接复制"
+          }
+        }
+      }
+    },
+    "cloud.oauth.accessTokenLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access Token"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问凭证"
+          }
+        }
+      }
+    },
+    "cloud.oauth.accessTokenPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste access token directly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接粘贴访问凭证"
+          }
+        }
+      }
+    },
+    "cloud.oauth.action.authorize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth authorization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth 授权"
+          }
+        }
+      }
+    },
+    "cloud.oauth.action.startListener": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start local OAuth callback listener"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动本地 OAuth 回调监听"
+          }
+        }
+      }
+    },
+    "cloud.oauth.authFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ authorization failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 授权失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.browserOpenFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to open the default browser for OAuth sign-in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开默认浏览器进行 OAuth 登录。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.callbackURLInvalid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to construct OAuth callback URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法构造 OAuth 回调地址"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消授权"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.incomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization did not complete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权未完成"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.listenerCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local OAuth listener was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 OAuth 监听已取消"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.listenerStopped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth listener has stopped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth 回调监听已停止"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.missingCode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth callback is missing the authorization code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth 回调缺少授权码"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.portUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to acquire local OAuth callback port"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取本地 OAuth 回调端口"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.providerFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ OAuth authorization failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ OAuth 授权失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.sessionStartFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to start system OAuth authentication session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动系统 OAuth 认证会话"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.stateMismatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth state verification failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth 状态校验失败"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.timeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out waiting for browser OAuth authorization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待浏览器 OAuth 授权超时"
+          }
+        }
+      }
+    },
+    "cloud.oauth.fetchingQuotaFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorized. Fetching %@ storage quota…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权成功，正在读取 %@ 存储配额…"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.failedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization Incomplete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权未完成"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.ignoredPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignored non-callback request."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已忽略非回调请求。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.invalidRequest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Request"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效请求"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.malformedLine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Malformed HTTP request line."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP 请求行格式错误。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.missingCodeBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The callback did not include an authorization code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回调中未包含授权码。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.missingCodeTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing Code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少授权码"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.notFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.paramsFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to parse callback parameters."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析回调参数。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.parseFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to parse the browser callback request."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析浏览器回调请求。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.providerError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ returned an error: %@. You can close this tab and return to Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 返回错误：%@。您可以关闭此标签页并返回 Gotoo。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.stateMismatchBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth state verification failed. Authorization was rejected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OAuth 状态校验失败，已拒绝本次授权。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.stateMismatchTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "State Mismatch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态不匹配"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.successBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo has been authorized for %@. You can close this tab and return to the app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 已获得 %@ 授权。您可以关闭此标签页并返回应用。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.html.successTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization Successful"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权成功"
+          }
+        }
+      }
+    },
+    "cloud.oauth.manualTokenToggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter Access Token Manually (Fallback)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动填写访问凭证（备用）"
+          }
+        }
+      }
+    },
+    "cloud.oauth.missingClientID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a Client ID / App Key first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先填写 Client ID / App Key"
+          }
+        }
+      }
+    },
+    "cloud.oauth.openDeveloperPortal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Developer Console ↗"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开开发者控制台 ↗"
+          }
+        }
+      }
+    },
+    "cloud.oauth.openingBrowserFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opening browser to sign in to %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打开浏览器登录 %@…"
+          }
+        }
+      }
+    },
+    "cloud.oauth.quotaWarningFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Token saved, but quota check failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已保存授权令牌，但读取配额失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.oauth.refreshTokenLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Token"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新凭证"
+          }
+        }
+      }
+    },
+    "cloud.oauth.refreshTokenPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional: refresh token"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选：长期刷新凭证"
+          }
+        }
+      }
+    },
+    "cloud.oauth.signInBrowser": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign In with Browser"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用浏览器登录并授权"
+          }
+        }
+      }
+    },
+    "cloud.oauth.signInOrEnterTokenPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please sign in with browser or enter an access token first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在浏览器中完成登录，或手动填写访问凭证"
+          }
+        }
+      }
+    },
+    "cloud.oauth.verifiedSuccessFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ %@ authorized and verified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ %@ 授权并验证成功"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.clientIDPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microsoft Entra Application (Client) ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microsoft Entra 应用程序（客户端）ID"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.clientSecretPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional: Client Secret (stored in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选：客户端密钥（存系统钥匙串）"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.defaultName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My OneDrive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 OneDrive"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.error.createFolderResponseInvalid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive returned an invalid folder metadata response"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive 返回了无效的文件夹元数据响应"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.error.invalidAuthEndpoint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Microsoft OAuth authorization endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 Microsoft OAuth 授权地址"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.error.missingClientID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive Application (Client) ID is required to sign in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录需要填写 OneDrive 应用程序（客户端）ID。"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.error.missingRefreshToken": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive session expired and no refresh token is available. Please sign in again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive 会话已过期且无刷新令牌，请重新登录。"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.error.notAuthenticated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive account is not authenticated. Please sign in or provide an access token."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive 账号未认证，请先登录或填写访问令牌。"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.error.uploadSessionMissingURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive upload session response did not include an uploadUrl"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive 上传会话响应未包含 uploadUrl"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.setupGuideBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Microsoft Entra App Registrations ↗"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Microsoft Entra 应用注册 ↗"
+          }
+        }
+      }
+    },
     "cloud.search.fallback.content": {
       "localizations": {
         "en": {
@@ -9063,6 +10071,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "云端搜索「%@」命中 %lld 项（%@）"
+          }
+        }
+      }
+    },
+    "cloud.window.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Cloud Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接云盘"
           }
         }
       }
@@ -13685,6 +14709,38 @@
         }
       }
     },
+    "common.file": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
+          }
+        }
+      }
+    },
+    "common.folder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹"
+          }
+        }
+      }
+    },
     "common.listSeparator": {
       "localizations": {
         "en": {
@@ -14052,6 +15108,182 @@
           "stringUnit": {
             "state": "translated",
             "value": "从 FileZilla、Cyberduck、Transmit、ForkLift 或 ~/.ssh/config 导入书签"
+          }
+        }
+      }
+    },
+    "connectServer.s3AccessKeyPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access Key ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access Key ID"
+          }
+        }
+      }
+    },
+    "connectServer.s3BucketLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bucket"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储桶"
+          }
+        }
+      }
+    },
+    "connectServer.s3BucketPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional (leave empty to list buckets)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选（留空则列出所有存储桶）"
+          }
+        }
+      }
+    },
+    "connectServer.s3PathStyleCheck": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Path-Style Addressing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用路径样式访问（Path-Style）"
+          }
+        }
+      }
+    },
+    "connectServer.s3PrefixPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional prefix, e.g. / or /backups"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选前缀路径，如 / 或 /backups"
+          }
+        }
+      }
+    },
+    "connectServer.s3PresetLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 Provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 服务商"
+          }
+        }
+      }
+    },
+    "connectServer.s3RegionLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Region"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区域"
+          }
+        }
+      }
+    },
+    "connectServer.s3RegionPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. us-east-1 or auto"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 us-east-1 或 auto"
+          }
+        }
+      }
+    },
+    "connectServer.s3SecretKeyPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secret Access Key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secret Access Key"
+          }
+        }
+      }
+    },
+    "connectServer.s3SessionTokenLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Session Token"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话令牌"
+          }
+        }
+      }
+    },
+    "connectServer.s3SessionTokenPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional STS temporary session token"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选 STS 临时会话令牌"
           }
         }
       }
@@ -21375,6 +22607,22 @@
         }
       }
     },
+    "enum.cloudProvider.dropbox": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dropbox"
+          }
+        }
+      }
+    },
     "enum.cloudProvider.googleDrive": {
       "localizations": {
         "en": {
@@ -21387,6 +22635,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Google Drive"
+          }
+        }
+      }
+    },
+    "enum.cloudProvider.oneDrive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive"
           }
         }
       }
@@ -70328,6 +71592,38 @@
         }
       }
     },
+    "remote.status.folderCreated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created remote folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已创建远程文件夹：%@"
+          }
+        }
+      }
+    },
+    "remote.status.renamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Renamed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重命名：%@"
+          }
+        }
+      }
+    },
     "remoteArchive.action.compress": {
       "localizations": {
         "en": {
@@ -70756,6 +72052,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "FTP 服务器不支持校验和扩展命令（HASH / XSHA256 / XSHA1 / XMD5 / XCRC）。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.s3.unsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 objects require streaming locally to calculate full checksums."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 对象需通过本地流式下载计算完整校验和。"
           }
         }
       }
@@ -71460,6 +72772,262 @@
           "stringUnit": {
             "state": "translated",
             "value": "不支持的远程协议：%@"
+          }
+        }
+      }
+    },
+    "s3.error.invalidEndpoint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid S3 endpoint URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 S3 端点地址"
+          }
+        }
+      }
+    },
+    "s3.error.invalidResponse": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid HTTP response from S3 endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 端点返回了无效的 HTTP 响应"
+          }
+        }
+      }
+    },
+    "s3.error.invalidXML": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to parse S3 XML response"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解析 S3 XML 响应失败"
+          }
+        }
+      }
+    },
+    "s3.error.missingBucketOrKey": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing S3 bucket or object key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 S3 存储桶或对象键"
+          }
+        }
+      }
+    },
+    "s3.error.missingUploadID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 multipart upload initiation did not return an UploadId"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 分片上传初始化未返回 UploadId"
+          }
+        }
+      }
+    },
+    "s3.preset.awsS3": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amazon S3"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amazon S3"
+          }
+        }
+      }
+    },
+    "s3.preset.backblazeB2": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backblaze B2"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backblaze B2"
+          }
+        }
+      }
+    },
+    "s3.preset.cloudflareR2": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloudflare R2"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloudflare R2"
+          }
+        }
+      }
+    },
+    "s3.preset.custom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom S3 Endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 S3 端点"
+          }
+        }
+      }
+    },
+    "s3.preset.digitalOceanSpaces": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DigitalOcean Spaces"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DigitalOcean Spaces"
+          }
+        }
+      }
+    },
+    "s3.preset.minio": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MinIO (Self-Hosted)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MinIO（自托管）"
+          }
+        }
+      }
+    },
+    "s3.preset.wasabi": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wasabi"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wasabi"
+          }
+        }
+      }
+    },
+    "s3.status.connecting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to S3: %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接 S3：%@…"
+          }
+        }
+      }
+    },
+    "s3.status.connectionFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 Connection Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S3 连接失败"
+          }
+        }
+      }
+    },
+    "s3.test.bucketSuccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected to S3 bucket %@ (%lld items sampled)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 S3 存储桶 %@（采样 %lld 项）"
+          }
+        }
+      }
+    },
+    "s3.test.serviceSuccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected to S3 (%lld buckets)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 S3（共 %lld 个存储桶）"
           }
         }
       }

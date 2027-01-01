@@ -119,8 +119,64 @@ internal enum RemoteUploadPipelineExecutor {
             case .webdav: return await executeWebDAV(skipRules: skipRules)
             case .ftp: return await executeFTP(skipRules: skipRules)
             case .sftp: return await executeSFTP(skipRules: skipRules)
+            case .s3: return await executeS3(skipRules: skipRules)
             case .ssh, .smb: return .failure(FileOpError(message: options.unsupportedProtocolMessage))
             }
+        }
+
+        private func executeS3(skipRules: [TransferSkipRule]) async -> OpResult {
+            var directoriesToCreate: [String] = []
+            var seenDirectories: Set<String> = []
+            var uploadItems: [(localURL: URL, remotePath: String)] = []
+
+            for target in targets {
+                if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                    localURL: target.localURL,
+                    remoteRootPath: target.remoteTarget,
+                    skipRules: skipRules
+                ) {
+                    if plan.skippedCount > 0 { taskItem.incrementSkippedCount(by: plan.skippedCount) }
+                    for dir in plan.directories where seenDirectories.insert(dir).inserted {
+                        directoriesToCreate.append(dir)
+                    }
+                    for file in plan.files {
+                        uploadItems.append((localURL: file.localURL, remotePath: file.remotePath))
+                    }
+                } else {
+                    uploadItems.append((localURL: target.localURL, remotePath: target.remoteTarget))
+                }
+            }
+
+            for dir in directoriesToCreate {
+                if taskItem.isCancelled {
+                    return .failure(FileOpError(message: options.cancellationMessage))
+                }
+                _ = await NetworkService.createS3Directory(
+                    config: config,
+                    remotePath: dir,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            }
+
+            let totalCount = max(1, uploadItems.count)
+            for (index, item) in uploadItems.enumerated() {
+                if taskItem.isCancelled {
+                    return .failure(FileOpError(message: options.cancellationMessage))
+                }
+                let result = await NetworkService.uploadS3(
+                    localURL: item.localURL,
+                    config: config,
+                    remotePath: item.remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                if case .failure(let err) = result {
+                    return .failure(err)
+                }
+                onProgress(Double(index + 1) / Double(totalCount), Int64(index + 1), Int64(totalCount))
+            }
+            return .success(())
         }
 
         private func executeWebDAV(skipRules: [TransferSkipRule]) async -> OpResult {

@@ -4718,6 +4718,34 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let webRootPathField = GotooCapsuleTextField(frame: .zero)
     private let proxyJumpLabel = NSTextField.gotooOpticallyCenteredLabel("跳板机", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let proxyJumpField = GotooCapsuleTextField(frame: .zero)
+    private let s3PresetLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.s3PresetLabel", defaultValue: "S3 Provider"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let s3PresetPopUp = GotooPopUpButton(frame: .zero)
+    private let s3RegionLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.s3RegionLabel", defaultValue: "Region"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let s3RegionField = GotooCapsuleTextField(frame: .zero)
+    private let s3BucketLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.s3BucketLabel", defaultValue: "Bucket"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let s3BucketField = GotooCapsuleTextField(frame: .zero)
+    private let s3SessionTokenLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.s3SessionTokenLabel", defaultValue: "Session Token"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let s3SessionTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let s3PathStyleCheck = GotooCheckBox(
+        title: GotooL10n.text("connectServer.s3PathStyleCheck", defaultValue: "Use Path-Style Addressing"),
+        isChecked: false
+    )
     private let skipModeLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("connectServer.skipRulesLabel", defaultValue: "Skip Rules"),
         font: DesignTokens.fontSmall(11.5),
@@ -4858,6 +4886,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
         sshKeyLabel.textColor = theme.inkSecondary
         proxyJumpLabel.textColor = theme.inkSecondary
+        s3PresetLabel.textColor = theme.inkSecondary
+        s3RegionLabel.textColor = theme.inkSecondary
+        s3BucketLabel.textColor = theme.inkSecondary
+        s3SessionTokenLabel.textColor = theme.inkSecondary
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
@@ -4866,7 +4898,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         footerDivider.lineColor = dividerColor
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
-            skipCustomField,
+            s3RegionField, s3BucketField, s3SessionTokenField, skipCustomField,
         ] {
             field.applyTheme()
         }
@@ -4900,6 +4932,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
         sshKeyLabel.font = labelFont
         proxyJumpLabel.font = labelFont
+        s3PresetLabel.font = labelFont
+        s3RegionLabel.font = labelFont
+        s3BucketLabel.font = labelFont
+        s3SessionTokenLabel.font = labelFont
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
@@ -4919,14 +4955,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
-            skipCustomField,
+            s3RegionField, s3BucketField, s3SessionTokenField, skipCustomField,
         ] {
             field.applyTextScale()
         }
-        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, skipModePopUp, conflictPolicyPopUp] {
+        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp, skipModePopUp, conflictPolicyPopUp] {
             popUp.applyTextScale()
         }
-        for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, saveServerCheck] {
+        for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, s3PathStyleCheck, saveServerCheck] {
             check.applyTextScale()
         }
 
@@ -4966,7 +5002,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let footerBottom = GotooScaledSheetLayout.rowSpacing(11)
         let footerTop = GotooScaledSheetLayout.rowSpacing(11)
 
-        let leftLabels = primaryRowLabels + [sshKeyLabel, proxyJumpLabel, skipModeLabel, skipCustomLabel, conflictPolicyLabel]
+        let leftLabels =
+            primaryRowLabels
+            + [
+                sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
+                skipModeLabel, skipCustomLabel, conflictPolicyLabel,
+            ]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
         let docPadL: CGFloat = 12
         let docPadR: CGFloat = 14
@@ -5024,6 +5065,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let headerBottomPad: CGFloat = 10
         let headerAreaH = headerTopPad + headerTitleH + headerGap + headerSubH + headerBottomPad
 
+        let isS3Selected = (kindPopUp.selectedCase(from: ServerProtocolKind.allCases) == .s3)
+        let s3ExtraH: CGFloat = isS3Selected ? ((fieldH + rowGap) * 4 + checkH + smallGap) : 0
         let docH =
             docPadV
             + fieldH + rowGap  // saved
@@ -5037,6 +5080,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // path
             + fieldH + rowGap  // webURL
             + fieldH + rowGap  // webRootPath
+            + s3ExtraH
             + sshRowH + smallGap  // sshKey / allowInsecureTLS
             + permRowH + rowGap  // sshPerm + fixBtn
             + fieldH + rowGap  // proxyJump
@@ -5248,6 +5292,28 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         placePrimaryRow(index: 10, control: webRootPathField, controlWidth: fieldW)
         y += fieldH + rowGap
 
+        if isS3Selected {
+            s3PresetLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            s3PresetPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            s3RegionLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            s3RegionField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            s3BucketLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            s3BucketField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            s3SessionTokenLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            s3SessionTokenField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            let pathStyleW = ceil(s3PathStyleCheck.intrinsicContentSize.width) + 6
+            s3PathStyleCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(pathStyleW, 200)), height: checkH)
+            y += checkH + smallGap
+        }
+
         // 11. SSH key / Allow insecure TLS
         let sshControlY = y + floor((sshRowH - fieldH) / 2)
         sshKeyLabel.frame = NSRect(x: docPadL, y: sshControlY, width: labelW, height: fieldH)
@@ -5389,6 +5455,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "Optional, defaults to Base Path (e.g. /var/www)"
         )
         proxyJumpField.placeholderString = "可选，例如：bastion 或 user@jump:22"
+        s3PresetPopUp.setCases(S3ProviderPreset.allCases, selected: .custom, title: \.localizedTitle)
+        s3PresetPopUp.onSelect = { [weak self] _, _ in self?.s3PresetChanged() }
+        s3RegionField.placeholderString = GotooL10n.text("connectServer.s3RegionPlaceholder", defaultValue: "e.g. us-east-1 or auto")
+        s3RegionField.stringValue = "us-east-1"
+        s3BucketField.placeholderString = GotooL10n.text(
+            "connectServer.s3BucketPlaceholder",
+            defaultValue: "Optional (leave empty to list buckets)"
+        )
+        s3SessionTokenField.placeholderString = GotooL10n.text(
+            "connectServer.s3SessionTokenPlaceholder",
+            defaultValue: "Optional STS temporary session token"
+        )
         skipModePopUp.setCases(ServerSkipRuleOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
         skipModePopUp.onSelect = { [weak self] _, _ in self?.updateSkipOverrideControls() }
         skipCustomField.placeholderString = GotooL10n.text(
@@ -5470,6 +5548,22 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         formDocumentView.addSubview(proxyJumpLabel)
         GotooAccessibilityHelpers.associateLabel(proxyJumpLabel, with: proxyJumpField)
         formDocumentView.addSubview(proxyJumpField)
+
+        for (lbl, ctrl) in [
+            (s3PresetLabel, s3PresetPopUp as NSView),
+            (s3RegionLabel, s3RegionField as NSView),
+            (s3BucketLabel, s3BucketField as NSView),
+            (s3SessionTokenLabel, s3SessionTokenField as NSView),
+        ] {
+            lbl.textColor = theme.inkSecondary
+            lbl.isHidden = true
+            ctrl.isHidden = true
+            formDocumentView.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: ctrl)
+            formDocumentView.addSubview(ctrl)
+        }
+        s3PathStyleCheck.isHidden = true
+        formDocumentView.addSubview(s3PathStyleCheck)
 
         skipModeLabel.textColor = theme.inkSecondary
         formDocumentView.addSubview(skipModeLabel)
@@ -5941,9 +6035,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     private func updateProtocolControls(announce: Bool = true) {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
-        let supportsTLS = (k == .webdav || k == .ftp)
+        let isS3 = (k == .s3)
+        let supportsTLS = (k == .webdav || k == .ftp || isS3)
         tlsCheck.isHidden = !supportsTLS
-        allowInsecureTLSCheck.isHidden = !(supportsTLS && tlsCheck.isChecked)
+        allowInsecureTLSCheck.isHidden = !((k == .webdav || k == .ftp) && tlsCheck.isChecked)
         tsSSHCheck.isHidden = (k != .ssh)
         let usesSSH = (k == .sftp || k == .ssh)
         sshKeyLabel.isHidden = !usesSSH
@@ -5953,7 +6048,25 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         sshPermLabel.isHidden = !usesSSH
         sshFixPermBtn.isHidden =
             !usesSSH || (selectedSSHKeyPath == nil) || (sshCandidates.first(where: { $0.path == selectedSSHKeyPath })?.isPermissionsSecure ?? true)
-        pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
+        s3PresetLabel.isHidden = !isS3
+        s3PresetPopUp.isHidden = !isS3
+        s3RegionLabel.isHidden = !isS3
+        s3RegionField.isHidden = !isS3
+        s3BucketLabel.isHidden = !isS3
+        s3BucketField.isHidden = !isS3
+        s3SessionTokenLabel.isHidden = !isS3
+        s3SessionTokenField.isHidden = !isS3
+        s3PathStyleCheck.isHidden = !isS3
+        if isS3 {
+            userField.placeholderString = GotooL10n.text("connectServer.s3AccessKeyPlaceholder", defaultValue: "Access Key ID")
+            passField.placeholderString = GotooL10n.text("connectServer.s3SecretKeyPlaceholder", defaultValue: "Secret Access Key")
+            pathField.placeholderString = GotooL10n.text("connectServer.s3PrefixPlaceholder", defaultValue: "Optional prefix, e.g. / or /backups")
+        } else {
+            userField.placeholderString = "例如：root 或 ubuntu"
+            passField.placeholderString = "可选（使用 SSH 私钥时留空）"
+            pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
+        }
+        applyTextScale()
         if usesSSH {
             updateSSHPermissionBadge(announce: announce)
         }
@@ -6042,6 +6155,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         case .ssh: userInfo["protocol"] = ProtocolTranscriptProtocol.ssh.rawValue
         case .ftp: userInfo["protocol"] = ProtocolTranscriptProtocol.ftp.rawValue
         case .webdav: userInfo["protocol"] = ProtocolTranscriptProtocol.webdav.rawValue
+        case .s3: userInfo["protocol"] = ProtocolTranscriptProtocol.s3.rawValue
         case .smb: break
         }
         NotificationCenter.default.post(name: .gotooOpenProtocolTranscript, object: nil, userInfo: userInfo)
@@ -6119,8 +6233,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 )
             ]
         }
+        let serverID = editingServerID ?? UUID()
+        let rawS3Region = s3RegionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawS3Bucket = s3BucketField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawS3Token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let cfg = ServerConnectionConfig(
-            id: editingServerID ?? UUID(),
+            id: serverID,
             name: name.isEmpty ? host : name,
             kind: kind,
             host: host,
@@ -6138,7 +6256,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             customSkipRules: resolvedCustomRules,
             webURL: validatedWebURL,
             webRootPath: normalizedWebRootPath,
-            conflictPolicyOverride: selectedConflictPolicyOverride
+            conflictPolicyOverride: selectedConflictPolicyOverride,
+            s3Region: kind == .s3 ? (rawS3Region.isEmpty ? "us-east-1" : rawS3Region) : nil,
+            s3Bucket: kind == .s3 && !rawS3Bucket.isEmpty ? rawS3Bucket : nil,
+            s3UsePathStyle: kind == .s3 && s3PathStyleCheck.isChecked,
+            s3SessionTokenKeychainKey: (kind == .s3 && !rawS3Token.isEmpty) ? "\(serverID.uuidString).s3-session-token" : nil
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -6173,6 +6295,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         proxyJumpField.stringValue = ""
+        s3PresetPopUp.selectCase(.custom, in: S3ProviderPreset.allCases)
+        s3RegionField.stringValue = "us-east-1"
+        s3BucketField.stringValue = ""
+        s3SessionTokenField.stringValue = ""
+        s3PathStyleCheck.isChecked = false
         selectedSSHKeyPath = nil
         reloadSSHKeys(selecting: nil, announce: false)
         tlsCheck.isChecked = true
@@ -6295,6 +6422,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = cfg.webURL ?? ""
         webRootPathField.stringValue = cfg.webRootPath ?? ""
         proxyJumpField.stringValue = cfg.proxyJump ?? ""
+        s3PresetPopUp.selectCase(.custom, in: S3ProviderPreset.allCases)
+        s3RegionField.stringValue = cfg.s3Region ?? "us-east-1"
+        s3BucketField.stringValue = cfg.s3Bucket ?? ""
+        s3SessionTokenField.stringValue = (cfg.kind == .s3 ? S3Client.loadSessionToken(for: cfg) : nil) ?? ""
+        s3PathStyleCheck.isChecked = cfg.s3UsePathStyle
         skipModePopUp.selectCase(cfg.skipRuleOverrideMode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
@@ -6338,6 +6470,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         guard confirmed, editingServerID == id, testGeneration == generation else { return }
         let previousFirstResponder = window?.firstResponder
         AppState.shared.deleteServer(id: id)
+        KeychainHelper.deletePassword(account: "\(id.uuidString).s3-session-token")
         reloadSaved()
         resetFormFields()
         let theme = AppState.shared.resolvedTheme
@@ -6361,10 +6494,24 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
     }
 
+    @objc private func s3PresetChanged() {
+        guard let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases), preset != .custom else {
+            return
+        }
+        if !preset.defaultHost.isEmpty {
+            hostField.stringValue = preset.defaultHost
+        }
+        portField.stringValue = "\(preset.defaultPort)"
+        s3RegionField.stringValue = preset.defaultRegion
+        tlsCheck.isChecked = preset.defaultUseTLS
+        s3PathStyleCheck.isChecked = preset.defaultUsePathStyle
+        updateProtocolControls(announce: false)
+    }
+
     @objc private func kindChanged() {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         portField.stringValue = "\(k.defaultPort)"
-        if k == .webdav {
+        if k == .webdav || k == .s3 {
             tlsCheck.isChecked = true
         } else if k == .ftp {
             tlsCheck.isChecked = false
@@ -6440,6 +6587,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             return
         case .success(let (cfg, pwd)):
             AppState.shared.saveServer(cfg, password: pwd)
+            if cfg.kind == .s3 {
+                let token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                S3Client.saveSessionToken(token.isEmpty ? nil : token, for: cfg)
+            }
             editingServerID = cfg.id
             editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
             editingCustomSkipRules = cfg.customSkipRules
@@ -6452,6 +6603,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         lastValidationError = nil
         if saveServerCheck.isChecked {
             AppState.shared.saveServer(config, password: password)
+            if config.kind == .s3 {
+                let token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                S3Client.saveSessionToken(token.isEmpty ? nil : token, for: config)
+            }
         }
         onConnect?(config, password)
         window?.close()
