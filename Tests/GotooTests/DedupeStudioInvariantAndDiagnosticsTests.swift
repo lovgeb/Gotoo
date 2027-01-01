@@ -323,4 +323,214 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         #expect(controller.emptyStateBoxForTesting.currentSymbolNameForTesting == "checkmark.seal")
         #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue == "未发现重复文件")
     }
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+    }
+
+    @MainActor
+    @Test("DedupeStudio supports Return/Enter reveal, Space Trash toggle with sole-keeper guard, and skips header rows")
+    func keyboardRevealAndSpaceToggle() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let keeperURL = dir.appendingPathComponent("keeper-kb.png")
+        let copyURL = dir.appendingPathComponent("copy-kb.png")
+        let group = DuplicateGroup(
+            kind: .exactByte,
+            title: "keeper-kb.png (2)",
+            items: [
+                DuplicateGroup.Item(
+                    url: keeperURL,
+                    sizeBytes: 4096,
+                    similarity: 1.0,
+                    isRecommendedKeeper: true,
+                    selectedForTrash: false
+                ),
+                DuplicateGroup.Item(
+                    url: copyURL,
+                    sizeBytes: 4096,
+                    similarity: 0.99,
+                    isRecommendedKeeper: false,
+                    selectedForTrash: true
+                ),
+            ]
+        )
+
+        let h = makeAnnouncementHarness()
+        let controller = DedupeStudioWindowController(directory: dir, precomputedGroups: [group], embedded: true)
+        controller.announcementService = h.service
+        let table = try #require(controller.tableViewForTesting as? GotooAccessibleTableView)
+
+        // Header row 0 is not selectable; item rows 1 and 2 are selectable
+        #expect(controller.tableView(table, shouldSelectRow: 0) == false)
+        #expect(controller.tableView(table, shouldSelectRow: 1) == true)
+        #expect(controller.tableView(table, shouldSelectRow: 2) == true)
+        #expect(controller.tableView(table, rowViewForRow: 1) is GotooAccessibleTableRowView)
+
+        var revealedURLs: [URL] = []
+        controller.onRevealURL = { revealedURLs.append($0) }
+
+        // Pressing Return or Space on a header row must safely no-op
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(revealedURLs.isEmpty)
+        #expect(controller.groupsForTesting[0].items[0].selectedForTrash == false)
+        #expect(controller.groupsForTesting[0].items[1].selectedForTrash == true)
+
+        // Plain Return reveals the selected item row
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(revealedURLs == [keeperURL])
+
+        // Modified Return (Cmd+Return) does not trigger reveal
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r", modifiers: .command))
+        #expect(revealedURLs == [keeperURL])
+
+        // Numpad Enter (keyCode 76 with .numericPad) reveals the selected item row
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\u{03}", modifiers: .numericPad))
+        #expect(revealedURLs == [keeperURL, copyURL])
+
+        // Space on sole remaining keeper (row 1) is blocked by sole-keeper guard and announces status
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        h.scheduler.advance(by: 0.25)
+        #expect(controller.groupsForTesting[0].items[0].selectedForTrash == false)
+        #expect(h.poster.posted.contains { $0.priority == .medium && !$0.message.isEmpty })
+
+        // Space on copy row (row 2) unchecks it for Trash, then allows row 1 to be toggled to Trash
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(controller.groupsForTesting[0].items[1].selectedForTrash == false)
+
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(controller.groupsForTesting[0].items[0].selectedForTrash == true)
+    }
+
+    @MainActor
+    @Test("DedupeStudio associates thresholdLabel with thresholdSlider and updates on value change")
+    func thresholdSliderAccessibleLabel() {
+        let dir = FileManager.default.temporaryDirectory
+        let controller = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: true)
+        let label = controller.thresholdLabelForTesting
+        let slider = controller.thresholdSliderForTesting
+
+        #expect((slider.accessibilityTitleUIElement() as? NSObject) === label)
+        #expect(slider.accessibilityLabel() == label.stringValue)
+        #expect(slider.accessibilityLabel() == "相似度 86%")
+        #expect(!(slider.toolTip ?? "").isEmpty)
+
+        slider.doubleValue = 92
+        slider.sendAction(slider.action, to: slider.target)
+        #expect(label.stringValue == "相似度 92%")
+        #expect((slider.accessibilityTitleUIElement() as? NSObject) === label)
+        #expect(slider.accessibilityLabel() == "相似度 92%")
+    }
+
+    @MainActor
+    @Test("DedupeStudio enforces 24pt pointer targets and scales accessoryBar and reused cell fonts to 200%")
+    func pointerTargetsAndTextScaling() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let dir = FileManager.default.temporaryDirectory
+        let group = DuplicateGroup(
+            kind: .exactByte,
+            title: "scale.png (2)",
+            items: [
+                DuplicateGroup.Item(
+                    url: dir.appendingPathComponent("scale1.png"),
+                    sizeBytes: 1024,
+                    similarity: 1.0,
+                    isRecommendedKeeper: true,
+                    selectedForTrash: false
+                ),
+                DuplicateGroup.Item(
+                    url: dir.appendingPathComponent("scale2.png"),
+                    sizeBytes: 1024,
+                    similarity: 0.96,
+                    isRecommendedKeeper: false,
+                    selectedForTrash: true
+                ),
+            ]
+        )
+
+        let controller = DedupeStudioWindowController(directory: dir, precomputedGroups: [group], embedded: true)
+        let accessory = controller.embeddedHeaderAccessoryView
+        accessory.frame = NSRect(x: 0, y: 0, width: 620, height: 34)
+        accessory.layoutSubtreeIfNeeded()
+
+        // 24pt minimum pointer targets on all toolbar buttons
+        let minTarget = DesignTokens.minPointerTarget
+        #expect(controller.dirPillButtonForTesting.frame.height >= minTarget)
+        #expect(controller.recursiveToggleButtonForTesting.frame.width >= minTarget)
+        #expect(controller.recursiveToggleButtonForTesting.frame.height >= minTarget)
+        #expect(controller.rescanIconButtonForTesting.frame.width >= minTarget)
+        #expect(controller.rescanIconButtonForTesting.frame.height >= minTarget)
+        #expect(controller.sendToDiffButtonForTesting.frame.height >= minTarget)
+
+        // Capture 100% baseline fonts in accessoryBar and cells
+        let baseThresholdFont = try #require(controller.thresholdLabelForTesting.font).pointSize
+        let baseStatusFont = try #require(controller.statusLabelForTesting.font).pointSize
+        let baseDirFont = try #require(controller.dirPillButtonForTesting.font).pointSize
+        let baseSendFont = try #require(controller.sendToDiffButtonForTesting.font).pointSize
+
+        let headerCell100 = try #require(cellView(for: controller, row: 0))
+        let headerLabel100 = try #require(findFirst(ofType: NSTextField.self, in: headerCell100))
+        let baseHeaderFont = try #require(headerLabel100.font).pointSize
+
+        let itemCell100 = try #require(cellView(for: controller, row: 1))
+        let itemFields100 = findAll(ofType: NSTextField.self, in: itemCell100)
+        let metaField100 = try #require(itemFields100.first { $0.stringValue.contains("/") })
+        let baseMetaFont = try #require(metaField100.font).pointSize
+
+        // Scale to 200% and apply
+        DesignTokens.configureTextScale(2.0)
+        controller.applyTextScale()
+        accessory.frame = NSRect(x: 0, y: 0, width: 760, height: 64)
+        accessory.layoutSubtreeIfNeeded()
+
+        #expect((controller.thresholdLabelForTesting.font?.pointSize ?? 0) > baseThresholdFont * 1.5)
+        #expect((controller.statusLabelForTesting.font?.pointSize ?? 0) > baseStatusFont * 1.5)
+        #expect((controller.dirPillButtonForTesting.font?.pointSize ?? 0) > baseDirFont * 1.5)
+        #expect((controller.sendToDiffButtonForTesting.font?.pointSize ?? 0) > baseSendFont * 1.5)
+
+        let headerCell200 = try #require(cellView(for: controller, row: 0))
+        let headerLabel200 = try #require(findFirst(ofType: NSTextField.self, in: headerCell200))
+        #expect((headerLabel200.font?.pointSize ?? 0) > baseHeaderFont * 1.5)
+
+        let itemCell200 = try #require(cellView(for: controller, row: 1))
+        let itemFields200 = findAll(ofType: NSTextField.self, in: itemCell200)
+        let metaField200 = try #require(itemFields200.first { $0.stringValue.contains("/") })
+        #expect((metaField200.font?.pointSize ?? 0) > baseMetaFont * 1.5)
+
+        let table = controller.tableViewForTesting
+        #expect(controller.tableView(table, heightOfRow: 0) == DesignTokens.scaledRowHeight(24))
+        #expect(controller.tableView(table, heightOfRow: 1) == DesignTokens.scaledRowHeight(44))
+
+        // Restore to 100%
+        DesignTokens.configureTextScale(1.0)
+        controller.applyTextScale()
+        #expect(controller.thresholdLabelForTesting.font?.pointSize == baseThresholdFont)
+        #expect(controller.statusLabelForTesting.font?.pointSize == baseStatusFont)
+    }
 }
