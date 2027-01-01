@@ -4340,6 +4340,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     internal var visibleScreenFrameOverrideForTesting: NSRect?
     internal var formScrollViewForTesting: NSScrollView { formScrollView }
     internal var hostTextFieldForTesting: NSTextField { hostField.textField }
+    internal var savedPopUpForTesting: GotooPopUpButton { savedPopUp }
+    internal var deleteServerBtnForTesting: GotooPillButton { deleteServerBtn }
     public let viewTranscriptBtn = GotooPillButton(
         title: GotooL10n.text("connectServer.button.viewTranscript", defaultValue: "View Transcript"),
         symbol: "doc.text.magnifyingglass",
@@ -4490,7 +4492,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let docPadV = GotooScaledSheetLayout.rowSpacing(12)
         let footerBottom = GotooScaledSheetLayout.rowSpacing(11)
         let footerTop = GotooScaledSheetLayout.rowSpacing(11)
-        let footerHeight = footerBottom + btnH + footerTop
 
         let leftLabels = primaryRowLabels + [sshKeyLabel, proxyJumpLabel, skipModeLabel, skipCustomLabel]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
@@ -4532,6 +4533,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             minSize: NSSize(width: 516, height: 420),
             screenVisibleFrame: visibleFrame
         )
+        let useTwoRowFooter = widthBounded.width < footerRequiredW
+        let footerHeight =
+            useTwoRowFooter
+            ? (footerBottom + btnH + smallGap + btnH + footerTop)
+            : (footerBottom + btnH + footerTop)
         let headerInnerW = max(180, widthBounded.width - 40)
         let headerTitleH = GotooScaledSheetLayout.singleLineHeight(for: titleFont, minimum: GotooScaledSheetLayout.textHeight(20))
         let headerSubH = GotooScaledSheetLayout.wrappingTextHeight(
@@ -4585,12 +4591,107 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         headerSubLabel?.frame = NSRect(x: 20, y: subY, width: width - 40, height: headerSubH)
 
         footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
-        testConnectionBtn.frame = NSRect(x: 16, y: footerBottom, width: testW, height: btnH)
-        importBookmarksBtn.frame = NSRect(x: testConnectionBtn.frame.maxX + 8, y: footerBottom, width: importW, height: btnH)
-        saveDropletBtn.frame = NSRect(x: importBookmarksBtn.frame.maxX + 8, y: footerBottom, width: dropletW, height: btnH)
-        connectBtn.frame = NSRect(x: width - 16 - connectW, y: footerBottom, width: connectW, height: btnH)
-        saveServerBtn.frame = NSRect(x: connectBtn.frame.minX - 8 - saveW, y: footerBottom, width: saveW, height: btnH)
-        cancelBtn.frame = NSRect(x: saveServerBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
+        let footerPadX: CGFloat = 16
+        let footerBtnGap: CGFloat = 8
+        if useTwoRowFooter {
+            func fittedRowWidths(_ rawWidths: [CGFloat], availableWidth: CGFloat, spacing: CGFloat) -> [CGFloat] {
+                guard !rawWidths.isEmpty else { return [] }
+                let totalSpacing = spacing * CGFloat(max(0, rawWidths.count - 1))
+                let maxContentWidth = max(
+                    DesignTokens.minPointerTargetSize * CGFloat(rawWidths.count),
+                    availableWidth - totalSpacing
+                )
+                let rawSum = rawWidths.reduce(0, +)
+                guard rawSum > maxContentWidth, rawSum > 0 else { return rawWidths }
+                let scale = maxContentWidth / rawSum
+                var fitted = rawWidths.map { max(DesignTokens.minPointerTargetSize, floor($0 * scale)) }
+                var overflow = fitted.reduce(0, +) - maxContentWidth
+                if overflow > 0 {
+                    for idx in fitted.indices.reversed() where overflow > 0 {
+                        let reducible = max(0, fitted[idx] - DesignTokens.minPointerTargetSize)
+                        let delta = min(reducible, overflow)
+                        fitted[idx] -= delta
+                        overflow -= delta
+                    }
+                }
+                return fitted
+            }
+
+            let availableFooterRowW = max(
+                DesignTokens.minPointerTargetSize * 3 + footerBtnGap * 2,
+                width - footerPadX * 2
+            )
+            let upperFooterY = footerBottom + btnH + smallGap
+            let upperWidths = fittedRowWidths(
+                [testW, importW, dropletW],
+                availableWidth: availableFooterRowW,
+                spacing: footerBtnGap
+            )
+            testConnectionBtn.frame = NSRect(x: footerPadX, y: upperFooterY, width: upperWidths[0], height: btnH)
+            importBookmarksBtn.frame = NSRect(
+                x: testConnectionBtn.frame.maxX + footerBtnGap,
+                y: upperFooterY,
+                width: upperWidths[1],
+                height: btnH
+            )
+            saveDropletBtn.frame = NSRect(
+                x: importBookmarksBtn.frame.maxX + footerBtnGap,
+                y: upperFooterY,
+                width: upperWidths[2],
+                height: btnH
+            )
+
+            let lowerWidths = fittedRowWidths(
+                [cancelW, saveW, connectW],
+                availableWidth: availableFooterRowW,
+                spacing: footerBtnGap
+            )
+            connectBtn.frame = NSRect(
+                x: width - footerPadX - lowerWidths[2],
+                y: footerBottom,
+                width: lowerWidths[2],
+                height: btnH
+            )
+            saveServerBtn.frame = NSRect(
+                x: connectBtn.frame.minX - footerBtnGap - lowerWidths[1],
+                y: footerBottom,
+                width: lowerWidths[1],
+                height: btnH
+            )
+            cancelBtn.frame = NSRect(
+                x: saveServerBtn.frame.minX - footerBtnGap - lowerWidths[0],
+                y: footerBottom,
+                width: lowerWidths[0],
+                height: btnH
+            )
+        } else {
+            testConnectionBtn.frame = NSRect(x: footerPadX, y: footerBottom, width: testW, height: btnH)
+            importBookmarksBtn.frame = NSRect(
+                x: testConnectionBtn.frame.maxX + footerBtnGap,
+                y: footerBottom,
+                width: importW,
+                height: btnH
+            )
+            saveDropletBtn.frame = NSRect(
+                x: importBookmarksBtn.frame.maxX + footerBtnGap,
+                y: footerBottom,
+                width: dropletW,
+                height: btnH
+            )
+            connectBtn.frame = NSRect(x: width - footerPadX - connectW, y: footerBottom, width: connectW, height: btnH)
+            saveServerBtn.frame = NSRect(
+                x: connectBtn.frame.minX - footerBtnGap - saveW,
+                y: footerBottom,
+                width: saveW,
+                height: btnH
+            )
+            cancelBtn.frame = NSRect(
+                x: saveServerBtn.frame.minX - footerBtnGap - cancelW,
+                y: footerBottom,
+                width: cancelW,
+                height: btnH
+            )
+        }
 
         let cardBottomY = footerHeight + 8
         let cardTopY = subY - headerBottomPad
@@ -5723,9 +5824,29 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             isDestructive: true
         )
         guard confirmed, editingServerID == id, testGeneration == generation else { return }
+        let previousFirstResponder = window?.firstResponder
         AppState.shared.deleteServer(id: id)
         reloadSaved()
         resetFormFields()
+        let theme = AppState.shared.resolvedTheme
+        showStatus("✓ Deleted \"\(displayName)\"", color: theme.success, isError: false, priority: .medium)
+        let collected = rebuildKeyViewLoopPreservingFirstResponder(
+            fallbackFirstResponder: savedPopUp,
+            previousFirstResponder: previousFirstResponder
+        )
+        if let win = window,
+            !savedPopUp.isHiddenOrHasHiddenAncestor,
+            collected.contains(where: { $0 === savedPopUp })
+        {
+            let currentResponder = win.firstResponder
+            if currentResponder == nil
+                || currentResponder === win
+                || currentResponder === win.contentView
+                || currentResponder === deleteServerBtn
+            {
+                win.makeFirstResponder(savedPopUp)
+            }
+        }
     }
 
     @objc private func kindChanged() {
