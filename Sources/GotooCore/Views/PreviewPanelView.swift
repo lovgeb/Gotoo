@@ -2535,7 +2535,7 @@ public final class PreviewPanelView: NSView {
             }
             refreshAdaptiveVerticalLayout()
         } else {
-            update(entries: currentEntries, forceReload: true)
+            setEntries(currentEntries, force: true)
         }
     }
 
