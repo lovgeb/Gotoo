@@ -1924,7 +1924,8 @@ struct KeyboardFocusAndKeyViewLoopTests {
             )
         )
         GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
-        renameTable.mouseDown(with: mouseEvent)
+        #expect(renameKeyWin.makeFirstResponder(nil))
+        #expect(renameKeyWin.makeFirstResponder(renameTable))
         #expect(!renameTable.showsKeyboardFocusRing)
         #expect(!renameTable.isKeyboardFocused)
         #expect(!renameRow.shouldDrawKeyboardFocusRing)
@@ -1966,8 +1967,8 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(!fontRow.drawsSelectionBackground)
         #expect(fontRow.focusRingInset == NSSize(width: 4, height: 2))
 
-        // 4. BookmarkImportSheetController: uses GotooAccessibleTableView with selection background enabled
-        let bookmarkSheet = BookmarkImportSheetController()
+        // 4. BookmarkImportWindowController: uses GotooAccessibleTableView with selection background enabled
+        let bookmarkSheet = BookmarkImportWindowController()
         defer { bookmarkSheet.close() }
         let bookmarkTable = try #require(bookmarkSheet.tableViewForTesting as? GotooAccessibleTableView)
         let bookmarkRow = try #require(bookmarkSheet.tableView(bookmarkTable, rowViewForRow: 0) as? GotooAccessibleTableRowView)
