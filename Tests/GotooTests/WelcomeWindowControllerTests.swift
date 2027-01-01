@@ -1320,4 +1320,334 @@ struct WelcomeWindowControllerTests {
                 == GotooL10n.text("welcome.mcp.openPrefsButton", localeIdentifier: "zh-Hans")
         )
     }
+
+    @Test("Keyboard focus auto-scrolls Welcome controls into visible scrollView rect above footer without scrolling on mouse clicks")
+    @MainActor
+    func keyboardFocusAutoScrollsControlsIntoViewAboveFooter() async throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        let tempDir = try makeTempDir()
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let cursorStatus = SystemIntegrationService.MCPClientStatus(
+            client: .cursor,
+            state: .installed,
+            configURL: SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: tempDir),
+            configFileExists: false,
+            configuredCommand: nil,
+            configuredArgs: [],
+            expectedCommand: appBinary
+        )
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { false },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { [:] },
+            mcpClientDetector: { [cursorStatus] },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
+        await controller.waitForBookmarkSourceDetectionForTesting()
+
+        let win = try #require(controller.window)
+        let scrollView = controller.scrollViewForTesting
+        let docView = try #require(scrollView.documentView)
+        #expect(docView.frame.height > scrollView.bounds.height)
+        #expect(scrollView.frame.maxY <= controller.footerDividerForTesting.frame.minY + 0.5)
+
+        let scrollableRoots = controller.keyViewLoopRoots().filter { $0.isDescendant(of: docView) }
+        #expect(scrollableRoots.contains(where: { $0 === controller.fdaOpenSettingsButtonForTesting }))
+        #expect(scrollableRoots.contains(where: { $0 === controller.shortcutPresetSegForTesting }))
+        #expect(scrollableRoots.contains(where: { $0 === controller.setDefaultFMButtonForTesting }))
+        #expect(scrollableRoots.contains(where: { $0 === controller.openAIPrefsButtonForTesting }))
+        #expect(scrollableRoots.contains(where: { $0 === controller.openMCPPrefsButtonForTesting }))
+
+        for control in scrollableRoots {
+            _ = win.makeFirstResponder(control)
+            #expect(win.firstResponder === control)
+
+            let rectInDoc = control.convert(control.bounds, to: docView)
+            let visibleRect = scrollView.documentVisibleRect
+            #expect(
+                rectInDoc.minY >= visibleRect.minY - 0.5 && rectInDoc.maxY <= visibleRect.maxY + 0.5,
+                "Control \(control.identifier?.rawValue ?? "\(type(of: control))") not visible: rect=\(rectInDoc), visible=\(visibleRect)"
+            )
+        }
+
+        // Pointer click focus must not cause scroll jumps
+        docView.scroll(.zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let originBeforeClick = scrollView.documentVisibleRect.origin
+
+        let mouseEvent = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        _ = win.makeFirstResponder(controller.openMCPPrefsButtonForTesting)
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        #expect(scrollView.documentVisibleRect.origin == originBeforeClick)
+    }
+
+    @Test("Welcome window is resizable and preserves footer margin, wrapped shortcut preset, and clamped card buttons at 200% scale")
+    @MainActor
+    func adaptiveLayoutAndResizingAt100And200PercentScale() throws {
+        let prevScale = DesignTokens.activeTextScale
+        let tempDir = try makeTempDir()
+        defer {
+            AppState.shared.applyTextScale(prevScale)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { false },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { [:] },
+            mcpClientDetector: { [] },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        let win = try #require(controller.window)
+        #expect(win.styleMask.contains(.resizable))
+        #expect(win.minSize == NSSize(width: 520, height: 520))
+
+        let cardPad: CGFloat = 14
+        for scale in [1.0, 2.0] {
+            AppState.shared.applyTextScale(scale)
+            controller.applyTextScale()
+
+            let contentView = try #require(win.contentView)
+            let footerH = contentView.bounds.height - controller.footerDividerForTesting.frame.minY
+            let buttonH = controller.getStartedButtonForTesting.frame.height
+            #expect(footerH > buttonH)
+            #expect(footerH >= buttonH + 24 - 0.5)
+            #expect(controller.skipButtonForTesting.frame.minY >= controller.footerDividerForTesting.frame.maxY - 0.5)
+            #expect(controller.getStartedButtonForTesting.frame.minY >= controller.footerDividerForTesting.frame.maxY - 0.5)
+            #expect(!controller.skipButtonForTesting.frame.intersects(controller.getStartedButtonForTesting.frame))
+
+            let shortcutCard = controller.shortcutCardForTesting
+            let titleFrame = controller.shortcutTitleLabelForTesting.frame
+            let segFrame = controller.shortcutPresetSegForTesting.frame
+            #expect(!titleFrame.intersects(segFrame))
+            #expect(segFrame.minX >= 0 && segFrame.maxX <= shortcutCard.bounds.width + 0.5)
+            #expect(segFrame.maxY <= shortcutCard.bounds.height + 0.5)
+            if scale >= 2.0 {
+                #expect(segFrame.minY >= titleFrame.maxY - 0.5)
+            }
+
+            let cardButtonPairs: [(NSView, GotooPillButton)] = [
+                (controller.fdaCardForTesting, controller.fdaOpenSettingsButtonForTesting),
+                (controller.defaultFMCardForTesting, controller.setDefaultFMButtonForTesting),
+                (controller.aiCardForTesting, controller.openAIPrefsButtonForTesting),
+                (controller.aiCardForTesting, controller.refreshLocalAIButtonForTesting),
+                (controller.mcpCardForTesting, controller.openMCPPrefsButtonForTesting),
+                (controller.mcpCardForTesting, controller.refreshMCPButtonForTesting),
+                (controller.bookmarkCardForTesting, controller.importBookmarksButtonForTesting),
+                (controller.bookmarkCardForTesting, controller.refreshBookmarksButtonForTesting),
+            ]
+            for (card, button) in cardButtonPairs {
+                let innerW = card.bounds.width - cardPad * 2
+                #expect(button.frame.width <= innerW + 0.5)
+                #expect(button.frame.maxX <= card.bounds.width - cardPad + 0.5)
+                #expect(button.frame.maxY <= card.bounds.height + 0.5)
+            }
+        }
+
+        // Resizing the window updates layout via windowDidResize(_:)
+        let initialCardWidth = controller.fdaCardForTesting.frame.width
+        win.setContentSize(NSSize(width: 680, height: 700))
+        #expect(controller.scrollViewForTesting.frame.width == 680)
+        #expect(controller.fdaCardForTesting.frame.width > initialCardWidth)
+    }
+
+    @Test("Welcome status badges expose scoped accessibilityLabel strings combining item title and state")
+    @MainActor
+    func statusBadgesExposeScopedAccessibilityLabels() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        var granted = false
+        let partialBackend = MockDefaultFileManagerBackend(
+            globalFileViewer: DefaultFileManagerService.gotooBundleID,
+            folderHandlerURL: DefaultFileManagerService.finderAppURL
+        )
+        let mockStatuses: [LocalModelRuntimeKind: LocalRuntimeStatus] = [
+            .ollama: LocalRuntimeStatus(
+                runtime: .ollama,
+                installState: .running,
+                endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                discoveredModels: ["qwen2.5:7b"]
+            ),
+            .lmStudio: LocalRuntimeStatus(
+                runtime: .lmStudio,
+                installState: .installedStopped,
+                endpointURL: LocalModelRuntimeKind.lmStudio.defaultBaseURL
+            ),
+            .mlx: LocalRuntimeStatus(
+                runtime: .mlx,
+                installState: .notInstalled,
+                endpointURL: LocalModelRuntimeKind.mlx.defaultBaseURL
+            ),
+        ]
+
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: partialBackend),
+            fullDiskAccessChecker: { granted },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { mockStatuses },
+            mcpClientDetector: { [] },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        await controller.waitForLocalRuntimeDetectionForTesting()
+
+        let fdaTitle = GotooL10n.text("welcome.fda.title", defaultValue: "Full Disk Access")
+        let defaultFMTitle = GotooL10n.text("welcome.defaultFM.title", defaultValue: "Default File Manager")
+        let bookmarkTitle = GotooL10n.text("welcome.bookmarks.title", defaultValue: "Remote Servers & Bookmarks")
+
+        let fdaInitialLabel = try #require(controller.fdaBadgeForTesting.accessibilityLabel())
+        #expect(fdaInitialLabel.contains(fdaTitle))
+        #expect(fdaInitialLabel.contains(controller.fdaBadgeForTesting.text))
+
+        let fmInitialLabel = try #require(controller.defaultFMBadgeForTesting.accessibilityLabel())
+        #expect(fmInitialLabel.contains(defaultFMTitle))
+        #expect(fmInitialLabel.contains(controller.defaultFMBadgeForTesting.text))
+
+        for (runtime, badge) in controller.localRuntimeBadgesForTesting {
+            let label = try #require(badge.accessibilityLabel())
+            #expect(label.contains(runtime.displayName))
+            #expect(label.contains(badge.text))
+        }
+
+        let bookmarkLabel = try #require(controller.bookmarkCountBadgeForTesting.accessibilityLabel())
+        #expect(bookmarkLabel.contains(bookmarkTitle))
+        #expect(bookmarkLabel.contains(controller.bookmarkCountBadgeForTesting.text))
+
+        granted = true
+        controller.refreshLiveStatus()
+        await controller.triggerSetDefaultFileManagerForTesting()
+
+        let fdaGrantedLabel = try #require(controller.fdaBadgeForTesting.accessibilityLabel())
+        #expect(fdaGrantedLabel.contains(fdaTitle))
+        #expect(fdaGrantedLabel.contains(controller.fdaBadgeForTesting.text))
+
+        let fmActiveLabel = try #require(controller.defaultFMBadgeForTesting.accessibilityLabel())
+        #expect(fmActiveLabel.contains(defaultFMTitle))
+        #expect(fmActiveLabel.contains(controller.defaultFMBadgeForTesting.text))
+    }
+
+    @Test("Welcome error feedback labels meet WCAG 4.5:1 standard and 7.0:1 increased contrast across all five themes")
+    @MainActor
+    func errorFeedbackLabelsMeetWCAGContrastAcrossAllThemes() async throws {
+        let tempDir = try makeTempDir()
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let cursorStatus = SystemIntegrationService.MCPClientStatus(
+            client: .cursor,
+            state: .installed,
+            configURL: SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: tempDir),
+            configFileExists: false,
+            configuredCommand: nil,
+            configuredArgs: [],
+            expectedCommand: appBinary
+        )
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(
+                backend: MockDefaultFileManagerBackend(gotooAppURL: nil)
+            ),
+            fullDiskAccessChecker: { false },
+            openFullDiskAccessSettingsAction: { false },
+            localRuntimeDetector: { [:] },
+            mcpClientDetector: { [cursorStatus] },
+            mcpClientInstaller: { _, _ in
+                throw NSError(
+                    domain: "WelcomeContrastTest",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Write failed"]
+                )
+            },
+            bookmarkSourceDetector: { [] }
+        )
+        defer { controller.close() }
+
+        await controller.waitForMCPClientDetectionForTesting()
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+
+        controller.triggerOpenFullDiskAccessSettingsForTesting()
+        await controller.triggerSetDefaultFileManagerForTesting()
+        await controller.triggerConnectMCPClientForTesting(.cursor, action: .install)
+
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                for increasedContrast in [false, true] {
+                    let theme = ResolvedTheme.resolve(
+                        preset: preset,
+                        isDark: isDark,
+                        increasedContrast: increasedContrast
+                    )
+                    state.setResolvedThemeForTesting(theme)
+                    controller.applyTheme()
+
+                    let minRatio: Double = increasedContrast ? 7.0 : 4.5
+                    let modeDesc = "\(preset)-\(isDark ? "dark" : "light")-\(increasedContrast ? "hc" : "std")"
+
+                    let helperDanger = theme.accessibleTextColor(theme.danger, over: theme.surfaceRaised)
+                    #expect(
+                        helperDanger.wcagContrastRatio(over: theme.surfaceRaised) >= minRatio,
+                        "accessibleTextColor(danger) < \(minRatio) in \(modeDesc)"
+                    )
+
+                    let defaultFMColor = try #require(controller.defaultFMFeedbackLabelForTesting.textColor)
+                    #expect(
+                        defaultFMColor.wcagContrastRatio(over: theme.surfaceRaised) >= minRatio,
+                        "defaultFMFeedbackLabel contrast < \(minRatio) in \(modeDesc)"
+                    )
+
+                    let mcpColor = try #require(controller.mcpFeedbackLabelForTesting.textColor)
+                    #expect(
+                        mcpColor.wcagContrastRatio(over: theme.surfaceRaised) >= minRatio,
+                        "mcpFeedbackLabel contrast < \(minRatio) in \(modeDesc)"
+                    )
+
+                    let fdaColor = try #require(controller.fdaFeedbackLabelForTesting.textColor)
+                    #expect(
+                        fdaColor.wcagContrastRatio(over: theme.surfaceRaised) >= minRatio,
+                        "fdaFeedbackLabel contrast < \(minRatio) in \(modeDesc)"
+                    )
+                }
+            }
+        }
+    }
 }

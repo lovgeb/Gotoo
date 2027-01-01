@@ -104,7 +104,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                 surface: .surfaceRaised,
                 style: .compact,
                 showsDefaultHairline: false,
-                cornerRadius: 5
+                cornerRadius: 5,
+                accessibilityLabel: "\(runtime.displayName) — \(text)"
             )
             layoutSubtree()
         }
@@ -381,6 +382,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     }
     internal var mcpClientRowsForTesting: [MCPClientStatusRowView] { mcpClientRows }
     internal var mcpCardForTesting: NSView { mcpCard }
+    internal var scrollViewForTesting: NSScrollView { scrollView }
+    internal var footerDividerForTesting: NSView { footerDivider }
+    internal var skipButtonForTesting: GotooPillButton { skipButton }
+    internal var getStartedButtonForTesting: GotooPillButton { getStartedButton }
+    internal var fdaCardForTesting: NSView { fdaCard }
+    internal var shortcutCardForTesting: NSView { shortcutCard }
+    internal var shortcutTitleLabelForTesting: NSTextField { shortcutTitleLabel }
+    internal var shortcutPresetSegForTesting: GotooSegmentedPill { shortcutPresetSeg }
+    internal var defaultFMCardForTesting: NSView { defaultFMCard }
+    internal var defaultFMFeedbackLabelForTesting: NSTextField { defaultFMFeedbackLabel }
+    internal var aiCardForTesting: NSView { aiCard }
+    internal var mcpFeedbackLabelForTesting: NSTextField { mcpFeedbackLabel }
+    internal var bookmarkCardForTesting: NSView { bookmarkCard }
     internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
     internal var refreshMCPButtonForTesting: GotooPillButton { refreshMCPButton }
     internal var isMutatingMCPClientForTesting: Bool { isMutatingMCPClient }
@@ -607,10 +621,11 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         let windowRect = NSRect(x: 0, y: 0, width: 580, height: 640)
         let win = NSWindow(
             contentRect: windowRect,
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.minSize = NSSize(width: 520, height: 520)
         win.title = GotooL10n.text("welcome.windowTitle", defaultValue: "Welcome to Gotoo")
         win.isReleasedWhenClosed = false
         win.center()
@@ -677,6 +692,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     public override func preferredInitialFirstResponder() -> NSView? {
         fdaOpenSettingsButton
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        layoutAll()
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -829,7 +848,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         fdaDescriptionLabel.font = DesignTokens.fontBody(12)
         fdaDescriptionLabel.textColor = theme.inkSecondary
         fdaFeedbackLabel.font = DesignTokens.fontSmall(11.5)
-        fdaFeedbackLabel.textColor = fdaFeedbackIsError ? theme.danger : theme.inkSecondary
+        fdaFeedbackLabel.textColor = theme.accessibleTextColor(
+            fdaFeedbackIsError ? theme.danger : theme.inkSecondary,
+            over: theme.surfaceRaised
+        )
         fdaBadge.applyTheme()
         fdaOpenSettingsButton.applyTheme()
 
@@ -848,7 +870,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         defaultFMDescriptionLabel.font = DesignTokens.fontBody(12)
         defaultFMDescriptionLabel.textColor = theme.inkSecondary
         defaultFMFeedbackLabel.font = DesignTokens.fontSmall(11.5)
-        defaultFMFeedbackLabel.textColor = defaultFileManagerFeedbackIsError ? theme.danger : theme.inkSecondary
+        defaultFMFeedbackLabel.textColor = theme.accessibleTextColor(
+            defaultFileManagerFeedbackIsError ? theme.danger : theme.inkSecondary,
+            over: theme.surfaceRaised
+        )
         defaultFMBadge.applyTheme()
         setDefaultFMButton.applyTheme()
 
@@ -873,7 +898,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         mcpEmptyOrLoadingLabel.font = DesignTokens.fontSmall(11.5)
         mcpEmptyOrLoadingLabel.textColor = theme.inkSecondary
         mcpFeedbackLabel.font = DesignTokens.fontSmall(11.5)
-        mcpFeedbackLabel.textColor = mcpFeedbackIsError ? theme.danger : theme.success
+        mcpFeedbackLabel.textColor = theme.accessibleTextColor(
+            mcpFeedbackIsError ? theme.danger : theme.success,
+            over: theme.surfaceRaised
+        )
         for row in mcpClientRows {
             row.applyTheme(theme)
         }
@@ -1092,7 +1120,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     private func layoutAll() {
         let contentBounds = rootView.bounds
-        let footerH: CGFloat = 56
+        let buttonH = max(28, DesignTokens.scaledDimension(28))
+        let footerH = max(56, buttonH + 24)
         let padX: CGFloat = 22
         let cardPad: CGFloat = 14
         let cardGap: CGFloat = 12
@@ -1100,11 +1129,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         scrollView.frame = NSRect(x: 0, y: 0, width: contentBounds.width, height: max(0, contentBounds.height - footerH))
         footerDivider.frame = NSRect(x: 0, y: contentBounds.height - footerH, width: contentBounds.width, height: DesignTokens.strokeHairline)
 
-        let buttonH = max(28, DesignTokens.scaledDimension(28))
         let footerY = contentBounds.height - footerH + floor((footerH - buttonH) / 2)
-        let getStartedW = max(112, ceil(getStartedButton.intrinsicContentSize.width) + 20)
+        let availableFooterW = max(160, contentBounds.width - padX * 2)
+        let footerGap: CGFloat = 12
+        var getStartedW = min(availableFooterW, max(112, ceil(getStartedButton.intrinsicContentSize.width) + 20))
+        var skipW = min(availableFooterW, max(100, ceil(skipButton.intrinsicContentSize.width) + 18))
+        if skipW + footerGap + getStartedW > availableFooterW {
+            let maxEach = max(80, floor((availableFooterW - footerGap) / 2))
+            getStartedW = min(getStartedW, maxEach)
+            skipW = min(skipW, max(80, availableFooterW - footerGap - getStartedW))
+        }
         getStartedButton.frame = NSRect(x: contentBounds.width - padX - getStartedW, y: footerY, width: getStartedW, height: buttonH)
-        let skipW = max(100, ceil(skipButton.intrinsicContentSize.width) + 18)
         skipButton.frame = NSRect(x: padX, y: footerY, width: skipW, height: buttonH)
 
         let docW = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : contentBounds.width
@@ -1193,24 +1228,43 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private func layoutShortcutPresetCard(x: CGFloat, y: CGFloat, width: CGFloat, pad: CGFloat) -> CGFloat {
         let innerW = width - pad * 2
         let segH = max(DesignTokens.scaledDimension(26), ceil(shortcutPresetSeg.intrinsicContentSize.height))
-        let segW = min(max(196, ceil(shortcutPresetSeg.intrinsicContentSize.width) + 8), innerW * 0.62)
-        let titleRowH = max(segH, DesignTokens.scaledDimension(22))
+        let segNaturalW = max(196, ceil(shortcutPresetSeg.intrinsicContentSize.width) + 8)
+        let titleNeededW = ceil(shortcutTitleLabel.intrinsicContentSize.width)
+        let iconAndGapW: CGFloat = 18 + 8
+        let titleSegGap: CGFloat = 12
 
-        shortcutIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
-        shortcutPresetSeg.frame = NSRect(
-            x: width - pad - segW,
-            y: pad + floor((titleRowH - segH) / 2),
-            width: segW,
-            height: segH
-        )
-        shortcutTitleLabel.frame = NSRect(
-            x: shortcutIconView.frame.maxX + 8,
-            y: pad,
-            width: max(80, shortcutPresetSeg.frame.minX - (shortcutIconView.frame.maxX + 16)),
-            height: titleRowH
-        )
+        let summaryY: CGFloat
+        if iconAndGapW + titleNeededW + titleSegGap + segNaturalW <= innerW {
+            let titleRowH = max(segH, DesignTokens.scaledDimension(22))
+            shortcutIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
+            shortcutPresetSeg.frame = NSRect(
+                x: width - pad - segNaturalW,
+                y: pad + floor((titleRowH - segH) / 2),
+                width: segNaturalW,
+                height: segH
+            )
+            shortcutTitleLabel.frame = NSRect(
+                x: shortcutIconView.frame.maxX + 8,
+                y: pad,
+                width: max(80, shortcutPresetSeg.frame.minX - (shortcutIconView.frame.maxX + titleSegGap)),
+                height: titleRowH
+            )
+            summaryY = pad + titleRowH + 6
+        } else {
+            let titleRowH = max(22, DesignTokens.scaledDimension(22))
+            shortcutIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
+            shortcutTitleLabel.frame = NSRect(
+                x: shortcutIconView.frame.maxX + 8,
+                y: pad,
+                width: max(80, innerW - iconAndGapW),
+                height: titleRowH
+            )
+            let segY = pad + titleRowH + 8
+            let segW = min(innerW, segNaturalW)
+            shortcutPresetSeg.frame = NSRect(x: pad, y: segY, width: segW, height: segH)
+            summaryY = segY + segH + 8
+        }
 
-        let summaryY = pad + titleRowH + 6
         let summaryH = measuredWrappingHeight(shortcutSummaryLabel, width: innerW)
         shortcutSummaryLabel.frame = NSRect(x: pad, y: summaryY, width: innerW, height: summaryH)
 
@@ -1258,7 +1312,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
 
         let btnH = max(26, DesignTokens.scaledDimension(26))
-        let btnW = max(124, ceil(setDefaultFMButton.intrinsicContentSize.width) + 18)
+        let btnW = min(innerW, max(124, ceil(setDefaultFMButton.intrinsicContentSize.width) + 18))
         cursorY += 10
         setDefaultFMButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
 
@@ -1526,26 +1580,31 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     // MARK: - State -> UI Updates
 
     private func updateFullDiskAccessUI() {
+        let fdaTitle = GotooL10n.text("welcome.fda.title", defaultValue: "Full Disk Access")
         if hasFullDiskAccess {
             fdaFeedback = nil
             fdaFeedbackIsError = false
+            let badgeText = GotooL10n.text("welcome.fda.status.granted", defaultValue: "Granted")
             fdaBadge.configure(
-                text: GotooL10n.text("welcome.fda.status.granted", defaultValue: "Granted"),
+                text: badgeText,
                 tone: .success,
                 surface: .surfaceRaised,
                 style: .compact,
                 showsDefaultHairline: false,
-                cornerRadius: 5
+                cornerRadius: 5,
+                accessibilityLabel: "\(fdaTitle) — \(badgeText)"
             )
             fdaOpenSettingsButton.title = GotooL10n.text("welcome.fda.openSettingsGranted", defaultValue: "Review in System Settings")
         } else {
+            let badgeText = GotooL10n.text("welcome.fda.status.notGranted", defaultValue: "Not Granted")
             fdaBadge.configure(
-                text: GotooL10n.text("welcome.fda.status.notGranted", defaultValue: "Not Granted"),
+                text: badgeText,
                 tone: .warning,
                 surface: .surfaceRaised,
                 style: .compact,
                 showsDefaultHairline: false,
-                cornerRadius: 5
+                cornerRadius: 5,
+                accessibilityLabel: "\(fdaTitle) — \(badgeText)"
             )
             fdaOpenSettingsButton.title = GotooL10n.text("welcome.fda.openSettings", defaultValue: "Open System Settings")
         }
@@ -1572,14 +1631,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         let status = defaultFileManagerStatus
         let wasEnabled = setDefaultFMButton.isEnabled
         let wasFocused = (window?.firstResponder === setDefaultFMButton)
+        let cardTitle = GotooL10n.text("welcome.defaultFM.title", defaultValue: "Default File Manager")
         if status.isGotooDefault {
+            let badgeText = GotooL10n.text("welcome.defaultFM.status.active", defaultValue: "Active")
             defaultFMBadge.configure(
-                text: GotooL10n.text("welcome.defaultFM.status.active", defaultValue: "Active"),
+                text: badgeText,
                 tone: .success,
                 surface: .surfaceRaised,
                 style: .compact,
                 showsDefaultHairline: false,
-                cornerRadius: 5
+                cornerRadius: 5,
+                accessibilityLabel: "\(cardTitle) — \(badgeText)"
             )
             defaultFMDescriptionLabel.stringValue = GotooL10n.text(
                 "welcome.defaultFM.summary.active",
@@ -1588,13 +1650,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             setDefaultFMButton.title = GotooL10n.text("welcome.defaultFM.alreadyDefault", defaultValue: "Gotoo Is Default")
             setDefaultFMButton.isEnabled = false
         } else if status.isPartiallyGotoo {
+            let badgeText = GotooL10n.text("welcome.defaultFM.status.partial", defaultValue: "Partial")
             defaultFMBadge.configure(
-                text: GotooL10n.text("welcome.defaultFM.status.partial", defaultValue: "Partial"),
+                text: badgeText,
                 tone: .warning,
                 surface: .surfaceRaised,
                 style: .compact,
                 showsDefaultHairline: false,
-                cornerRadius: 5
+                cornerRadius: 5,
+                accessibilityLabel: "\(cardTitle) — \(badgeText)"
             )
             defaultFMDescriptionLabel.stringValue = GotooL10n.text(
                 "welcome.defaultFM.summary.partial",
@@ -1603,13 +1667,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             setDefaultFMButton.title = GotooL10n.text("welcome.defaultFM.setButton", defaultValue: "Set as Default")
             setDefaultFMButton.isEnabled = !isUpdatingDefaultFileManager
         } else {
+            let badgeText = GotooL10n.text("welcome.defaultFM.status.finder", defaultValue: "Not Set")
             defaultFMBadge.configure(
-                text: GotooL10n.text("welcome.defaultFM.status.finder", defaultValue: "Not Set"),
+                text: badgeText,
                 tone: .neutralSecondary,
                 surface: .surfaceRaised,
                 style: .compact,
                 showsDefaultHairline: false,
-                cornerRadius: 5
+                cornerRadius: 5,
+                accessibilityLabel: "\(cardTitle) — \(badgeText)"
             )
             defaultFMDescriptionLabel.stringValue = GotooL10n.text(
                 "welcome.defaultFM.summary.notSet",
@@ -1656,13 +1722,18 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             )
             tone = .neutralSecondary
         }
+        let cardTitle = GotooL10n.text(
+            "welcome.bookmarks.title",
+            defaultValue: "Remote Servers & Bookmarks"
+        )
         bookmarkCountBadge.configure(
             text: text,
             tone: tone,
             surface: .surfaceRaised,
             style: .compact,
             showsDefaultHairline: false,
-            cornerRadius: 5
+            cornerRadius: 5,
+            accessibilityLabel: "\(cardTitle) — \(text)"
         )
     }
 

@@ -2457,8 +2457,11 @@ public final class GotooPillButton: NSButton {
         let isKeyboardFocus = !isCurrentEventMouseClick()
         showsKeyboardFocusRing = isKeyboardFocus && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
         needsDisplay = true
-        if isKeyboardFocus && !suppressesHoverTooltip {
-            GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
+        if isKeyboardFocus {
+            scrollIntoEnclosingScrollViewIfNeeded()
+            if !suppressesHoverTooltip {
+                GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
+            }
         }
         onFocusChanged?(true)
         return true
@@ -2732,6 +2735,25 @@ func isCurrentEventMouseClick() -> Bool {
         return true
     default:
         return false
+    }
+}
+
+extension NSView {
+    /// Scrolls the enclosing `NSScrollView` so this view and its keyboard focus ring
+    /// remain completely visible inside the viewport (WCAG 2.2 SC 2.4.11 / SC 2.4.7).
+    @MainActor
+    func scrollIntoEnclosingScrollViewIfNeeded(
+        paddingX: CGFloat = 8,
+        paddingY: CGFloat = 12
+    ) {
+        guard !bounds.isEmpty,
+            let scrollView = enclosingScrollView,
+            let documentView = scrollView.documentView,
+            isDescendant(of: documentView)
+        else { return }
+        let targetRect = convert(bounds.insetBy(dx: -paddingX, dy: -paddingY), to: documentView)
+        documentView.scrollToVisible(targetRect)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 }
 
@@ -3924,6 +3946,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner, TextScaleResp
         showsKeyboardFocusRing = isKeyboardFocus
         needsDisplay = true
         if isKeyboardFocus {
+            scrollIntoEnclosingScrollViewIfNeeded()
             showTooltipForFocusedSegment()
         }
         return true
