@@ -650,4 +650,153 @@ struct FileSplitCombineTests {
         #expect(combineOpts.destinationDirectory == oppositeDir)
         #expect(combineOpts.verifyCRC)
     }
+
+    @Test("SplitFileWindowController relays out live validation errors, validates empty destinations, and recovers")
+    func splitSheetLiveValidationAndEmptyDestination() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcURL = dir.appendingPathComponent("sample.bin")
+        try makeDeterministicData(byteCount: 8_192).write(to: srcURL)
+        let oppositeDir = dir.appendingPathComponent("opposite", isDirectory: true)
+        try FileManager.default.createDirectory(at: oppositeDir, withIntermediateDirectories: true)
+
+        let splitSheet = SplitFileWindowController(sourceURL: srcURL, sourceSize: 8_192, defaultDestination: oppositeDir)
+        #expect(splitSheet.okBtn.isEnabled)
+        #expect(splitSheet.validationErrorLabel.isHidden)
+        #expect(splitSheet.validationErrorLabel.frame == .zero)
+        #expect(splitSheet.validationErrorLabel.toolTip == nil)
+        #expect(splitSheet.lastValidationError == nil)
+
+        // Live invalid custom size shows a non-zero validation label with tooltip and disables Split.
+        splitSheet.selectModeForTesting(.customSize)
+        splitSheet.customSizeField.stringValue = "0"
+        splitSheet.customSizeField.onTextChanged?("0")
+        let expectedInvalidParam = GotooL10n.text(
+            "fileTools.split.error.invalidParameters",
+            defaultValue: "Enter a valid positive size or part count."
+        )
+        #expect(!splitSheet.okBtn.isEnabled)
+        #expect(!splitSheet.validationErrorLabel.isHidden)
+        #expect(splitSheet.validationErrorLabel.frame.width > 0)
+        #expect(splitSheet.validationErrorLabel.frame.height > 0)
+        #expect(splitSheet.lastValidationError == expectedInvalidParam)
+        #expect(splitSheet.validationErrorLabel.toolTip == expectedInvalidParam)
+
+        // Clearing destination shows emptyDestination error while preserving destinationDirectory for Browse.
+        splitSheet.destinationField.stringValue = "   "
+        splitSheet.destinationField.onTextChanged?("   ")
+        let expectedEmptyDest = GotooL10n.text(
+            "fileTools.splitCombine.error.emptyDestination",
+            defaultValue: "Choose a destination folder."
+        )
+        #expect(!splitSheet.okBtn.isEnabled)
+        #expect(!splitSheet.validationErrorLabel.isHidden)
+        #expect(splitSheet.validationErrorLabel.frame.width > 0)
+        #expect(splitSheet.validationErrorLabel.frame.height > 0)
+        #expect(splitSheet.lastValidationError == expectedEmptyDest)
+        #expect(splitSheet.validationErrorLabel.toolTip == expectedEmptyDest)
+        #expect(splitSheet.destinationDirectory == oppositeDir)
+
+        // Restoring valid destination and size recovers cleanly and collapses the error label.
+        splitSheet.destinationField.stringValue = oppositeDir.path
+        splitSheet.destinationField.onTextChanged?(oppositeDir.path)
+        splitSheet.customSizeField.stringValue = "2"
+        splitSheet.customSizeField.onTextChanged?("2")
+        #expect(splitSheet.okBtn.isEnabled)
+        #expect(splitSheet.validationErrorLabel.isHidden)
+        #expect(splitSheet.validationErrorLabel.frame == .zero)
+        #expect(splitSheet.validationErrorLabel.toolTip == nil)
+        #expect(splitSheet.lastValidationError == nil)
+        #expect(!splitSheet.summaryLabel.stringValue.isEmpty)
+        #expect(splitSheet.summaryLabel.frame.height > 0)
+    }
+
+    @Test("CombineFilesWindowController relays out live validation errors, wraps long messages, and validates empty destinations")
+    func combineSheetLiveValidationWrappingAndEmptyDestination() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcURL = dir.appendingPathComponent("sample.bin")
+        try makeDeterministicData(byteCount: 8_192).write(to: srcURL)
+        let oppositeDir = dir.appendingPathComponent("opposite", isDirectory: true)
+        try FileManager.default.createDirectory(at: oppositeDir, withIntermediateDirectories: true)
+
+        let partsDir = dir.appendingPathComponent("parts", isDirectory: true)
+        let splitResult = try FileSplitCombineService.split(
+            options: FileSplitCombineService.SplitOptions(
+                sourceURL: srcURL,
+                destinationDirectory: partsDir,
+                sizingMode: .partCount(3),
+                generateCRCFile: true
+            )
+        ).get()
+        let discovery = try FileSplitCombineService.discoverCombineParts(from: [splitResult.partURLs[0]]).get()
+        let combineSheet = CombineFilesWindowController(discovery: discovery, defaultDestination: oppositeDir)
+        var confirmedCount = 0
+        combineSheet.onConfirm = { _ in confirmedCount += 1 }
+
+        #expect(combineSheet.okBtn.isEnabled)
+        #expect(combineSheet.validationErrorLabel.isHidden)
+        #expect(combineSheet.validationErrorLabel.frame == .zero)
+        #expect(combineSheet.validationErrorLabel.toolTip == nil)
+
+        // Live invalid output name shows a non-zero validation label with tooltip and disables Combine.
+        combineSheet.outputNameField.stringValue = "nested/invalid.bin"
+        combineSheet.outputNameField.onTextChanged?("nested/invalid.bin")
+        let expectedInvalidName = GotooL10n.text(
+            "fileTools.combine.error.invalidOutputName",
+            defaultValue: "Output file name is invalid."
+        )
+        #expect(!combineSheet.okBtn.isEnabled)
+        #expect(!combineSheet.validationErrorLabel.isHidden)
+        #expect(combineSheet.validationErrorLabel.frame.width > 0)
+        #expect(combineSheet.validationErrorLabel.frame.height > 0)
+        #expect(combineSheet.lastValidationError == expectedInvalidName)
+        #expect(combineSheet.validationErrorLabel.toolTip == expectedInvalidName)
+
+        // Restoring output name and clearing destination disables Combine and shows emptyDestination error.
+        combineSheet.outputNameField.stringValue = "sample.bin"
+        combineSheet.outputNameField.onTextChanged?("sample.bin")
+        combineSheet.destinationField.stringValue = "   "
+        combineSheet.destinationField.onTextChanged?("   ")
+        let expectedEmptyDest = GotooL10n.text(
+            "fileTools.splitCombine.error.emptyDestination",
+            defaultValue: "Choose a destination folder."
+        )
+        #expect(!combineSheet.okBtn.isEnabled)
+        #expect(!combineSheet.validationErrorLabel.isHidden)
+        #expect(combineSheet.validationErrorLabel.frame.width > 0)
+        #expect(combineSheet.validationErrorLabel.frame.height > 0)
+        #expect(combineSheet.lastValidationError == expectedEmptyDest)
+        #expect(combineSheet.validationErrorLabel.toolTip == expectedEmptyDest)
+        #expect(combineSheet.destinationDirectory == oppositeDir)
+        combineSheet.triggerConfirmForTesting()
+        #expect(confirmedCount == 0)
+
+        // Long conflicting output filename wraps beyond a single line inside formCard without clipping or overlapping summaryLabel.
+        combineSheet.destinationField.stringValue = oppositeDir.path
+        combineSheet.destinationField.onTextChanged?(oppositeDir.path)
+        let longConflictName =
+            "very-long-conflicting-output-archive-name-to-verify-multiline-wrapping-in-combine-sheet-validation-error-banner-0123456789.bin"
+        try Data([0x01]).write(to: oppositeDir.appendingPathComponent(longConflictName))
+        combineSheet.outputNameField.stringValue = longConflictName
+        combineSheet.outputNameField.onTextChanged?(longConflictName)
+
+        let singleLineH = GotooScaledSheetLayout.singleLineHeight(for: DesignTokens.fontSmall(11), minimum: 16)
+        #expect(!combineSheet.okBtn.isEnabled)
+        #expect(!combineSheet.validationErrorLabel.isHidden)
+        #expect(combineSheet.validationErrorLabel.frame.height > singleLineH)
+        #expect(combineSheet.validationErrorLabel.frame.minY >= combineSheet.formCardForTesting.frame.minY)
+        #expect(combineSheet.validationErrorLabel.frame.maxY <= combineSheet.summaryLabel.frame.minY)
+
+        // Switching to a non-conflicting filename clears and collapses the validation error.
+        combineSheet.outputNameField.stringValue = "fresh-output.bin"
+        combineSheet.outputNameField.onTextChanged?("fresh-output.bin")
+        #expect(combineSheet.okBtn.isEnabled)
+        #expect(combineSheet.validationErrorLabel.isHidden)
+        #expect(combineSheet.validationErrorLabel.frame == .zero)
+        #expect(combineSheet.validationErrorLabel.toolTip == nil)
+        #expect(combineSheet.lastValidationError == nil)
+    }
 }
