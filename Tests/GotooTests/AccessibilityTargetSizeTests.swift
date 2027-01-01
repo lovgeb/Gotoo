@@ -921,6 +921,68 @@ struct AccessibilityTargetSizeTests {
     }
 
     @MainActor
+    @Test("GhostDiffWindowController labels operation table, provides confidence context, and hides decorative row icons")
+    func ghostDiffTableAndRowAccessibilityPrimitives() throws {
+        _ = NSApplication.shared
+        let highConfOp = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/quarterly.pdf"),
+            destinationURL: URL(fileURLWithPath: "/tmp/Archive/quarterly.pdf"),
+            rationale: "归档报告",
+            confidence: 0.92,
+            hasConflict: false,
+            isApproved: true
+        )
+        let lowConfOp = AIFileOperation(
+            kind: .rename,
+            sourceURL: URL(fileURLWithPath: "/tmp/draft.txt"),
+            destinationURL: URL(fileURLWithPath: "/tmp/final.txt"),
+            rationale: "重命名草稿",
+            confidence: 0.65,
+            hasConflict: false,
+            isApproved: false
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理计划",
+            summary: "2 项文件操作",
+            providerName: "Test",
+            operations: [highConfOp, lowConfOp]
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        defer { diffWC.close() }
+        diffWC.window?.contentView?.layoutSubtreeIfNeeded()
+
+        let table = diffWC.tableForTesting
+        let tableLabel = try #require(table.accessibilityLabel())
+        let tableHelp = try #require(table.accessibilityHelp())
+        #expect(!tableLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(!tableHelp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        let row0 = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? GhostDiffRowCell)
+        #expect(!row0.iconViewForTesting.isAccessibilityElement())
+        #expect(row0.confidenceLabelForTesting.stringValue == "92%")
+        let confLabel0 = try #require(row0.confidenceLabelForTesting.accessibilityLabel())
+        #expect(confLabel0.contains("92%"))
+        #expect(confLabel0 != "92%")
+
+        // Reusing the cell must update confidence accessibility context and keep iconView hidden
+        row0.configure(
+            op: lowConfOp,
+            rowIndex: 1,
+            isLastRow: true,
+            target: nil,
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:))
+        )
+        #expect(!row0.iconViewForTesting.isAccessibilityElement())
+        #expect(row0.confidenceLabelForTesting.stringValue == "65%")
+        let confLabelReused = try #require(row0.confidenceLabelForTesting.accessibilityLabel())
+        #expect(confLabelReused.contains("65%"))
+        #expect(!confLabelReused.contains("92%"))
+        #expect(confLabelReused != "65%")
+    }
+
+    @MainActor
     @Test("Miller column resize handle meets 24pt minimum target width while preserving 0.5pt hairline")
     func millerColumnResizeHandleTargetSize() throws {
         _ = NSApplication.shared
