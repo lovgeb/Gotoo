@@ -513,10 +513,11 @@ public enum MarkdownDocumentService: Sendable {
             let noticeStyle = NSMutableParagraphStyle()
             noticeStyle.paragraphSpacing = 10
             noticeStyle.lineSpacing = 2.5
+            let noticeColors = theme.chipColors(for: .warning, over: theme.surfaceBackground)
             let noticeAttrs: [NSAttributedString.Key: Any] = [
                 .font: fonts.notice,
-                .foregroundColor: theme.warning,
-                .backgroundColor: theme.warning.withAlphaComponent(theme.isDark ? 0.16 : 0.10),
+                .foregroundColor: noticeColors.foreground,
+                .backgroundColor: noticeColors.background,
                 .paragraphStyle: noticeStyle,
             ]
             output.append(NSAttributedString(string: " \(notice) \n", attributes: noticeAttrs))

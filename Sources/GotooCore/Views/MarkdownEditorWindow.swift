@@ -74,6 +74,13 @@ public final class MarkdownEditorWindowController:
 
     private let mainCard = GotooCardView(frame: .zero)
     private let headerBar = NSView(frame: .zero)
+    private let headerStack = NSStackView(frame: .zero)
+    private let headerPrimaryRow = NSStackView(frame: .zero)
+    private let headerSecondaryRow = NSStackView(frame: .zero)
+    private let headerLeadingGroup = NSStackView(frame: .zero)
+    private let headerPrimarySpacer = NSView(frame: .zero)
+    private let headerSecondarySpacer = NSView(frame: .zero)
+    private var isHeaderWrapped = false
     private let outlineToggleBtn = GotooPillButton(
         title: "",
         symbol: "sidebar.left",
@@ -112,7 +119,7 @@ public final class MarkdownEditorWindowController:
         wrappingLabelWithString: GotooL10n.text("markdown.outline.empty", defaultValue: "No headings")
     )
     private let outlineScroll = GotooScrollView(frame: .zero)
-    private let outlineTableView = GotooAccessibleTableView(frame: .zero)
+    private let outlineTableView = MarkdownOutlineTableView(frame: .zero)
 
     private let workspaceContainer = NSView(frame: .zero)
     private let editorSplitView = NSSplitView(frame: .zero)
@@ -122,6 +129,8 @@ public final class MarkdownEditorWindowController:
     private let previewTextView = NSTextView(frame: .zero)
     private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
     private let loadErrorContainer = BackgroundView(frame: .zero)
+    private let loadErrorScroll = GotooScrollView(frame: .zero)
+    private let loadErrorDocumentView = FlippedView(frame: .zero)
     private let loadErrorCard = BackgroundView(frame: .zero)
     private let loadErrorIconView = GotooCenteredSymbolView(
         symbol: "exclamationmark.triangle.fill",
@@ -142,12 +151,11 @@ public final class MarkdownEditorWindowController:
         tooltip: GotooL10n.text("markdown.error.tooltip.retry", defaultValue: "Retry loading file from disk")
     )
 
-    private var headerBarHeightConstraint: NSLayoutConstraint?
+    private var headerBarMinHeightConstraint: NSLayoutConstraint?
     private var outlineToggleBtnHeightConstraint: NSLayoutConstraint?
     private var modeSegmentedHeightConstraint: NSLayoutConstraint?
     private var saveBtnHeightConstraint: NSLayoutConstraint?
     private var outlineHeaderHeightConstraint: NSLayoutConstraint?
-    private var loadErrorRetryBtnHeightConstraint: NSLayoutConstraint?
 
     public var currentEditorText: String { editorTextView.string }
     public var currentPreviewAttributedString: NSAttributedString { previewTextView.attributedString() }
@@ -156,6 +164,15 @@ public final class MarkdownEditorWindowController:
     internal var editorTextViewForTesting: NSTextView { editorTextView }
     internal var previewTextViewForTesting: NSTextView { previewTextView }
     internal var headerBarForTesting: NSView { headerBar }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var saveBtnForTesting: GotooPillButton { saveBtn }
+    internal var isHeaderWrappedForTesting: Bool { isHeaderWrapped }
+    internal var loadErrorScrollViewForTesting: GotooScrollView { loadErrorScroll }
+    internal var loadErrorCardForTesting: NSView { loadErrorCard }
+    internal var loadErrorTitleLabelForTesting: NSTextField { loadErrorTitleLabel }
+    internal var loadErrorDetailLabelForTesting: NSTextField { loadErrorDetailLabel }
+    internal var loadErrorRetryBtnForTesting: GotooPillButton { loadErrorRetryBtn }
     internal var outlineHeaderHeightConstraintForTesting: NSLayoutConstraint? { outlineHeaderHeightConstraint }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }
     public var isEditorPaneVisible: Bool { !editorScroll.isHidden }
@@ -217,6 +234,11 @@ public final class MarkdownEditorWindowController:
         isConfirmingClose = false
         liveRenderTask?.cancel()
         liveRenderTask = nil
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        updateResponsiveHeaderLayout()
+        updateLoadErrorLayout()
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -301,12 +323,20 @@ public final class MarkdownEditorWindowController:
             GotooL10n.text("markdown.editor.tooltip.toggleOutline", defaultValue: "Toggle Outline")
         )
 
+        outlineToggleBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        outlineToggleBtn.setContentHuggingPriority(.required, for: .horizontal)
+
         titleLabel.stringValue = fileURL.lastPathComponent
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        statusLabel.isHidden = true
 
         modeSegmented.configure(items: [
             GotooSegmentedPill.Item(
@@ -331,6 +361,8 @@ public final class MarkdownEditorWindowController:
             self.setViewMode(mode)
         }
         modeSegmented.translatesAutoresizingMaskIntoConstraints = false
+        modeSegmented.setContentCompressionResistancePriority(.required, for: .horizontal)
+        modeSegmented.setContentHuggingPriority(.required, for: .horizontal)
         modeSegmented.setAccessibilityLabel(
             GotooL10n.text("markdown.editor.a11y.viewMode", defaultValue: "View Mode")
         )
@@ -342,12 +374,55 @@ public final class MarkdownEditorWindowController:
         saveBtn.target = self
         saveBtn.action = #selector(saveDocument(_:))
         saveBtn.translatesAutoresizingMaskIntoConstraints = false
+        saveBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        saveBtn.setContentHuggingPriority(.required, for: .horizontal)
 
-        headerBar.addSubview(outlineToggleBtn)
-        headerBar.addSubview(titleLabel)
-        headerBar.addSubview(statusLabel)
-        headerBar.addSubview(modeSegmented)
-        headerBar.addSubview(saveBtn)
+        headerLeadingGroup.orientation = .horizontal
+        headerLeadingGroup.alignment = .centerY
+        headerLeadingGroup.spacing = 8
+        headerLeadingGroup.detachesHiddenViews = true
+        headerLeadingGroup.translatesAutoresizingMaskIntoConstraints = false
+        headerLeadingGroup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        headerLeadingGroup.addArrangedSubview(outlineToggleBtn)
+        headerLeadingGroup.addArrangedSubview(titleLabel)
+        headerLeadingGroup.addArrangedSubview(statusLabel)
+        headerLeadingGroup.setCustomSpacing(10, after: outlineToggleBtn)
+
+        headerPrimarySpacer.translatesAutoresizingMaskIntoConstraints = false
+        headerPrimarySpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        headerPrimarySpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
+        headerSecondarySpacer.translatesAutoresizingMaskIntoConstraints = false
+        headerSecondarySpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        headerSecondarySpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
+        headerPrimaryRow.orientation = .horizontal
+        headerPrimaryRow.alignment = .centerY
+        headerPrimaryRow.spacing = 10
+        headerPrimaryRow.detachesHiddenViews = true
+        headerPrimaryRow.translatesAutoresizingMaskIntoConstraints = false
+        headerPrimaryRow.addArrangedSubview(headerLeadingGroup)
+        headerPrimaryRow.addArrangedSubview(headerPrimarySpacer)
+        headerPrimaryRow.addArrangedSubview(modeSegmented)
+        headerPrimaryRow.addArrangedSubview(saveBtn)
+
+        headerSecondaryRow.orientation = .horizontal
+        headerSecondaryRow.alignment = .centerY
+        headerSecondaryRow.spacing = 10
+        headerSecondaryRow.detachesHiddenViews = true
+        headerSecondaryRow.translatesAutoresizingMaskIntoConstraints = false
+        headerSecondaryRow.isHidden = true
+
+        headerStack.orientation = .vertical
+        headerStack.alignment = .leading
+        headerStack.distribution = .fill
+        headerStack.spacing = 6
+        headerStack.detachesHiddenViews = true
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        headerStack.addArrangedSubview(headerPrimaryRow)
+        headerStack.addArrangedSubview(headerSecondaryRow)
+
+        headerBar.addSubview(headerStack)
 
         // Outline sidebar
         outlineContainer.cornerRadius = DesignTokens.radiusNone
@@ -368,6 +443,12 @@ public final class MarkdownEditorWindowController:
         outlineTableView.selectionHighlightStyle = .regular
         outlineTableView.dataSource = self
         outlineTableView.delegate = self
+        outlineTableView.onSpacePressed = { [weak self] row in
+            self?.jumpToHeading(at: row)
+        }
+        outlineTableView.onReturnPressed = { [weak self] row in
+            self?.jumpToHeading(at: row)
+        }
         GotooAccessibilityHelpers.labelTable(
             outlineTableView,
             label: GotooL10n.text("markdown.editor.a11y.outline", defaultValue: "Document Outline"),
@@ -445,11 +526,16 @@ public final class MarkdownEditorWindowController:
         loadErrorContainer.isHidden = true
         loadErrorContainer.translatesAutoresizingMaskIntoConstraints = false
 
+        loadErrorScroll.documentView = loadErrorDocumentView
+        loadErrorScroll.hasVerticalScroller = true
+        loadErrorScroll.hasHorizontalScroller = false
+        loadErrorScroll.drawsBackground = false
+        loadErrorScroll.borderType = .noBorder
+        loadErrorScroll.translatesAutoresizingMaskIntoConstraints = false
+
         loadErrorCard.cornerRadius = DesignTokens.radiusCard
         loadErrorCard.borderWidth = DesignTokens.strokeRegular
-        loadErrorCard.translatesAutoresizingMaskIntoConstraints = false
 
-        loadErrorIconView.translatesAutoresizingMaskIntoConstraints = false
         loadErrorIconView.accessibilityLabel = GotooL10n.text(
             "markdown.error.loadTitle",
             defaultValue: "Unable to Load Markdown File"
@@ -459,35 +545,24 @@ public final class MarkdownEditorWindowController:
         loadErrorTitleLabel.alignment = .center
         loadErrorTitleLabel.lineBreakMode = .byWordWrapping
         loadErrorTitleLabel.maximumNumberOfLines = 0
-        loadErrorTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         loadErrorDetailLabel.font = DesignTokens.fontSmall(12.0)
         loadErrorDetailLabel.alignment = .center
         loadErrorDetailLabel.lineBreakMode = .byWordWrapping
         loadErrorDetailLabel.maximumNumberOfLines = 0
         loadErrorDetailLabel.isSelectable = true
-        loadErrorDetailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         loadErrorRetryBtn.horizontalPadding = 12
         loadErrorRetryBtn.verticalPadding = 5
         loadErrorRetryBtn.target = self
         loadErrorRetryBtn.action = #selector(actRetryLoad)
-        loadErrorRetryBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        let loadErrorStack = NSStackView(views: [
-            loadErrorIconView,
-            loadErrorTitleLabel,
-            loadErrorDetailLabel,
-            loadErrorRetryBtn,
-        ])
-        loadErrorStack.orientation = .vertical
-        loadErrorStack.alignment = .centerX
-        loadErrorStack.spacing = 8
-        loadErrorStack.setCustomSpacing(14, after: loadErrorDetailLabel)
-        loadErrorStack.translatesAutoresizingMaskIntoConstraints = false
-
-        loadErrorCard.addSubview(loadErrorStack)
-        loadErrorContainer.addSubview(loadErrorCard)
+        loadErrorCard.addSubview(loadErrorIconView)
+        loadErrorCard.addSubview(loadErrorTitleLabel)
+        loadErrorCard.addSubview(loadErrorDetailLabel)
+        loadErrorCard.addSubview(loadErrorRetryBtn)
+        loadErrorDocumentView.addSubview(loadErrorCard)
+        loadErrorContainer.addSubview(loadErrorScroll)
 
         workspaceContainer.addSubview(editorSplitView)
         workspaceContainer.addSubview(loadErrorContainer)
@@ -498,8 +573,8 @@ public final class MarkdownEditorWindowController:
         outerSplitView.addArrangedSubview(outlineContainer)
         outerSplitView.addArrangedSubview(workspaceContainer)
 
-        let headerBarHeight = headerBar.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(44))
-        headerBarHeightConstraint = headerBarHeight
+        let headerBarMinHeight = headerBar.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.scaledDimension(44))
+        headerBarMinHeightConstraint = headerBarMinHeight
         let outlineToggleBtnHeight = outlineToggleBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
         outlineToggleBtnHeightConstraint = outlineToggleBtnHeight
         let modeSegmentedHeight = modeSegmented.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(28))
@@ -508,8 +583,6 @@ public final class MarkdownEditorWindowController:
         saveBtnHeightConstraint = saveBtnHeight
         let outlineHeaderHeight = outlineHeaderLabel.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(18))
         outlineHeaderHeightConstraint = outlineHeaderHeight
-        let loadErrorRetryBtnHeight = loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(28))
-        loadErrorRetryBtnHeightConstraint = loadErrorRetryBtnHeight
 
         NSLayoutConstraint.activate([
             mainCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
@@ -520,26 +593,20 @@ public final class MarkdownEditorWindowController:
             headerBar.topAnchor.constraint(equalTo: card.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            headerBarHeight,
+            headerBarMinHeight,
 
-            outlineToggleBtn.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
-            outlineToggleBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            headerStack.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 8),
+            headerStack.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
+            headerStack.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
+            headerStack.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -8),
+
+            headerPrimaryRow.widthAnchor.constraint(equalTo: headerStack.widthAnchor),
+            headerSecondaryRow.widthAnchor.constraint(equalTo: headerStack.widthAnchor),
+            headerPrimarySpacer.heightAnchor.constraint(equalToConstant: 1),
+            headerSecondarySpacer.heightAnchor.constraint(equalToConstant: 1),
+
             outlineToggleBtnHeight,
-
-            titleLabel.leadingAnchor.constraint(equalTo: outlineToggleBtn.trailingAnchor, constant: 10),
-            titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: modeSegmented.leadingAnchor, constant: -12),
-
-            statusLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
-            statusLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: modeSegmented.leadingAnchor, constant: -12),
-
-            modeSegmented.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
-            modeSegmented.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             modeSegmentedHeight,
-
-            saveBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
-            saveBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             saveBtnHeight,
 
             headerDivider.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
@@ -577,24 +644,15 @@ public final class MarkdownEditorWindowController:
             loadErrorContainer.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
             loadErrorContainer.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor),
 
-            loadErrorCard.centerXAnchor.constraint(equalTo: loadErrorContainer.centerXAnchor),
-            loadErrorCard.centerYAnchor.constraint(equalTo: loadErrorContainer.centerYAnchor, constant: -8),
-            loadErrorCard.leadingAnchor.constraint(greaterThanOrEqualTo: loadErrorContainer.leadingAnchor, constant: 24),
-            loadErrorCard.trailingAnchor.constraint(lessThanOrEqualTo: loadErrorContainer.trailingAnchor, constant: -24),
-            loadErrorCard.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
-
-            loadErrorIconView.widthAnchor.constraint(equalToConstant: 32),
-            loadErrorIconView.heightAnchor.constraint(equalToConstant: 32),
-
-            loadErrorRetryBtnHeight,
-
-            loadErrorStack.topAnchor.constraint(equalTo: loadErrorCard.topAnchor, constant: 20),
-            loadErrorStack.leadingAnchor.constraint(equalTo: loadErrorCard.leadingAnchor, constant: 20),
-            loadErrorStack.trailingAnchor.constraint(equalTo: loadErrorCard.trailingAnchor, constant: -20),
-            loadErrorStack.bottomAnchor.constraint(equalTo: loadErrorCard.bottomAnchor, constant: -20),
+            loadErrorScroll.topAnchor.constraint(equalTo: loadErrorContainer.topAnchor),
+            loadErrorScroll.leadingAnchor.constraint(equalTo: loadErrorContainer.leadingAnchor),
+            loadErrorScroll.trailingAnchor.constraint(equalTo: loadErrorContainer.trailingAnchor),
+            loadErrorScroll.bottomAnchor.constraint(equalTo: loadErrorContainer.bottomAnchor),
         ])
 
         outerSplitView.setPosition(210, ofDividerAt: 0)
+        updateResponsiveHeaderLayout()
+        updateLoadErrorLayout()
     }
 
     // MARK: - Document Loading & Saving
@@ -672,6 +730,7 @@ public final class MarkdownEditorWindowController:
 
             updateHeaderState(announceStatus: true)
             applyLoadErrorTheme()
+            updateLoadErrorLayout()
             if !hadLoadError {
                 rebuildKeyViewLoop()
             }
@@ -804,6 +863,7 @@ public final class MarkdownEditorWindowController:
     // MARK: - Mode, Outline & Live Preview
 
     public func setViewMode(_ mode: ViewMode) {
+        let modeChanged = (viewMode != mode)
         viewMode = mode
         if modeSegmented.selectedIndex != mode.rawValue {
             modeSegmented.selectedIndex = mode.rawValue
@@ -813,6 +873,32 @@ public final class MarkdownEditorWindowController:
             renderPreviewNow()
         }
         rebuildKeyViewLoop()
+        if modeChanged {
+            let announcement =
+                "\(GotooL10n.text("markdown.editor.a11y.viewMode", defaultValue: "View Mode")): \(localizedTitle(for: mode))"
+            announcementService.announce(
+                announcement,
+                priority: .medium,
+                channel: .markdownEditor,
+                element: window ?? modeSegmented
+            )
+        }
+    }
+
+    private func localizedTitle(for mode: ViewMode) -> String {
+        switch mode {
+        case .preview:
+            return GotooL10n.text("markdown.mode.preview", defaultValue: "Preview")
+        case .edit:
+            return GotooL10n.text("markdown.mode.edit", defaultValue: "Edit")
+        case .split:
+            return GotooL10n.text("markdown.mode.split", defaultValue: "Split")
+        }
+    }
+
+    internal static func accessibleHeadingLabel(for heading: MarkdownHeadingItem) -> String {
+        let clampedLevel = max(1, min(6, heading.level))
+        return "Heading level \(clampedLevel), \(heading.title)"
     }
 
     public func setOutlineVisible(_ visible: Bool) {
@@ -821,6 +907,7 @@ public final class MarkdownEditorWindowController:
         outlineToggleBtn.isToggledOn = visible
         outlineContainer.isHidden = !visible
         outerSplitView.adjustSubviews()
+        updateLoadErrorLayout()
         rebuildKeyViewLoop()
         let announcement =
             visible
@@ -932,6 +1019,13 @@ public final class MarkdownEditorWindowController:
             editorTextView.setSelectedRange(safeSourceRange)
             editorTextView.scrollRangeToVisible(safeSourceRange)
         }
+
+        announcementService.announce(
+            Self.accessibleHeadingLabel(for: item),
+            priority: .medium,
+            channel: .markdownEditor,
+            element: window ?? outlineTableView
+        )
     }
 
     private func updateHeaderState(announceStatus: Bool = false) {
@@ -997,7 +1091,9 @@ public final class MarkdownEditorWindowController:
             statusLabel.stringValue = ""
             statusLabel.toolTip = nil
         }
+        statusLabel.isHidden = statusLabel.stringValue.isEmpty
         statusLabel.textColor = resolvedStatusLabelColor(for: theme)
+        updateResponsiveHeaderLayout()
     }
 
     private func resolvedStatusLabelColor(for theme: ResolvedTheme) -> NSColor {
@@ -1142,6 +1238,7 @@ public final class MarkdownEditorWindowController:
     private func applyLoadErrorTheme() {
         let theme = AppState.shared.resolvedTheme
         loadErrorContainer.backgroundColor = theme.surfaceBackground
+        loadErrorScroll.applyThemeToScrollers()
         loadErrorCard.backgroundColor = theme.surfaceRaised
         loadErrorCard.borderColor = theme.danger.withAlphaComponent(theme.isDark ? 0.45 : 0.35)
         loadErrorIconView.tintColor = theme.danger
@@ -1159,12 +1256,11 @@ public final class MarkdownEditorWindowController:
         loadErrorTitleLabel.font = DesignTokens.fontTitle(13.5)
         loadErrorDetailLabel.font = DesignTokens.fontSmall(12.0)
 
-        headerBarHeightConstraint?.constant = DesignTokens.scaledDimension(44)
+        headerBarMinHeightConstraint?.constant = DesignTokens.scaledDimension(44)
         outlineToggleBtnHeightConstraint?.constant = DesignTokens.scaledDimension(26)
         modeSegmentedHeightConstraint?.constant = DesignTokens.scaledDimension(28)
         saveBtnHeightConstraint?.constant = DesignTokens.scaledDimension(26)
         outlineHeaderHeightConstraint?.constant = DesignTokens.scaledDimension(18)
-        loadErrorRetryBtnHeightConstraint?.constant = DesignTokens.scaledDimension(28)
 
         outlineTableView.rowHeight = DesignTokens.scaledRowHeight(26)
         if outlineTableView.numberOfRows > 0 {
@@ -1172,11 +1268,160 @@ public final class MarkdownEditorWindowController:
         }
 
         modeSegmented.applyTextScale()
+        outlineToggleBtn.invalidateIntrinsicContentSize()
+        saveBtn.invalidateIntrinsicContentSize()
+        loadErrorRetryBtn.invalidateIntrinsicContentSize()
+        updateResponsiveHeaderLayout()
+        updateLoadErrorLayout()
+
         if loadErrorMessage == nil {
             renderPreviewNow()
         } else {
             outlineTableView.reloadData()
         }
+    }
+
+    private func updateResponsiveHeaderLayout() {
+        let windowBarWidth = window.map { max(0, $0.contentLayoutRect.width - 20) } ?? 0
+        let barWidth = windowBarWidth > 0 ? windowBarWidth : (headerBar.bounds.width > 0 ? headerBar.bounds.width : 1000)
+        let availableWidth = max(0, barWidth - 24)
+
+        let outlineWidth = max(ceil(outlineToggleBtn.intrinsicContentSize.width), DesignTokens.scaledDimension(26))
+        let modeWidth = ceil(modeSegmented.intrinsicContentSize.width)
+        let saveWidth = max(ceil(saveBtn.intrinsicContentSize.width), DesignTokens.scaledDimension(60))
+
+        let titleIntrinsic = ceil(titleLabel.intrinsicContentSize.width)
+        let minTitleBudget = max(
+            DesignTokens.scaledDimension(130),
+            min(titleIntrinsic, DesignTokens.scaledDimension(180))
+        )
+        let statusBudget: CGFloat
+        if statusLabel.isHidden || statusLabel.stringValue.isEmpty {
+            statusBudget = 0
+        } else {
+            let statusIntrinsic = ceil(statusLabel.intrinsicContentSize.width)
+            statusBudget =
+                8
+                + max(
+                    DesignTokens.scaledDimension(72),
+                    min(statusIntrinsic, DesignTokens.scaledDimension(130))
+                )
+        }
+
+        let requiredSingleRowWidth =
+            outlineWidth + 10 + minTitleBudget + statusBudget + 12 + modeWidth + 10 + saveWidth
+        let shouldWrap = availableWidth < requiredSingleRowWidth
+
+        headerStack.spacing = GotooScaledSheetLayout.rowSpacing(6)
+
+        guard shouldWrap != isHeaderWrapped else { return }
+        isHeaderWrapped = shouldWrap
+
+        if shouldWrap {
+            headerPrimaryRow.removeArrangedSubview(headerPrimarySpacer)
+            headerPrimarySpacer.removeFromSuperview()
+            headerPrimaryRow.removeArrangedSubview(modeSegmented)
+            modeSegmented.removeFromSuperview()
+            headerPrimaryRow.removeArrangedSubview(saveBtn)
+            saveBtn.removeFromSuperview()
+
+            headerSecondaryRow.addArrangedSubview(modeSegmented)
+            headerSecondaryRow.addArrangedSubview(headerSecondarySpacer)
+            headerSecondaryRow.addArrangedSubview(saveBtn)
+            headerSecondaryRow.isHidden = false
+        } else {
+            headerSecondaryRow.removeArrangedSubview(modeSegmented)
+            modeSegmented.removeFromSuperview()
+            headerSecondaryRow.removeArrangedSubview(headerSecondarySpacer)
+            headerSecondarySpacer.removeFromSuperview()
+            headerSecondaryRow.removeArrangedSubview(saveBtn)
+            saveBtn.removeFromSuperview()
+            headerSecondaryRow.isHidden = true
+
+            headerPrimaryRow.addArrangedSubview(headerPrimarySpacer)
+            headerPrimaryRow.addArrangedSubview(modeSegmented)
+            headerPrimaryRow.addArrangedSubview(saveBtn)
+        }
+
+        headerBar.needsLayout = true
+    }
+
+    private func updateLoadErrorLayout() {
+        let scrollBounds = loadErrorScroll.contentView.bounds.size
+        let fallbackWidth = workspaceContainer.bounds.width > 0 ? workspaceContainer.bounds.width : 460
+        let fallbackHeight = workspaceContainer.bounds.height > 0 ? workspaceContainer.bounds.height : 360
+        let viewportWidth = scrollBounds.width > 0 ? scrollBounds.width : fallbackWidth
+        let viewportHeight = scrollBounds.height > 0 ? scrollBounds.height : fallbackHeight
+
+        let outerMargin = GotooScaledSheetLayout.rowSpacing(20)
+        let cardPadding = GotooScaledSheetLayout.rowSpacing(20)
+        let iconSize = GotooScaledSheetLayout.controlHeight(32)
+        let stackSpacing = GotooScaledSheetLayout.rowSpacing(8)
+        let buttonGap = GotooScaledSheetLayout.rowSpacing(14)
+        let retryBtnH = GotooScaledSheetLayout.controlHeight(28)
+        let retryBtnW = GotooScaledSheetLayout.buttonWidth(for: loadErrorRetryBtn, minimum: 96, extraPadding: 12)
+
+        let availableCardWidth = max(240, floor(viewportWidth - outerMargin * 2))
+        let desiredMaxCardWidth = GotooScaledSheetLayout.textHeight(420)
+        let cardWidth = min(availableCardWidth, desiredMaxCardWidth)
+        let contentWidth = max(120, cardWidth - cardPadding * 2)
+
+        let titleFont = loadErrorTitleLabel.font ?? DesignTokens.fontTitle(13.5)
+        let detailFont = loadErrorDetailLabel.font ?? DesignTokens.fontSmall(12.0)
+        let titleH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: loadErrorTitleLabel.stringValue,
+            font: titleFont,
+            width: contentWidth,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: titleFont)
+        )
+        let detailH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: loadErrorDetailLabel.stringValue,
+            font: detailFont,
+            width: contentWidth,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: detailFont)
+        )
+
+        let cardHeight =
+            cardPadding + retryBtnH + buttonGap + detailH + stackSpacing + titleH + stackSpacing + iconSize + cardPadding
+        let docWidth = max(viewportWidth, cardWidth + outerMargin * 2)
+        let docHeight = max(viewportHeight, cardHeight + outerMargin * 2)
+
+        loadErrorDocumentView.frame = NSRect(x: 0, y: 0, width: docWidth, height: docHeight)
+
+        let cardX = floor((docWidth - cardWidth) * 0.5)
+        let cardY = max(outerMargin, floor((docHeight - cardHeight) * 0.5))
+        loadErrorCard.frame = NSRect(x: cardX, y: cardY, width: cardWidth, height: cardHeight)
+
+        let effectiveRetryW = min(contentWidth, retryBtnW)
+        let retryY = cardPadding
+        let detailY = retryY + retryBtnH + buttonGap
+        let titleY = detailY + detailH + stackSpacing
+        let iconY = titleY + titleH + stackSpacing
+
+        loadErrorRetryBtn.frame = NSRect(
+            x: floor((cardWidth - effectiveRetryW) * 0.5),
+            y: retryY,
+            width: effectiveRetryW,
+            height: retryBtnH
+        )
+        loadErrorDetailLabel.frame = NSRect(
+            x: cardPadding,
+            y: detailY,
+            width: contentWidth,
+            height: detailH
+        )
+        loadErrorTitleLabel.frame = NSRect(
+            x: cardPadding,
+            y: titleY,
+            width: contentWidth,
+            height: titleH
+        )
+        loadErrorIconView.frame = NSRect(
+            x: floor((cardWidth - iconSize) * 0.5),
+            y: iconY,
+            width: iconSize,
+            height: iconSize
+        )
     }
 
     // MARK: - NSTableViewDataSource & NSTableViewDelegate (Outline)
@@ -1220,6 +1465,24 @@ public final class MarkdownEditorWindowController:
         }
         return max(220, splitView.bounds.width - 220)
     }
+
+    public func splitViewDidResizeSubviews(_ notification: Notification) {
+        updateLoadErrorLayout()
+    }
+}
+
+@MainActor
+private final class MarkdownOutlineTableView: GotooAccessibleTableView {
+    var onReturnPressed: ((Int) -> Void)?
+
+    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && (event.keyCode == 36 || event.keyCode == 76), selectedRow >= 0 {
+            onReturnPressed?(selectedRow)
+            return true
+        }
+        return false
+    }
 }
 
 @MainActor
@@ -1253,8 +1516,12 @@ private final class MarkdownOutlineRowCell: NSTableCellView {
         leadingIndent = 12 + CGFloat(max(0, heading.level - 1)) * 10
         titleLabel.stringValue = heading.title
         titleLabel.toolTip = heading.title
+        toolTip = heading.title
         titleLabel.font = heading.level <= 2 ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.0)
         titleLabel.textColor = heading.level <= 2 ? theme.inkPrimary : theme.inkSecondary
+        let accessibleLabel = MarkdownEditorWindowController.accessibleHeadingLabel(for: heading)
+        setAccessibilityLabel(accessibleLabel)
+        titleLabel.setAccessibilityLabel(accessibleLabel)
         needsLayout = true
     }
 }
