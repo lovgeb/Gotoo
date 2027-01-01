@@ -3073,14 +3073,17 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
     private var formCardTopConstraint: NSLayoutConstraint?
     private var formCardBottomConstraint: NSLayoutConstraint?
+    private var modeLabelHeightConstraint: NSLayoutConstraint?
     private var modeControlTopConstraint: NSLayoutConstraint?
     private var modeControlHeightConstraint: NSLayoutConstraint?
     private var hintTopConstraint: NSLayoutConstraint?
     private var queryFieldTopConstraint: NSLayoutConstraint?
     private var queryFieldHeightConstraint: NSLayoutConstraint?
+    private var kindLabelHeightConstraint: NSLayoutConstraint?
     private var kindPopUpTopConstraint: NSLayoutConstraint?
     private var kindPopUpHeightConstraint: NSLayoutConstraint?
     private var kindPopUpMinWidthConstraint: NSLayoutConstraint?
+    private var recentLabelHeightConstraint: NSLayoutConstraint?
     private var recentPopUpTopConstraint: NSLayoutConstraint?
     private var recentPopUpHeightConstraint: NSLayoutConstraint?
     private var recentPopUpMinWidthConstraint: NSLayoutConstraint?
@@ -3282,9 +3285,10 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             width: innerCardW,
             minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
         )
-        let modeRowH = max(modeH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
-        let kindRowH = max(popUpH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
-        let recentRowH = max(popUpH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
+        let labelH = GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18)
+        let modeRowH = max(modeH, labelH)
+        let kindRowH = max(popUpH, labelH)
+        let recentRowH = max(popUpH, labelH)
         let desiredH = max(
             300,
             cardTop + cardPad + modeRowH + rowGap + hintH + rowGap + fieldH + sectionGap
@@ -3299,14 +3303,17 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         let availablePopW = max(120, bounded.width - 32 - 24 - maxLblW - 10)
         formCardTopConstraint?.constant = cardTop
         formCardBottomConstraint?.constant = -footerHeight
+        modeLabelHeightConstraint?.constant = labelH
         modeControlTopConstraint?.constant = cardPad
         modeControlHeightConstraint?.constant = modeH
         hintTopConstraint?.constant = rowGap
         queryFieldTopConstraint?.constant = rowGap
         queryFieldHeightConstraint?.constant = fieldH
+        kindLabelHeightConstraint?.constant = labelH
         kindPopUpTopConstraint?.constant = sectionGap
         kindPopUpHeightConstraint?.constant = popUpH
         kindPopUpMinWidthConstraint?.constant = min(desiredPopMinW, availablePopW)
+        recentLabelHeightConstraint?.constant = labelH
         recentPopUpTopConstraint?.constant = rowGap
         recentPopUpHeightConstraint?.constant = popUpH
         recentPopUpMinWidthConstraint?.constant = min(desiredPopMinW, availablePopW)
@@ -3445,14 +3452,17 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
         let cardTop = formCard.topAnchor.constraint(equalTo: content.topAnchor, constant: 16)
         let cardBottom = formCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -54)
+        let modeLblH = modeLabel.heightAnchor.constraint(equalToConstant: 18)
         let modeTop = modeControl.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 12)
         let modeH = modeControl.heightAnchor.constraint(equalToConstant: 26)
         let hintTop = hintLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 10)
         let queryTop = queryField.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 10)
         let queryH = queryField.heightAnchor.constraint(equalToConstant: 28)
+        let kindLblH = kindLabel.heightAnchor.constraint(equalToConstant: 18)
         let popTop = kindPopUp.topAnchor.constraint(equalTo: queryField.bottomAnchor, constant: 12)
         let popMinW = kindPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224)
         let popH = kindPopUp.heightAnchor.constraint(equalToConstant: 26)
+        let recentLblH = recentLabel.heightAnchor.constraint(equalToConstant: 18)
         let recentTop = recentPopUp.topAnchor.constraint(equalTo: kindPopUp.bottomAnchor, constant: 10)
         let recentMinW = recentPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224)
         let recentH = recentPopUp.heightAnchor.constraint(equalToConstant: 26)
@@ -3466,14 +3476,17 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
         formCardTopConstraint = cardTop
         formCardBottomConstraint = cardBottom
+        modeLabelHeightConstraint = modeLblH
         modeControlTopConstraint = modeTop
         modeControlHeightConstraint = modeH
         hintTopConstraint = hintTop
         queryFieldTopConstraint = queryTop
         queryFieldHeightConstraint = queryH
+        kindLabelHeightConstraint = kindLblH
         kindPopUpTopConstraint = popTop
         kindPopUpMinWidthConstraint = popMinW
         kindPopUpHeightConstraint = popH
+        recentLabelHeightConstraint = recentLblH
         recentPopUpTopConstraint = recentTop
         recentPopUpMinWidthConstraint = recentMinW
         recentPopUpHeightConstraint = recentH
@@ -3496,6 +3509,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
             modeLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
             modeLabel.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+            modeLblH,
 
             modeControl.leadingAnchor.constraint(equalTo: kindPopUp.leadingAnchor),
             modeControl.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),
@@ -3513,6 +3527,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
             kindLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
             kindLabel.centerYAnchor.constraint(equalTo: kindPopUp.centerYAnchor),
+            kindLblH,
 
             kindPopUp.leadingAnchor.constraint(greaterThanOrEqualTo: modeLabel.trailingAnchor, constant: 10),
             kindPopUp.leadingAnchor.constraint(greaterThanOrEqualTo: kindLabel.trailingAnchor, constant: 10),
@@ -3525,6 +3540,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 
             recentLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
             recentLabel.centerYAnchor.constraint(equalTo: recentPopUp.centerYAnchor),
+            recentLblH,
 
             recentPopUp.leadingAnchor.constraint(equalTo: kindPopUp.leadingAnchor),
             recentPopUp.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),

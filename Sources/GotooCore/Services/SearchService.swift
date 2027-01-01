@@ -930,6 +930,8 @@ public struct SearchQuery: Sendable {
         var inQuote = false
         var tokenHadQuote = false
         var inRegex = false
+        var groupingParenDepth = 0
+        var tokenParenDepth = 0
         for ch in input {
             if ch == "\"" && !inRegex {
                 inQuote.toggle()
@@ -939,6 +941,7 @@ public struct SearchQuery: Sendable {
                     tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
                     current = ""
                     tokenHadQuote = false
+                    tokenParenDepth = 0
                 }
             } else if ch == "/" && !inQuote && (current.isEmpty || current == "-" || inRegex) {
                 if inRegex {
@@ -946,9 +949,31 @@ public struct SearchQuery: Sendable {
                     tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
                     current = ""
                     tokenHadQuote = false
+                    tokenParenDepth = 0
                     inRegex = false
                 } else {
                     inRegex = true
+                    current.append(ch)
+                }
+            } else if ch == "(" && !inQuote && !inRegex {
+                if current.isEmpty {
+                    groupingParenDepth += 1
+                } else {
+                    tokenParenDepth += 1
+                    current.append(ch)
+                }
+            } else if ch == ")" && !inQuote && !inRegex {
+                if tokenParenDepth > 0 {
+                    tokenParenDepth -= 1
+                    current.append(ch)
+                } else if groupingParenDepth > 0 {
+                    if !current.isEmpty {
+                        tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
+                        current = ""
+                        tokenHadQuote = false
+                    }
+                    groupingParenDepth -= 1
+                } else {
                     current.append(ch)
                 }
             } else if ch.isWhitespace && !inQuote && !inRegex {
@@ -956,6 +981,7 @@ public struct SearchQuery: Sendable {
                     tokens.append(RawToken(text: current, wasQuoted: tokenHadQuote))
                     current = ""
                     tokenHadQuote = false
+                    tokenParenDepth = 0
                 }
             } else {
                 current.append(ch)
@@ -1285,7 +1311,7 @@ public struct SearchQuery: Sendable {
     public static func serializeTerm(_ term: Term) -> String {
         switch term {
         case .text(let s, let negated):
-            let needsQuotes = s.contains(where: { $0.isWhitespace || $0 == "*" || $0 == "?" })
+            let needsQuotes = s.contains(where: { $0.isWhitespace || $0 == "*" || $0 == "?" }) || s.hasPrefix("(") || s.hasSuffix(")")
             let quoted = needsQuotes ? "\"\(s)\"" : s
             return negated ? "-\(quoted)" : quoted
         case .regex(let pattern, let negated):
