@@ -304,7 +304,7 @@ struct S3ClientUnitTests {
         #expect(page.objects.count == 1)
         #expect(page.objects[0].key == "docs/readme.md")
         #expect(page.objects[0].size == 2048)
-        #expect(page.objects[0].eTag == "\"abc123\"")
+        #expect(page.objects[0].eTag == "abc123")
 
         let initXML = """
             <InitiateMultipartUploadResult>

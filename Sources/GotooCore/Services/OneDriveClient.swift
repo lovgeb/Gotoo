@@ -412,7 +412,17 @@ public final class OneDriveClient: Sendable {
         }
         let used = (quota["used"] as? NSNumber)?.int64Value ?? 0
         let total = (quota["total"] as? NSNumber)?.int64Value
-        return CloudQuotaInfo(usedBytes: used, totalBytes: total)
+        var accountEmailOrName: String?
+        if let owner = json["owner"] as? [String: Any],
+            let user = owner["user"] as? [String: Any]
+        {
+            if let displayName = user["displayName"] as? String, !displayName.isEmpty {
+                accountEmailOrName = displayName
+            } else if let email = user["email"] as? String, !email.isEmpty {
+                accountEmailOrName = email
+            }
+        }
+        return CloudQuotaInfo(usedBytes: used, totalBytes: total, accountEmailOrName: accountEmailOrName)
     }
 
     public func listDirectory(

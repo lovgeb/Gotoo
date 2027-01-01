@@ -453,7 +453,20 @@ public final class DropboxClient: Sendable {
                 total = allocated
             }
         }
-        return CloudQuotaInfo(usedBytes: used, totalBytes: total)
+        var accountEmailOrName: String?
+        if let accountData = try? await sendRPC(account: account, path: "/2/users/get_current_account", body: nil),
+            let accountJSON = try? JSONSerialization.jsonObject(with: accountData) as? [String: Any]
+        {
+            if let email = accountJSON["email"] as? String, !email.isEmpty {
+                accountEmailOrName = email
+            } else if let nameObj = accountJSON["name"] as? [String: Any],
+                let displayName = nameObj["display_name"] as? String,
+                !displayName.isEmpty
+            {
+                accountEmailOrName = displayName
+            }
+        }
+        return CloudQuotaInfo(usedBytes: used, totalBytes: total, accountEmailOrName: accountEmailOrName)
     }
 
     public func listDirectory(
