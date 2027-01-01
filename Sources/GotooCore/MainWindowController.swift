@@ -298,7 +298,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal var previewCloudTransferOverrideForTesting:
         (
             @Sendable (
-                CloudAccountConfig,
+                CloudDriveAccount,
                 FileEntry,
                 @escaping @Sendable (Double, Int64, Int64) -> Void,
                 TaskQueue.TaskItem
