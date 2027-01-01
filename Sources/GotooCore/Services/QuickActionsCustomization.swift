@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 /// Core built-in file actions that can be pinned to the floating Quick Actions bar

@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import Foundation
 
 public enum TailscaleSource: String, Equatable, Hashable, Sendable {
