@@ -350,6 +350,41 @@ if [ -d "$ROOT/Resources/AppIcon.icon" ] && xcrun actool --version >/dev/null 2>
   TMP_ACTOOL=""
 fi
 
+DROPLET_HELPER="$APP/Contents/Helpers/GotooDropletLauncher"
+if [ ! -x "$DROPLET_HELPER" ]; then
+  echo "错误: 缺少内置助手二进制或不可执行: $DROPLET_HELPER" >&2
+  exit 1
+fi
+
+if [ ! -x "$TSNET_BIN" ]; then
+  if [ "$CONFIG" = "release" ] || [ "$REQUIRE_TSNET" = "1" ] || [ "$ALLOW_MISSING_TSNET" -ne 1 ]; then
+    echo "错误: 缺少内置助手二进制或不可执行: $TSNET_BIN" >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$TARGET_ARCH" ]; then
+  ARCH_CHECK_BINS=(
+    "$APP/Contents/MacOS/Gotoo"
+    "$DROPLET_HELPER"
+  )
+  if [ -e "$TSNET_BIN" ]; then
+    ARCH_CHECK_BINS+=("$TSNET_BIN")
+  fi
+  for bin in "${ARCH_CHECK_BINS[@]}"; do
+    if [ ! -x "$bin" ]; then
+      echo "错误: 待校验二进制缺失或不可执行: $bin" >&2
+      exit 1
+    fi
+    BIN_ARCHS="$(lipo -archs "$bin")"
+    echo "==> 校验架构: ${bin} (${BIN_ARCHS})"
+    if ! grep -Fxq "$TARGET_ARCH" <<< "${BIN_ARCHS// /$'\n'}"; then
+      echo "错误: 二进制 '${bin}' 缺少目标架构 '${TARGET_ARCH}' 切片（实际: '${BIN_ARCHS}'）" >&2
+      exit 1
+    fi
+  done
+fi
+
 SIGN_IDENTITY="${GOTOO_SIGN_IDENTITY:-}"
 SIGN_LABEL=""
 if [ -z "$SIGN_IDENTITY" ]; then
@@ -380,12 +415,10 @@ fi
 if [ -n "$KEYCHAIN_PATH" ]; then
   CODESIGN_ARGS+=(--keychain "$KEYCHAIN_PATH")
 fi
-if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
-  codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+if [ -x "$TSNET_BIN" ]; then
+  codesign "${CODESIGN_ARGS[@]}" "$TSNET_BIN" 2>&1 | tail -2
 fi
-if [ -x "$APP/Contents/Helpers/GotooDropletLauncher" ]; then
-  codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/GotooDropletLauncher" 2>&1 | tail -2
-fi
+codesign "${CODESIGN_ARGS[@]}" "$DROPLET_HELPER" 2>&1 | tail -2
 codesign "${CODESIGN_ARGS[@]}" "$APP" 2>&1 | tail -2
 codesign --verify --deep --strict -vvv "$APP"
 

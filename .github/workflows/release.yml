@@ -320,15 +320,22 @@ jobs:
             ./scripts/build-app.sh release --arch "$ARCH"
           fi
 
-          if [ ! -x "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet" ]; then
-            echo "::error::Missing bundled helper dist/Gotoo.app/Contents/Helpers/gotoo-tsnet"
-            exit 1
-          fi
+          for helper in \
+            "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet" \
+            "dist/Gotoo.app/Contents/Helpers/GotooDropletLauncher"; do
+            if [ ! -x "$helper" ]; then
+              echo "::error::Missing bundled helper ${helper}"
+              exit 1
+            fi
+          done
 
-          for bin in "dist/Gotoo.app/Contents/MacOS/Gotoo" "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet"; do
+          for bin in \
+            "dist/Gotoo.app/Contents/MacOS/Gotoo" \
+            "dist/Gotoo.app/Contents/Helpers/GotooDropletLauncher" \
+            "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet"; do
             BIN_ARCHS="$(lipo -archs "$bin")"
             echo "Verified architectures for ${bin}: ${BIN_ARCHS}"
-            if ! printf '%s\n' "$BIN_ARCHS" | tr ' ' '\n' | grep -Fxq "$ARCH"; then
+            if ! grep -Fxq "$ARCH" <<< "${BIN_ARCHS// /$'\n'}"; then
               echo "::error::Binary '${bin}' does not contain required '${ARCH}' slice (found: '${BIN_ARCHS}')"
               exit 1
             fi

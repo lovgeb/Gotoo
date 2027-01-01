@@ -70,7 +70,7 @@ Shared instructions and local verification commands for contributors and coding 
 > Note: `AGENTS.md` is tracked in Git. Keep personal, untracked workspace notes in a gitignored file such as `TODO.md`.
 
 - **Swift Package (`Package.swift`)**: Swift 6.0 / AppKit (macOS 14.0+), zero external Swift dependencies (links system `sqlite3`).
-  - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`)
+  - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`), `GotooDropletLauncher` (`Sources/GotooDropletLauncher`)
   - Test targets: `GotooAITests` (`Tests/GotooAITests/`), `GotooTests` (`Tests/GotooTests/`)
 - **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.27.4+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
 - **Plugin JS Tests (`Tests/PluginJSTests/`)**: Node.js 22 `node:test` unit tests (zero external npm dependencies) covering the built-in `soulver-calculator` plugin (`Sources/GotooCore/BuiltInPlugins/soulver-calculator/`).
