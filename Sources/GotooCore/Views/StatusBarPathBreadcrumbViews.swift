@@ -191,7 +191,8 @@ internal final class StatusBarBreadcrumbEllipsisButton: GotooFocusableView, NSSp
             attributes: attrs,
             in: NSRect(x: 4, y: 0, width: textW, height: bounds.height),
             isFlipped: false,
-            backingScale: scale
+            backingScale: scale,
+            centerByInkContent: true
         )
         let chevronBox = NSRect(x: bounds.width - 12, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
         GotooSymbolMetrics.drawCenteredSymbol(
@@ -519,7 +520,8 @@ internal final class StatusBarBreadcrumbSegmentView: GotooFocusableView, NSSprin
             attributes: attrs,
             in: NSRect(x: 5 + leadingReserve, y: 0, width: max(10, textW - leadingReserve), height: bounds.height),
             isFlipped: false,
-            backingScale: scale
+            backingScale: scale,
+            centerByInkContent: true
         )
         if let leadingSymbol {
             let iconBox = NSRect(x: 5, y: textMidY - bounds.height / 2, width: 12, height: bounds.height)

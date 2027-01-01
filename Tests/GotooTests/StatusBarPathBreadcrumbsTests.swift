@@ -80,6 +80,7 @@ struct StatusBarPathBreadcrumbsTests {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         let pathBar = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         window.contentView?.addSubview(pathBar)
         pathBar.layoutSubtreeIfNeeded()
@@ -283,7 +284,8 @@ struct StatusBarPathBreadcrumbsTests {
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: beta, withIntermediateDirectories: true)
 
-        let (_, pathBar) = makeHostedPathBar(width: 640)
+        let (window, pathBar) = makeHostedPathBar(width: 640)
+        defer { _ = window }
         var presentedMenu: NSMenu?
         var navigated: [URL] = []
         pathBar.onPresentSiblingMenuForTesting = { menu, _ in
