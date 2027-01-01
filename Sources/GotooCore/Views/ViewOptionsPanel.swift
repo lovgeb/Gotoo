@@ -769,6 +769,9 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         if pane.isShowingAboutMac {
             return AboutMacLocationURL.localizedTitle
         }
+        if pane.isShowingBookmarks {
+            return pane.activePaneTab.displayTitle
+        }
         if ProjectHubLocationURL.isHubURL(pane.currentURL) {
             return pane.activePaneTab.displayTitle
         }

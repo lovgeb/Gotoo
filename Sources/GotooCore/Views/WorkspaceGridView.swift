@@ -497,7 +497,12 @@ public final class PaneView: GotooFocusableView {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onAboutMacCopiedPicture: ((Data) -> Void)?
+    public var onAboutMacSavedPNG: ((URL) -> Void)?
+    public var onAboutMacSavePNGFailed: ((String) -> Void)?
+    public var onAboutMacLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
+    public var onHomeCustomBackgroundSampleChanged: ((UUID, HomeBackdropColorSample?) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
@@ -520,6 +525,7 @@ public final class PaneView: GotooFocusableView {
     public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: ((UUID) -> Void)?
     public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
+    public var onExitFlatViewRequested: ((UUID) -> Void)?
     public var onBeginPaneTabDrag: ((UUID, UUID, Int, NSRect, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneTabDrag: ((NSPoint) -> Void)?
     public var onEndPaneTabDrag: ((NSPoint) -> Void)?
@@ -785,6 +791,10 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onDownloadsTidyBarDismissed?(self.paneID)
         }
+        browserView.onExitFlatViewRequested = { [weak self] in
+            guard let self else { return }
+            self.onExitFlatViewRequested?(self.paneID)
+        }
         browserView.onRetryRemoteLoad = { [weak self] in
             guard let self else { return }
             self.onRetryRemoteLoad?(self.paneID)
@@ -863,9 +873,25 @@ public final class PaneView: GotooFocusableView {
         browserView.onAboutMacCopiedText = { [weak self] text in
             self?.onAboutMacCopiedText?(text)
         }
+        browserView.onAboutMacCopiedPicture = { [weak self] data in
+            self?.onAboutMacCopiedPicture?(data)
+        }
+        browserView.onAboutMacSavedPNG = { [weak self] url in
+            self?.onAboutMacSavedPNG?(url)
+        }
+        browserView.onAboutMacSavePNGFailed = { [weak self] message in
+            self?.onAboutMacSavePNGFailed?(message)
+        }
+        browserView.onAboutMacLayoutModeChanged = { [weak self] mode in
+            self?.onAboutMacLayoutModeChanged?(mode)
+        }
         browserView.onHomeCustomizationChanged = { [weak self] settings in
             guard let self else { return }
             self.onHomeCustomizationChanged?(self.paneID, settings)
+        }
+        browserView.onHomeCustomBackgroundSampleChanged = { [weak self] sample in
+            guard let self else { return }
+            self.onHomeCustomBackgroundSampleChanged?(self.paneID, sample)
         }
 
         watcher.onChange = { [weak self] in
@@ -3587,6 +3613,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onDownloadsTidyBarDismissed = { [weak self] pid in
             self?.paneActionProxy?.onDownloadsTidyBarDismissed?(pid)
         }
+        pv.onExitFlatViewRequested = { [weak self] pid in
+            self?.paneActionProxy?.onExitFlatViewRequested?(pid)
+        }
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
@@ -3606,8 +3635,15 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onOpenSmartClean = { [weak self] in self?.paneActionProxy?.onOpenSmartClean?() }
         pv.onAboutMacRefreshRequested = { [weak self] pid in self?.paneActionProxy?.onAboutMacRefreshRequested?(pid) }
         pv.onAboutMacCopiedText = { [weak self] text in self?.paneActionProxy?.onAboutMacCopiedText?(text) }
+        pv.onAboutMacCopiedPicture = { [weak self] data in self?.paneActionProxy?.onAboutMacCopiedPicture?(data) }
+        pv.onAboutMacSavedPNG = { [weak self] url in self?.paneActionProxy?.onAboutMacSavedPNG?(url) }
+        pv.onAboutMacSavePNGFailed = { [weak self] message in self?.paneActionProxy?.onAboutMacSavePNGFailed?(message) }
+        pv.onAboutMacLayoutModeChanged = { [weak self] mode in self?.paneActionProxy?.onAboutMacLayoutModeChanged?(mode) }
         pv.onHomeCustomizationChanged = { [weak self] pid, settings in
             self?.paneActionProxy?.onHomeCustomizationChanged?(pid, settings)
+        }
+        pv.onHomeCustomBackgroundSampleChanged = { [weak self] pid, sample in
+            self?.paneActionProxy?.onHomeCustomBackgroundSampleChanged?(pid, sample)
         }
         pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
@@ -3712,6 +3748,7 @@ public final class PaneViewActionProxy {
     public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: ((UUID) -> Void)?
     public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?
+    public var onExitFlatViewRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
@@ -3721,7 +3758,12 @@ public final class PaneViewActionProxy {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onAboutMacCopiedPicture: ((Data) -> Void)?
+    public var onAboutMacSavedPNG: ((URL) -> Void)?
+    public var onAboutMacSavePNGFailed: ((String) -> Void)?
+    public var onAboutMacLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
+    public var onHomeCustomBackgroundSampleChanged: ((UUID, HomeBackdropColorSample?) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?

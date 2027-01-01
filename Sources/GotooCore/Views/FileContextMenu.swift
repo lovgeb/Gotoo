@@ -48,6 +48,7 @@ public final class FileContextMenu: NSObject {
         case addToStash
         case mergeFolders
         case flattenFolders
+        case flatViewSelectedFolders
         case invertSelection
         case imageTransform(ImageTransform)
         case convertImages
@@ -58,6 +59,8 @@ public final class FileContextMenu: NSObject {
         case resetFolderAppearance
         case compress
         case compressWithOptions
+        case splitFile
+        case combineFiles
         case browseArchive
         case openArchiveWithSystem
         case extract
@@ -68,6 +71,8 @@ public final class FileContextMenu: NSObject {
         case archiveCopyInternalPath
         case calculateHash
         case copyPath(PathCopyStyle)
+        case copyWebURL
+        case openWebURL
         case openEnclosingFolder
         case revealInFinder
         case share
@@ -200,7 +205,8 @@ public final class FileContextMenu: NSObject {
         supportsRemoteSSH: Bool = false,
         pane: PaneState? = nil,
         remoteServerKind: ServerProtocolKind? = nil,
-        settings: UserSettings? = nil
+        settings: UserSettings? = nil,
+        hasWebURLMapping: Bool = false
     ) -> NSMenu {
         activeStripMenuController = nil
         let menu = NSMenu()
@@ -421,6 +427,21 @@ public final class FileContextMenu: NSObject {
                     #selector(actCopyURL),
                     enabled: true
                 )
+                if hasWebURLMapping {
+                    copyPathSub.addItem(.separator())
+                    add(
+                        copyPathSub,
+                        GotooL10n.text("contextMenu.copyWebURL", defaultValue: "Copy Web URL"),
+                        #selector(actCopyWebURL),
+                        enabled: true
+                    )
+                    add(
+                        copyPathSub,
+                        GotooL10n.text("contextMenu.openWebURL", defaultValue: "Open Web URL"),
+                        #selector(actOpenWebURL),
+                        enabled: true
+                    )
+                }
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
                 add(
@@ -1333,6 +1354,27 @@ public final class FileContextMenu: NSObject {
         archiveSub.autoenablesItems = false
         add(archiveSub, GotooL10n.text("contextMenu.compressToZip", defaultValue: "Compress to ZIP"), #selector(actCompress), enabled: true)
         add(archiveSub, GotooL10n.text("contextMenu.compressOptions", defaultValue: "Compression Options…"), #selector(actCompressOpts), enabled: true)
+        let canSplit = single && FileSplitCombineService.isSplittableEntry(entries[0])
+        let canCombine = FileSplitCombineService.isCombinableSelection(entries)
+        if canSplit || canCombine {
+            archiveSub.addItem(.separator())
+            if canSplit {
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.splitFile", defaultValue: "Split File…"),
+                    #selector(actSplitFile),
+                    enabled: true
+                )
+            }
+            if canCombine {
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.combineFiles", defaultValue: "Combine Files…"),
+                    #selector(actCombineFiles),
+                    enabled: true
+                )
+            }
+        }
         if single && entries[0].isArchive {
             archiveSub.addItem(.separator())
             add(
@@ -1647,6 +1689,15 @@ public final class FileContextMenu: NSObject {
         if entries.filter(\.isDirectory).count >= 2 {
             linkMenu.addItem(.separator())
             add(linkMenu, GotooL10n.text("contextMenu.mergeFolders", defaultValue: "Merge Selected Folders…"), #selector(actMergeFolders), enabled: true)
+        }
+        if entries.contains(where: { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }) {
+            add(
+                linkMenu,
+                GotooL10n.text("contextMenu.flatViewSelectedFolders", defaultValue: "Flat View for Selected Folders"),
+                #selector(actFlatViewSelectedFolders),
+                enabled: true,
+                actionID: .toggleFlatViewSelected
+            )
         }
         if entries.contains(where: \.isDirectory) {
             add(linkMenu, GotooL10n.text("contextMenu.flattenFolders", defaultValue: "Flatten Folders"), #selector(actFlattenFolders), enabled: true)
@@ -2050,6 +2101,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actTouchDate() { onAction?(.touchDate) }
     @objc private func actMergeFolders() { onAction?(.mergeFolders) }
     @objc private func actFlattenFolders() { onAction?(.flattenFolders) }
+    @objc private func actFlatViewSelectedFolders() { onAction?(.flatViewSelectedFolders) }
     @objc private func actSetTag(_ sender: NSMenuItem) {
         if let name = sender.representedObject as? String { onAction?(.setTag(name)) }
     }
@@ -2152,6 +2204,8 @@ public final class FileContextMenu: NSObject {
     }
     @objc private func actCompress() { onAction?(.compress) }
     @objc private func actCompressOpts() { onAction?(.compressWithOptions) }
+    @objc private func actSplitFile() { onAction?(.splitFile) }
+    @objc private func actCombineFiles() { onAction?(.combineFiles) }
     @objc private func actBrowseArchive() { onAction?(.browseArchive) }
     @objc private func actOpenArchiveWithSystem() { onAction?(.openArchiveWithSystem) }
     @objc private func actExtract() { onAction?(.extract) }
@@ -2192,6 +2246,8 @@ public final class FileContextMenu: NSObject {
     @objc private func actCopyShell() { onAction?(.copyPath(.shellEscaped)) }
     @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }
     @objc private func actCopyURL() { onAction?(.copyPath(.fileURL)) }
+    @objc private func actCopyWebURL() { onAction?(.copyWebURL) }
+    @objc private func actOpenWebURL() { onAction?(.openWebURL) }
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }

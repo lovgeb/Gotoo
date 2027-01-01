@@ -2491,6 +2491,43 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         refreshHeaderState()
     }
 
+    @discardableResult
+    public func runAllowlistedCommand(
+        in directory: URL,
+        executablePath: String,
+        shell configuredShell: String,
+        fontSize: CGFloat,
+        fontFamily: String = AppState.shared.settings.terminalFontFamily
+    ) -> Bool {
+        let resolvedShell = TerminalService.resolvedShellPath(configured: configuredShell)
+        guard
+            let launchCommand = TerminalService.safeAgentLaunchCommand(
+                binaryPath: executablePath,
+                workingDirectory: directory.standardizedFileURL.path,
+                shellPath: resolvedShell
+            )
+        else {
+            return false
+        }
+        activate(
+            for: directory,
+            shell: configuredShell,
+            fontSize: fontSize,
+            fontFamily: fontFamily,
+            forceChangeDirectory: false
+        )
+        guard let session = activeSession, let pty = session.pty, pty.isRunning else {
+            return false
+        }
+        pty.write(launchCommand)
+        session.currentDirectory = directory.standardizedFileURL
+        session.title = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
+        syncTabBar()
+        refreshHeaderState()
+        focusTerminal()
+        return true
+    }
+
     public func openNewLocalSession(in directory: URL? = nil, shell: String? = nil) {
         let dir =
             (directory?.isFileURL == true ? directory?.standardizedFileURL : nil)

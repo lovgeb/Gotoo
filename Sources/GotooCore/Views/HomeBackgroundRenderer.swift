@@ -122,6 +122,24 @@ public struct HomeSurfaceStyle: Sendable {
     public let surfaceTheme: ResolvedTheme
 }
 
+/// Contrast-resolved frosted backdrop tokens for `SidebarView` when matched to the Home background.
+public struct SidebarBackdropStyle: Sendable {
+    public let isMatched: Bool
+    public let isDarkBackdrop: Bool
+    public let backdropLuminance: Double
+    public let visualEffectMaterial: NSVisualEffectView.Material
+    public let visualEffectAppearanceName: NSAppearance.Name
+    public let tintColor: NSColor
+    public let effectiveSurfaceColor: NSColor
+    public let bottomFadeScrimColor: NSColor
+    public let inkPrimary: NSColor
+    public let inkSecondary: NSColor
+    public let inkTertiary: NSColor
+    public let sectionTitleColor: NSColor
+    public let accent: NSColor
+    public let surfaceTheme: ResolvedTheme
+}
+
 /// Procedural CoreGraphics gradient definitions, off-main-thread custom image downscaling/blur,
 /// and automatic WCAG contrast calculation for the Home start surface.
 public enum HomeBackgroundRenderer {
@@ -454,6 +472,193 @@ public enum HomeBackgroundRenderer {
         )
     }
 
+    /// Resolves frosted material, translucent tint, bottom fade scrim, and WCAG-verified ink tokens for `SidebarView`.
+    /// Falls back cleanly to static `baseTheme.sidebarBackground` / `sidebarBackgroundInactive` when matching is disabled
+    /// or when no active Home background is resolved.
+    public static func resolveSidebarBackdropStyle(
+        baseTheme: ResolvedTheme,
+        config: HomeBackgroundConfig,
+        customImageLoaded: Bool,
+        customAverageRGB: HomeBackgroundRGB?,
+        customBrightestRGB: HomeBackgroundRGB? = nil,
+        customDarkestRGB: HomeBackgroundRGB? = nil,
+        isWindowActive: Bool = true
+    ) -> SidebarBackdropStyle {
+        let fallbackBg = isWindowActive ? baseTheme.sidebarBackground : baseTheme.sidebarBackgroundInactive
+        guard
+            config.matchSidebar,
+            let backdropRGB = effectiveBackdropRGB(
+                for: config,
+                customImageLoaded: customImageLoaded,
+                customAverageRGB: customAverageRGB
+            )
+        else {
+            return SidebarBackdropStyle(
+                isMatched: false,
+                isDarkBackdrop: baseTheme.isDark,
+                backdropLuminance: relativeLuminance(of: fallbackBg),
+                visualEffectMaterial: .sidebar,
+                visualEffectAppearanceName: baseTheme.isDark ? .darkAqua : .aqua,
+                tintColor: fallbackBg,
+                effectiveSurfaceColor: fallbackBg,
+                bottomFadeScrimColor: fallbackBg,
+                inkPrimary: baseTheme.inkPrimary,
+                inkSecondary: baseTheme.inkSecondary,
+                inkTertiary: baseTheme.inkTertiary,
+                sectionTitleColor: baseTheme.sidebarSectionTitle,
+                accent: baseTheme.accent,
+                surfaceTheme: baseTheme
+            )
+        }
+
+        let backdropLum = relativeLuminance(of: backdropRGB)
+        let isDarkBackdrop = backdropLum < 0.42
+        let extremes = effectiveBackdropExtremes(
+            for: config,
+            customImageLoaded: customImageLoaded,
+            customAverageRGB: customAverageRGB,
+            customBrightestRGB: customBrightestRGB,
+            customDarkestRGB: customDarkestRGB
+        )
+        let brightestBackdropRGB = extremes?.brightest ?? backdropRGB
+        let darkestBackdropRGB = extremes?.darkest ?? backdropRGB
+        let worstCaseBackdropRGB = isDarkBackdrop ? brightestBackdropRGB : darkestBackdropRGB
+        let luminanceSpread = max(
+            0.0,
+            relativeLuminance(of: brightestBackdropRGB) - relativeLuminance(of: darkestBackdropRGB)
+        )
+
+        let tintAlpha: CGFloat
+        if baseTheme.isIncreasedContrast {
+            tintAlpha = isDarkBackdrop ? 0.88 : 0.90
+        } else {
+            let baseAlpha: CGFloat = isDarkBackdrop ? 0.70 : 0.76
+            let maxVarianceBoost: CGFloat = isDarkBackdrop ? 0.14 : 0.12
+            let normalizedSpread = min(1.0, max(0.0, (luminanceSpread - 0.20) / 0.65))
+            tintAlpha = min(
+                isDarkBackdrop ? 0.86 : 0.88,
+                baseAlpha + CGFloat(normalizedSpread) * maxVarianceBoost
+            )
+        }
+
+        let surfaceAnchor = isDarkBackdrop ? HomeBackgroundRGB(hex: 0x111621) : HomeBackgroundRGB(hex: 0xF7F9FC)
+        let tintBaseRGB = backdropRGB.blended(with: surfaceAnchor, fraction: isDarkBackdrop ? 0.56 : 0.62)
+        let tintColor = tintBaseRGB.nsColor.withAlphaComponent(tintAlpha)
+        let effectiveSurface = tintColor.composited(over: worstCaseBackdropRGB.nsColor)
+        let bottomFadeScrimColor = tintColor.composited(over: backdropRGB.nsColor)
+
+        let targetInk = isDarkBackdrop ? NSColor(hex: 0xF8FAFC) : NSColor(hex: 0x111827)
+        let primarySeed = isDarkBackdrop ? NSColor(hex: 0xF3F6FA) : NSColor(hex: 0x131922)
+        let secondarySeed = isDarkBackdrop ? NSColor(hex: 0xCBD5E1) : NSColor(hex: 0x374151)
+        let tertiarySeed = isDarkBackdrop ? NSColor(hex: 0x9CA3AF) : NSColor(hex: 0x4B5563)
+
+        let minPrimaryRatio = baseTheme.isIncreasedContrast ? 7.0 : 4.5
+        let inkPrimary = primarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: minPrimaryRatio,
+            target: targetInk
+        )
+        let inkSecondary = secondarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 4.5,
+            target: targetInk
+        )
+        let inkTertiary = tertiarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 4.5,
+            target: targetInk
+        )
+        let sectionTitleColor = tertiarySeed.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 4.5,
+            target: targetInk
+        )
+
+        let polarityTheme = ResolvedTheme.resolve(
+            preset: baseTheme.preset,
+            isDark: isDarkBackdrop,
+            increasedContrast: baseTheme.isIncreasedContrast,
+            differentiateWithoutColor: baseTheme.differentiateWithoutColor
+        )
+        let accent = polarityTheme.accent.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: 3.0,
+            target: targetInk
+        )
+        let surfaceTheme = ResolvedTheme(
+            preset: polarityTheme.preset,
+            isDark: polarityTheme.isDark,
+            isIncreasedContrast: polarityTheme.isIncreasedContrast,
+            differentiateWithoutColor: polarityTheme.differentiateWithoutColor,
+            windowBackground: polarityTheme.windowBackground,
+            sidebarBackground: effectiveSurface,
+            sidebarBackgroundInactive: effectiveSurface,
+            canvasBackground: polarityTheme.canvasBackground,
+            surfaceBackground: polarityTheme.surfaceBackground,
+            surfaceRaised: polarityTheme.surfaceRaised,
+            inputBackground: polarityTheme.inputBackground,
+            toolbarBackground: polarityTheme.toolbarBackground,
+            tabBarBackground: polarityTheme.tabBarBackground,
+            statusBarBackground: polarityTheme.statusBarBackground,
+            hairline: polarityTheme.hairline,
+            strokeStrong: polarityTheme.strokeStrong,
+            sheetInnerStroke: polarityTheme.sheetInnerStroke,
+            sheetOuterStroke: polarityTheme.sheetOuterStroke,
+            paneInactiveDim: polarityTheme.paneInactiveDim,
+            paneBorderOuter: polarityTheme.paneBorderOuter,
+            paneInnerRim: polarityTheme.paneInnerRim,
+            paneShadowOpacity: polarityTheme.paneShadowOpacity,
+            tabTrackBackground: polarityTheme.tabTrackBackground,
+            tabActiveBorder: polarityTheme.tabActiveBorder,
+            inkPrimary: inkPrimary,
+            inkSecondary: inkSecondary,
+            inkTertiary: inkTertiary,
+            sidebarSectionTitle: sectionTitleColor,
+            accent: accent,
+            accentSoft: polarityTheme.accentSoft,
+            accentForeground: polarityTheme.accentForeground,
+            controlBg: polarityTheme.controlBg,
+            controlHover: polarityTheme.controlHover,
+            controlPressed: polarityTheme.controlPressed,
+            controlBorder: polarityTheme.controlBorder,
+            controlBorderHover: polarityTheme.controlBorderHover,
+            controlBorderDisabled: polarityTheme.controlBorderDisabled,
+            sliderTrack: polarityTheme.sliderTrack,
+            sliderTrackDisabled: polarityTheme.sliderTrackDisabled,
+            progressTrack: polarityTheme.progressTrack,
+            sliderKnobFill: polarityTheme.sliderKnobFill,
+            sliderKnobFillDisabled: polarityTheme.sliderKnobFillDisabled,
+            sliderKnobStroke: polarityTheme.sliderKnobStroke,
+            shadowColor: polarityTheme.shadowColor,
+            rowHover: polarityTheme.rowHover,
+            rowSelected: polarityTheme.rowSelected,
+            rowSelectedUnfocused: polarityTheme.rowSelectedUnfocused,
+            sidebarSelected: polarityTheme.sidebarSelected,
+            danger: polarityTheme.danger,
+            dangerForeground: polarityTheme.dangerForeground,
+            success: polarityTheme.success,
+            warning: polarityTheme.warning,
+            searchHit: polarityTheme.searchHit
+        )
+
+        return SidebarBackdropStyle(
+            isMatched: true,
+            isDarkBackdrop: isDarkBackdrop,
+            backdropLuminance: backdropLum,
+            visualEffectMaterial: isDarkBackdrop ? .hudWindow : .popover,
+            visualEffectAppearanceName: isDarkBackdrop ? .darkAqua : .aqua,
+            tintColor: tintColor,
+            effectiveSurfaceColor: effectiveSurface,
+            bottomFadeScrimColor: bottomFadeScrimColor,
+            inkPrimary: inkPrimary,
+            inkSecondary: inkSecondary,
+            inkTertiary: inkTertiary,
+            sectionTitleColor: sectionTitleColor,
+            accent: accent,
+            surfaceTheme: surfaceTheme
+        )
+    }
+
     private struct SharedCIContextBox: @unchecked Sendable {
         let context = CIContext(options: [.useSoftwareRenderer: false])
     }
@@ -468,6 +673,7 @@ public enum HomeBackgroundRenderer {
     private struct BlurredImageCacheKey: Hashable, Sendable {
         let decodedKey: DecodedImageCacheKey
         let roundedBlurRadius: Int
+        let imageStyle: HomeBackgroundImageStyle
     }
 
     private struct CachedDecodedImage: Sendable {
@@ -486,6 +692,7 @@ public enum HomeBackgroundRenderer {
         var accessTick: UInt64 = 0
         var decodeCount: Int = 0
         var blurCount: Int = 0
+        var mosaicCount: Int = 0
 
         mutating func nextTick() -> UInt64 {
             accessTick &+= 1
@@ -533,6 +740,7 @@ public enum HomeBackgroundRenderer {
             state.accessTick = 0
             state.decodeCount = 0
             state.blurCount = 0
+            state.mosaicCount = 0
         }
     }
 
@@ -544,11 +752,16 @@ public enum HomeBackgroundRenderer {
         customImageCache.withLock { $0.blurCount }
     }
 
-    /// Loads, validates, downscales, and optionally blurs a local custom image off the main thread.
+    internal nonisolated static var customImageMosaicCountForTesting: Int {
+        customImageCache.withLock { $0.mosaicCount }
+    }
+
+    /// Loads, validates, downscales, and optionally applies mosaic and/or blur to a local custom image off the main thread.
     /// Returns `nil` if the file is missing, is a directory, or cannot be decoded as an image.
     public static func loadCustomImage(
         path: String,
         blurRadius: Double,
+        imageStyle: HomeBackgroundImageStyle = .photo,
         maxPixelSize: Int = defaultMaxCustomImagePixels
     ) async -> HomeCustomImageResult? {
         guard !Task.isCancelled else { return nil }
@@ -558,6 +771,7 @@ public enum HomeBackgroundRenderer {
             loadCustomImageInternal(
                 path: path,
                 blurRadius: clampedBlur,
+                imageStyle: imageStyle,
                 maxPixelSize: clampedMaxPixels,
                 checkCancellation: true
             )
@@ -572,11 +786,13 @@ public enum HomeBackgroundRenderer {
     public nonisolated static func loadCustomImageSync(
         path: String,
         blurRadius: Double = 0,
+        imageStyle: HomeBackgroundImageStyle = .photo,
         maxPixelSize: Int = defaultMaxCustomImagePixels
     ) -> HomeCustomImageResult? {
         loadCustomImageInternal(
             path: path,
             blurRadius: blurRadius,
+            imageStyle: imageStyle,
             maxPixelSize: maxPixelSize,
             checkCancellation: false
         )
@@ -585,6 +801,7 @@ public enum HomeBackgroundRenderer {
     private nonisolated static func loadCustomImageInternal(
         path: String,
         blurRadius: Double,
+        imageStyle: HomeBackgroundImageStyle,
         maxPixelSize: Int,
         checkCancellation: Bool
     ) -> HomeCustomImageResult? {
@@ -622,7 +839,8 @@ public enum HomeBackgroundRenderer {
         )
         let blurredKey = BlurredImageCacheKey(
             decodedKey: decodedKey,
-            roundedBlurRadius: roundedBlur
+            roundedBlurRadius: roundedBlur,
+            imageStyle: imageStyle
         )
 
         if let cachedResult = customImageCache.withLock({ state -> HomeCustomImageResult? in
@@ -684,15 +902,29 @@ public enum HomeBackgroundRenderer {
             return nil
         }
 
+        var processedImage = downscaled
+        if imageStyle == .mosaic {
+            let tileScale = mosaicTileScale(for: processedImage)
+            if let mosaicked = applyMosaic(to: processedImage, tileScale: tileScale) {
+                processedImage = mosaicked
+            }
+            customImageCache.withLock { state in
+                state.mosaicCount += 1
+            }
+        }
+        if checkCancellation && Task.isCancelled {
+            return nil
+        }
+
         let finalImage: CGImage
         if roundedBlur > 0 {
-            let blurred = applyGaussianBlur(to: downscaled, radius: Double(roundedBlur))
+            let blurred = applyGaussianBlur(to: processedImage, radius: Double(roundedBlur))
             customImageCache.withLock { state in
                 state.blurCount += 1
             }
-            finalImage = blurred ?? downscaled
+            finalImage = blurred ?? processedImage
         } else {
-            finalImage = downscaled
+            finalImage = processedImage
         }
 
         if checkCancellation && Task.isCancelled {
@@ -713,6 +945,24 @@ public enum HomeBackgroundRenderer {
             state.trimBlurredCache(maxEntries: maxCachedBlurredImages)
         }
         return result
+    }
+
+    private nonisolated static func mosaicTileScale(for cgImage: CGImage) -> Double {
+        let minDimension = Double(min(cgImage.width, cgImage.height))
+        let target = (minDimension / 24.0).rounded()
+        return max(12.0, min(48.0, target))
+    }
+
+    private nonisolated static func applyMosaic(to cgImage: CGImage, tileScale: Double) -> CGImage? {
+        let ciImage = CIImage(cgImage: cgImage)
+        let extent = ciImage.extent
+        guard !extent.isEmpty else { return nil }
+        guard let filter = CIFilter(name: "CIPixellate") else { return nil }
+        filter.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
+        filter.setValue(max(4.0, tileScale), forKey: kCIInputScaleKey)
+        filter.setValue(CIVector(x: extent.midX, y: extent.midY), forKey: kCIInputCenterKey)
+        guard let output = filter.outputImage?.cropped(to: extent) else { return nil }
+        return sharedCIContextBox.context.createCGImage(output, from: extent)
     }
 
     private nonisolated static func applyGaussianBlur(to cgImage: CGImage, radius: Double) -> CGImage? {
@@ -873,7 +1123,7 @@ internal final class HomeBackdropView: NSView {
             )
             ctx.saveGState()
             ctx.clip(to: bounds)
-            ctx.interpolationQuality = .high
+            ctx.interpolationQuality = (config.imageStyle == .mosaic && config.blurRadius <= 0.5) ? .none : .high
             ctx.draw(cgImage, in: drawRect)
             let scrimOpacity = CGFloat(HomeBackgroundConfig.clampTintOpacity(config.tintOpacity))
             if scrimOpacity > 0.001 {

@@ -1600,6 +1600,38 @@
           }
         }
       }
+    },
+    "mcp.action.writePendingQueue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write pending approval queue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入待审队列"
+          }
+        }
+      }
+    },
+    "mcp.policy.outOfScopeDirectory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Policy rejected: directory is outside allowed indexedRoots or matches privacy ignore rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全策略拒绝：目录不在允许的索引根目录（indexedRoots）内或命中隐私忽略规则"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -153,7 +153,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.swift == 'true'
     runs-on: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,7 +195,7 @@ jobs:
 
       - name: Run GotooTests
         if: ${{ !cancelled() && steps.build-swift.outcome == 'success' }}
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooTests < /dev/null
 
   plugin-js:

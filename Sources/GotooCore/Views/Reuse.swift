@@ -371,8 +371,9 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
 
     private var originalName: String = ""
     private var finishCallback: ((String?) -> Void)?
+    public var onTextChanged: ((String) -> Void)?
 
-    public static func stemSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
+    nonisolated public static func stemSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
         let ns = name as NSString
         if !isDirectory && !ns.pathExtension.isEmpty {
             let stem = ns.deletingPathExtension
@@ -422,6 +423,19 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
         }
     }
 
+    public func applyFormatPreset(_ preset: NewFileFormatPreset) {
+        guard isEditable else { return }
+        let currentText = (currentEditor() as? NSTextView)?.string ?? stringValue
+        let (updated, stemRange) = NewFileFormatPreset.applying(preset, to: currentText)
+        if let editor = currentEditor() as? NSTextView {
+            editor.string = updated
+            editor.selectedRange = stemRange
+        } else {
+            stringValue = updated
+        }
+        onTextChanged?(updated)
+    }
+
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             complete(commit: true)
@@ -434,6 +448,11 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
         return false
     }
 
+    public func controlTextDidChange(_ obj: Notification) {
+        guard isEditable else { return }
+        onTextChanged?(stringValue)
+    }
+
     public func controlTextDidEndEditing(_ obj: Notification) {
         complete(commit: true)
     }
@@ -441,6 +460,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
     private func complete(commit: Bool) {
         guard let callback = finishCallback else { return }
         finishCallback = nil
+        onTextChanged = nil
         isEditable = false
         let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if commit && !trimmed.isEmpty && trimmed != originalName {
@@ -448,6 +468,346 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
         } else {
             callback(nil)
         }
+    }
+}
+
+/// 不抢占焦点的行内新建文件格式选择条（展示 Text / Markdown / Rich Text / HTML / JSON / CSV 快捷胶囊）。
+@MainActor
+public final class InlineNewFileFormatBar: NSView {
+
+    public static let barHeight: CGFloat = 30
+    public static let chipHeight: CGFloat = 22
+    public static let horizontalPadding: CGFloat = 5
+    public static let chipSpacing: CGFloat = 4
+
+    public var onSelectPreset: ((NewFileFormatPreset) -> Void)?
+
+    public var selectedPreset: NewFileFormatPreset? {
+        didSet {
+            guard oldValue != selectedPreset else { return }
+            syncChipSelection()
+        }
+    }
+
+    private var chips: [InlineNewFileFormatChipView] = []
+    private var typographyTier: TypographyTier = .standard
+
+    public override var acceptsFirstResponder: Bool { false }
+    public override var needsPanelToBecomeKey: Bool { false }
+    public override var mouseDownCanMoveWindow: Bool { false }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = DesignTokens.radiusControl
+        setAccessibilityElement(false)
+        setAccessibilityRole(.group)
+
+        for preset in NewFileFormatPreset.allCases {
+            let chip = InlineNewFileFormatChipView(preset: preset)
+            chip.onSelect = { [weak self] selected in
+                self?.selectedPreset = selected
+                self?.onSelectPreset?(selected)
+            }
+            addSubview(chip)
+            chips.append(chip)
+        }
+        applyTheme()
+        syncChipSelection()
+    }
+
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    public override func mouseDown(with event: NSEvent) {
+        // Absorb clicks on padding so the underlying browser view does not steal focus from the rename field.
+    }
+
+    public var preferredSize: NSSize {
+        let totalChipsWidth = chips.reduce(CGFloat(0)) { $0 + $1.preferredWidth }
+        let totalSpacing = CGFloat(max(0, chips.count - 1)) * Self.chipSpacing
+        let width = totalChipsWidth + totalSpacing + Self.horizontalPadding * 2
+        return NSSize(width: ceil(width), height: Self.barHeight)
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let chipFont = resolvedChipFont()
+        for chip in chips {
+            chip.chipFont = chipFont
+        }
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        let chipFont = resolvedChipFont()
+        for chip in chips {
+            chip.chipFont = chipFont
+            chip.needsDisplay = true
+        }
+        layer?.backgroundColor = theme.surfaceRaised.cgColor
+        layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        layer?.borderColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
+        shadow = NSShadow()
+        layer?.shadowColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.36 : 0.14).cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = 8
+        layer?.shadowOffset = CGSize(width: 0, height: -2)
+        needsDisplay = true
+    }
+
+    public override func layout() {
+        super.layout()
+        let availableWidth = max(0, bounds.width - Self.horizontalPadding * 2)
+        let preferredChipsWidth = chips.reduce(CGFloat(0)) { $0 + $1.preferredWidth }
+        let totalSpacing = CGFloat(max(0, chips.count - 1)) * Self.chipSpacing
+        let scale: CGFloat
+        if preferredChipsWidth + totalSpacing > availableWidth, preferredChipsWidth > 0 {
+            scale = max(0.5, (availableWidth - totalSpacing) / preferredChipsWidth)
+        } else {
+            scale = 1.0
+        }
+        var x = Self.horizontalPadding
+        let y = floor((bounds.height - Self.chipHeight) / 2)
+        for chip in chips {
+            let w = floor(chip.preferredWidth * scale)
+            chip.frame = NSRect(x: x, y: y, width: w, height: Self.chipHeight)
+            x += w + Self.chipSpacing
+        }
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let strokeWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let inset = strokeWidth / 2
+        let path = NSBezierPath(
+            roundedRect: bounds.insetBy(dx: inset, dy: inset),
+            xRadius: DesignTokens.radiusControl,
+            yRadius: DesignTokens.radiusControl
+        )
+        theme.surfaceRaised.setFill()
+        path.fill()
+        (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).setStroke()
+        path.lineWidth = strokeWidth
+        path.stroke()
+    }
+
+    /// 计算格式选择条在非翻转坐标系（`FileBrowserView`）中的锚定位置：默认紧贴重命名输入框下方，靠近底边时自动翻转至上方。
+    public static func resolvedFrame(
+        anchorRect: NSRect,
+        containerBounds: NSRect,
+        barSize: NSSize,
+        spacing: CGFloat = 4,
+        margin: CGFloat = 6
+    ) -> NSRect {
+        let maxWidth = max(0, containerBounds.width - margin * 2)
+        let width = min(barSize.width, maxWidth)
+        let height = barSize.height
+        let minX = containerBounds.minX + margin
+        let maxX = max(minX, containerBounds.maxX - margin - width)
+        let x = min(max(anchorRect.minX, minX), maxX)
+
+        let belowY = anchorRect.minY - spacing - height
+        let y: CGFloat
+        if belowY >= containerBounds.minY + margin {
+            y = belowY
+        } else {
+            let aboveY = anchorRect.maxY + spacing
+            let maxY = max(containerBounds.minY + margin, containerBounds.maxY - margin - height)
+            y = min(maxY, aboveY)
+        }
+        return NSRect(x: round(x), y: round(y), width: ceil(width), height: height)
+    }
+
+    private func syncChipSelection() {
+        for chip in chips {
+            chip.isSelectedChip = (chip.preset == selectedPreset)
+        }
+    }
+
+    private func resolvedChipFont() -> NSFont {
+        let baseSize = DesignTokens.typography(for: typographyTier).listMetaFont.pointSize
+        return DesignTokens.fontMedium(max(10.5, min(12.5, baseSize)))
+    }
+
+    internal var chipCountForTesting: Int { chips.count }
+    internal var chipFramesForTesting: [NSRect] { chips.map(\.frame) }
+    internal var chipToolTipsForTesting: [String] { chips.compactMap(\.toolTip) }
+
+    internal func chipViewForTesting(_ preset: NewFileFormatPreset) -> NSControl? {
+        chips.first { $0.preset == preset }
+    }
+
+    internal func clickChipForTesting(_ preset: NewFileFormatPreset) {
+        guard let chip = chips.first(where: { $0.preset == preset }) else { return }
+        chip.triggerSelectionForTesting()
+    }
+}
+
+@MainActor
+private final class InlineNewFileFormatChipView: NSControl {
+
+    let preset: NewFileFormatPreset
+    var onSelect: ((NewFileFormatPreset) -> Void)?
+
+    var isSelectedChip: Bool = false {
+        didSet {
+            guard oldValue != isSelectedChip else { return }
+            setAccessibilityValue(isSelectedChip ? 1 : 0)
+            needsDisplay = true
+        }
+    }
+
+    var chipFont: NSFont = DesignTokens.fontMedium(11) {
+        didSet { needsDisplay = true }
+    }
+
+    private var isHovered = false
+    private var isPressed = false
+    private var hoverArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { false }
+    override var needsPanelToBecomeKey: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    init(preset: NewFileFormatPreset) {
+        self.preset = preset
+        super.init(frame: .zero)
+        refusesFirstResponder = true
+        toolTip = preset.toolTip
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(preset.toolTip)
+        setAccessibilityValue(0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var preferredWidth: CGFloat {
+        let textWidth = ceil((preset.localizedTitle as NSString).size(withAttributes: [.font: chipFont]).width)
+        return max(38, textWidth + 14)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea {
+            removeTrackingArea(hoverArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(pt)
+        if isPressed != inside {
+            isPressed = inside
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(pt)
+        if isPressed {
+            isPressed = false
+            needsDisplay = true
+        }
+        if inside {
+            onSelect?(preset)
+        }
+    }
+
+    func triggerSelectionForTesting() {
+        onSelect?(preset)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let strokeWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let inset = strokeWidth / 2
+        let path = NSBezierPath(
+            roundedRect: bounds.insetBy(dx: inset, dy: inset),
+            xRadius: DesignTokens.radiusMicro,
+            yRadius: DesignTokens.radiusMicro
+        )
+
+        let bg: NSColor
+        let border: NSColor
+        let fg: NSColor
+        if isSelectedChip {
+            bg = theme.accentSoft
+            border = theme.accent.withAlphaComponent(theme.isIncreasedContrast ? 0.85 : 0.32)
+            fg = theme.accent.blendedToEnsureContrast(
+                over: theme.accentSoft.composited(over: theme.surfaceRaised),
+                minimumRatio: 4.5,
+                target: theme.inkPrimary
+            )
+        } else if isPressed {
+            bg = theme.controlPressed
+            border = theme.isIncreasedContrast ? theme.strokeStrong : theme.controlBorderHover
+            fg = theme.inkPrimary
+        } else if isHovered {
+            bg = theme.controlHover
+            border = theme.isIncreasedContrast ? theme.strokeStrong : theme.controlBorderHover
+            fg = theme.inkPrimary
+        } else {
+            bg = theme.controlBg
+            border = theme.isIncreasedContrast ? theme.strokeStrong : theme.controlBorder
+            fg = theme.inkPrimary
+        }
+
+        bg.setFill()
+        path.fill()
+        border.setStroke()
+        path.lineWidth = strokeWidth
+        path.stroke()
+
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: chipFont,
+            .foregroundColor: fg,
+        ]
+        GotooTextMetrics.drawOpticallyCenteredText(
+            preset.localizedTitle,
+            attributes: attrs,
+            in: bounds,
+            alignment: .center,
+            isFlipped: isFlipped,
+            backingScale: scale
+        )
     }
 }
 
@@ -740,6 +1100,9 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
     }
 
     private func shiftedRect(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
+        if wraps && forEditor {
+            return rect
+        }
         let activeFont = self.font ?? DesignTokens.fontBody(13)
         let offset: CGFloat =
             if forEditor {
@@ -756,6 +1119,10 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
                 forBounds: NSRect(x: 0, y: 0, width: max(1, rect.width), height: .greatestFiniteMagnitude)
             ).height)
         return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineH, rect.maxY - topY))
+    }
+
+    internal func shiftedRectForTesting(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
+        shiftedRect(for: rect, clampTop: clampTop, forEditor: forEditor)
     }
 
     public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {

@@ -737,6 +737,10 @@ struct PerFolderViewOptionsTests {
         #expect(aboutMacPane.isCustomVirtualScreen == true)
         #expect(aboutMacPane.supportsFolderViewOptions == false)
 
+        let bookmarksPane = PaneState(currentURL: BookmarksLocationURL.allURL, viewMode: .list)
+        #expect(bookmarksPane.isCustomVirtualScreen == true)
+        #expect(bookmarksPane.supportsFolderViewOptions == false)
+
         let hubPane = PaneState(currentURL: ProjectHubLocationURL.make(hubID: UUID()), viewMode: .list)
         #expect(hubPane.isCustomVirtualScreen == true)
         #expect(hubPane.supportsFolderViewOptions == false)
@@ -798,6 +802,7 @@ struct PerFolderViewOptionsTests {
         let normalPane = PaneState(currentURL: dir, viewMode: .list)
         let homePane = PaneState(currentURL: HomeLocationURL.startURL, viewMode: .list)
         let aboutMacPane = PaneState(currentURL: AboutMacLocationURL.overviewURL, viewMode: .list)
+        let bookmarksPane = PaneState(currentURL: BookmarksLocationURL.allURL, viewMode: .list)
         let defaultHubPane = PaneState(currentURL: ProjectHubLocationURL.make(hubID: UUID()), viewMode: .list)
         var namedHubPane = PaneState(currentURL: ProjectHubLocationURL.make(hubID: UUID()), viewMode: .list)
         var customTab = namedHubPane.activePaneTab
@@ -844,6 +849,14 @@ struct PerFolderViewOptionsTests {
         #expect(panelCtrl.panelForTesting.title == AboutMacLocationURL.localizedTitle)
         #expect(panelCtrl.folderBadgeLabelForTesting.stringValue == expectedHeader)
         #expect(panelCtrl.searchNoticeLabelForTesting.stringValue == expectedHint)
+        #expect(poster.posted.count == 1)
+
+        // Switching to Bookmarks uses localized Bookmarks title without duplicate announcements
+        panelCtrl.sync(pane: bookmarksPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isReadOnlyMode == true)
+        #expect(panelCtrl.panelForTesting.title == BookmarksLocationURL.localizedTitle)
+        #expect(panelCtrl.folderBadgeLabelForTesting.stringValue == expectedHeader)
         #expect(poster.posted.count == 1)
 
         // Switching to Project Hub uses default localized title or custom hub title
@@ -904,6 +917,7 @@ struct PerFolderViewOptionsTests {
         let virtualURLs: [URL] = [
             HomeLocationURL.startURL,
             AboutMacLocationURL.overviewURL,
+            BookmarksLocationURL.allURL,
             ProjectHubLocationURL.make(hubID: UUID()),
         ]
 

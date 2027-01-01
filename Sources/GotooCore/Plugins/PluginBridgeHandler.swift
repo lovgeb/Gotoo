@@ -23,6 +23,29 @@ public protocol PluginHostContext: AnyObject {
         urgent: Bool
     ) -> PluginReminderDeliveryResult
     func pluginReminderPolicy() -> PluginReminderPolicySnapshot
+    func launchTerminalCommand(
+        in directory: URL,
+        executablePath: String,
+        displayTitle: String
+    ) -> Result<String, PluginBridgeError>
+}
+
+extension PluginHostContext {
+    public func launchTerminalCommand(
+        in directory: URL,
+        executablePath: String,
+        displayTitle: String
+    ) -> Result<String, PluginBridgeError> {
+        .failure(
+            PluginBridgeError(
+                code: "host_unavailable",
+                message: GotooL10n.text(
+                    "plugin.agents.error.terminalHostUnavailable",
+                    defaultValue: "Terminal host is unavailable in this window"
+                )
+            )
+        )
+    }
 }
 
 /// 插件上报的绑定文件脏状态快照。
@@ -158,12 +181,20 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var openedFilePayload: [String: Any]?
     private var openedFileCanonicalURL: URL?
     private var inFlightPackageInspections: [String: Task<PackageInspectionReport, Never>] = [:]
+    private var lastPackageInspectionReport: PackageInspectionReport?
     public private(set) var dirtyState = PluginDirtyState()
     public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
     public var packagesInspectorForTesting: (@Sendable ([PackageManagerKind]) async -> PackageInspectionReport)?
+    public var packagesExportSavePanelForTesting: (@MainActor (NSSavePanel) -> URL?)?
     public var localhostListerForTesting: (@Sendable () async -> [LocalhostServerItem])?
     public var localhostStopperForTesting: (@Sendable (Int32, Int?) async -> LocalhostStopResult)?
     public var agentSetupCopierForTesting: (@Sendable (URL, URL, [String]?, Bool) -> Result<AgentSetupCopyResult, PluginBridgeError>)?
+    public var agentUsageInspectorForTesting: (@Sendable () -> AgentUsageReport)?
+    public var agentLaunchOptionResolverForTesting: (@Sendable (AIAgentKind) -> AgentLaunchOption?)?
+    public var agentTerminalLauncherForTesting: (@MainActor (URL, String, String) -> Result<String, PluginBridgeError>)?
+    public var mcpServerSharerForTesting:
+        (@Sendable (String, String, SystemIntegrationService.MCPClientKind, Bool) -> Result<MCPShareResult, PluginBridgeError>)?
+    public var mcpShareUndoerForTesting: (@Sendable (String) -> Result<MCPShareUndoResult, PluginBridgeError>)?
 
     public var localeIdentifier: String { currentLocale }
 
@@ -808,6 +839,9 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 packages: Object.freeze({
                   inspect: function(options) {
                     return invoke("packages.inspect", options || {});
+                  },
+                  exportList: function(options) {
+                    return invoke("packages.exportList", options || {});
                   }
                 }),
                 localhost: Object.freeze({
@@ -822,8 +856,20 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   inspect: function(options) {
                     return invoke("agents.inspect", options || {});
                   },
+                  usage: function(options) {
+                    return invoke("agents.usage", options || {});
+                  },
                   copySetup: function(options) {
                     return invoke("agents.copySetup", options || {});
+                  },
+                  launch: function(options) {
+                    return invoke("agents.launch", options || {});
+                  },
+                  shareMCP: function(options) {
+                    return invoke("agents.shareMCP", options || {});
+                  },
+                  undoMCPShare: function(options) {
+                    return invoke("agents.undoMCPShare", options || {});
                   }
                 })
               });
@@ -1207,6 +1253,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 return await handlePackagesInspect(params: params)
             }
 
+        case "packages.exportList":
+            switch requirePermission(.systemPackagesRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handlePackagesExportList(params: params)
+            }
+
         case "localhost.list":
             switch requirePermission(.systemLocalhostRead) {
             case .failure(let error):
@@ -1231,6 +1285,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 return await handleAgentsInspect(params: params)
             }
 
+        case "agents.usage":
+            switch requirePermission(.agentsConfigRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsUsage()
+            }
+
         case "agents.copySetup":
             switch requirePermission(.agentsConfigRead) {
             case .failure(let error):
@@ -1242,6 +1304,30 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 case .success:
                     return await handleAgentsCopySetup(params: params)
                 }
+            }
+
+        case "agents.launch":
+            switch requirePermission(.agentsLaunch) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsLaunch(params: params)
+            }
+
+        case "agents.shareMCP":
+            switch requirePermission(.agentsConfigWrite) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsShareMCP(params: params)
+            }
+
+        case "agents.undoMCPShare":
+            switch requirePermission(.agentsConfigWrite) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsUndoMCPShare(params: params)
             }
 
         default:
@@ -2196,7 +2282,143 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
 
         let report = await task.value
+        lastPackageInspectionReport = report
         return .success(report.toBridgePayload())
+    }
+
+    private func handlePackagesExportList(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let forceRefresh = (params["refresh"] as? Bool) ?? false
+        let report: PackageInspectionReport
+        if !forceRefresh, let cached = lastPackageInspectionReport {
+            report = cached
+        } else {
+            let inspectResult = await handlePackagesInspect(params: [:])
+            switch inspectResult {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                guard let latest = lastPackageInspectionReport else {
+                    return .failure(
+                        PluginBridgeError(
+                            code: "export_failed",
+                            message: GotooL10n.text(
+                                "plugin.bridge.error.packagesExportUnavailable",
+                                defaultValue: "No package inspection report is available to export"
+                            )
+                        )
+                    )
+                }
+                report = latest
+            }
+        }
+
+        let content = DeveloperPackageInspectorService.formatSetupList(from: report)
+        let hasHomebrewExports = report.packages.contains {
+            $0.manager == .homebrew && ($0.installReason == "explicit" || $0.installReason == "cask")
+        }
+        let requestedName = (params["defaultFileName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultFileName: String
+        if requestedName == "Brewfile" || requestedName == "packages-list.txt" {
+            defaultFileName = requestedName!
+        } else {
+            defaultFileName = hasHomebrewExports ? "Brewfile" : "packages-list.txt"
+        }
+
+        let action = (params["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "save"
+        if action == "format" {
+            return .success([
+                "saved": false,
+                "cancelled": false,
+                "defaultFileName": defaultFileName,
+                "content": content,
+            ])
+        }
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = defaultFileName
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = GotooL10n.text(
+            "packages.export.panelTitle",
+            defaultValue: "Save Package List"
+        )
+        panel.prompt = GotooL10n.text(
+            "packages.export.panelPrompt",
+            defaultValue: "Save"
+        )
+        panel.message = GotooL10n.text(
+            "packages.export.panelMessage",
+            defaultValue: "Export installed packages as a Brewfile and setup list."
+        )
+        if let activeDir = hostContext?.activeLocalDirectory() {
+            panel.directoryURL = activeDir
+        }
+
+        let chosenURL: URL?
+        if let testHook = packagesExportSavePanelForTesting {
+            chosenURL = testHook(panel)
+        } else {
+            chosenURL = await WindowSheetCoordinator.presentSavePanel(panel, in: nil)
+        }
+
+        guard let destinationURL = chosenURL else {
+            return .success([
+                "saved": false,
+                "cancelled": true,
+            ])
+        }
+
+        let parentDir = destinationURL.deletingLastPathComponent()
+        if Self.isBlockedSystemDirectory(destinationURL)
+            || Self.isBlockedSystemDirectory(parentDir)
+            || PrivacyGuard.isSensitive(url: destinationURL)
+        {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.blockedSaveDir",
+                        defaultValue: "Refused to save file into a system or sensitive directory"
+                    )
+                )
+            )
+        }
+
+        let payloadData = Data(content.utf8)
+        let writeError: Error? = await BlockingIOExecutor.run(qos: .userInitiated) {
+            do {
+                try payloadData.write(to: destinationURL, options: [.atomic])
+                return nil
+            } catch {
+                return error
+            }
+        }
+        if let writeError {
+            return .failure(
+                PluginBridgeError(
+                    code: "write_failed",
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.packagesExportWriteFailed",
+                            defaultValue: "Failed to save package list: %@"
+                        ),
+                        writeError.localizedDescription
+                    )
+                )
+            )
+        }
+
+        if (params["reveal"] as? Bool) == true {
+            hostContext?.revealFileInMiddlePane(at: destinationURL)
+        }
+
+        return .success([
+            "saved": true,
+            "cancelled": false,
+            "path": destinationURL.path,
+            "fileName": destinationURL.lastPathComponent,
+            "byteCount": payloadData.count,
+        ])
     }
 
     private func handleLocalhostList() async -> Result<[String: Any], PluginBridgeError> {
@@ -2268,14 +2490,256 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     private func handleAgentsInspect(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         let includeGlobalMCP = (params["includeGlobalMCP"] as? Bool) ?? true
+        let includeUsage = (params["includeUsage"] as? Bool) ?? true
         let activeDir = hostContext?.activeLocalDirectory()
+        let usageMock = agentUsageInspectorForTesting
         let report = await BlockingIOExecutor.run(qos: .userInitiated) {
-            AIAgentWorkspaceInspectorService.inspectWorkspace(
+            let base = AIAgentWorkspaceInspectorService.inspectWorkspace(
                 workspaceDirectory: activeDir,
-                includeGlobalMCP: includeGlobalMCP
+                includeGlobalMCP: includeGlobalMCP,
+                includeUsage: includeUsage && usageMock == nil
             )
+            if includeUsage, let usageMock {
+                return AgentWorkspaceInspectionReport(
+                    scannedAt: base.scannedAt,
+                    workspacePath: base.workspacePath,
+                    workspaceName: base.workspaceName,
+                    configs: base.configs,
+                    mcpServers: base.mcpServers,
+                    usage: usageMock(),
+                    launchableAgents: base.launchableAgents,
+                    shareTargets: base.shareTargets
+                )
+            }
+            return base
         }
         return .success(report.toBridgePayload())
+    }
+
+    private func handleAgentsUsage() async -> Result<[String: Any], PluginBridgeError> {
+        let usageMock = agentUsageInspectorForTesting
+        let usage = await BlockingIOExecutor.run(qos: .userInitiated) {
+            if let usageMock {
+                return usageMock()
+            }
+            return AIAgentWorkspaceInspectorService.inspectLocalUsage()
+        }
+        return .success(usage.toBridgeDictionary())
+    }
+
+    private func handleAgentsLaunch(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let rawAgent = (params["agent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let agent = AIAgentKind(rawValue: rawAgent)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidAgent",
+                        defaultValue: "Unsupported or missing AI agent identifier"
+                    )
+                )
+            )
+        }
+
+        guard let activeDir = hostContext?.activeLocalDirectory() else {
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.noActiveWorkspace",
+                        defaultValue: "No active local workspace folder is open"
+                    )
+                )
+            )
+        }
+
+        guard let canonicalDir = PrivacyGuard.canonicalFileURL(activeDir),
+            !PrivacyGuard.isSensitive(url: activeDir),
+            !PrivacyGuard.isSensitive(url: canonicalDir),
+            !TerminalService.containsASCIIControlCharacters(canonicalDir.path)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.unsafeLaunchPath",
+                        defaultValue: "Working directory or executable path contains unsafe control characters"
+                    )
+                )
+            )
+        }
+
+        let resolverMock = agentLaunchOptionResolverForTesting
+        let option = await BlockingIOExecutor.run(qos: .userInitiated) {
+            if let resolverMock {
+                return resolverMock(agent)
+            }
+            return AIAgentWorkspaceInspectorService.resolveLaunchOption(for: agent)
+        }
+
+        guard let option else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidAgent",
+                        defaultValue: "Unsupported or missing AI agent identifier"
+                    )
+                )
+            )
+        }
+
+        guard option.installed, let executablePath = option.executablePath else {
+            let notInstalledMessage = String(
+                format: GotooL10n.text(
+                    "plugin.agents.status.cliNotInstalled",
+                    defaultValue: "%@ CLI (%@) is not installed"
+                ),
+                option.displayName,
+                option.binaryName
+            )
+            return .success(
+                AgentLaunchResult(
+                    launched: false,
+                    installed: false,
+                    agent: option.agent,
+                    displayName: option.displayName,
+                    binaryName: option.binaryName,
+                    executablePath: nil,
+                    workingDirectory: canonicalDir.path,
+                    installCommand: option.installCommand,
+                    message: notInstalledMessage
+                ).toBridgePayload()
+            )
+        }
+
+        let launchOutcome: Result<String, PluginBridgeError>
+        if let launcherMock = agentTerminalLauncherForTesting {
+            launchOutcome = launcherMock(canonicalDir, executablePath, option.displayName)
+        } else if let hostContext {
+            launchOutcome = hostContext.launchTerminalCommand(
+                in: canonicalDir,
+                executablePath: executablePath,
+                displayTitle: option.displayName
+            )
+        } else {
+            launchOutcome = .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.terminalHostUnavailable",
+                        defaultValue: "Terminal host is unavailable in this window"
+                    )
+                )
+            )
+        }
+
+        switch launchOutcome {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let message):
+            return .success(
+                AgentLaunchResult(
+                    launched: true,
+                    installed: true,
+                    agent: option.agent,
+                    displayName: option.displayName,
+                    binaryName: option.binaryName,
+                    executablePath: executablePath,
+                    workingDirectory: canonicalDir.path,
+                    installCommand: option.installCommand,
+                    message: message
+                ).toBridgePayload()
+            )
+        }
+    }
+
+    private func handleAgentsShareMCP(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let serverName = (params["serverName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !serverName.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidServerName",
+                        defaultValue: "Invalid MCP server name"
+                    )
+                )
+            )
+        }
+        guard let sourceConfigPath = (params["sourceConfigPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !sourceConfigPath.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidSharePath",
+                        defaultValue: "MCP configuration path could not be validated"
+                    )
+                )
+            )
+        }
+        guard let targetClientRaw = (params["targetClientId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let targetClient = SystemIntegrationService.MCPClientKind(rawValue: targetClientRaw)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidTargetClient",
+                        defaultValue: "Unsupported target MCP client"
+                    )
+                )
+            )
+        }
+        let overwrite = (params["overwrite"] as? Bool) ?? false
+        let activeDir = hostContext?.activeLocalDirectory()
+        let shareMock = mcpServerSharerForTesting
+
+        let result: Result<MCPShareResult, PluginBridgeError>
+        if let shareMock {
+            result = shareMock(serverName, sourceConfigPath, targetClient, overwrite)
+        } else {
+            result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.shareMCPServer(
+                    serverName: serverName,
+                    sourceConfigPath: sourceConfigPath,
+                    targetClient: targetClient,
+                    overwrite: overwrite,
+                    workspaceDirectory: activeDir
+                )
+            }
+        }
+        return result.map { $0.toBridgePayload() }
+    }
+
+    private func handleAgentsUndoMCPShare(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let shareId = (params["shareId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !shareId.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.undoNotFound",
+                        defaultValue: "Undo snapshot is no longer available"
+                    )
+                )
+            )
+        }
+        let undoMock = mcpShareUndoerForTesting
+        let result: Result<MCPShareUndoResult, PluginBridgeError>
+        if let undoMock {
+            result = undoMock(shareId)
+        } else {
+            result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.undoMCPShare(shareId: shareId)
+            }
+        }
+        return result.map { $0.toBridgePayload() }
     }
 
     private func handleAgentsCopySetup(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {

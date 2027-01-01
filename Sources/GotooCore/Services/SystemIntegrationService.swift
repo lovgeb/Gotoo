@@ -124,6 +124,8 @@ public final class SystemIntegrationService {
         case codex
         case geminiCLI
         case copilot
+        case openCode
+        case antigravity
 
         public var displayName: String {
             switch self {
@@ -141,6 +143,10 @@ public final class SystemIntegrationService {
                 return "Gemini CLI"
             case .copilot:
                 return "GitHub Copilot"
+            case .openCode:
+                return "OpenCode"
+            case .antigravity:
+                return "Antigravity"
             }
         }
 
@@ -164,6 +170,10 @@ public final class SystemIntegrationService {
                 return ".gemini/settings.json"
             case .copilot:
                 return ".copilot/mcp-config.json"
+            case .openCode:
+                return ".config/opencode/opencode.json"
+            case .antigravity:
+                return ".gemini/antigravity/mcp_config.json"
             }
         }
 
@@ -187,6 +197,10 @@ public final class SystemIntegrationService {
                 return []
             case .copilot:
                 return []
+            case .openCode:
+                return []
+            case .antigravity:
+                return ["Antigravity.app"]
             }
         }
 
@@ -206,6 +220,10 @@ public final class SystemIntegrationService {
                 return [".gemini"]
             case .copilot:
                 return [".copilot"]
+            case .openCode:
+                return [".config/opencode", ".local/share/opencode"]
+            case .antigravity:
+                return [".gemini/antigravity", ".antigravity"]
             }
         }
 
@@ -225,6 +243,10 @@ public final class SystemIntegrationService {
                 return ["gemini"]
             case .copilot:
                 return ["copilot", "github-copilot-cli"]
+            case .openCode:
+                return ["opencode"]
+            case .antigravity:
+                return ["antigravity", "agy"]
             }
         }
     }

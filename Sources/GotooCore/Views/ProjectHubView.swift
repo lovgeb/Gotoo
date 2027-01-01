@@ -1,6 +1,17 @@
 import AppKit
 import Foundation
 
+/// Explicit state model for the "Changed Lately" activity rail in `ProjectHubView`.
+public enum ProjectHubActivityRailState: Equatable, Hashable, Sendable {
+    case loading
+    case loaded([ProjectHubActivityItem])
+    case noRecentChanges
+    case offlineVolumes([String])
+    case missingLocalFolders
+    case nonFolderItemsOnly
+    case noLocalFolders
+}
+
 /// Native AppKit virtual project hub view hosted inside `FileBrowserView` for `gotoo-hub://<uuid>` locations.
 @MainActor
 public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegate, GotooThemeable, TextScaleResponsive {
@@ -25,6 +36,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
     public private(set) var selectedItemID: UUID?
     public private(set) var typographyTier: TypographyTier = .standard
     public private(set) var activityItems: [ProjectHubActivityItem] = []
+    public private(set) var activityRailState: ProjectHubActivityRailState = .noLocalFolders
 
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var mountedVolumeSnapshotsOverrideForTesting: [ProjectHubMountedVolumeSnapshot]?
@@ -273,6 +285,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
             card.updateAvailability(card.item.resolveAvailability(mountedVolumes: snapshots))
         }
         syncFolderWatchers(mountedVolumes: snapshots)
+        scheduleActivityScan(mountedVolumes: snapshots)
         needsLayout = true
     }
 
@@ -286,8 +299,6 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
             filterField.stringValue = ""
             selectedItemID = nil
             activityItems = []
-            activityRailView.update(items: [], hasLocalFolders: false)
-            popoverRailView?.update(items: [], hasLocalFolders: false)
             updateCategoryButtonStyles()
         }
         hubIconView.symbolName = hub?.iconName ?? ProjectHub.defaultIconName
@@ -296,6 +307,10 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         reloadItems()
         if hub == nil || isHidden {
             stopActivityMonitoring()
+            if hub == nil || hubChanged {
+                activityItems = []
+                applyActivityRailState(.noLocalFolders)
+            }
         } else {
             syncActivityMonitoringAndScan()
         }
@@ -426,21 +441,78 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         mountedVolumeSnapshotsOverrideForTesting ?? ProjectHubItem.currentMountedVolumeSnapshots()
     }
 
+    internal enum ActivityFolderResolution: Equatable {
+        case scanFolders([URL])
+        case nonScanning(ProjectHubActivityRailState)
+    }
+
+    internal static func resolveActivityFolders(
+        in hub: ProjectHub,
+        mountedVolumes: [ProjectHubMountedVolumeSnapshot]
+    ) -> ActivityFolderResolution {
+        guard !hub.items.isEmpty else {
+            return .nonScanning(.noLocalFolders)
+        }
+
+        var availableFolderURLs: [URL] = []
+        var offlineVolumeNames: [String] = []
+        var seenOfflineVolumeKeys = Set<String>()
+        var hasMissingLocalFolders = false
+
+        for item in hub.items {
+            guard item.isLocalDiskReference, item.kind == .folder || item.isDirectory else {
+                continue
+            }
+            switch item.resolveAvailability(mountedVolumes: mountedVolumes) {
+            case .available:
+                if let url = item.resolvedURL, url.isFileURL {
+                    availableFolderURLs.append(url)
+                } else {
+                    hasMissingLocalFolders = true
+                }
+            case .driveDisconnected(let volumeName):
+                let trimmed = volumeName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayName =
+                    trimmed.isEmpty
+                    ? GotooL10n.text("hub.volume.externalFallback", defaultValue: "External Drive")
+                    : trimmed
+                let key = displayName.lowercased()
+                if seenOfflineVolumeKeys.insert(key).inserted {
+                    offlineVolumeNames.append(displayName)
+                }
+            case .missingMoved:
+                hasMissingLocalFolders = true
+            }
+        }
+
+        if !availableFolderURLs.isEmpty {
+            return .scanFolders(availableFolderURLs)
+        }
+        if !offlineVolumeNames.isEmpty {
+            return .nonScanning(.offlineVolumes(offlineVolumeNames))
+        }
+        if hasMissingLocalFolders {
+            return .nonScanning(.missingLocalFolders)
+        }
+        return .nonScanning(.nonFolderItemsOnly)
+    }
+
     private func localAvailableFolderURLs(
         in hub: ProjectHub,
         mountedVolumes: [ProjectHubMountedVolumeSnapshot]
     ) -> [URL] {
-        hub.items.compactMap { item -> URL? in
-            guard item.isLocalDiskReference,
-                item.kind == .folder || item.isDirectory,
-                item.resolveAvailability(mountedVolumes: mountedVolumes) == .available,
-                let url = item.resolvedURL,
-                url.isFileURL
-            else {
-                return nil
-            }
-            return url
+        switch Self.resolveActivityFolders(in: hub, mountedVolumes: mountedVolumes) {
+        case .scanFolders(let urls):
+            return urls
+        case .nonScanning:
+            return []
         }
+    }
+
+    private func applyActivityRailState(_ state: ProjectHubActivityRailState) {
+        activityRailState = state
+        activityRailView.update(state: state)
+        popoverRailView?.update(state: state)
     }
 
     private func syncActivityMonitoringAndScan() {
@@ -477,29 +549,31 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
 
     private func scheduleActivityScan(mountedVolumes: [ProjectHubMountedVolumeSnapshot]) {
         activityScanTask?.cancel()
+        activityScanTask = nil
         guard let hub = currentHub, !isHidden else {
             activityItems = []
-            activityRailView.update(items: [], hasLocalFolders: false)
-            popoverRailView?.update(items: [], hasLocalFolders: false)
+            applyActivityRailState(.noLocalFolders)
             return
         }
         let hubID = hub.id
-        let folders = localAvailableFolderURLs(in: hub, mountedVolumes: mountedVolumes)
-        if folders.isEmpty {
+        switch Self.resolveActivityFolders(in: hub, mountedVolumes: mountedVolumes) {
+        case .nonScanning(let state):
             activityItems = []
-            activityRailView.update(items: [], hasLocalFolders: false)
-            popoverRailView?.update(items: [], hasLocalFolders: false)
+            applyActivityRailState(state)
             return
-        }
-        let scanner = activityScanner
-        activityScanTask = Task { [weak self] in
-            let scanned = await scanner.scan(folderURLs: folders)
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.currentHub?.id == hubID else { return }
-                self.activityItems = scanned
-                self.activityRailView.update(items: scanned, hasLocalFolders: true)
-                self.popoverRailView?.update(items: scanned, hasLocalFolders: true)
+        case .scanFolders(let folders):
+            activityItems = []
+            applyActivityRailState(.loading)
+            let scanner = activityScanner
+            activityScanTask = Task { [weak self] in
+                let scanned = await scanner.scan(folderURLs: folders)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled, self.currentHub?.id == hubID else { return }
+                    self.activityItems = scanned
+                    let resolvedState: ProjectHubActivityRailState = scanned.isEmpty ? .noRecentChanges : .loaded(scanned)
+                    self.applyActivityRailState(resolvedState)
+                }
             }
         }
     }
@@ -965,8 +1039,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         let rail = ProjectHubActivityRailView(frame: NSRect(origin: .zero, size: popoverSize))
         rail.setTypographyTier(typographyTier)
         rail.applyTextScale()
-        let hasFolders = currentHub.map { !localAvailableFolderURLs(in: $0, mountedVolumes: currentMountedVolumes()).isEmpty } ?? false
-        rail.update(items: activityItems, hasLocalFolders: hasFolders)
+        rail.update(state: activityRailState)
         rail.onSelectActivityItem = { [weak self] item in
             guard let self else { return }
             self.shouldRestoreFocusToActivityToggleOnPopoverClose = false
@@ -1282,8 +1355,7 @@ internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeabl
 internal final class ProjectHubActivityRailView: NSView, GotooThemeable, TextScaleResponsive {
     var onSelectActivityItem: ((ProjectHubActivityItem) -> Void)?
 
-    private var items: [ProjectHubActivityItem] = []
-    private var hasLocalFolders = false
+    private var state: ProjectHubActivityRailState = .noLocalFolders
     private var typographyTier: TypographyTier = .standard
 
     private let headerIcon = GotooCenteredSymbolView(symbol: "clock.arrow.circlepath", pointSize: 12, weight: .semibold)
@@ -1299,6 +1371,8 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable, TextSca
 
     internal var headerTitleForTesting: NSTextField { headerTitle }
     internal var emptyLabelForTesting: NSTextField { emptyLabel }
+    internal var stateForTesting: ProjectHubActivityRailState { state }
+    internal var rowViewsForTesting: [ProjectHubActivityRowView] { rowViews }
 
     override var isFlipped: Bool { true }
 
@@ -1345,11 +1419,42 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable, TextSca
         needsDisplay = true
     }
 
-    func update(items: [ProjectHubActivityItem], hasLocalFolders: Bool) {
-        self.items = items
-        self.hasLocalFolders = hasLocalFolders
+    func update(state: ProjectHubActivityRailState) {
+        self.state = state
         reloadRows()
         needsLayout = true
+    }
+
+    internal static func statusMessage(for state: ProjectHubActivityRailState) -> String {
+        switch state {
+        case .loading:
+            return GotooL10n.text("hub.activity.loading", defaultValue: "Scanning recent changes…")
+        case .loaded, .noRecentChanges:
+            return GotooL10n.text("hub.activity.empty", defaultValue: "No recently modified files found.")
+        case .offlineVolumes(let volumeNames):
+            let fallbackName = GotooL10n.text("hub.volume.externalFallback", defaultValue: "External Drive")
+            let joinedNames = volumeNames.isEmpty ? fallbackName : volumeNames.joined(separator: ", ")
+            let format = GotooL10n.text(
+                "hub.activity.offlineVolumesFormat",
+                defaultValue: "Connect %@ to check recent changes."
+            )
+            return String(format: format, joinedNames)
+        case .missingLocalFolders:
+            return GotooL10n.text(
+                "hub.activity.missingLocalFolders",
+                defaultValue: "Pinned local folders are currently unavailable or moved."
+            )
+        case .nonFolderItemsOnly:
+            return GotooL10n.text(
+                "hub.activity.nonFolderItemsOnly",
+                defaultValue: "Changed Lately tracks pinned local folders."
+            )
+        case .noLocalFolders:
+            return GotooL10n.text(
+                "hub.activity.noLocalFolders",
+                defaultValue: "Pin a local folder to track recent changes."
+            )
+        }
     }
 
     func applyTheme() {
@@ -1369,14 +1474,18 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable, TextSca
         }
         rowViews.removeAll()
 
-        let isEmpty = items.isEmpty
-        scrollView.isHidden = isEmpty
-        emptyLabel.isHidden = !isEmpty
-        if isEmpty {
-            emptyLabel.stringValue =
-                hasLocalFolders
-                ? GotooL10n.text("hub.activity.empty", defaultValue: "No recently modified files found.")
-                : GotooL10n.text("hub.activity.noLocalFolders", defaultValue: "Pin a local folder to track recent changes.")
+        let items: [ProjectHubActivityItem]
+        switch state {
+        case .loaded(let loadedItems) where !loadedItems.isEmpty:
+            items = loadedItems
+            scrollView.isHidden = false
+            emptyLabel.isHidden = true
+            emptyLabel.stringValue = ""
+        default:
+            items = []
+            scrollView.isHidden = true
+            emptyLabel.isHidden = false
+            emptyLabel.stringValue = Self.statusMessage(for: state)
         }
 
         let formatter = RelativeDateTimeFormatter()

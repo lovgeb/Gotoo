@@ -43,6 +43,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onDownloadsGroupBySelected: ((GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: (() -> Void)?
     public var onDownloadsTidyBarDismissed: (() -> Void)?
+    public var onExitFlatViewRequested: (() -> Void)?
     public var onOpenHubItem: ((ProjectHubItem) -> Void)?
     public var onSelectHubItem: ((ProjectHubItem?) -> Void)?
     public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
@@ -60,7 +61,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: (() -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onAboutMacCopiedPicture: ((Data) -> Void)?
+    public var onAboutMacSavedPNG: ((URL) -> Void)?
+    public var onAboutMacSavePNGFailed: ((String) -> Void)?
+    public var onAboutMacLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onHomeCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
+    public var onHomeCustomBackgroundSampleChanged: ((HomeBackdropColorSample?) -> Void)?
+    public var onBookmarksCreateCollection: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             loadStateOverlay.announcementService = announcementService
@@ -76,6 +83,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let projectHubView = ProjectHubView(frame: .zero)
     public let homeStartView = HomeStartView(frame: .zero)
     public let aboutThisMacView = AboutThisMacView(frame: .zero)
+    public let bookmarksView = BookmarksView(frame: .zero)
     public var disableLiveQuickLookView: Bool = false {
         didSet {
             galleryView.disableLiveQuickLookView = disableLiveQuickLookView
@@ -92,6 +100,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
     public let searchFilterBar = SearchFilterBarView(frame: .zero)
     public let downloadsTidyBar = DownloadsTidyBarView(frame: .zero)
+    public let flatViewBar = FlatViewBarView(frame: .zero)
     public let loadStateOverlay = PaneLoadStateOverlayView(frame: .zero)
     public var isDownloadsTidyBarDismissed: Bool = false {
         didSet {
@@ -110,6 +119,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private let quickFilterField = GotooFocusAwareTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
+    private let inlineFormatBar = InlineNewFileFormatBar(frame: .zero)
+    private weak var inlineFormatAnchorView: NSView?
+    private var inlineFormatApplyPreset: ((NewFileFormatPreset) -> Void)?
 
     public var isRemoteErrorBannerVisible: Bool {
         !loadStateOverlay.isHidden && loadStateOverlay.loadState.isFailed
@@ -120,7 +132,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var remoteReconnectButtonTitle: String {
         guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
         switch source {
-        case .localDirectory, .archiveDirectory, .archiveSearch:
+        case .localDirectory, .localFlatView, .archiveDirectory, .archiveSearch:
             return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
@@ -170,9 +182,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
         downloadsTidyBar.setTypographyTier(tier)
+        flatViewBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
         homeStartView.setTypographyTier(tier)
         aboutThisMacView.setTypographyTier(tier)
+        inlineFormatBar.setTypographyTier(tier)
+        bookmarksView.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -185,7 +200,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private func setup() {
         clipsToBounds = true
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView, bookmarksView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -270,6 +285,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         addSubview(downloadsTidyBar)
 
+        flatViewBar.isHidden = true
+        flatViewBar.onExitRequested = { [weak self] in
+            self?.onExitFlatViewRequested?()
+        }
+        addSubview(flatViewBar)
+
         loadStateOverlay.onAction = { [weak self] action in
             guard let self else { return }
             if let onLoadStateAction = self.onLoadStateAction {
@@ -313,6 +334,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         listView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
         listView.onSortChanged = { [weak self] k in self?.onSortChanged?(k) }
         listView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        listView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
+            self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        listView.onInlineRenameTextChanged = { [weak self] text in
+            self?.syncInlineFormatBarSelection(for: text)
+        }
+        listView.onInlineRenameEnded = { [weak self] in
+            self?.dismissInlineFormatBar()
+        }
         listView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
         listView.onQuickLook = { [weak self] in self?.onQuickLook?() }
         listView.onGoUp = { [weak self] in self?.onGoUp?() }
@@ -335,6 +365,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
         iconsView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         iconsView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        iconsView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
+            self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        iconsView.onInlineRenameTextChanged = { [weak self] text in
+            self?.syncInlineFormatBarSelection(for: text)
+        }
+        iconsView.onInlineRenameEnded = { [weak self] in
+            self?.dismissInlineFormatBar()
+        }
         iconsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         iconsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
@@ -373,6 +412,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             } else {
                 self?.onInlineRename?(e, n)
             }
+        }
+        columnsView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
+            self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        columnsView.onInlineRenameTextChanged = { [weak self] text in
+            self?.syncInlineFormatBarSelection(for: text)
+        }
+        columnsView.onInlineRenameEnded = { [weak self] in
+            self?.dismissInlineFormatBar()
         }
         columnsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         columnsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
@@ -423,6 +471,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         homeStartView.onTrashEntry = { [weak self] entry in self?.onHomeTrashEntry?(entry) }
         homeStartView.onPerformSearch = { [weak self] query in self?.onHomePerformSearch?(query) }
         homeStartView.onCustomizationChanged = { [weak self] settings in self?.onHomeCustomizationChanged?(settings) }
+        homeStartView.onCustomBackgroundSampleChanged = { [weak self] sample in
+            self?.onHomeCustomBackgroundSampleChanged?(sample)
+        }
         homeStartView.onFocused = { [weak self] in self?.onFocused?() }
         homeStartView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.notifyKeyViewLoopNeedsRebuild()
@@ -431,7 +482,51 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         aboutThisMacView.onOpenSmartClean = { [weak self] in self?.onOpenSmartClean?() }
         aboutThisMacView.onRefreshRequested = { [weak self] in self?.onAboutMacRefreshRequested?() }
         aboutThisMacView.onCopiedText = { [weak self] text in self?.onAboutMacCopiedText?(text) }
+        aboutThisMacView.onCopiedPicture = { [weak self] data in self?.onAboutMacCopiedPicture?(data) }
+        aboutThisMacView.onSavedPNG = { [weak self] url in self?.onAboutMacSavedPNG?(url) }
+        aboutThisMacView.onSavePNGFailed = { [weak self] message in self?.onAboutMacSavePNGFailed?(message) }
+        aboutThisMacView.onLayoutModeChanged = { [weak self] mode in self?.onAboutMacLayoutModeChanged?(mode) }
         aboutThisMacView.onFocused = { [weak self] in self?.onFocused?() }
+
+        bookmarksView.onOpenURL = { url in
+            NSWorkspace.shared.open(url)
+        }
+        bookmarksView.onToggleStar = { [weak self] id in
+            AppState.shared.toggleBookmarkStar(id: id)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onEditTags = { [weak self] id, tags in
+            AppState.shared.setBookmarkTags(id: id, tags: tags)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onAssignCollection = { [weak self] id, colID in
+            AppState.shared.assignBookmark(id: id, toCollection: colID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onRemoveBookmark = { [weak self] id in
+            AppState.shared.removeBookmark(id: id)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onPasteURLRequested = { [weak self] colID in
+            _ = AppState.shared.captureBookmarkFromClipboard(collectionID: colID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onDropWebURLs = { [weak self] urls, colID in
+            for url in urls {
+                _ = AppState.shared.captureWebBookmark(url: url, collectionID: colID)
+            }
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onLayoutModeChanged = { mode in
+            AppState.shared.setBookmarksLayoutMode(mode)
+        }
+        bookmarksView.onSortOrderChanged = { order in
+            AppState.shared.setBookmarksSortOrder(order)
+        }
+        bookmarksView.onCreateCollectionRequested = { [weak self] in
+            self?.onBookmarksCreateCollection?()
+        }
+        bookmarksView.onFocused = { [weak self] in self?.onFocused?() }
 
         let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
             guard let self else { return }
@@ -445,6 +540,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.onEmptyStateAction = handleEmptyStateAction
         columnsView.onEmptyStateAction = handleEmptyStateAction
         spatialView.onEmptyStateAction = handleEmptyStateAction
+
+        inlineFormatBar.isHidden = true
+        inlineFormatBar.onSelectPreset = { [weak self] preset in
+            self?.inlineFormatApplyPreset?(preset)
+        }
+        addSubview(inlineFormatBar)
 
         showMode(.list)
     }
@@ -495,6 +596,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             downloadsTidyBar.frame = .zero
         }
 
+        let showFlatViewBar = shouldShowFlatViewBar(for: lastPane)
+        let flatViewBarH: CGFloat = showFlatViewBar ? FlatViewBarView.barHeight : 0
+        let wasFlatViewBarHidden = flatViewBar.isHidden
+        flatViewBar.isHidden = !showFlatViewBar
+        if wasFlatViewBarHidden != flatViewBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        if showFlatViewBar {
+            let flatViewY = max(barH, bounds.height - searchBarH - downloadsBarH - flatViewBarH)
+            flatViewBar.frame = NSRect(x: 0, y: flatViewY, width: bounds.width, height: flatViewBarH)
+        } else {
+            flatViewBar.frame = .zero
+        }
+
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         if isQuickFilterOpen {
@@ -510,7 +625,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
             }
         }
-        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - downloadsBarH))
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - downloadsBarH - flatViewBarH))
         let preferredBannerH = loadStateOverlay.preferredTopBannerHeight(forWidth: contentFrame.width)
         let bannerH = min(contentFrame.height, max(0, preferredBannerH))
         if bannerH > 0 {
@@ -536,10 +651,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
             loadStateOverlay.frame = contentFrame
         }
+        if !inlineFormatBar.isHidden {
+            repositionInlineFormatBar()
+        }
     }
 
     private var fileViews: [NSView] {
-        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView]
+        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView, bookmarksView]
     }
 
     public var isShowingHomeStartView: Bool {
@@ -552,6 +670,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         lastPane?.isShowingAboutMac == true
             && lastPane?.isSearching != true
             && lastPane?.activeSmartFolderID == nil
+    }
+
+    public var isShowingBookmarksView: Bool {
+        lastPane?.isShowingBookmarks == true
+            && lastPane?.isSearching != true
+            && lastPane?.activeSmartFolderID == nil
+    }
+
+    public func refreshBookmarksViewIfVisible() {
+        guard let pane = lastPane, let target = BookmarksLocationURL.parse(pane.currentURL) else { return }
+        let settings = AppState.shared.settings
+        bookmarksView.update(
+            target: target,
+            bookmarks: settings.bookmarks,
+            collections: settings.bookmarkCollections,
+            layoutMode: settings.bookmarksLayoutMode,
+            sortOrder: settings.bookmarksSortOrder
+        )
     }
 
     private func isResponderInsideFileViews(_ responder: NSResponder?) -> Bool {
@@ -569,7 +705,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
         let showingHome = isShowingHomeStartView
         let showingAboutMac = isShowingAboutThisMacView
-        let showingSpecial = isHub || showingHome || showingAboutMac
+        let showingBookmarks = isShowingBookmarksView
+        let showingSpecial = isHub || showingHome || showingAboutMac || showingBookmarks
         let hideHub = isCovered || !isHub
         projectHubView.isHidden = hideHub
         if hideHub {
@@ -577,11 +714,18 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         homeStartView.isHidden = isCovered || isHub || !showingHome
         aboutThisMacView.isHidden = isCovered || isHub || showingHome || !showingAboutMac
+        if !aboutThisMacView.isHidden {
+            aboutThisMacView.setLayoutMode(AppState.shared.settings.aboutMacLayoutMode)
+        }
+        bookmarksView.isHidden = isCovered || isHub || showingHome || showingAboutMac || !showingBookmarks
         listView.isHidden = isCovered || showingSpecial || (mode != .list)
         iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)
         galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)
         columnsView.isHidden = isCovered || showingSpecial || (mode != .columns)
         spatialView.isHidden = isCovered || showingSpecial || (mode != .spatial)
+        if modeChanged || isCovered || showingSpecial {
+            dismissInlineFormatBar()
+        }
         if !isCovered && !showingSpecial && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
@@ -626,6 +770,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         unfilteredEntries = pane.entries
         let isSearchOrSmart = pane.isSearching || pane.activeSmartFolderID != nil
         listView.setSearchResultsMode(isSearchOrSmart)
+        listView.setFlatViewMode(pane.isFlatViewActive)
         iconsView.isSearchResultsMode = isSearchOrSmart
         listView.currentDirectory = pane.currentURL
         iconsView.currentDirectory = pane.currentURL
@@ -649,13 +794,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             ruleGroup: pane.activeSearchRuleGroup
         )
         updateDownloadsTidyBar(for: pane)
+        updateFlatViewBar(for: pane)
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
         if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
             projectHubView.update(hub: AppState.shared.projectHub(id: hubID))
         }
+        if let bookmarksTarget = BookmarksLocationURL.parse(pane.currentURL) {
+            let settings = AppState.shared.settings
+            bookmarksView.update(
+                target: bookmarksTarget,
+                bookmarks: settings.bookmarks,
+                collections: settings.bookmarkCollections,
+                layoutMode: settings.bookmarksLayoutMode,
+                sortOrder: settings.bookmarksSortOrder
+            )
+        }
         showMode(pane.viewMode, pushEntries: false)
-        if ProjectHubLocationURL.isHubURL(pane.currentURL) {
+        if ProjectHubLocationURL.isHubURL(pane.currentURL) || BookmarksLocationURL.isBookmarksURL(pane.currentURL) {
             needsEntriesPushOnReveal = false
         } else if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
             needsEntriesPushOnReveal = false
@@ -901,19 +1057,60 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     @discardableResult
-    public func startInlineRename() -> Bool {
+    public func startInlineRename(showFormatPicker: Bool = false) -> Bool {
+        dismissInlineFormatBar()
         switch currentMode {
         case .list:
-            return listView.startInlineRename()
+            return listView.startInlineRename(showFormatPicker: showFormatPicker)
         case .icons:
-            return iconsView.startInlineRename()
+            return iconsView.startInlineRename(showFormatPicker: showFormatPicker)
         case .columns:
-            return columnsView.startInlineRename()
+            return columnsView.startInlineRename(showFormatPicker: showFormatPicker)
         case .gallery:
             return galleryView.startInlineRename()
         case .spatial:
             return false
         }
+    }
+
+    public func dismissInlineFormatBar() {
+        inlineFormatAnchorView = nil
+        inlineFormatApplyPreset = nil
+        inlineFormatBar.isHidden = true
+    }
+
+    private func presentInlineFormatBar(
+        anchoredTo anchorView: NSView,
+        initialName: String,
+        applyPreset: @escaping (NewFileFormatPreset) -> Void
+    ) {
+        inlineFormatAnchorView = anchorView
+        inlineFormatApplyPreset = applyPreset
+        inlineFormatBar.selectedPreset = NewFileFormatPreset.matching(fileName: initialName)
+        inlineFormatBar.isHidden = false
+        repositionInlineFormatBar()
+        inlineFormatBar.layoutSubtreeIfNeeded()
+    }
+
+    private func syncInlineFormatBarSelection(for fileName: String) {
+        guard !inlineFormatBar.isHidden else { return }
+        inlineFormatBar.selectedPreset = NewFileFormatPreset.matching(fileName: fileName)
+    }
+
+    private func repositionInlineFormatBar() {
+        guard let anchorView = inlineFormatAnchorView,
+            !anchorView.isHiddenOrHasHiddenAncestor,
+            anchorView.isDescendant(of: self)
+        else {
+            dismissInlineFormatBar()
+            return
+        }
+        let anchorRect = convert(anchorView.bounds, from: anchorView)
+        inlineFormatBar.frame = InlineNewFileFormatBar.resolvedFrame(
+            anchorRect: anchorRect,
+            containerBounds: bounds,
+            barSize: inlineFormatBar.preferredSize
+        )
     }
 
     public func selectAllEntries() {
@@ -967,6 +1164,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         if isShowingAboutThisMacView {
             window?.makeFirstResponder(aboutThisMacView)
+            return
+        }
+        if isShowingBookmarksView {
+            window?.makeFirstResponder(bookmarksView)
             return
         }
         switch currentMode {
@@ -1025,9 +1226,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.applyTheme()
         searchFilterBar.applyTheme()
         downloadsTidyBar.applyTheme()
+        flatViewBar.applyTheme()
         loadStateOverlay.applyTheme()
         homeStartView.applyTheme()
         aboutThisMacView.applyTheme()
+        inlineFormatBar.applyTheme()
+        bookmarksView.applyTheme()
         applyQuickFilterTheme()
     }
 
@@ -1047,6 +1251,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     internal var quickFilterFieldForTesting: GotooFocusAwareTextField { quickFilterField }
     internal var quickFilterBarForTesting: BackgroundView { quickFilterBar }
+    internal var inlineFormatBarForTesting: InlineNewFileFormatBar { inlineFormatBar }
 
     private func applyQuickFilterTheme() {
         let theme = AppState.shared.resolvedTheme
@@ -1083,6 +1288,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             !isDownloadsTidyBarDismissed,
             pane.localLoadError == nil,
             !pane.isSearching,
+            !pane.isFlatViewActive,
             pane.activeSmartFolderID == nil,
             !pane.isBrowsingArchive,
             Self.isDownloadsDirectory(pane.currentURL)
@@ -1090,6 +1296,32 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             return false
         }
         return true
+    }
+
+    private func shouldShowFlatViewBar(for pane: PaneState?) -> Bool {
+        guard let pane,
+            pane.localLoadError == nil,
+            pane.isFlatViewActive
+        else {
+            return false
+        }
+        return true
+    }
+
+    private func updateFlatViewBar(for pane: PaneState) {
+        let wasHidden = flatViewBar.isHidden
+        let showBar = shouldShowFlatViewBar(for: pane)
+        flatViewBar.isHidden = !showBar
+        if wasHidden != flatViewBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        guard showBar, let flatState = pane.flatViewState else { return }
+        flatViewBar.update(
+            scope: flatState.scope,
+            rootFolderName: pane.currentURL.lastPathComponent,
+            itemCount: pane.entries.count,
+            isTruncated: flatState.truncationReason != nil
+        )
     }
 
     private func updateDownloadsTidyBar(for pane: PaneState) {

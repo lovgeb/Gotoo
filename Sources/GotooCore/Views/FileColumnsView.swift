@@ -18,6 +18,9 @@ public final class FileColumnsView: NSView {
     public var onRequestBatchRename: (() -> Void)?
     public var onCancelOrClearSelection: (() -> Void)?
     public var onInlineRename: ((FileEntry, String, Int) -> Void)?
+    public var onInlineRenameFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)?
+    public var onInlineRenameTextChanged: ((String) -> Void)?
+    public var onInlineRenameEnded: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
@@ -594,11 +597,26 @@ public final class FileColumnsView: NSView {
         (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.handleKeyEvent(event) ?? false
     }
 
+    internal var activeRenameFieldForTesting: InlineRenameOverlayField? {
+        columnViews[safe: activeColumnDepth]?.activeRenameFieldForTesting
+    }
+
     @discardableResult
-    public func startInlineRename() -> Bool {
+    public func startInlineRename(showFormatPicker: Bool = false) -> Bool {
         let depth = activeColumnDepth
         guard let col = columnViews[safe: depth] else { return false }
-        return col.startInlineRename { [weak self] entry, newName in
+        return col.startInlineRename(
+            showFormatPicker: showFormatPicker,
+            onFormatBarStart: { [weak self] anchor, initialName, applyPreset in
+                self?.onInlineRenameFormatBarStart?(anchor, initialName, applyPreset)
+            },
+            onTextChanged: { [weak self] text in
+                self?.onInlineRenameTextChanged?(text)
+            },
+            onEnded: { [weak self] in
+                self?.onInlineRenameEnded?()
+            }
+        ) { [weak self] entry, newName in
             self?.onInlineRename?(entry, newName, depth)
         }
     }
@@ -1913,9 +1931,20 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         )
     }
 
-    func startInlineRename(onCommit: @escaping (FileEntry, String) -> Void) -> Bool {
-        activeRenameField?.removeFromSuperview()
-        activeRenameField = nil
+    var activeRenameFieldForTesting: InlineRenameOverlayField? { activeRenameField }
+
+    func startInlineRename(
+        showFormatPicker: Bool = false,
+        onFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)? = nil,
+        onTextChanged: ((String) -> Void)? = nil,
+        onEnded: (() -> Void)? = nil,
+        onCommit: @escaping (FileEntry, String) -> Void
+    ) -> Bool {
+        if activeRenameField != nil {
+            activeRenameField?.removeFromSuperview()
+            activeRenameField = nil
+            onEnded?()
+        }
         let row = table.selectedRow
         guard row >= 0, let entry = entryAtRow(row), !entry.isRemote else { return false }
         table.scrollRowToVisible(row)
@@ -1930,16 +1959,25 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         let field = InlineRenameOverlayField(frame: fieldRect)
         table.addSubview(field)
         activeRenameField = field
+        field.onTextChanged = { text in
+            onTextChanged?(text)
+        }
         field.begin(entry: entry, multiLineCentered: false, font: DesignTokens.fontBody(12.5)) { [weak self, weak field] newName in
             field?.removeFromSuperview()
             if self?.activeRenameField === field {
                 self?.activeRenameField = nil
             }
+            onEnded?()
             if let tv = self?.table {
                 self?.window?.makeFirstResponder(tv)
             }
             if let newName {
                 onCommit(entry, newName)
+            }
+        }
+        if showFormatPicker && !entry.isDirectory {
+            onFormatBarStart?(field, entry.name) { [weak field] preset in
+                field?.applyFormatPreset(preset)
             }
         }
         return true
