@@ -829,7 +829,7 @@ public final class DropletUploadDispatcher {
         }
 
         if !scan.directories.isEmpty {
-            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
                 return .failure(FileOpError(message: GotooL10n.text("droplet.error.cancelled", defaultValue: "Upload cancelled.")))
             }
             let directoriesToCreate = scan.directories
@@ -895,7 +895,7 @@ public final class DropletUploadDispatcher {
                     )
                 }
             }
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
                 NetworkService.uploadSFTPBatch(
                     items: sftpItems,
                     config: cfg,
@@ -909,7 +909,7 @@ public final class DropletUploadDispatcher {
                         taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                     }
                 )
-            }.value
+            }
         }
 
         let sizedTargets = await BlockingIOExecutor.run {
@@ -928,7 +928,7 @@ public final class DropletUploadDispatcher {
         var errorEntries: [TaskQueue.TaskErrorEntry] = []
 
         for target in sizedTargets {
-            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
                 return .failure(FileOpError(message: GotooL10n.text("droplet.error.cancelled", defaultValue: "Upload cancelled.")))
             }
             let baseBytes = completedBytes
@@ -938,7 +938,7 @@ public final class DropletUploadDispatcher {
                 let ratio = min(0.99, Double(overallDone) / Double(totalBytes))
                 onProgress(ratio, overallDone, totalBytes)
             }
-            let res = await Task.detached(priority: .userInitiated) {
+            let res = await BlockingIOExecutor.run(qos: .userInitiated) {
                 NetworkService.uploadSFTP(
                     localURL: target.localURL,
                     config: cfg,
@@ -955,7 +955,7 @@ public final class DropletUploadDispatcher {
                         taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                     }
                 )
-            }.value
+            }
             if case .failure(let err) = res {
                 failures.append("\(target.localURL.lastPathComponent): \(err.message)")
                 errorEntries.append(
