@@ -4,7 +4,7 @@ import Testing
 @testable import GotooCore
 
 @Suite("Conditional Conflict Rules & Per-Server Transfer Overrides")
-struct ConditionalConflictAndServerOverrideTests {
+struct ConditionalConflictServerOverrideTests {
 
     private func makeTempDir(_ prefix: String = "gotoo-cond-conflict") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
