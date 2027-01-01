@@ -321,6 +321,7 @@ struct BatchMutationCoalescingTests {
 
         let ctrl = TaskListWindowController()
         defer { ctrl.close() }
+        ctrl.showWindow(nil)
 
         let baselineRefreshes = ctrl.refreshCountForTesting
 
@@ -356,5 +357,248 @@ struct BatchMutationCoalescingTests {
         #expect(counts.total == 25)
         #expect(counts.paused == 5)
         #expect(counts.active == 22)
+    }
+
+    @Test("TaskListWindowController skips refreshes while hidden or closed and flushes once on showWindow or windowDidBecomeKey")
+    func hiddenAndClosedWindowSkipsRefreshesUntilShownOrActivated() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxConcurrent = q.maxConcurrent
+        let prevAutoRetry = q.autoRetryMaxAttempts
+        q.cancelAll()
+        q.clearFinished()
+        q.maxConcurrent = 0
+        q.autoRetryMaxAttempts = 0
+        defer {
+            q.maxConcurrent = prevMaxConcurrent
+            q.autoRetryMaxAttempts = prevAutoRetry
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let ctrl = TaskListWindowController(minimumRefreshInterval: .milliseconds(50))
+        defer { ctrl.close() }
+
+        let baselineRefreshes = ctrl.refreshCountForTesting
+
+        // Hidden window: enqueuing and progress emissions must produce zero refreshes.
+        let task = q.enqueueCustom(kind: .copy, title: "Hidden Transfer", destination: dir) {
+            .success(())
+        }
+        for tick in 1...20 {
+            task.progress = Double(tick) / 20.0
+            q.emitChangeForTesting()
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(ctrl.refreshCountForTesting == baselineRefreshes)
+
+        // Showing the window flushes pending state exactly once.
+        ctrl.showWindow(nil)
+        #expect(ctrl.refreshCountForTesting == baselineRefreshes + 1)
+
+        // Closing the window cancels/gates subsequent updates.
+        ctrl.close()
+        let closedBaseline = ctrl.refreshCountForTesting
+        for tick in 1...20 {
+            task.progress = Double(tick) / 40.0
+            q.emitChangeForTesting()
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(ctrl.refreshCountForTesting == closedBaseline)
+
+        // Activating the window flushes pending state once.
+        if let win = ctrl.window {
+            ctrl.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: win))
+        }
+        #expect(ctrl.refreshCountForTesting == closedBaseline + 1)
+    }
+
+    @Test("TaskListWindowController throttles visible progress bursts and delivers trailing failure state to drawer and buttons")
+    func visibleProgressBurstIsThrottledAndDeliversTrailingTerminalState() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxConcurrent = q.maxConcurrent
+        let prevAutoRetry = q.autoRetryMaxAttempts
+        q.cancelAll()
+        q.clearFinished()
+        q.maxConcurrent = 0
+        q.autoRetryMaxAttempts = 0
+        defer {
+            q.maxConcurrent = prevMaxConcurrent
+            q.autoRetryMaxAttempts = prevAutoRetry
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let ctrl = TaskListWindowController(minimumRefreshInterval: .milliseconds(80))
+        defer { ctrl.close() }
+        ctrl.showWindow(nil)
+
+        let task = q.enqueueCustom(kind: .upload, title: "Throttled Upload", destination: dir) {
+            .success(())
+        }
+        ctrl.refresh()
+        ctrl.selectAndRevealTask(task.id)
+
+        let beforeBurstRefreshes = ctrl.refreshCountForTesting
+        task.state = .running
+        task.bytesTotal = 10_000
+
+        // Emit 15 rapid progress ticks inside a single throttle window, ending in a .failed transition.
+        for tick in 1...14 {
+            task.bytesCompleted = Int64(tick * 500)
+            task.progress = Double(tick) / 20.0
+            q.emitChangeForTesting()
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        task.state = .failed("Disk full")
+        task.errorEntries = [TaskQueue.TaskErrorEntry(itemName: "archive.zip", message: "Disk full")]
+        q.emitChangeForTesting()
+
+        // Wait for the trailing throttled refresh to fire.
+        try await Task.sleep(for: .milliseconds(130))
+
+        let burstRefreshes = ctrl.refreshCountForTesting - beforeBurstRefreshes
+        #expect(burstRefreshes >= 1)
+        #expect(burstRefreshes <= 3)
+        #expect(ctrl.isErrorDrawerVisibleForTesting == true)
+        let drawerHasDiskFull = ctrl.selectedErrorDrawerTextForTesting.contains("Disk full")
+        #expect(drawerHasDiskFull == true)
+        #expect(ctrl.isRetryAllFailedEnabledForTesting == true)
+    }
+
+    @Test("TaskListWindowController diffs rows and columns on progress ticks and skips unchanged table and footer writes")
+    func partialRowAndColumnDiffSkipsUnchangedRowsAndFooterWrites() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxConcurrent = q.maxConcurrent
+        let prevAutoRetry = q.autoRetryMaxAttempts
+        q.cancelAll()
+        q.clearFinished()
+        q.maxConcurrent = 0
+        q.autoRetryMaxAttempts = 0
+        defer {
+            q.maxConcurrent = prevMaxConcurrent
+            q.autoRetryMaxAttempts = prevAutoRetry
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        ctrl.showWindow(nil)
+
+        var tasks: [TaskQueue.TaskItem] = []
+        q.performBatchUpdates {
+            for idx in 0..<10 {
+                let item = q.enqueueCustom(kind: .copy, title: "Row \(idx)", destination: dir) {
+                    .success(())
+                }
+                tasks.append(item)
+            }
+        }
+        tasks[3].state = .running
+        tasks[3].bytesTotal = 1000
+        tasks[3].bytesCompleted = 250
+        tasks[3].progress = 0.25
+        tasks[3].etaSeconds = 8
+        tasks[3].activeDurationSeconds = 1.0
+        ctrl.refresh()
+
+        // No-op refresh: no row changed and no footer count/setting changed.
+        let partialBeforeNoOp = ctrl.partialTableReloadCountForTesting
+        let footerBeforeNoOp = ctrl.footerUpdateCountForTesting
+        ctrl.refresh()
+        #expect(ctrl.partialTableReloadCountForTesting == partialBeforeNoOp)
+        #expect(ctrl.lastReloadedRowIndexesForTesting.isEmpty)
+        #expect(ctrl.lastReloadedColumnIndexesForTesting.isEmpty)
+        #expect(ctrl.footerUpdateCountForTesting == footerBeforeNoOp)
+
+        // Progress tick on row 3 only (staying .running): only row 3 and progress/eta/state/time columns reload.
+        tasks[3].bytesCompleted = 600
+        tasks[3].progress = 0.60
+        tasks[3].etaSeconds = 4
+        tasks[3].activeDurationSeconds = 2.0
+        ctrl.refresh()
+
+        #expect(ctrl.partialTableReloadCountForTesting == partialBeforeNoOp + 1)
+        #expect(ctrl.lastReloadedRowIndexesForTesting == IndexSet(integer: 3))
+        let columnIDs = ctrl.tableColumnIdentifiersForTesting
+        let reloadedColumnIDs = Set(ctrl.lastReloadedColumnIndexesForTesting.map { columnIDs[$0] })
+        #expect(reloadedColumnIDs == Set(["progress", "eta", "state", "time"]))
+        #expect(ctrl.footerUpdateCountForTesting == footerBeforeNoOp)
+    }
+
+    @Test("500 progress ticks across 200 tasks incur zero hidden refreshes and bounded partial visible reloads")
+    func highVolumeProgressTicksAcross200Tasks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxConcurrent = q.maxConcurrent
+        let prevAutoRetry = q.autoRetryMaxAttempts
+        q.cancelAll()
+        q.clearFinished()
+        q.maxConcurrent = 0
+        q.autoRetryMaxAttempts = 0
+        defer {
+            q.maxConcurrent = prevMaxConcurrent
+            q.autoRetryMaxAttempts = prevAutoRetry
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let ctrl = TaskListWindowController(minimumRefreshInterval: .milliseconds(150))
+        defer { ctrl.close() }
+
+        q.performBatchUpdates {
+            for idx in 0..<200 {
+                _ = q.enqueueCustom(kind: .copy, title: "Bulk Task \(idx)", destination: dir) {
+                    .success(())
+                }
+            }
+        }
+        let activeTask = try #require(q.tasks.first)
+        activeTask.state = .running
+        activeTask.bytesTotal = 500_000
+        activeTask.activeDurationSeconds = 0.5
+        ctrl.refresh()
+
+        // 500 progress ticks while hidden -> 0 refreshes.
+        let hiddenBaseline = ctrl.refreshCountForTesting
+        for tick in 1...500 {
+            activeTask.bytesCompleted = Int64(tick * 500)
+            activeTask.progress = Double(tick) / 1000.0
+            activeTask.etaSeconds = Double(500 - tick) / 10.0
+            activeTask.activeDurationSeconds = Double(tick) * 0.1
+            q.emitChangeForTesting()
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(ctrl.refreshCountForTesting == hiddenBaseline)
+
+        // Show window -> 1 catch-up refresh.
+        ctrl.showWindow(nil)
+        #expect(ctrl.refreshCountForTesting == hiddenBaseline + 1)
+
+        // 500 rapid progress ticks while visible -> coalesced/throttled to at most 1 trailing refresh, touching only row 0.
+        let visibleBaseline = ctrl.refreshCountForTesting
+        for tick in 501...1000 {
+            activeTask.bytesCompleted = Int64(tick * 500)
+            activeTask.progress = Double(tick) / 1000.0
+            activeTask.etaSeconds = Double(1000 - tick) / 10.0
+            activeTask.activeDurationSeconds = Double(tick) * 0.1
+            q.emitChangeForTesting()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let visibleRefreshes = ctrl.refreshCountForTesting - visibleBaseline
+        #expect(visibleRefreshes == 1)
+        #expect(ctrl.lastReloadedRowIndexesForTesting == IndexSet(integer: 0))
     }
 }

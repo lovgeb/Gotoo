@@ -130,7 +130,7 @@ public final class TaskQueue {
         }
     }
 
-    public enum State: Sendable {
+    public enum State: Equatable, Sendable {
         case waiting
         case running
         case paused
@@ -772,6 +772,10 @@ public final class TaskQueue {
         for listener in changeListeners.values {
             listener()
         }
+    }
+
+    internal func emitChangeForTesting() {
+        emitChange()
     }
 
     public struct StatusCounts: Equatable, Sendable {
@@ -2634,7 +2638,7 @@ public final class TaskQueue {
 
 /// 任务列表窗口（带进度条、ETA、暂停/继续/重试/取消操作与可折叠错误详情抽屉）。
 @MainActor
-public final class TaskListWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+public final class TaskListWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var announcementService: AccessibilityAnnouncementService = .shared
 
@@ -2689,6 +2693,84 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         title: GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished"),
         style: .neutral
     )
+    private struct RowRenderSnapshot: Equatable {
+        let id: UUID
+        let kind: TaskQueue.Kind
+        let title: String
+        let progress: Double
+        let etaText: String
+        let stateText: String
+        let durationText: String
+        let state: TaskQueue.State
+        let canRetry: Bool
+        let isPendingAutoRetry: Bool
+
+        init(task: TaskQueue.TaskItem) {
+            self.id = task.id
+            self.kind = task.kind
+            self.title = task.title
+            self.progress = task.progress
+            self.etaText = task.etaText
+            self.stateText = task.stateText
+            self.durationText = task.durationText
+            self.state = task.state
+            self.canRetry = task.canRetry
+            self.isPendingAutoRetry = task.isPendingAutoRetry
+        }
+
+        private var textColorGroup: Int {
+            switch state {
+            case .failed: return 0
+            case .finished: return 1
+            case .cancelled, .paused: return 2
+            case .waiting, .running: return 3
+            }
+        }
+
+        private var isRunningState: Bool {
+            if case .running = state { return true }
+            return false
+        }
+
+        func changedColumnIdentifiers(comparedTo other: RowRenderSnapshot) -> Set<String> {
+            guard self != other else { return [] }
+            var changed: Set<String> = []
+            let colorChanged = textColorGroup != other.textColorGroup
+            if kind != other.kind || colorChanged {
+                changed.insert("kind")
+            }
+            if title != other.title || colorChanged {
+                changed.insert("title")
+            }
+            if progress != other.progress || isRunningState != other.isRunningState {
+                changed.insert("progress")
+            }
+            if etaText != other.etaText || colorChanged {
+                changed.insert("eta")
+            }
+            if stateText != other.stateText || colorChanged {
+                changed.insert("state")
+            }
+            if durationText != other.durationText || colorChanged {
+                changed.insert("time")
+            }
+            if state != other.state || canRetry != other.canRetry || isPendingAutoRetry != other.isPendingAutoRetry {
+                changed.insert("action")
+            }
+            return changed
+        }
+    }
+
+    private struct FooterRenderSnapshot: Equatable {
+        let counts: TaskQueue.StatusCounts
+        let maxConcurrent: Int
+        let completionAction: TaskQueue.CompletionAction
+        let uploadBandwidthLimitKBps: Int
+        let downloadBandwidthLimitKBps: Int
+        let hasActiveSubprocessTransfer: Bool
+    }
+
+    private let minimumRefreshInterval: Duration
     private var activeExportPanel: NSSavePanel?
     private var selectedExportFormat: TransferLogExportFormat = .log
     private var listenerID: UUID?
@@ -2696,14 +2778,19 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     private var selectedTaskID: UUID?
     private var dismissedErrorTaskID: UUID?
     private var lastRenderedTaskIDs: [UUID] = []
+    private var lastRenderedRowSnapshots: [RowRenderSnapshot] = []
+    private var lastRenderedFooterSnapshot: FooterRenderSnapshot?
     private var isRestoringSelection = false
-    private var isRefreshScheduled = false
+    private var needsRefresh = false
+    private var pendingRefreshTask: Task<Void, Never>?
+    private var lastRefreshTime: ContinuousClock.Instant?
     private var copyFeedbackResetWork: AccessibilityScheduledWork?
     private var footerButtonHeightConstraints: [NSLayoutConstraint] = []
     private var completionActionPopUpWidthConstraint: NSLayoutConstraint?
     private var drawerButtonHeightConstraints: [NSLayoutConstraint] = []
 
-    public init() {
+    public init(minimumRefreshInterval: Duration = .milliseconds(150)) {
+        self.minimumRefreshInterval = max(.zero, minimumRefreshInterval)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 840, height: 440),
             styleMask: [.titled, .closable, .resizable],
@@ -2718,6 +2805,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         window.backgroundColor = theme.windowBackground
         window.minSize = NSSize(width: 740, height: 300)
         super.init(window: window)
+        window.delegate = self
         buildUI()
         registerForThemeUpdates()
         rebuildKeyViewLoop()
@@ -2729,6 +2817,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        pendingRefreshTask?.cancel()
         if let id = listenerID {
             Task { @MainActor in
                 TaskQueue.shared.removeChangeListener(id)
@@ -2737,18 +2826,68 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     }
 
     public private(set) var refreshCountForTesting = 0
+    public private(set) var partialTableReloadCountForTesting = 0
+    public private(set) var fullTableReloadCountForTesting = 0
+    public private(set) var footerUpdateCountForTesting = 0
+    public private(set) var lastReloadedRowIndexesForTesting = IndexSet()
+    public private(set) var lastReloadedColumnIndexesForTesting = IndexSet()
+
+    public override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        if needsRefresh {
+            refresh()
+        }
+    }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        if needsRefresh {
+            refresh()
+        }
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        cancelPendingRefresh()
+        lastRefreshTime = nil
+    }
+
+    private func cancelPendingRefresh() {
+        pendingRefreshTask?.cancel()
+        pendingRefreshTask = nil
+    }
 
     private func scheduleRefresh() {
-        guard !isRefreshScheduled else { return }
-        isRefreshScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isRefreshScheduled else { return }
+        needsRefresh = true
+        guard window?.isVisible == true else {
+            cancelPendingRefresh()
+            return
+        }
+        guard pendingRefreshTask == nil else { return }
+
+        let delay: Duration
+        if let lastRefreshTime {
+            let elapsed = lastRefreshTime.duration(to: ContinuousClock.now)
+            delay = elapsed < minimumRefreshInterval ? (minimumRefreshInterval - elapsed) : .zero
+        } else {
+            delay = .zero
+        }
+
+        pendingRefreshTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+            }
+            guard let self else { return }
+            self.pendingRefreshTask = nil
+            guard !Task.isCancelled, self.window?.isVisible == true, self.needsRefresh else { return }
             self.refresh()
         }
     }
 
     private func flushScheduledRefreshIfNeeded() {
-        if isRefreshScheduled {
+        if needsRefresh || pendingRefreshTask != nil {
             refresh()
         }
     }
@@ -3179,6 +3318,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         retryFailedButton.title = GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed")
         stopAllButton.title = GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All")
         clearButton.title = GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished")
+        lastRenderedFooterSnapshot = nil
         updateSpeedLimitControls()
     }
 
@@ -3241,7 +3381,11 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     }
 
     public func refresh() {
-        isRefreshScheduled = false
+        cancelPendingRefresh()
+        needsRefresh = false
+        if window?.isVisible == true {
+            lastRefreshTime = ContinuousClock.now
+        }
         refreshCountForTesting += 1
         if let dismissedID = dismissedErrorTaskID {
             if let dismissedTask = queue.tasks.first(where: { $0.id == dismissedID }) {
@@ -3255,19 +3399,56 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
             }
         }
 
-        let currentTaskIDs = queue.tasks.map(\.id)
+        let currentTasks = queue.tasks
+        let currentTaskIDs = currentTasks.map(\.id)
+        let currentSnapshots = currentTasks.map(RowRenderSnapshot.init(task:))
         let prevSelectedID = selectedTaskID
         if currentTaskIDs == lastRenderedTaskIDs {
             if !currentTaskIDs.isEmpty {
-                let rows = IndexSet(integersIn: 0..<currentTaskIDs.count)
-                let cols = IndexSet(integersIn: 0..<table.numberOfColumns)
-                table.reloadData(forRowIndexes: rows, columnIndexes: cols)
+                if lastRenderedRowSnapshots.count == currentSnapshots.count {
+                    var changedRows = IndexSet()
+                    var changedColumnIDs: Set<String> = []
+                    for idx in currentSnapshots.indices {
+                        let diffCols = lastRenderedRowSnapshots[idx].changedColumnIdentifiers(comparedTo: currentSnapshots[idx])
+                        if !diffCols.isEmpty {
+                            changedRows.insert(idx)
+                            changedColumnIDs.formUnion(diffCols)
+                        }
+                    }
+                    lastRenderedRowSnapshots = currentSnapshots
+                    var changedCols = IndexSet()
+                    for (colIndex, col) in table.tableColumns.enumerated() where changedColumnIDs.contains(col.identifier.rawValue) {
+                        changedCols.insert(colIndex)
+                    }
+                    lastReloadedRowIndexesForTesting = changedRows
+                    lastReloadedColumnIndexesForTesting = changedCols
+                    if !changedRows.isEmpty && !changedCols.isEmpty {
+                        partialTableReloadCountForTesting += 1
+                        table.reloadData(forRowIndexes: changedRows, columnIndexes: changedCols)
+                    }
+                } else {
+                    lastRenderedRowSnapshots = currentSnapshots
+                    let rows = IndexSet(integersIn: 0..<currentTaskIDs.count)
+                    let cols = IndexSet(integersIn: 0..<table.numberOfColumns)
+                    lastReloadedRowIndexesForTesting = rows
+                    lastReloadedColumnIndexesForTesting = cols
+                    partialTableReloadCountForTesting += 1
+                    table.reloadData(forRowIndexes: rows, columnIndexes: cols)
+                }
+            } else {
+                lastRenderedRowSnapshots = []
+                lastReloadedRowIndexesForTesting = IndexSet()
+                lastReloadedColumnIndexesForTesting = IndexSet()
             }
         } else {
             lastRenderedTaskIDs = currentTaskIDs
+            lastRenderedRowSnapshots = currentSnapshots
+            lastReloadedRowIndexesForTesting = IndexSet()
+            lastReloadedColumnIndexesForTesting = IndexSet()
+            fullTableReloadCountForTesting += 1
             isRestoringSelection = true
             table.reloadData()
-            if let prevSelectedID, let idx = queue.tasks.firstIndex(where: { $0.id == prevSelectedID }) {
+            if let prevSelectedID, let idx = currentTasks.firstIndex(where: { $0.id == prevSelectedID }) {
                 table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
             } else if prevSelectedID != nil {
                 selectedTaskID = nil
@@ -3276,69 +3457,81 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         }
 
         if let activeSelectedID = selectedTaskID,
-            let idx = queue.tasks.firstIndex(where: { $0.id == activeSelectedID })
+            let idx = currentTasks.firstIndex(where: { $0.id == activeSelectedID })
         {
-            updateErrorDrawer(for: queue.tasks[idx])
+            updateErrorDrawer(for: currentTasks[idx])
         } else if isErrorDrawerVisible {
             updateErrorDrawer(for: nil)
         }
 
-        let isEmpty = queue.tasks.isEmpty
+        let isEmpty = currentTasks.isEmpty
         let emptyStateVisibilityChanged = (emptyStateView.isHidden == isEmpty)
         emptyStateView.isHidden = !isEmpty
         listScrollView.isHidden = isEmpty
 
         let counts = queue.statusCountsSnapshot()
-        let active = counts.active
-        let paused = counts.paused
-        let failed = counts.failed
-        var parts = [
-            String(
-                format: GotooL10n.text("taskQueue.summary.totalFormat", defaultValue: "%lld tasks"),
-                Int64(counts.total)
-            ),
-            String(
-                format: GotooL10n.text("taskQueue.summary.activeFormat", defaultValue: "%lld active/waiting"),
-                Int64(active)
-            ),
-        ]
-        if paused > 0 {
-            parts.append(
-                String(
-                    format: GotooL10n.text("taskQueue.summary.pausedFormat", defaultValue: "%lld paused"),
-                    Int64(paused)
-                )
-            )
-        }
-        if failed > 0 {
-            parts.append(
-                String(
-                    format: GotooL10n.text("taskQueue.summary.failedFormat", defaultValue: "%lld failed"),
-                    Int64(failed)
-                )
-            )
-        }
-        parts.append(
-            String(
-                format: GotooL10n.text("taskQueue.summary.maxConcurrentFormat", defaultValue: "Max concurrent %lld"),
-                Int64(queue.maxConcurrent)
-            )
+        let footerSnapshot = FooterRenderSnapshot(
+            counts: counts,
+            maxConcurrent: queue.maxConcurrent,
+            completionAction: queue.completionAction,
+            uploadBandwidthLimitKBps: queue.uploadBandwidthLimitKBps,
+            downloadBandwidthLimitKBps: queue.downloadBandwidthLimitKBps,
+            hasActiveSubprocessTransfer: queue.hasActiveSubprocessTransfer
         )
-        summaryLabel.stringValue = parts.joined(separator: " · ")
+        if footerSnapshot != lastRenderedFooterSnapshot {
+            lastRenderedFooterSnapshot = footerSnapshot
+            footerUpdateCountForTesting += 1
+            let active = counts.active
+            let paused = counts.paused
+            let failed = counts.failed
+            var parts = [
+                String(
+                    format: GotooL10n.text("taskQueue.summary.totalFormat", defaultValue: "%lld tasks"),
+                    Int64(counts.total)
+                ),
+                String(
+                    format: GotooL10n.text("taskQueue.summary.activeFormat", defaultValue: "%lld active/waiting"),
+                    Int64(active)
+                ),
+            ]
+            if paused > 0 {
+                parts.append(
+                    String(
+                        format: GotooL10n.text("taskQueue.summary.pausedFormat", defaultValue: "%lld paused"),
+                        Int64(paused)
+                    )
+                )
+            }
+            if failed > 0 {
+                parts.append(
+                    String(
+                        format: GotooL10n.text("taskQueue.summary.failedFormat", defaultValue: "%lld failed"),
+                        Int64(failed)
+                    )
+                )
+            }
+            parts.append(
+                String(
+                    format: GotooL10n.text("taskQueue.summary.maxConcurrentFormat", defaultValue: "Max concurrent %lld"),
+                    Int64(queue.maxConcurrent)
+                )
+            )
+            summaryLabel.stringValue = parts.joined(separator: " · ")
 
-        let allActivePaused = active > 0 && paused == active
-        pauseAllButton.title =
-            allActivePaused
-            ? GotooL10n.text("taskQueue.button.resumeAll", defaultValue: "Resume All")
-            : GotooL10n.text("taskQueue.button.pauseAll", defaultValue: "Pause All")
-        pauseAllButton.isEnabled = !isEmpty && active > 0
-        stopAllButton.isEnabled = !isEmpty && active > 0
-        retryFailedButton.isEnabled = counts.retryableFailed > 0
-        exportLogsButton.isEnabled = !isEmpty
-        if completionActionPopUp.selectedCase(from: TaskQueue.CompletionAction.allCases) != queue.completionAction {
-            completionActionPopUp.selectCase(queue.completionAction, in: TaskQueue.CompletionAction.allCases)
+            let allActivePaused = active > 0 && paused == active
+            pauseAllButton.title =
+                allActivePaused
+                ? GotooL10n.text("taskQueue.button.resumeAll", defaultValue: "Resume All")
+                : GotooL10n.text("taskQueue.button.pauseAll", defaultValue: "Pause All")
+            pauseAllButton.isEnabled = !isEmpty && active > 0
+            stopAllButton.isEnabled = !isEmpty && active > 0
+            retryFailedButton.isEnabled = counts.retryableFailed > 0
+            exportLogsButton.isEnabled = !isEmpty
+            if completionActionPopUp.selectedCase(from: TaskQueue.CompletionAction.allCases) != queue.completionAction {
+                completionActionPopUp.selectCase(queue.completionAction, in: TaskQueue.CompletionAction.allCases)
+            }
+            updateSpeedLimitControls()
         }
-        updateSpeedLimitControls()
 
         if emptyStateVisibilityChanged {
             rebuildKeyViewLoop()
