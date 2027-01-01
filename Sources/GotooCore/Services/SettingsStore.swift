@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 public enum ConflictPolicyOption: String, CaseIterable, LegacyRawValueDecodable {
     case ask
@@ -1685,51 +1686,52 @@ public enum SettingsStore {
         return dir.appendingPathComponent("\(baseName).\(timestamp)-\(suffix).bak")
     }
 
-    private final class PendingAsyncWriteCoordinator: @unchecked Sendable {
-        private struct PendingWrite {
+    private final class PendingAsyncWriteCoordinator: Sendable {
+        private struct PendingWrite: Sendable {
             var url: URL
             var settings: UserSettings
         }
 
-        private let lock = NSLock()
-        private var pendingByURL: [URL: PendingWrite] = [:]
-        private var scheduledKeys: Set<URL> = []
-        private var writeObserver: (@Sendable (URL) -> Void)?
+        private struct State: Sendable {
+            var pendingByURL: [URL: PendingWrite] = [:]
+            var scheduledKeys: Set<URL> = []
+            var writeObserver: (@Sendable (URL) -> Void)?
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func enqueue(_ settings: UserSettings, to url: URL) -> Bool {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            pendingByURL[key] = PendingWrite(url: url, settings: settings)
-            return scheduledKeys.insert(key).inserted
+            return state.withLock { state in
+                state.pendingByURL[key] = PendingWrite(url: url, settings: settings)
+                return state.scheduledKeys.insert(key).inserted
+            }
         }
 
         func takePending(forKey key: URL) -> (url: URL, settings: UserSettings)? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard let pending = pendingByURL.removeValue(forKey: key) else {
-                scheduledKeys.remove(key)
-                return nil
+            state.withLock { state in
+                guard let pending = state.pendingByURL.removeValue(forKey: key) else {
+                    state.scheduledKeys.remove(key)
+                    return nil
+                }
+                return (pending.url, pending.settings)
             }
-            return (pending.url, pending.settings)
         }
 
         func discardPending(forKey key: URL) {
-            lock.lock()
-            defer { lock.unlock() }
-            pendingByURL.removeValue(forKey: key)
+            state.withLock { state in
+                state.pendingByURL.removeValue(forKey: key)
+            }
         }
 
         func setWriteObserver(_ observer: (@Sendable (URL) -> Void)?) {
-            lock.lock()
-            defer { lock.unlock() }
-            writeObserver = observer
+            state.withLock { state in
+                state.writeObserver = observer
+            }
         }
 
         func notifyWrite(url: URL) {
-            lock.lock()
-            let observer = writeObserver
-            lock.unlock()
+            let observer = state.withLock { $0.writeObserver }
             observer?(url)
         }
     }

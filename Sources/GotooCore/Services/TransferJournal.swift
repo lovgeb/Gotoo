@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Serializable transfer kind with stable ASCII raw values for disk persistence.
 public enum PersistedTransferKind: String, Codable, Equatable, Hashable, Sendable {
@@ -315,61 +316,64 @@ public enum TransferJournalStore {
         SettingsStore.defaultDirectory.appendingPathComponent("transfer-queue.json")
     }
 
-    private final class CoalescedWriteState: @unchecked Sendable {
-        private struct PendingSnapshot {
+    private final class CoalescedWriteState: Sendable {
+        private struct PendingSnapshot: Sendable {
             let url: URL
             let entries: [PersistedTransferSpec]
         }
 
-        private let lock = NSLock()
-        private var pendingByPath: [String: PendingSnapshot] = [:]
-        private var scheduledPaths: Set<String> = []
-        private var writeCountByPath: [String: Int] = [:]
+        private struct State: Sendable {
+            var pendingByPath: [String: PendingSnapshot] = [:]
+            var scheduledPaths: Set<String> = []
+            var writeCountByPath: [String: Int] = [:]
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func enqueue(entries: [PersistedTransferSpec], for url: URL) -> (pathKey: String, shouldSchedule: Bool) {
             let key = url.standardizedFileURL.path
-            return lock.withLock {
-                pendingByPath[key] = PendingSnapshot(url: url, entries: entries)
-                let inserted = scheduledPaths.insert(key).inserted
+            return state.withLock { state in
+                state.pendingByPath[key] = PendingSnapshot(url: url, entries: entries)
+                let inserted = state.scheduledPaths.insert(key).inserted
                 return (key, inserted)
             }
         }
 
         func takePending(for pathKey: String) -> (url: URL, entries: [PersistedTransferSpec])? {
-            lock.withLock {
-                if let snapshot = pendingByPath.removeValue(forKey: pathKey) {
+            state.withLock { state in
+                if let snapshot = state.pendingByPath.removeValue(forKey: pathKey) {
                     return (snapshot.url, snapshot.entries)
                 }
-                scheduledPaths.remove(pathKey)
+                state.scheduledPaths.remove(pathKey)
                 return nil
             }
         }
 
         func clearPending(for url: URL) {
             let key = url.standardizedFileURL.path
-            lock.withLock {
-                pendingByPath[key] = nil
+            state.withLock { state in
+                state.pendingByPath[key] = nil
             }
         }
 
         func recordDiskWrite(for url: URL) {
             let key = url.standardizedFileURL.path
-            lock.withLock {
-                writeCountByPath[key, default: 0] += 1
+            state.withLock { state in
+                state.writeCountByPath[key, default: 0] += 1
             }
         }
 
         func diskWriteCount(for url: URL) -> Int {
             let key = url.standardizedFileURL.path
-            return lock.withLock {
-                writeCountByPath[key, default: 0]
+            return state.withLock { state in
+                state.writeCountByPath[key, default: 0]
             }
         }
 
         func resetDiskWriteCount(for url: URL) {
             let key = url.standardizedFileURL.path
-            lock.withLock {
-                writeCountByPath[key] = nil
+            state.withLock { state in
+                state.writeCountByPath[key] = nil
             }
         }
     }

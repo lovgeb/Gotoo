@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Direction of a remote file transfer subject to global bandwidth caps.
 public enum TransferDirection: Sendable, Hashable {
@@ -35,7 +36,30 @@ public final class TransferBandwidthLimiter: Sendable {
         var timerCreationCount: Int = 0
     }
 
-    private let lock = NSLock()
+    private struct State {
+        var uploadBucket = BucketState()
+        var downloadBucket = BucketState()
+
+        func bucket(for direction: TransferDirection) -> BucketState {
+            switch direction {
+            case .upload:
+                return uploadBucket
+            case .download:
+                return downloadBucket
+            }
+        }
+
+        mutating func setBucket(_ bucket: BucketState, for direction: TransferDirection) {
+            switch direction {
+            case .upload:
+                uploadBucket = bucket
+            case .download:
+                downloadBucket = bucket
+            }
+        }
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let timerQueue = DispatchQueue(label: "com.gotoo.transfer-bandwidth-limiter.timer", qos: .utility)
     private let limitProvider: @Sendable (TransferDirection) -> Int
     private let clock = ContinuousClock()
@@ -43,10 +67,6 @@ public final class TransferBandwidthLimiter: Sendable {
     private let maxBurstBytes: Double
     private let burstWindowSeconds: Double
     private let maxWaitSliceSeconds: Double
-
-    // Guarded by `lock`.
-    private nonisolated(unsafe) var uploadBucket = BucketState()
-    private nonisolated(unsafe) var downloadBucket = BucketState()
 
     public init(
         minBurstBytes: Int = 4096,
@@ -64,15 +84,15 @@ public final class TransferBandwidthLimiter: Sendable {
 
     deinit {
         typealias DeinitSnapshot = (DispatchSourceTimer?, DispatchSourceTimer?, [CheckedContinuation<Void, any Error>])
-        let (uploadTimer, downloadTimer, pendingWaiters): DeinitSnapshot = lock.withLock {
-            let upTimer = uploadBucket.timer
-            let downTimer = downloadBucket.timer
-            uploadBucket.timer = nil
-            downloadBucket.timer = nil
-            let up = uploadBucket.waiters.values.map(\.continuation)
-            let down = downloadBucket.waiters.values.map(\.continuation)
-            uploadBucket.waiters.removeAll()
-            downloadBucket.waiters.removeAll()
+        let (uploadTimer, downloadTimer, pendingWaiters): DeinitSnapshot = state.withLockUnchecked { state in
+            let upTimer = state.uploadBucket.timer
+            let downTimer = state.downloadBucket.timer
+            state.uploadBucket.timer = nil
+            state.downloadBucket.timer = nil
+            let up = state.uploadBucket.waiters.values.map(\.continuation)
+            let down = state.downloadBucket.waiters.values.map(\.continuation)
+            state.uploadBucket.waiters.removeAll()
+            state.downloadBucket.waiters.removeAll()
             return (upTimer, downTimer, up + down)
         }
         uploadTimer?.cancel()
@@ -100,14 +120,14 @@ public final class TransferBandwidthLimiter: Sendable {
         let bytesPerSecond = Double(limitKBps) * 1024.0
         let capacity = bucketCapacity(bytesPerSecond: bytesPerSecond)
 
-        return lock.withLock {
-            var bucket = bucketFor(direction)
+        return state.withLockUnchecked { state in
+            var bucket = state.bucket(for: direction)
             refill(&bucket, now: now, bytesPerSecond: bytesPerSecond, capacity: capacity)
 
             let requested = Double(bytes)
             if bucket.tokens >= requested {
                 bucket.tokens -= requested
-                setBucket(bucket, for: direction)
+                state.setBucket(bucket, for: direction)
                 return 0
             }
 
@@ -115,7 +135,7 @@ public final class TransferBandwidthLimiter: Sendable {
             if consumed > 0 {
                 bucket.tokens -= consumed
             }
-            setBucket(bucket, for: direction)
+            state.setBucket(bucket, for: direction)
             return max(0, bytes - Int(consumed))
         }
     }
@@ -143,28 +163,28 @@ public final class TransferBandwidthLimiter: Sendable {
             let capacity = bucketCapacity(bytesPerSecond: bytesPerSecond)
             let now = clock.now
 
-            let stepOutcome: (consumed: Int, waitSeconds: Double) = lock.withLock {
-                var bucket = bucketFor(direction)
+            let stepOutcome: (consumed: Int, waitSeconds: Double) = state.withLockUnchecked { state in
+                var bucket = state.bucket(for: direction)
                 refill(&bucket, now: now, bytesPerSecond: bytesPerSecond, capacity: capacity)
 
                 let step = min(remaining, max(1, Int(capacity)))
                 let stepDouble = Double(step)
                 if bucket.tokens >= stepDouble {
                     bucket.tokens -= stepDouble
-                    setBucket(bucket, for: direction)
+                    state.setBucket(bucket, for: direction)
                     return (step, 0)
                 }
 
                 let available = floor(max(0, bucket.tokens))
                 if available >= 1 {
                     bucket.tokens -= available
-                    setBucket(bucket, for: direction)
+                    state.setBucket(bucket, for: direction)
                     return (Int(available), 0)
                 }
 
                 let deficit = max(1.0, stepDouble - bucket.tokens)
                 let wait = min(deficit / bytesPerSecond, maxWaitSliceSeconds)
-                setBucket(bucket, for: direction)
+                state.setBucket(bucket, for: direction)
                 return (0, max(0.001, wait))
             }
 
@@ -179,13 +199,13 @@ public final class TransferBandwidthLimiter: Sendable {
 
     /// Wakes all tasks currently waiting for tokens so updated speed limits take effect immediately.
     public func notifyLimitsChanged() {
-        let pendingWaiters: [CheckedContinuation<Void, any Error>] = lock.withLock {
-            let up = uploadBucket.waiters.values.map(\.continuation)
-            let down = downloadBucket.waiters.values.map(\.continuation)
-            uploadBucket.waiters.removeAll()
-            downloadBucket.waiters.removeAll()
-            rescheduleBucketTimerLocked(&uploadBucket, direction: .upload)
-            rescheduleBucketTimerLocked(&downloadBucket, direction: .download)
+        let pendingWaiters: [CheckedContinuation<Void, any Error>] = state.withLockUnchecked { state in
+            let up = state.uploadBucket.waiters.values.map(\.continuation)
+            let down = state.downloadBucket.waiters.values.map(\.continuation)
+            state.uploadBucket.waiters.removeAll()
+            state.downloadBucket.waiters.removeAll()
+            rescheduleBucketTimerLocked(&state.uploadBucket, direction: .upload)
+            rescheduleBucketTimerLocked(&state.downloadBucket, direction: .download)
             return up + down
         }
         for continuation in pendingWaiters {
@@ -195,41 +215,23 @@ public final class TransferBandwidthLimiter: Sendable {
 
     /// Number of active waiting continuations (exposed for deterministic unit tests).
     internal var activeWaiterCountForTesting: Int {
-        lock.withLock { uploadBucket.waiters.count + downloadBucket.waiters.count }
+        state.withLockUnchecked { $0.uploadBucket.waiters.count + $0.downloadBucket.waiters.count }
     }
 
     /// Number of `DispatchSourceTimer` instances created for `direction` (exposed for unit tests).
     internal func timerCreationCountForTesting(for direction: TransferDirection) -> Int {
-        lock.withLock {
+        state.withLockUnchecked { state in
             switch direction {
             case .upload:
-                return uploadBucket.timerCreationCount
+                return state.uploadBucket.timerCreationCount
             case .download:
-                return downloadBucket.timerCreationCount
+                return state.downloadBucket.timerCreationCount
             }
         }
     }
 
     private func bucketCapacity(bytesPerSecond: Double) -> Double {
         min(maxBurstBytes, max(minBurstBytes, bytesPerSecond * burstWindowSeconds))
-    }
-
-    private func bucketFor(_ direction: TransferDirection) -> BucketState {
-        switch direction {
-        case .upload:
-            return uploadBucket
-        case .download:
-            return downloadBucket
-        }
-    }
-
-    private func setBucket(_ bucket: BucketState, for direction: TransferDirection) {
-        switch direction {
-        case .upload:
-            uploadBucket = bucket
-        case .download:
-            downloadBucket = bucket
-        }
     }
 
     private func refill(
@@ -262,18 +264,18 @@ public final class TransferBandwidthLimiter: Sendable {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                let shouldResumeCancelled: Bool = lock.withLock {
+                let shouldResumeCancelled: Bool = state.withLockUnchecked { state in
                     if Task.isCancelled {
                         return true
                     }
                     let entry = WaiterEntry(deadline: deadline, continuation: continuation)
                     switch direction {
                     case .upload:
-                        uploadBucket.waiters[waiterID] = entry
-                        rescheduleBucketTimerLocked(&uploadBucket, direction: .upload)
+                        state.uploadBucket.waiters[waiterID] = entry
+                        rescheduleBucketTimerLocked(&state.uploadBucket, direction: .upload)
                     case .download:
-                        downloadBucket.waiters[waiterID] = entry
-                        rescheduleBucketTimerLocked(&downloadBucket, direction: .download)
+                        state.downloadBucket.waiters[waiterID] = entry
+                        rescheduleBucketTimerLocked(&state.downloadBucket, direction: .download)
                     }
                     return false
                 }
@@ -309,12 +311,12 @@ public final class TransferBandwidthLimiter: Sendable {
 
     private func handleTimerFired(for direction: TransferDirection) {
         let now = DispatchTime.now()
-        let dueContinuations: [CheckedContinuation<Void, any Error>] = lock.withLock {
+        let dueContinuations: [CheckedContinuation<Void, any Error>] = state.withLockUnchecked { state in
             switch direction {
             case .upload:
-                return takeDueWaitersLocked(&uploadBucket, direction: .upload, now: now)
+                return takeDueWaitersLocked(&state.uploadBucket, direction: .upload, now: now)
             case .download:
-                return takeDueWaitersLocked(&downloadBucket, direction: .download, now: now)
+                return takeDueWaitersLocked(&state.downloadBucket, direction: .download, now: now)
             }
         }
         for continuation in dueContinuations {
@@ -345,18 +347,18 @@ public final class TransferBandwidthLimiter: Sendable {
         direction: TransferDirection,
         with result: Result<Void, any Error>
     ) {
-        let continuation: CheckedContinuation<Void, any Error>? = lock.withLock {
+        let continuation: CheckedContinuation<Void, any Error>? = state.withLockUnchecked { state in
             switch direction {
             case .upload:
-                let removed = uploadBucket.waiters.removeValue(forKey: id)
+                let removed = state.uploadBucket.waiters.removeValue(forKey: id)
                 if removed != nil {
-                    rescheduleBucketTimerLocked(&uploadBucket, direction: .upload)
+                    rescheduleBucketTimerLocked(&state.uploadBucket, direction: .upload)
                 }
                 return removed?.continuation
             case .download:
-                let removed = downloadBucket.waiters.removeValue(forKey: id)
+                let removed = state.downloadBucket.waiters.removeValue(forKey: id)
                 if removed != nil {
-                    rescheduleBucketTimerLocked(&downloadBucket, direction: .download)
+                    rescheduleBucketTimerLocked(&state.downloadBucket, direction: .download)
                 }
                 return removed?.continuation
             }
@@ -740,16 +742,19 @@ internal typealias DownloadThrottleController = TransferThrottleController
 
 /// Manages balanced 1-to-1 `suspend()` / `resume()` TCP backpressure pacing for streamed
 /// `URLSessionTask` downloads and native `URLSessionUploadTask` uploads when limits are enabled.
-internal final class TransferThrottleController: @unchecked Sendable {
+internal final class TransferThrottleController: Sendable {
 
-    private let lock = NSLock()
+    private struct State {
+        weak var task: URLSessionTask?
+        var isSuspendedForThrottle = false
+        var isFinished = false
+        var pendingDeficitBytes = 0
+        var activeWaitTask: Task<Void, Never>?
+    }
+
     private let direction: TransferDirection
     private let limiter: TransferBandwidthLimiter
-    private weak var task: URLSessionTask?
-    private var isSuspendedForThrottle = false
-    private var isFinished = false
-    private var pendingDeficitBytes = 0
-    private var activeWaitTask: Task<Void, Never>?
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     init(direction: TransferDirection = .download, limiter: TransferBandwidthLimiter = .shared) {
         self.direction = direction
@@ -773,14 +778,14 @@ internal final class TransferThrottleController: @unchecked Sendable {
         let deficit = limiter.tryConsumeImmediately(bytes: bytes, direction: direction)
         guard deficit > 0 else { return }
 
-        let shouldStartWaiter: Bool = lock.withLock {
-            if isFinished { return false }
-            task = sessionTask
-            pendingDeficitBytes += deficit
-            if isSuspendedForThrottle {
+        let shouldStartWaiter: Bool = state.withLockUnchecked { state in
+            if state.isFinished { return false }
+            state.task = sessionTask
+            state.pendingDeficitBytes += deficit
+            if state.isSuspendedForThrottle {
                 return false
             }
-            isSuspendedForThrottle = true
+            state.isSuspendedForThrottle = true
             return true
         }
 
@@ -790,10 +795,10 @@ internal final class TransferThrottleController: @unchecked Sendable {
         // Ordering invariant: `cancel()` only resumes `task` once `activeWaitTask` is published.
         // If `cancel()` raced with `sessionTask.suspend()` before we publish `activeWaitTask`,
         // we observe `isFinished == true` here and balance the suspend with an immediate `resume()`.
-        let shouldSpawnWaiter: Bool = lock.withLock {
-            guard !isFinished else {
-                isSuspendedForThrottle = false
-                task = nil
+        let shouldSpawnWaiter: Bool = state.withLockUnchecked { state in
+            guard !state.isFinished else {
+                state.isSuspendedForThrottle = false
+                state.task = nil
                 return false
             }
             return true
@@ -807,14 +812,14 @@ internal final class TransferThrottleController: @unchecked Sendable {
             guard let self else { return }
             await self.drainDeficitAndResume()
         }
-        let shouldResumeAfterFinish: Bool = lock.withLock {
-            guard !isFinished else {
-                isSuspendedForThrottle = false
-                task = nil
+        let shouldResumeAfterFinish: Bool = state.withLockUnchecked { state in
+            guard !state.isFinished else {
+                state.isSuspendedForThrottle = false
+                state.task = nil
                 waitTask.cancel()
                 return true
             }
-            activeWaitTask = waitTask
+            state.activeWaitTask = waitTask
             return false
         }
         if shouldResumeAfterFinish {
@@ -823,16 +828,16 @@ internal final class TransferThrottleController: @unchecked Sendable {
     }
 
     func cancel() {
-        let cleanup: (waitTask: Task<Void, Never>?, taskToResume: URLSessionTask?) = lock.withLock {
-            isFinished = true
-            pendingDeficitBytes = 0
-            let currentWait = activeWaitTask
-            activeWaitTask = nil
+        let cleanup: (waitTask: Task<Void, Never>?, taskToResume: URLSessionTask?) = state.withLockUnchecked { state in
+            state.isFinished = true
+            state.pendingDeficitBytes = 0
+            let currentWait = state.activeWaitTask
+            state.activeWaitTask = nil
             // Only resume when `activeWaitTask` was already published (meaning `sessionTask.suspend()`
             // has completed and `pace()` will not handle the post-suspend `isFinished` fallback).
-            let suspendedTask = (currentWait != nil && isSuspendedForThrottle) ? task : nil
-            isSuspendedForThrottle = false
-            task = nil
+            let suspendedTask = (currentWait != nil && state.isSuspendedForThrottle) ? state.task : nil
+            state.isSuspendedForThrottle = false
+            state.task = nil
             return (currentWait, suspendedTask)
         }
         cleanup.waitTask?.cancel()
@@ -841,20 +846,20 @@ internal final class TransferThrottleController: @unchecked Sendable {
 
     private func drainDeficitAndResume() async {
         while true {
-            let step: (deficit: Int, taskToResume: URLSessionTask?) = lock.withLock {
-                if isFinished {
-                    activeWaitTask = nil
+            let step: (deficit: Int, taskToResume: URLSessionTask?) = state.withLockUnchecked { state in
+                if state.isFinished {
+                    state.activeWaitTask = nil
                     return (0, nil)
                 }
-                if pendingDeficitBytes > 0 {
-                    let amount = pendingDeficitBytes
-                    pendingDeficitBytes = 0
+                if state.pendingDeficitBytes > 0 {
+                    let amount = state.pendingDeficitBytes
+                    state.pendingDeficitBytes = 0
                     return (amount, nil)
                 }
-                activeWaitTask = nil
-                guard isSuspendedForThrottle else { return (0, nil) }
-                isSuspendedForThrottle = false
-                return (0, task)
+                state.activeWaitTask = nil
+                guard state.isSuspendedForThrottle else { return (0, nil) }
+                state.isSuspendedForThrottle = false
+                return (0, state.task)
             }
             if step.deficit > 0 {
                 do {

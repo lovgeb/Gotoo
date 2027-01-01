@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 /// Aggregated token counts and estimated USD cost for a bucket or range.
 public struct AgentUsageTotals: Codable, Equatable, Hashable, Sendable {
@@ -214,30 +215,25 @@ private struct UsageFileCacheKey: Hashable, Sendable {
     let sizeBytes: Int64
 }
 
-private final class UsageFileCacheStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var entries: [UsageFileCacheKey: [ParsedUsageEvent]] = [:]
+private final class UsageFileCacheStore: Sendable {
+    private let entries = OSAllocatedUnfairLock(initialState: [UsageFileCacheKey: [ParsedUsageEvent]]())
     private let maxEntries = 2_000
 
     func get(_ key: UsageFileCacheKey) -> [ParsedUsageEvent]? {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries[key]
+        entries.withLock { $0[key] }
     }
 
     func set(_ key: UsageFileCacheKey, events: [ParsedUsageEvent]) {
-        lock.lock()
-        defer { lock.unlock() }
-        if entries.count >= maxEntries {
-            entries.removeAll(keepingCapacity: true)
+        entries.withLock { entries in
+            if entries.count >= maxEntries {
+                entries.removeAll(keepingCapacity: true)
+            }
+            entries[key] = events
         }
-        entries[key] = events
     }
 
     func clear() {
-        lock.lock()
-        defer { lock.unlock() }
-        entries.removeAll()
+        entries.withLock { $0.removeAll() }
     }
 }
 
