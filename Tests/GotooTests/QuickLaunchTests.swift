@@ -180,7 +180,7 @@ struct QuickLaunchTests {
         #expect(okResult.stderr.contains("hello-stderr"))
         #expect(!okResult.timedOut)
 
-        // 2. Failing command reports non-zero exit code and stderrExcerpt
+        // 2. Failing command reports non-zero exit code and stderr output
         let failItem = QuickLaunchItem(
             name: "Failing Command",
             kind: .shellCommand,
@@ -190,16 +190,42 @@ struct QuickLaunchTests {
         let failResult = await QuickLaunchService.runShellCommand(failItem, context: context, timeoutSeconds: 10)
         #expect(!failResult.isSuccess)
         #expect(failResult.exitCode == 42)
-        #expect(failResult.stderrExcerpt == "fatal: bad revision")
+        #expect(failResult.stderr.contains("fatal: bad revision"))
+        #expect(!failResult.stderrExcerpt.isEmpty)
 
-        // 3. Timeout terminates long-running command cleanly
+        // 3. stderrExcerpt prefers first non-empty stderr line, falls back to stdout, and truncates long lines
+        let multiLineResult = QuickLaunchShellResult(
+            command: "git status",
+            exitCode: 1,
+            stdout: "ignored stdout",
+            stderr: "\n  fatal: bad revision  \nsecond line\n"
+        )
+        #expect(multiLineResult.stderrExcerpt == "fatal: bad revision")
+        let stdoutFallbackResult = QuickLaunchShellResult(
+            command: "echo fallback",
+            exitCode: 1,
+            stdout: "\nfallback line\n",
+            stderr: "   "
+        )
+        #expect(stdoutFallbackResult.stderrExcerpt == "fallback line")
+        let longLine = String(repeating: "x", count: 200)
+        let truncatedResult = QuickLaunchShellResult(
+            command: "long",
+            exitCode: 1,
+            stdout: "",
+            stderr: longLine
+        )
+        #expect(truncatedResult.stderrExcerpt.count == 161)
+        #expect(truncatedResult.stderrExcerpt.hasSuffix("…"))
+
+        // 4. Timeout terminates long-running command cleanly
         let slowItem = QuickLaunchItem(
             name: "Slow Command",
             kind: .shellCommand,
-            target: "sleep 10",
+            target: "exec /bin/sleep 10",
             executionMode: .background
         )
-        let timeoutResult = await QuickLaunchService.runShellCommand(slowItem, context: context, timeoutSeconds: 0.2)
+        let timeoutResult = await QuickLaunchService.runShellCommand(slowItem, context: context, timeoutSeconds: 0.3)
         #expect(!timeoutResult.isSuccess)
         #expect(timeoutResult.timedOut)
     }
