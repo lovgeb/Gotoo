@@ -188,45 +188,75 @@ struct FileToolsSheetsScaleAccessibilityTests {
     // MARK: - 3. ConnectServerWindowController Compact Screen Scroll Clamping
 
     @MainActor
-    @Test("ConnectServerWindowController clamps height on compact screens at 200% and keeps footer visible")
+    @Test("ConnectServerWindowController clamps height on compact screens at 200% and reflows footer without overlap")
     func connectServerCompactScreenClampingAndScrollView() throws {
         _ = NSApplication.shared
         let prevScale = AppState.shared.settings.textScale
         defer { AppState.shared.applyTextScale(prevScale) }
 
-        AppState.shared.applyTextScale(1.0)
-        let wc = ConnectServerWindowController()
-        defer { wc.close() }
-        let win = try #require(wc.window)
-        let content = try #require(win.contentView)
+        let screenSizes: [(label: String, frame: NSRect)] = [
+            ("1280x768", NSRect(x: 0, y: 0, width: 1280, height: 768)),
+            ("1440x900", NSRect(x: 0, y: 0, width: 1440, height: 900)),
+        ]
 
-        let compactScreen = NSRect(x: 0, y: 0, width: 1280, height: 768)
-        wc.visibleScreenFrameOverrideForTesting = compactScreen
-        wc.selectProtocol(.ssh)
-        wc.showStatusForTesting("Connection refused by remote host", isError: true)
+        for screenCase in screenSizes {
+            AppState.shared.applyTextScale(1.0)
+            let wc = ConnectServerWindowController()
+            defer { wc.close() }
+            let win = try #require(wc.window)
+            let content = try #require(win.contentView)
 
-        AppState.shared.applyTextScale(2.0)
-        content.layoutSubtreeIfNeeded()
+            wc.visibleScreenFrameOverrideForTesting = screenCase.frame
+            wc.selectProtocol(.ssh)
+            wc.showStatusForTesting("Connection refused by remote host", isError: true)
 
-        #expect(content.bounds.height <= compactScreen.height - 48 + 0.5)
-        #expect(content.bounds.width <= compactScreen.width - 48 + 0.5)
+            AppState.shared.applyTextScale(2.0)
+            content.layoutSubtreeIfNeeded()
 
-        let scrollView = wc.formScrollViewForTesting
-        let documentView = try #require(scrollView.documentView)
-        #expect(scrollView.frame.minY > 0, "Scroll view must sit above the pinned footer")
-        #expect(
-            documentView.frame.height > scrollView.contentView.bounds.height,
-            "At 200% on a compact screen, the form document should scroll inside the scroll view"
-        )
+            #expect(content.bounds.height <= screenCase.frame.height - 48 + 0.5)
+            #expect(content.bounds.width <= screenCase.frame.width - 48 + 0.5)
 
-        // Direct footer pill buttons must stay completely inside content bounds and below scrollView
-        let footerButtons = content.subviews.compactMap { $0 as? GotooPillButton }
-        #expect(footerButtons.count >= 2)
-        for btn in footerButtons {
-            #expect(btn.frame.minY >= 0)
-            #expect(btn.frame.maxY <= scrollView.frame.minY + 0.5)
-            #expect(btn.frame.maxX <= content.bounds.width + 0.5)
-            #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+            let scrollView = wc.formScrollViewForTesting
+            let documentView = try #require(scrollView.documentView)
+            #expect(scrollView.frame.minY > 0, "\(screenCase.label): Scroll view must sit above the pinned footer")
+            #expect(
+                documentView.frame.height > scrollView.contentView.bounds.height,
+                "\(screenCase.label): At 200% on a compact screen, the form document should scroll inside the scroll view"
+            )
+
+            // All 6 direct footer pill buttons must stay inside content bounds, below scrollView, and never overlap
+            let footerButtons = content.subviews.compactMap { $0 as? GotooPillButton }
+            #expect(footerButtons.count == 6, "\(screenCase.label): Expected 6 direct footer buttons")
+            for btn in footerButtons {
+                #expect(btn.frame.minX >= 0, "\(screenCase.label): \(btn.title) minX must be >= 0")
+                #expect(btn.frame.minY >= 0, "\(screenCase.label): \(btn.title) minY must be >= 0")
+                #expect(
+                    btn.frame.maxY <= scrollView.frame.minY + 0.5,
+                    "\(screenCase.label): \(btn.title) must sit below scrollView"
+                )
+                #expect(
+                    btn.frame.maxX <= content.bounds.width + 0.5,
+                    "\(screenCase.label): \(btn.title) must stay within content width"
+                )
+                #expect(btn.frame.width >= DesignTokens.minPointerTargetSize)
+                #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+            }
+
+            assertNoIntersectingFrames(
+                footerButtons.enumerated().map { idx, btn in
+                    (name: btn.title.isEmpty ? "footerButton[\(idx)]" : btn.title, view: btn)
+                },
+                context: "ConnectServerWindowController footer @200% (\(screenCase.label))"
+            )
+
+            if screenCase.label == "1280x768" {
+                let rowYs = Set(footerButtons.map { Int(round($0.frame.minY)) })
+                #expect(rowYs.count == 2, "1280x768 at 200% must reflow footer into 2 rows")
+                #expect(abs(wc.testConnectionBtn.frame.minY - wc.importBookmarksBtn.frame.minY) <= 0.5)
+                #expect(abs(wc.importBookmarksBtn.frame.minY - wc.saveDropletBtn.frame.minY) <= 0.5)
+                #expect(abs(wc.saveServerBtn.frame.minY - wc.connectBtn.frame.minY) <= 0.5)
+                #expect(wc.testConnectionBtn.frame.minY > wc.connectBtn.frame.maxY)
+            }
         }
     }
 

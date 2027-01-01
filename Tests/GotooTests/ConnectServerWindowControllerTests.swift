@@ -43,6 +43,100 @@ private actor ConnectionTestGate {
 @MainActor
 struct ConnectServerWindowControllerTests {
 
+    @MainActor
+    private final class RecordingAnnouncementPoster: AccessibilityAnnouncementPosting {
+        struct Entry {
+            let message: String
+            let priority: NSAccessibilityPriorityLevel
+        }
+
+        private(set) var posted: [Entry] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(Entry(message: message, priority: priority))
+        }
+    }
+
+    @MainActor
+    private final class VirtualClock {
+        var now: Date
+
+        init(start: Date = Date(timeIntervalSince1970: 1_700_000_000)) {
+            self.now = start
+        }
+    }
+
+    @MainActor
+    private final class ManualTestScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private let clock: VirtualClock
+        private var entries: [Entry] = []
+
+        init(clock: VirtualClock) {
+            self.clock = clock
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: clock.now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = clock.now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                clock.now = next.fireAt
+                next.action()
+            }
+            clock.now = target
+        }
+    }
+
+    private func makeAnnouncementHarness() -> (
+        service: AccessibilityAnnouncementService,
+        poster: RecordingAnnouncementPoster,
+        scheduler: ManualTestScheduler
+    ) {
+        let clock = VirtualClock()
+        let poster = RecordingAnnouncementPoster()
+        let scheduler = ManualTestScheduler(clock: clock)
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+        return (service, poster, scheduler)
+    }
+
     private func makeSampleServer(
         id: UUID = UUID(),
         name: String = "Staging SFTP",
@@ -136,13 +230,16 @@ struct ConnectServerWindowControllerTests {
         #expect(ctrl.currentHostInputForTesting == server.host)
     }
 
-    @Test("Confirming delete removes the bookmark and resets all form controls to New Server defaults")
+    @Test("Confirming delete removes the bookmark, announces deletion, restores focus, and resets form controls")
     func deleteSavedConfirmationConfirmDeletesAndResetsForm() async throws {
         _ = NSApplication.shared
         let originalServers = AppState.shared.settings.savedServers
         let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
+        let prevFullKeyboardAccess = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
         let server = makeSampleServer(name: "Ephemeral Cluster")
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
         defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFullKeyboardAccess
             WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
             AppState.shared.updateSettings { $0.savedServers = originalServers }
             KeychainHelper.deletePassword(account: server.id.uuidString)
@@ -151,18 +248,26 @@ struct ConnectServerWindowControllerTests {
         AppState.shared.updateSettings { $0.savedServers = [server] }
         WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
 
+        let harness = makeAnnouncementHarness()
         let ctrl = ConnectServerWindowController()
+        ctrl.announcementService = harness.service
         defer {
             ctrl.close()
             ctrl.window?.orderOut(nil)
         }
+        let win = try #require(ctrl.window)
 
         let idx = try #require(indexOfServer(named: server.name, in: ctrl))
         ctrl.selectSavedIndexForTesting(idx)
         ctrl.setPasswordInputForTesting("top-secret-pw")
         ctrl.showStatusForTesting("Prior failure", isError: true)
 
+        let focusedDelete = win.makeFirstResponder(ctrl.deleteServerBtnForTesting)
+        #expect(focusedDelete)
+        #expect(win.firstResponder === ctrl.deleteServerBtnForTesting)
+
         await ctrl.triggerDeleteSavedForTesting()
+        harness.scheduler.advance(by: 0.3)
 
         #expect(!AppState.shared.settings.savedServers.contains(where: { $0.id == server.id }))
         #expect(ctrl.selectedSavedIndexForTesting == 0)
@@ -184,8 +289,15 @@ struct ConnectServerWindowControllerTests {
         #expect(ctrl.currentSkipModeForTesting == .inherit)
         #expect(ctrl.currentSkipCustomInputForTesting.isEmpty)
         #expect(ctrl.lastValidationError == nil)
-        #expect(ctrl.statusLabel.isHidden == true)
+        #expect(ctrl.statusLabel.isHidden == false)
+        #expect(ctrl.statusTextForTesting.contains(server.name))
+        #expect(ctrl.statusTextForTesting.contains("Deleted"))
         #expect(ctrl.viewTranscriptBtn.isHidden == true)
+
+        let announced = try #require(harness.poster.posted.last)
+        #expect(announced.message == ctrl.statusTextForTesting)
+        #expect(announced.priority == .medium)
+        #expect(win.firstResponder === ctrl.savedPopUpForTesting)
     }
 
     // MARK: - 2. Full New Server Form Reset
