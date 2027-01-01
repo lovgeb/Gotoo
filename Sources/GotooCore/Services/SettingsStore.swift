@@ -1589,11 +1589,22 @@ public enum SettingsStore {
         if env["XCTestConfigurationFilePath"] != nil
             || env["XCTestBundlePath"] != nil
             || env["XCTestSessionIdentifier"] != nil
+            || env["SWIFT_TESTING_ENABLED"] != nil
         {
             return true
         }
         let procName = ProcessInfo.processInfo.processName.lowercased()
-        if procName == "xctest" || procName.contains("testing-helper") {
+        if procName == "xctest"
+            || procName.contains("testing-helper")
+            || procName.contains("swift-testing")
+            || procName.hasSuffix("packagetests")
+        {
+            return true
+        }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--testing-library")
+            || args.contains(where: { $0.hasSuffix(".xctest") || $0.contains("swiftpm-testing-helper") })
+        {
             return true
         }
         return NSClassFromString("XCTestCase") != nil
