@@ -17024,129 +17024,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
                 let targets = planned.map {
-                    (
+                    RemoteUploadTarget(
                         localURL: $0.item,
                         remoteTarget: self.joinedRemotePath(parent: parentPath, child: $0.resolvedName),
                         resumeExisting: $0.policy == .resume
                     )
                 }
                 self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
-
-                if cfg.kind == .webdav {
-                    let uploadTitle = "上传 \(targets.count) 项 → \(cfg.name)"
-                    let webdavSpec = PersistedTransferSpec(
-                        kind: .upload,
-                        title: uploadTitle,
-                        sourcePaths: targets.map(\.localURL.path),
-                        destinationPath: FileManager.default.temporaryDirectory.path,
-                        remoteServerID: cfg.id,
-                        remoteTargetKind: .serverUpload,
-                        remoteSourcePaths: targets.map(\.remoteTarget),
-                        remoteDestinationPath: parentPath,
-                        requiresKeychainPassword: !(pwd?.isEmpty ?? true)
-                    )
-                    _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
-                        kind: .upload,
-                        title: uploadTitle,
-                        destination: FileManager.default.temporaryDirectory,
-                        persistedSpec: webdavSpec
-                    ) { [weak self] taskItem, onProgress in
-                        defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
-                        let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)
-                        var directoriesToCreate: [String] = []
-                        var seenDirectories: Set<String> = []
-                        var uploadItems: [NetworkService.WebDAVUploadItem] = []
-                        for (localURL, remoteTarget, _) in targets {
-                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
-                                localURL: localURL,
-                                remoteRootPath: remoteTarget,
-                                skipRules: activeSkipRules
-                            ) {
-                                if plan.skippedCount > 0 {
-                                    taskItem.incrementSkippedCount(by: plan.skippedCount)
-                                }
-                                for dir in plan.directories where seenDirectories.insert(dir).inserted {
-                                    directoriesToCreate.append(dir)
-                                }
-                                uploadItems.append(
-                                    contentsOf: plan.files.map {
-                                        NetworkService.WebDAVUploadItem(
-                                            localURL: $0.localURL,
-                                            remotePath: $0.remotePath,
-                                            byteSize: $0.size
-                                        )
-                                    }
-                                )
-                            } else {
-                                uploadItems.append(
-                                    NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remoteTarget)
-                                )
-                            }
-                        }
-
-                        if !directoriesToCreate.isEmpty {
-                            let mkRes = await NetworkService.createWebDAVDirectoriesBatch(
-                                remotePaths: directoriesToCreate,
-                                config: cfg,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
-                                allowExisting: true,
-                                maxConcurrency: 4,
-                                taskItem: taskItem
-                            )
-                            if case .failure(let err) = mkRes {
-                                await MainActor.run { [weak self] in
-                                    if !taskItem.isCancelled {
-                                        self?.state.setStatus(err.message, severity: .error)
-                                    }
-                                }
-                                return .failure(err)
-                            }
-                        }
-
-                        let res = await NetworkService.uploadWebDAVBatch(
-                            items: uploadItems,
-                            config: cfg,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute,
-                            maxConcurrency: 4,
-                            taskItem: taskItem,
-                            onProgress: onProgress
-                        )
-                        switch res {
-                        case .success:
-                            if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
-                                for (localURL, _, _) in targets {
-                                    try? FileManager.default.removeItem(at: localURL)
-                                }
-                            }
-                            await MainActor.run { [weak self] in
-                                guard let self, !taskItem.isCancelled else { return }
-                                if deleteSourceOnSuccess {
-                                    self.consumeCutIfAllSucceeded(
-                                        completedCount: targets.count,
-                                        totalCount: targets.count,
-                                        failedCount: 0,
-                                        wasCancelled: taskItem.isCancelled,
-                                        expectedCutPaths: expectedCutPaths
-                                    )
-                                    self.reloadAllVisiblePanes()
-                                } else {
-                                    self.reloadPane(pid)
-                                }
-                                self.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                            }
-                        case .failure(let err):
-                            await MainActor.run { [weak self] in
-                                if !taskItem.isCancelled {
-                                    self?.state.setStatus(err.message, severity: .error)
-                                }
-                            }
-                        }
-                        return res
-                    }
-                    return
-                }
 
                 let uploadTitle = "上传 \(targets.count) 项 → \(cfg.name)"
                 let remoteUploadSpec = PersistedTransferSpec(
@@ -17161,6 +17045,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     resumeExisting: targets.contains(where: \.resumeExisting),
                     requiresKeychainPassword: !(pwd?.isEmpty ?? true)
                 )
+                let uploadOptions = RemoteUploadOptions(
+                    cancellationMessage: "任务已取消",
+                    errorSeparator: "：",
+                    unsupportedProtocolMessage: GotooL10n.text(
+                        "paste.error.remoteUploadUnsupported",
+                        defaultValue: "Remote upload is not supported for this protocol"
+                    ),
+                    checkCancellationOnFTPDirectoryError: true,
+                    recordFTPDirectoryErrorEntries: true,
+                    recordFTPBatchErrorEntries: true,
+                    recordSFTPErrorEntries: true,
+                    reportFinalProgressOnFTPSuccess: true,
+                    sftpMode: .perItemPrepared(failOnPlanError: false, wrapItemErrors: true)
+                )
                 _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .upload,
                     title: uploadTitle,
@@ -17168,324 +17066,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     persistedSpec: remoteUploadSpec
                 ) { [weak self] taskItem, onProgress in
                     defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
-                    let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)
-                    struct PlannedRemoteUpload: Sendable {
-                        let localURL: URL
-                        let remoteTarget: String
-                        let resumeExisting: Bool
-                        let plan: LocalDirectoryUploadPlanner.UploadPlan?
-                        let byteSize: Int64
-                    }
-                    let scanResult = await BlockingIOExecutor.run {
-                        var planned: [PlannedRemoteUpload] = []
-                        planned.reserveCapacity(targets.count)
-                        var totalBytes: Int64 = 0
-                        var skippedCount = 0
-                        for (localURL, remoteTarget, resumeExisting) in targets {
-                            if cfg.kind == .ftp {
-                                if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
-                                    localURL: localURL,
-                                    remoteRootPath: remoteTarget,
-                                    skipRules: activeSkipRules
-                                ) {
-                                    skippedCount += plan.skippedCount
-                                    let safeBytes = max(0, plan.totalBytes)
-                                    planned.append(
-                                        PlannedRemoteUpload(
-                                            localURL: localURL,
-                                            remoteTarget: remoteTarget,
-                                            resumeExisting: resumeExisting,
-                                            plan: plan,
-                                            byteSize: safeBytes
-                                        )
-                                    )
-                                    totalBytes += safeBytes
-                                } else {
-                                    let sz = max(0, FileService.totalByteSize(of: [localURL]))
-                                    planned.append(
-                                        PlannedRemoteUpload(
-                                            localURL: localURL,
-                                            remoteTarget: remoteTarget,
-                                            resumeExisting: resumeExisting,
-                                            plan: nil,
-                                            byteSize: sz
-                                        )
-                                    )
-                                    totalBytes += sz
-                                }
-                            } else if !activeSkipRules.isEmpty {
-                                let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
-                                if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: activeSkipRules) {
-                                    skippedCount += 1
-                                    continue
-                                }
-                                if FileService.isRealDirectory(localURL),
-                                    case .success(let plan) = LocalDirectoryUploadPlanner.plan(
-                                        localURL: localURL,
-                                        remoteRootPath: remoteTarget,
-                                        skipRules: activeSkipRules
-                                    )
-                                {
-                                    let safeBytes = max(0, plan.totalBytes)
-                                    if plan.skippedCount > 0 {
-                                        skippedCount += plan.skippedCount
-                                        planned.append(
-                                            PlannedRemoteUpload(
-                                                localURL: localURL,
-                                                remoteTarget: remoteTarget,
-                                                resumeExisting: resumeExisting,
-                                                plan: plan,
-                                                byteSize: safeBytes
-                                            )
-                                        )
-                                    } else {
-                                        planned.append(
-                                            PlannedRemoteUpload(
-                                                localURL: localURL,
-                                                remoteTarget: remoteTarget,
-                                                resumeExisting: resumeExisting,
-                                                plan: nil,
-                                                byteSize: safeBytes
-                                            )
-                                        )
-                                    }
-                                    totalBytes += safeBytes
-                                } else {
-                                    let sz = max(0, FileService.totalByteSize(of: [localURL]))
-                                    planned.append(
-                                        PlannedRemoteUpload(
-                                            localURL: localURL,
-                                            remoteTarget: remoteTarget,
-                                            resumeExisting: resumeExisting,
-                                            plan: nil,
-                                            byteSize: sz
-                                        )
-                                    )
-                                    totalBytes += sz
-                                }
+                    let res = await RemoteUploadPipelineExecutor.execute(
+                        config: cfg,
+                        targets: targets,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
+                        taskItem: taskItem,
+                        options: uploadOptions,
+                        onProgress: onProgress
+                    )
+                    switch res {
+                    case .success:
+                        if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
+                            for target in targets {
+                                try? FileManager.default.removeItem(at: target.localURL)
+                            }
+                        }
+                        await MainActor.run { [weak self] in
+                            guard let self, !taskItem.isCancelled else { return }
+                            if deleteSourceOnSuccess {
+                                self.consumeCutIfAllSucceeded(
+                                    completedCount: targets.count,
+                                    totalCount: targets.count,
+                                    failedCount: 0,
+                                    wasCancelled: taskItem.isCancelled,
+                                    expectedCutPaths: expectedCutPaths
+                                )
+                                self.reloadAllVisiblePanes()
                             } else {
-                                let sz = max(0, FileService.totalByteSize(of: [localURL]))
-                                planned.append(
-                                    PlannedRemoteUpload(
-                                        localURL: localURL,
-                                        remoteTarget: remoteTarget,
-                                        resumeExisting: resumeExisting,
-                                        plan: nil,
-                                        byteSize: sz
-                                    )
-                                )
-                                totalBytes += sz
+                                self.reloadPane(pid)
                             }
+                            self.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
                         }
-                        return (plans: planned, totalBytes: totalBytes, skippedCount: skippedCount)
-                    }
-                    if scanResult.skippedCount > 0 {
-                        taskItem.incrementSkippedCount(by: scanResult.skippedCount)
-                    }
-                    let uploadPlans = scanResult.plans
-                    let effectiveTotalBytes = max(1, scanResult.totalBytes)
-                    var completedBefore: Int64 = 0
-                    var failures: [String] = []
-                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
-
-                    if cfg.kind == .ftp {
-                        var allDirectories: [String] = []
-                        var uploadItems: [FTPService.FTPUploadItem] = []
-                        for entry in uploadPlans {
-                            if let plan = entry.plan {
-                                allDirectories.append(contentsOf: plan.directories)
-                                uploadItems.append(
-                                    contentsOf: plan.files.map {
-                                        FTPService.FTPUploadItem(
-                                            localURL: $0.localURL,
-                                            remotePath: $0.remotePath,
-                                            byteSize: $0.size,
-                                            resumeExisting: entry.resumeExisting && plan.directories.isEmpty
-                                        )
-                                    }
-                                )
-                            } else {
-                                uploadItems.append(
-                                    FTPService.FTPUploadItem(
-                                        localURL: entry.localURL,
-                                        remotePath: entry.remoteTarget,
-                                        byteSize: entry.byteSize,
-                                        resumeExisting: entry.resumeExisting
-                                    )
-                                )
-                            }
-                        }
-
-                        if !allDirectories.isEmpty {
-                            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
-                                return .failure(FileOpError(message: "任务已取消"))
-                            }
-                            let directoriesToCreate = allDirectories
-                            let mkRes = await BlockingIOExecutor.run {
-                                NetworkService.createFTPDirectoriesBatch(
-                                    config: cfg,
-                                    remotePaths: directoriesToCreate,
-                                    password: pwd,
-                                    tailscaleRoute: tailscaleRoute,
-                                    allowExisting: true,
-                                    isCancelled: { taskItem.isCancelled }
-                                )
-                            }
-                            if case .failure(let err) = mkRes {
-                                if taskItem.isCancelled || Task.isCancelled {
-                                    return .failure(FileOpError(message: "任务已取消"))
+                    case .failure(let err):
+                        if cfg.kind == .webdav {
+                            await MainActor.run { [weak self] in
+                                if !taskItem.isCancelled {
+                                    self?.state.setStatus(err.message, severity: .error)
                                 }
-                                let firstDirName = (allDirectories.first as NSString?)?.lastPathComponent ?? cfg.name
-                                taskItem.stagedErrorEntries = [
-                                    TaskQueue.TaskErrorEntry(
-                                        itemName: firstDirName,
-                                        sourcePath: nil,
-                                        message: err.message
-                                    )
-                                ]
-                                return .failure(err)
                             }
-                        }
-
-                        let batchResult = await NetworkService.uploadFTPBatch(
-                            items: uploadItems,
-                            config: cfg,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute,
-                            maxConcurrency: FTPService.defaultMaxConcurrency,
-                            taskItem: taskItem,
-                            onProgress: onProgress
-                        )
-                        if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
-                            return .failure(FileOpError(message: "任务已取消"))
-                        }
-                        if !batchResult.failures.isEmpty {
-                            let ftpErrors = batchResult.failures.map { failure in
-                                TaskQueue.TaskErrorEntry(
-                                    itemName: failure.item.localURL.lastPathComponent,
-                                    sourcePath: failure.item.localURL.path,
-                                    message: failure.error.message
-                                )
-                            }
-                            let failureMessages = batchResult.failures.map {
-                                "\($0.item.localURL.lastPathComponent)：\($0.error.message)"
-                            }
-                            taskItem.stagedErrorEntries = ftpErrors
-                            return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
-                        }
-                    } else {
-                        for entry in uploadPlans {
-                            if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled || Task.isCancelled {
-                                return .failure(FileOpError(message: "任务已取消"))
-                            }
-
-                            let localURL = entry.localURL
-                            let remoteTarget = entry.remoteTarget
-                            let resumeExisting = entry.resumeExisting
-                            let itemSize = max(0, entry.byteSize)
-
-                            if let plan = entry.plan {
-                                let sftpItems = [NetworkService.SFTPUploadItem(localURL: localURL, remotePath: remoteTarget, byteSize: itemSize)]
-                                let baseBytes = completedBefore
-                                let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
-                                    let overallDone = baseBytes + min(itemSize, itemDone)
-                                    let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
-                                    onProgress(ratio, overallDone, effectiveTotalBytes)
-                                }
-                                let res = await BlockingIOExecutor.run(qos: .userInitiated) {
-                                    NetworkService.uploadSFTPBatch(
-                                        items: sftpItems,
-                                        config: cfg,
-                                        password: pwd,
-                                        tailscaleRoute: tailscaleRoute,
-                                        skipRules: activeSkipRules,
-                                        precomputedPlan: plan,
-                                        onProgress: itemProgress,
-                                        onProcessCreated: { proc in
-                                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                        }
-                                    )
-                                }
-                                if case .failure(let err) = res {
-                                    failures.append("\(localURL.lastPathComponent)：\(err.message)")
-                                    errorEntries.append(
-                                        TaskQueue.TaskErrorEntry(
-                                            itemName: localURL.lastPathComponent,
-                                            sourcePath: localURL.path,
-                                            message: err.message
-                                        )
-                                    )
-                                    continue
-                                }
-                                completedBefore += itemSize
-                                continue
-                            }
-
-                            let baseBytes = completedBefore
-                            let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
-                                let overallDone = baseBytes + min(itemSize, itemDone)
-                                let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
-                                onProgress(ratio, overallDone, effectiveTotalBytes)
-                            }
-                            let res = await BlockingIOExecutor.run(qos: .userInitiated) {
-                                NetworkService.uploadSFTP(
-                                    localURL: localURL,
-                                    config: cfg,
-                                    remotePath: remoteTarget,
-                                    password: pwd,
-                                    tailscaleRoute: tailscaleRoute,
-                                    resumeExisting: resumeExisting,
-                                    knownTotalBytes: itemSize,
-                                    isCancelled: { taskItem.isCancelled },
-                                    isPaused: { taskItem.isPaused },
-                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                                    onProgress: itemProgress,
-                                    onProcessCreated: { proc in
-                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                    }
-                                )
-                            }
-                            if case .failure(let err) = res {
-                                failures.append("\(localURL.lastPathComponent)：\(err.message)")
-                                errorEntries.append(
-                                    TaskQueue.TaskErrorEntry(
-                                        itemName: localURL.lastPathComponent,
-                                        sourcePath: localURL.path,
-                                        message: err.message
-                                    )
-                                )
-                                continue
-                            }
-                            completedBefore += itemSize
-                        }
-                        if !failures.isEmpty {
-                            taskItem.stagedErrorEntries = errorEntries
-                            return .failure(FileOpError(message: failures.joined(separator: "\n")))
                         }
                     }
-                    if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
-                        for (localURL, _, _) in targets {
-                            try? FileManager.default.removeItem(at: localURL)
-                        }
-                    }
-                    onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
-                    await MainActor.run { [weak self] in
-                        guard let self, !taskItem.isCancelled else { return }
-                        if deleteSourceOnSuccess {
-                            self.consumeCutIfAllSucceeded(
-                                completedCount: targets.count,
-                                totalCount: targets.count,
-                                failedCount: 0,
-                                wasCancelled: taskItem.isCancelled,
-                                expectedCutPaths: expectedCutPaths
-                            )
-                            self.reloadAllVisiblePanes()
-                        } else {
-                            self.reloadPane(pid)
-                        }
-                        self.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                    }
-                    return .success(())
+                    return res
                 }
             }.value
         }

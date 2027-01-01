@@ -1222,235 +1222,48 @@ public enum PasteRoutingService {
         sessionPool: WebDAVSessionPool = .shared,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
     ) async -> OpResult {
-        if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
-            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-        }
-        let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: config)
-        switch config.kind {
-        case .webdav:
-            var directoriesToCreate: [String] = []
-            var seenDirectories: Set<String> = []
-            var uploadItems: [NetworkService.WebDAVUploadItem] = []
-            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
-                localURL: localURL,
-                remoteRootPath: remotePath,
-                skipRules: activeSkipRules
-            ) {
-                if plan.skippedCount > 0 {
-                    taskItem.incrementSkippedCount(by: plan.skippedCount)
-                }
-                for dir in plan.directories where seenDirectories.insert(dir).inserted {
-                    directoriesToCreate.append(dir)
-                }
-                for file in plan.files {
-                    uploadItems.append(
-                        NetworkService.WebDAVUploadItem(
-                            localURL: file.localURL,
-                            remotePath: file.remotePath,
-                            byteSize: file.size
-                        )
-                    )
-                }
-            } else {
-                uploadItems.append(NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remotePath))
-            }
-            if !directoriesToCreate.isEmpty {
-                let mkRes = await NetworkService.createWebDAVDirectoriesBatch(
-                    remotePaths: directoriesToCreate,
-                    config: config,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    allowExisting: true,
-                    maxConcurrency: maxConcurrency ?? 4,
-                    taskItem: taskItem,
-                    sessionPool: sessionPool
-                )
-                if case .failure(let err) = mkRes {
-                    return .failure(err)
-                }
-            }
-            return await NetworkService.uploadWebDAVBatch(
-                items: uploadItems,
-                config: config,
-                password: password,
-                tailscaleRoute: tailscaleRoute,
-                maxConcurrency: maxConcurrency ?? 4,
-                taskItem: taskItem,
-                sessionPool: sessionPool,
-                onProgress: onProgress
-            )
-        case .ftp:
-            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
-                localURL: localURL,
-                remoteRootPath: remotePath,
-                skipRules: activeSkipRules
-            ) {
-                if plan.skippedCount > 0 {
-                    taskItem.incrementSkippedCount(by: plan.skippedCount)
-                }
-                if !plan.directories.isEmpty {
-                    if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
-                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-                    }
-                    let directoriesToCreate = plan.directories
-                    let mkRes = await BlockingIOExecutor.run {
-                        NetworkService.createFTPDirectoriesBatch(
-                            config: config,
-                            remotePaths: directoriesToCreate,
-                            password: password,
-                            tailscaleRoute: tailscaleRoute,
-                            allowExisting: true,
-                            isCancelled: { taskItem.isCancelled }
-                        )
-                    }
-                    if case .failure(let err) = mkRes {
-                        if taskItem.isCancelled || Task.isCancelled {
-                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-                        }
-                        return .failure(err)
-                    }
-                }
-                let uploadItems = plan.files.map { file in
-                    FTPService.FTPUploadItem(
-                        localURL: file.localURL,
-                        remotePath: file.remotePath,
-                        byteSize: file.size
-                    )
-                }
-                if !uploadItems.isEmpty {
-                    let batchResult = await NetworkService.uploadFTPBatch(
-                        items: uploadItems,
-                        config: config,
-                        password: password,
-                        tailscaleRoute: tailscaleRoute,
-                        maxConcurrency: maxConcurrency ?? FTPService.defaultMaxConcurrency,
-                        taskItem: taskItem,
-                        onProgress: onProgress
-                    )
-                    if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
-                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-                    }
-                    if !batchResult.failures.isEmpty {
-                        let failureMessages = batchResult.failures.map {
-                            "\($0.item.localURL.lastPathComponent): \($0.error.message)"
-                        }
-                        return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
-                    }
-                }
-                return .success(())
-            }
-            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
-                NetworkService.uploadFTP(
-                    localURL: localURL,
-                    config: config,
-                    remotePath: remotePath,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: onProgress,
-                    onProcessCreated: onProcessCreated
-                )
-            }
-        case .sftp:
-            let preparationResult = await BlockingIOExecutor.run {
-                Self.prepareSFTPUpload(
-                    localURL: localURL,
-                    remotePath: remotePath,
-                    skipRules: activeSkipRules
-                )
-            }
-            switch preparationResult {
-            case .failure(let err):
-                return .failure(err)
-            case .success(.skippedRoot):
-                taskItem.incrementSkippedCount()
-                onProgress(1.0, 0, 0)
-                return .success(())
-            case .success(.filteredBatch(let plan)):
-                let sftpItem = NetworkService.SFTPUploadItem(
-                    localURL: localURL,
-                    remotePath: remotePath,
-                    byteSize: plan.totalBytes
-                )
-                return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
-                    NetworkService.uploadSFTPBatch(
-                        items: [sftpItem],
-                        config: config,
-                        password: password,
-                        tailscaleRoute: tailscaleRoute,
-                        taskItem: taskItem,
-                        skipRules: activeSkipRules,
-                        precomputedPlan: plan,
-                        isCancelled: { taskItem.isCancelled },
-                        onProgress: onProgress,
-                        onProcessCreated: onProcessCreated
-                    )
-                }
-            case .success(.directUpload(let knownTotalBytes)):
-                return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
-                    NetworkService.uploadSFTP(
-                        localURL: localURL,
-                        config: config,
-                        remotePath: remotePath,
-                        password: password,
-                        tailscaleRoute: tailscaleRoute,
-                        knownTotalBytes: knownTotalBytes,
-                        isCancelled: { taskItem.isCancelled },
-                        isPaused: { taskItem.isPaused },
-                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                        onProgress: onProgress,
-                        onProcessCreated: onProcessCreated
-                    )
-                }
-            }
-        default:
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "paste.error.remoteUploadUnsupported",
-                        defaultValue: "Remote upload is not supported for this protocol"
-                    )
-                )
-            )
-        }
+        let options = RemoteUploadOptions(
+            cancellationMessage: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"),
+            errorSeparator: ": ",
+            unsupportedProtocolMessage: GotooL10n.text(
+                "paste.error.remoteUploadUnsupported",
+                defaultValue: "Remote upload is not supported for this protocol"
+            ),
+            webDAVMaxConcurrency: maxConcurrency ?? 4,
+            webDAVSessionPool: sessionPool,
+            ftpMaxConcurrency: maxConcurrency ?? FTPService.defaultMaxConcurrency,
+            checkPauseBeforeStart: true,
+            checkCancellationOnFTPDirectoryError: true,
+            recordFTPDirectoryErrorEntries: false,
+            recordFTPBatchErrorEntries: false,
+            recordSFTPErrorEntries: false,
+            allowSingleItemFTPFallback: true,
+            sftpMode: .perItemPrepared(failOnPlanError: true, wrapItemErrors: false),
+            processRegistry: processRegistry
+        )
+        return await RemoteUploadPipelineExecutor.execute(
+            config: config,
+            targets: [RemoteUploadTarget(localURL: localURL, remoteTarget: remotePath)],
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            taskItem: taskItem,
+            options: options,
+            onProgress: onProgress
+        )
     }
 
-    internal enum SFTPUploadPreparation: Sendable, Equatable {
-        case skippedRoot
-        case filteredBatch(LocalDirectoryUploadPlanner.UploadPlan)
-        case directUpload(knownTotalBytes: Int64)
-    }
+    internal typealias SFTPUploadPreparation = RemoteUploadPipelineExecutor.SFTPUploadPreparation
 
     internal static func prepareSFTPUpload(
         localURL: URL,
         remotePath: String,
         skipRules: [TransferSkipRule]
     ) -> Result<SFTPUploadPreparation, FileOpError> {
-        if !skipRules.isEmpty {
-            let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
-            if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: skipRules) {
-                return .success(.skippedRoot)
-            }
-            if FileService.isRealDirectory(localURL) {
-                switch LocalDirectoryUploadPlanner.plan(
-                    localURL: localURL,
-                    remoteRootPath: remotePath,
-                    skipRules: skipRules
-                ) {
-                case .success(let plan):
-                    if plan.skippedCount > 0 {
-                        return .success(.filteredBatch(plan))
-                    }
-                    return .success(.directUpload(knownTotalBytes: max(0, plan.totalBytes)))
-                case .failure(let err):
-                    return .failure(err)
-                }
-            }
-        }
-        let totalBytes = max(0, FileService.totalByteSize(of: [localURL]))
-        return .success(.directUpload(knownTotalBytes: totalBytes))
+        RemoteUploadPipelineExecutor.prepareSFTPUpload(
+            localURL: localURL,
+            remotePath: remotePath,
+            skipRules: skipRules
+        )
     }
     internal static func downloadWebDAVDirectory(
         config: ServerConnectionConfig,
