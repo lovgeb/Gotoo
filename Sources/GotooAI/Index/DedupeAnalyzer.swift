@@ -273,12 +273,12 @@ public enum DedupeAnalyzer {
         var fullHashItems: [FileMeta] = smallBucketItems
         if !largeBucketItems.isEmpty {
             if isCancelled() || Task.isCancelled { return cancelledResult }
-            let partialEdges = runBoundedParallel(
+            let partialEdges: [String?] = runBoundedParallel(
                 items: largeBucketItems,
                 maxWorkers: hashConcurrency,
                 queueLabel: "com.gotoo.ai.dedupe.partial-hash",
                 isCancelled: isCancelled
-            ) { _, item in
+            ) { _, item -> String? in
                 partialEdgeHash(url: item.url, size: item.size)
             }
             if isCancelled() || Task.isCancelled { return cancelledResult }
@@ -307,13 +307,13 @@ public enum DedupeAnalyzer {
         if !fullHashItems.isEmpty {
             if isCancelled() || Task.isCancelled { return cancelledResult }
             let hashProgressLock = OSAllocatedUnfairLock(initialState: hashedFiles)
-            let fullDigests = withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
+            let fullDigests: [String?] = withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
                 runBoundedParallel(
                     items: fullHashItems,
                     maxWorkers: hashConcurrency,
                     queueLabel: "com.gotoo.ai.dedupe.sha256",
                     isCancelled: escapingIsCancelled
-                ) { _, item in
+                ) { _, item -> String? in
                     let digest = sha256Hex(url: item.url, isCancelled: escapingIsCancelled)
                     if escapingIsCancelled() || Task.isCancelled { return nil }
                     if totalHashFiles > 0 {
@@ -399,7 +399,7 @@ public enum DedupeAnalyzer {
         }
         let totalImages = imageWorkItems.count
         let imageProgressLock = OSAllocatedUnfairLock(initialState: 0)
-        let featureSlots = withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
+        let featureSlots: [ImgFeature?] = withoutActuallyEscaping(isCancelled) { escapingIsCancelled in
             runBoundedParallel(
                 items: imageWorkItems,
                 maxWorkers: visionConcurrency,
