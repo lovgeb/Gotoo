@@ -15,6 +15,21 @@ private final class DedupeAccessoryBarView: NSView {
     }
 }
 
+@MainActor
+private final class DedupeTableView: GotooAccessibleTableView {
+    var onReturnPressed: ((Int) -> Void)?
+
+    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
+        guard selectedRow >= 0 else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if (event.keyCode == 36 || event.keyCode == 76) && modifiers.isEmpty, let onReturnPressed {
+            onReturnPressed(selectedRow)
+            return true
+        }
+        return false
+    }
+}
+
 /// 双层智能去重工作室：支持字节完全一致（SHA-256）+ Apple Vision 视觉近似度聚类与推荐保留，一键送入 Ghost-Diff 安全清理。
 @MainActor
 public final class DedupeStudioWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
@@ -68,7 +83,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     )
 
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
-    private let table = GotooAccessibleTableView(frame: .zero)
+    private let table = DedupeTableView(frame: .zero)
     private let emptyStateBox: PanelEmptyOverlayView
     private let operationBar = ToolOperationBar(frame: .zero, compact: true)
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("")
@@ -131,6 +146,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         thresholdSlider.toolTip = "调整相似图片判定阈值（越高越严格）"
         thresholdSlider.target = self
         thresholdSlider.action = #selector(sliderChanged)
+        GotooAccessibilityHelpers.associateLabel(thresholdLabel, with: thresholdSlider)
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("dedupe"))
         col.width = 710
@@ -145,6 +161,12 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(tableDoubleClicked)
+        table.onReturnPressed = { [weak self] row in
+            self?.revealRow(row)
+        }
+        table.onSpacePressed = { [weak self] row in
+            self?.toggleTrashForRow(row)
+        }
         GotooAccessibilityHelpers.labelTable(table, label: "重复文件与相似图片列表")
 
         emptyStateBox.isHidden = true
@@ -194,9 +216,15 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
             self?.rescanClicked()
         }
         rescanIconBtn.translatesAutoresizingMaskIntoConstraints = false
+        let prefRescanW = rescanIconBtn.widthAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget)
+        prefRescanW.priority = .defaultHigh
+        let prefRescanH = rescanIconBtn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget)
+        prefRescanH.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            rescanIconBtn.widthAnchor.constraint(equalToConstant: 22),
-            rescanIconBtn.heightAnchor.constraint(equalToConstant: 22),
+            rescanIconBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
+            rescanIconBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
+            prefRescanW,
+            prefRescanH,
         ])
 
         sendToDiffBtn.title = "清理"
@@ -210,11 +238,11 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
         sendToDiffBtn.translatesAutoresizingMaskIntoConstraints = false
-        sendToDiffBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        sendToDiffBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget).isActive = true
 
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
         operationBar.translatesAutoresizingMaskIntoConstraints = false
         let operationBarMinH = operationBar.heightAnchor.constraint(greaterThanOrEqualToConstant: operationBar.preferredHeight())
         operationBarMinHeightConstraint = operationBarMinH
@@ -247,12 +275,12 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         NSLayoutConstraint.activate([
             dirPillBtn.leadingAnchor.constraint(equalTo: accessoryBar.leadingAnchor),
             dirPillBtn.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
-            dirPillBtn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
+            dirPillBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
             maxDirW,
 
             thresholdLabel.leadingAnchor.constraint(equalTo: dirPillBtn.trailingAnchor, constant: 6),
             thresholdLabel.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
-            thresholdLabel.heightAnchor.constraint(equalToConstant: 22),
+            thresholdLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
 
             thresholdSlider.leadingAnchor.constraint(equalTo: thresholdLabel.trailingAnchor, constant: 4),
             thresholdSlider.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
@@ -261,7 +289,8 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
 
             recursiveToggleBtn.leadingAnchor.constraint(equalTo: thresholdSlider.trailingAnchor, constant: 6),
             recursiveToggleBtn.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
-            recursiveToggleBtn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
+            recursiveToggleBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
+            recursiveToggleBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
 
             rightStack.trailingAnchor.constraint(equalTo: accessoryBar.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
@@ -351,6 +380,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     public func applyTextScale() {
+        DesignTokens.refreshFonts(in: accessoryBar)
         operationBar.applyTextScale()
         operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
         emptyStateBox.applyTextScale()
@@ -402,7 +432,12 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     internal var tableViewForTesting: NSTableView { table }
     internal var emptyStateBoxForTesting: PanelEmptyOverlayView { emptyStateBox }
     internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var thresholdLabelForTesting: NSTextField { thresholdLabel }
     internal var thresholdSliderForTesting: NSSlider { thresholdSlider }
+    internal var dirPillButtonForTesting: GotooPillButton { dirPillBtn }
+    internal var recursiveToggleButtonForTesting: GotooPillButton { recursiveToggleBtn }
+    internal var rescanIconButtonForTesting: IconToolButton { rescanIconBtn }
+    internal var sendToDiffButtonForTesting: GotooPillButton { sendToDiffBtn }
 
     internal func triggerToggleTrashItemForTesting(rowIndex: Int, isChecked: Bool) {
         let probe = GotooCheckBox(title: "", isChecked: isChecked)
@@ -432,6 +467,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         let val = Int(thresholdSlider.doubleValue.rounded())
         thresholdLabel.stringValue = formatThresholdTitle(val)
         thresholdLabel.toolTip = "视觉相似度阈值：\(val)%（越高越严格）"
+        GotooAccessibilityHelpers.associateLabel(thresholdLabel, with: thresholdSlider)
         markParamsDirty()
     }
 
@@ -443,10 +479,13 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         runScan()
     }
 
-    @objc private func tableDoubleClicked() {
-        let row = table.clickedRow
+    private func revealRow(_ row: Int) {
         guard case .item(_, _, let item)? = rows[safe: row] else { return }
         onRevealURL?(item.url)
+    }
+
+    @objc private func tableDoubleClicked() {
+        revealRow(table.clickedRow)
     }
 
     internal var operationBarForTesting: ToolOperationBar { operationBar }
@@ -685,18 +724,16 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         }
     }
 
-    @objc private func toggleTrashItem(_ sender: GotooCheckBox) {
-        let rIdx = sender.tag
-        guard case .item(let gi, let ii, _)? = rows[safe: rIdx],
+    private func setTrashSelection(_ wantsTrash: Bool, forRow rowIndex: Int, checkbox: GotooCheckBox? = nil) {
+        guard case .item(let gi, let ii, _)? = rows[safe: rowIndex],
             groups.indices.contains(gi), groups[gi].items.indices.contains(ii)
         else { return }
-        let wantsTrash = sender.isChecked
         if wantsTrash {
             let remainingKeptCount = groups[gi].items.enumerated().filter { idx, item in
                 idx != ii && !item.selectedForTrash
             }.count
             if remainingKeptCount == 0 {
-                sender.isChecked = false
+                checkbox?.isChecked = false
                 groups[gi].items[ii].selectedForTrash = false
                 let guardMessage = GotooL10n.text(
                     "dedupeStudio.guard.keepAtLeastOne",
@@ -721,6 +758,17 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         rebuildDisplayRows(reloadAll: false)
     }
 
+    private func toggleTrashForRow(_ row: Int) {
+        guard case .item(let gi, let ii, _)? = rows[safe: row],
+            groups.indices.contains(gi), groups[gi].items.indices.contains(ii)
+        else { return }
+        setTrashSelection(!groups[gi].items[ii].selectedForTrash, forRow: row)
+    }
+
+    @objc private func toggleTrashItem(_ sender: GotooCheckBox) {
+        setTrashSelection(sender.isChecked, forRow: sender.tag, checkbox: sender)
+    }
+
     @objc private func closeWindow() {
         cancelActiveScan()
         announcementService.cancelPending(for: .dedupeStudio)
@@ -742,6 +790,13 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
         case .header: return DesignTokens.scaledRowHeight(24)
         case .item, .none: return DesignTokens.scaledRowHeight(44)
         }
+    }
+
+    public func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if case .item? = rows[safe: row] {
+            return true
+        }
+        return false
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -796,6 +851,7 @@ private final class DedupeHeaderCell: NSTableCellView {
     }
 
     func configure(group: DuplicateGroup, theme: ResolvedTheme) {
+        titleLbl.font = DesignTokens.fontMedium(11.5)
         titleLbl.stringValue = "\(group.kind.localizedTitle) · \(group.title)"
         titleLbl.textColor = theme.inkPrimary
         needsLayout = true
@@ -923,6 +979,7 @@ private final class DedupeItemCell: NSTableCellView {
 
         let sizeStr = FileSizeFormatter.formatCompact(item.sizeBytes)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""
+        metaLbl.font = DesignTokens.fontSmall(10.5)
         metaLbl.stringValue = "\(sizeStr)\(dims) · \(url.deletingLastPathComponent().lastPathComponent)/"
         metaLbl.textColor = theme.inkTertiary
 
