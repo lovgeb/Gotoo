@@ -293,7 +293,9 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
         DispatchQueue.main.async { [weak self] in
             guard let self, let win = self.window else { return }
-            win.makeFirstResponder(self.nameField.textField)
+            if win.firstResponder == nil || win.firstResponder === win || win.firstResponder === win.contentView {
+                win.makeFirstResponder(self.nameField.textField)
+            }
         }
     }
 
@@ -651,6 +653,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             )
         GotooAccessibilityHelpers.associateLabel(targetLabel, with: targetField, fallbackLabel: targetLabel.stringValue)
 
+        let previousResponder = window?.firstResponder
         chooseAppButton.isHidden = isShell
         chooseAppButton.isEnabled = isApp
         executionModePopUp.isEnabled = isShell
@@ -660,7 +663,10 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
         if rebuildLoop && changed {
             layoutControls(resizeWindow: false)
-            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: kindSegment)
+            rebuildKeyViewLoopPreservingFirstResponder(
+                fallbackFirstResponder: kindSegment,
+                previousFirstResponder: previousResponder
+            )
         }
     }
 
@@ -719,11 +725,15 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             )
         )
 
+        let previousResponder = window?.firstResponder
         let shouldEnableClear = recordedShortcut != nil && !isRecordingShortcut
         let clearChanged = (clearShortcutButton.isEnabled != shouldEnableClear)
         clearShortcutButton.isEnabled = shouldEnableClear
         if rebuildLoop && clearChanged {
-            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: shortcutButton)
+            rebuildKeyViewLoopPreservingFirstResponder(
+                fallbackFirstResponder: shortcutButton,
+                previousFirstResponder: previousResponder
+            )
         }
     }
 
@@ -916,9 +926,13 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         let hasTarget = !targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let shouldEnable = hasName && hasTarget
         if saveButton.isEnabled != shouldEnable {
+            let previousResponder = window?.firstResponder
             saveButton.isEnabled = shouldEnable
             if rebuildLoop {
-                rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: cancelButton)
+                rebuildKeyViewLoopPreservingFirstResponder(
+                    fallbackFirstResponder: cancelButton,
+                    previousFirstResponder: previousResponder
+                )
             }
         }
     }
