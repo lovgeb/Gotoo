@@ -201,7 +201,7 @@ struct ServerConnectionSettingsTests {
         #expect(decoded.controlPersistSeconds == nil)
         #expect(decoded.customProxy == nil)
         #expect(decoded.activeCustomProxy == nil)
-        #expect(decoded.effectiveControlPersistSeconds == SSHControlMasterPool.defaultControlPersistSeconds)
+        #expect(decoded.effectiveControlPersistSeconds == nil)
     }
 
     @Test("ServerConnectionConfig round-trips all advanced connection fields and SMB suppresses keep-alive and proxy")

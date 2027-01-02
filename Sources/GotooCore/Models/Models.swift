@@ -3384,7 +3384,8 @@ public struct ServerProxyConfig: Codable, Hashable, Sendable {
             $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0)
         }
         let hasForbidden = trimmed.unicodeScalars.contains { forbiddenShellCharacters.contains($0) }
-        guard !trimmed.hasPrefix("-"), !hasControlOrSpace, !hasForbidden else {
+        let hasColon = trimmed.contains(":")
+        guard !trimmed.hasPrefix("-"), !hasControlOrSpace, !hasForbidden, !hasColon else {
             return .failure(
                 FileOpError(
                     message: GotooL10n.text(
