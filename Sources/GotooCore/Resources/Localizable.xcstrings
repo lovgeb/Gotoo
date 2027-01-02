@@ -49058,6 +49058,70 @@
         }
       }
     },
+    "pathRecovery.announcement.missingUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” not found in %@. Cannot create folder in this location."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到“%@”（位于 %@）。无法在此位置创建文件夹。"
+          }
+        }
+      }
+    },
+    "pathRecovery.announcement.missingWithCreate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” not found in %@. Create this folder is available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到“%@”（位于 %@）。可创建此文件夹。"
+          }
+        }
+      }
+    },
+    "pathRecovery.announcement.missingWithSuggestion": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” not found in %@. Did you mean %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到“%@”（位于 %@）。你是不是要找 %@？"
+          }
+        }
+      }
+    },
+    "pathRecovery.announcement.missingWithSuggestionAndCreate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” not found in %@. Did you mean %@? Or create this folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到“%@”（位于 %@）。你是不是要找 %@？或创建此文件夹。"
+          }
+        }
+      }
+    },
     "pathRecovery.error.createFailedFormat": {
       "localizations": {
         "en": {
