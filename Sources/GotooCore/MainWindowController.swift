@@ -1852,6 +1852,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
         toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
         toolbarView.onShare = { [weak self] anchor in self?.shareSelected(from: anchor) }
+        toolbarView.onAirDrop = { [weak self] in self?.airDropSelected() }
         toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }
         toolbarView.onToggleRightPlugin = { [weak self] in self?.toggleRightPlugin() }
         toolbarView.onSelectRightPlugin = { [weak self] id in self?.openRightPanelPlugin(id: id) }
@@ -3909,6 +3910,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             canQuickLookSelection: !selection.isEmpty,
             canGetInfoSelection: !selection.isEmpty || (pane != nil && pane?.isShowingHome == false),
             canShareSelection: !QuickActionsService.localMaterializedURLs(from: selection).isEmpty,
+            canAirDropSelection: !QuickActionsService.airDropEligibleURLs(from: selection).isEmpty,
             showHiddenFiles: state.settings.showHiddenFiles,
             canToggleFlatView: pane?.isLocalDirectoryPane == true,
             isFlatViewActive: pane?.isFlatViewActive == true
@@ -18502,6 +18504,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .share:
             let anchor = workspaceGrid.activePaneView(for: state.activeTab)?.browserView
             shareEntries(sel, from: anchor)
+        case .airDrop:
+            airDropEntries(sel)
         case .quickAction(let descriptor):
             runQuickAction(descriptor, on: sel)
         case .refreshQuickActions:
@@ -19597,6 +19601,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let picker = NSSharingServicePicker(items: localURLs)
         let rect = NSRect(x: anchor.bounds.midX - 1, y: anchor.bounds.midY - 1, width: 2, height: 2)
         picker.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+    }
+
+    public func airDropSelected() {
+        airDropEntries(activeSelection)
+    }
+
+    public func airDropEntries(_ entries: [FileEntry]) {
+        let localURLs = QuickActionsService.airDropEligibleURLs(from: entries)
+        guard !localURLs.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "status.airDrop.noEligibleSelection",
+                    defaultValue: "Select local downloaded files or folders to AirDrop."
+                ),
+                severity: .info
+            )
+            return
+        }
+        guard let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: localURLs) else {
+            state.setStatus(
+                GotooL10n.text(
+                    "status.airDrop.unavailable",
+                    defaultValue: "AirDrop is unavailable for the selected items."
+                ),
+                severity: .info
+            )
+            return
+        }
+        service.perform(withItems: localURLs)
     }
 
     public func showQuickActionsBar(anchorRect: NSRect? = nil, paneID: UUID? = nil) {

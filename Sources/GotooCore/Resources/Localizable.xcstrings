@@ -17773,6 +17773,23 @@
         }
       }
     },
+    "contextMenu.airDrop": {
+      "comment": "AirDrop context menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AirDrop…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔空投送…"
+          }
+        }
+      }
+    },
     "contextMenu.share": {
       "localizations": {
         "en": {
@@ -44576,6 +44593,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新打开关闭的标签页"
+          }
+        }
+      }
+    },
+    "menu.file.airDrop": {
+      "comment": "AirDrop menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AirDrop…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔空投送…"
           }
         }
       }
@@ -75357,6 +75391,23 @@
         }
       }
     },
+    "shortcuts.action.airDrop": {
+      "comment": "Shortcut action title for AirDrop",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AirDrop…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔空投送…"
+          }
+        }
+      }
+    },
     "shortcuts.action.showQuickActionsBar": {
       "localizations": {
         "en": {
@@ -81947,6 +81998,40 @@
         }
       }
     },
+    "status.airDrop.noEligibleSelection": {
+      "comment": "Status message when AirDrop has no eligible local downloaded selection",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select local downloaded files or folders to AirDrop."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择已下载的本地文件或文件夹以隔空投送。"
+          }
+        }
+      }
+    },
+    "status.airDrop.unavailable": {
+      "comment": "Status message when AirDrop service is unavailable",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AirDrop is unavailable for the selected items."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前所选项目无法使用隔空投送。"
+          }
+        }
+      }
+    },
     "status.share.noLocalSelection": {
       "comment": "Status message when sharing without local selection",
       "localizations": {
@@ -85987,6 +86072,23 @@
         }
       }
     },
+    "toolbar.action.airDrop": {
+      "comment": "Toolbar AirDrop action title and tooltip",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AirDrop"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔空投送"
+          }
+        }
+      }
+    },
     "toolbar.action.appearance": {
       "localizations": {
         "en": {
@@ -87104,6 +87206,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "共享"
+          }
+        }
+      }
+    },
+    "toolbar.airDropEllipsis": {
+      "comment": "Toolbar overflow AirDrop menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AirDrop…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔空投送…"
           }
         }
       }

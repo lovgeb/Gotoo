@@ -721,6 +721,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.airDrop", defaultValue: "AirDrop…", comment: "AirDrop menu item"),
+                #selector(airDropSelected),
+                key: "r",
+                mods: [.command, .shift],
+                actionID: .airDrop
+            )
+        )
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.showQuickActionsBar", defaultValue: "Quick Actions Bar", comment: "Show floating Quick Actions bar menu item"),
                 #selector(showQuickActionsBar),
                 key: ".",
@@ -1976,6 +1985,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return activeController?.isRightPanelVisible == true
         case #selector(shareSelected):
             return sel.contains { !$0.isRemote && $0.url.isFileURL }
+        case #selector(airDropSelected):
+            return !QuickActionsService.airDropEligibleURLs(from: sel).isEmpty
         case #selector(showQuickActionsBar):
             return !QuickActionsService.localMaterializedURLs(from: sel).isEmpty
         case #selector(showOriginal):
@@ -2191,6 +2202,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func showInspector() { activeController?.toggleInspectorWindow() }
     @objc private func showOriginal() { activeController?.showOriginal() }
     @objc private func shareSelected() { activeController?.shareSelected() }
+    @objc private func airDropSelected() { activeController?.airDropSelected() }
     @objc private func showQuickActionsBar() { activeController?.showQuickActionsBar() }
     @objc private func emptyTrash() { activeController?.emptyTrash() }
     @objc private func compressSelected() {

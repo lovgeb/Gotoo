@@ -82,6 +82,7 @@ public final class FileContextMenu: NSObject {
         case openEnclosingFolder
         case revealInFinder
         case share
+        case airDrop
         case quickAction(QuickActionDescriptor)
         case refreshQuickActions
         case showInfo
@@ -639,6 +640,7 @@ public final class FileContextMenu: NSObject {
             let effectiveSettings = settings ?? AppState.shared.settings
             let localMaterializedEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
             let hasLocalMaterialized = !localMaterializedEntries.isEmpty
+            let hasAirDropEligible = !QuickActionsService.airDropEligibleURLs(from: entries).isEmpty
 
             if hasLocalMaterialized {
                 let serviceActions = quickActionsProvider(localMaterializedEntries)
@@ -868,6 +870,13 @@ public final class FileContextMenu: NSObject {
                     GotooL10n.text("contextMenu.share", defaultValue: "Share…"),
                     #selector(actShare),
                     enabled: hasLocalMaterialized
+                )
+                add(
+                    target,
+                    GotooL10n.text("contextMenu.airDrop", defaultValue: "AirDrop…"),
+                    #selector(actAirDrop),
+                    enabled: hasAirDropEligible,
+                    actionID: .airDrop
                 )
             }
 
@@ -2417,6 +2426,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }
+    @objc private func actAirDrop() { onAction?(.airDrop) }
     @objc private func actQuickAction(_ sender: NSMenuItem) {
         if let descriptor = sender.representedObject as? QuickActionDescriptor {
             onAction?(.quickAction(descriptor))
