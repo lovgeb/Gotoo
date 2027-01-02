@@ -331,7 +331,7 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
     private static let maxSemanticSearchLimit = 200
 
-    private func isProtectedByPrivacyOrIgnore(_ url: URL, settings: AISettings, isDirectory: Bool = false) -> Bool {
+    internal static func isProtectedByPrivacyOrIgnore(_ url: URL, settings: AISettings, isDirectory: Bool = false) -> Bool {
         let std = url.standardizedFileURL
         let res = url.resolvingSymlinksInPath().standardizedFileURL
         let stdDir = isDirectory ? std : std.deletingLastPathComponent()
@@ -346,58 +346,7 @@ public final class MCPServerBridge: @unchecked Sendable {
     private func handleToolCall(id: Any?, name: String, args: [String: Any]) async -> String? {
         switch name {
         case "gotoo_search_semantic":
-            let activeSettings = currentSettings()
-            let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else {
-                return encodeError(id: id, code: -32602, message: "Missing required parameter: query")
-            }
-            let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: activeSettings)
-            guard !allowedRootURLs.isEmpty else {
-                return encodeToolText(
-                    id: id,
-                    text: Self.emptyIndexedRootsPolicyError,
-                    isError: true
-                )
-            }
-            let dirStr = (args["directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawLimit = (args["limit"] as? Int) ?? 20
-            let limit = max(1, min(Self.maxSemanticSearchLimit, rawLimit))
-            let scopeURL = dirStr.flatMap {
-                $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
-            }
-            if let scopeURL {
-                guard PrivacyGuard.isWithinAllowedRoots(scopeURL, allowedRoots: allowedRootURLs),
-                    !isProtectedByPrivacyOrIgnore(scopeURL, settings: activeSettings, isDirectory: true)
-                else {
-                    return encodeToolText(
-                        id: id,
-                        text: Self.outOfScopeDirectoryPolicyError,
-                        isError: true
-                    )
-                }
-            }
-            let rawHits = await indexStore.search(
-                query: query,
-                scopeDirectory: scopeURL,
-                limit: Self.maxSemanticSearchLimit
-            )
-            let hits = Array(
-                rawHits.filter { hit in
-                    PrivacyGuard.isWithinAllowedRoots(hit.url, allowedRoots: allowedRootURLs)
-                        && !isProtectedByPrivacyOrIgnore(hit.url, settings: activeSettings)
-                }.prefix(limit)
-            )
-            let payload: [[String: Any]] = hits.map {
-                [
-                    "path": $0.url.path,
-                    "name": $0.fileName,
-                    "kind": $0.kind,
-                    "reason": $0.matchReason,
-                    "snippet": $0.snippet,
-                ]
-            }
-            let txt = stringifyJSON(["query": query, "count": payload.count, "hits": payload])
-            return encodeToolText(id: id, text: txt, isError: false)
+            return await handleSemanticSearchWithMetrics(id: id, args: args).response
 
         case "gotoo_get_workspace_context":
             let snap = loadWorkspaceSnapshot()
@@ -405,31 +354,121 @@ public final class MCPServerBridge: @unchecked Sendable {
             return encodeToolText(id: id, text: txt, isError: false)
 
         case "gotoo_propose_file_plan":
-            return handleProposeFilePlan(id: id, args: args)
+            return handleProposeFilePlanWithMetrics(id: id, args: args).response
 
         default:
             return encodeError(id: id, code: -32602, message: "Unknown tool: \(name)")
         }
     }
 
-    private func handleProposeFilePlan(id: Any?, args: [String: Any]) -> String? {
+    internal func handleSemanticSearchWithMetrics(
+        id: Any?,
+        args: [String: Any]
+    ) async -> (response: String?, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
+        let activeSettings = currentSettings()
+        let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return (
+                encodeError(id: id, code: -32602, message: "Missing required parameter: query"),
+                PrivacyGuard.BatchEvaluationContext.Metrics()
+            )
+        }
+        let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: activeSettings)
+        guard !allowedRootURLs.isEmpty else {
+            return (
+                encodeToolText(
+                    id: id,
+                    text: Self.emptyIndexedRootsPolicyError,
+                    isError: true
+                ),
+                PrivacyGuard.BatchEvaluationContext.Metrics()
+            )
+        }
+        let dirStr = (args["directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawLimit = (args["limit"] as? Int) ?? 20
+        let limit = max(1, min(Self.maxSemanticSearchLimit, rawLimit))
+        let scopeURL = dirStr.flatMap {
+            $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        var privacyContext = PrivacyGuard.BatchEvaluationContext(
+            settings: activeSettings,
+            allowedRoots: allowedRootURLs
+        )
+        if let scopeURL {
+            guard privacyContext.isWithinAllowedRoots(scopeURL),
+                !privacyContext.isSensitive(url: scopeURL, isDirectory: true)
+            else {
+                return (
+                    encodeToolText(
+                        id: id,
+                        text: Self.outOfScopeDirectoryPolicyError,
+                        isError: true
+                    ),
+                    privacyContext.metrics
+                )
+            }
+        }
+        let rawHits = await indexStore.search(
+            query: query,
+            scopeDirectory: scopeURL,
+            limit: Self.maxSemanticSearchLimit
+        )
+        var hits: [SemanticIndexStore.SearchHit] = []
+        hits.reserveCapacity(min(limit, rawHits.count))
+        for hit in rawHits {
+            if privacyContext.isWithinAllowedRoots(hit.url),
+                !privacyContext.isSensitive(url: hit.url)
+            {
+                hits.append(hit)
+                if hits.count == limit {
+                    break
+                }
+            }
+        }
+        let payload: [[String: Any]] = hits.map {
+            [
+                "path": $0.url.path,
+                "name": $0.fileName,
+                "kind": $0.kind,
+                "reason": $0.matchReason,
+                "snippet": $0.snippet,
+            ]
+        }
+        let txt = stringifyJSON(["query": query, "count": payload.count, "hits": payload])
+        return (encodeToolText(id: id, text: txt, isError: false), privacyContext.metrics)
+    }
+
+    internal func handleProposeFilePlanWithMetrics(
+        id: Any?,
+        args: [String: Any]
+    ) -> (response: String?, metrics: PrivacyGuard.BatchEvaluationContext.Metrics) {
         let activeSettings = currentSettings()
         let title = (args["title"] as? String) ?? "外部 Agent 文件建议"
         let summary = (args["summary"] as? String) ?? "由外部 MCP Agent 提交，待人类 Ghost-Diff 审批"
         let clientName = (args["client_name"] as? String) ?? "MCP Agent"
         guard let rawOps = args["operations"] as? [[String: Any]], !rawOps.isEmpty else {
-            return encodeToolText(id: id, text: "operations 不能为空", isError: true)
+            return (
+                encodeToolText(id: id, text: "operations 不能为空", isError: true),
+                PrivacyGuard.BatchEvaluationContext.Metrics()
+            )
         }
 
         let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: activeSettings)
         guard !allowedRootURLs.isEmpty else {
-            return encodeToolText(
-                id: id,
-                text: Self.emptyIndexedRootsPolicyError,
-                isError: true
+            return (
+                encodeToolText(
+                    id: id,
+                    text: Self.emptyIndexedRootsPolicyError,
+                    isError: true
+                ),
+                PrivacyGuard.BatchEvaluationContext.Metrics()
             )
         }
 
+        var privacyContext = PrivacyGuard.BatchEvaluationContext(
+            settings: activeSettings,
+            allowedRoots: allowedRootURLs
+        )
         var ops: [AIFileOperation] = []
         var rejectedSensitive = 0
         var rejectedOutOfScope = 0
@@ -437,10 +476,13 @@ public final class MCPServerBridge: @unchecked Sendable {
         for item in rawOps {
             let kindStr = (item["kind"] as? String) ?? ""
             guard let kind = AIFileOperationKind(rawValue: kindStr) else {
-                return encodeToolText(
-                    id: id,
-                    text: "安全策略拒绝未知或高危操作类型：\(kindStr)（仅允许 createDirectory/move/rename/moveToTrash/updateFinderTags/updateFinderComment）",
-                    isError: true
+                return (
+                    encodeToolText(
+                        id: id,
+                        text: "安全策略拒绝未知或高危操作类型：\(kindStr)（仅允许 createDirectory/move/rename/moveToTrash/updateFinderTags/updateFinderComment）",
+                        isError: true
+                    ),
+                    privacyContext.metrics
                 )
             }
             let src = (item["source_path"] as? String).flatMap {
@@ -450,19 +492,19 @@ public final class MCPServerBridge: @unchecked Sendable {
                 $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
             }
 
-            if let src, isProtectedByPrivacyOrIgnore(src, settings: activeSettings) {
+            if let src, privacyContext.isSensitive(url: src) {
                 rejectedSensitive += 1
                 continue
             }
-            if let dst, isProtectedByPrivacyOrIgnore(dst, settings: activeSettings) {
+            if let dst, privacyContext.isSensitive(url: dst) {
                 rejectedSensitive += 1
                 continue
             }
-            if let src, !PrivacyGuard.isWithinAllowedRoots(src, allowedRoots: allowedRootURLs) {
+            if let src, !privacyContext.isWithinAllowedRoots(src) {
                 rejectedOutOfScope += 1
                 continue
             }
-            if let dst, !PrivacyGuard.isWithinAllowedRoots(dst, allowedRoots: allowedRootURLs) {
+            if let dst, !privacyContext.isWithinAllowedRoots(dst) {
                 rejectedOutOfScope += 1
                 continue
             }
@@ -492,15 +534,17 @@ public final class MCPServerBridge: @unchecked Sendable {
                 isCloudSuggestion: false,
                 operations: ops
             ),
-            settings: activeSettings,
-            allowedRoots: allowedRootURLs
+            context: &privacyContext
         )
 
         guard !plan.operations.isEmpty else {
-            return encodeToolText(
-                id: id,
-                text: "计划未生成任何可执行项（被隐私护栏过滤 \(rejectedSensitive) 项，越出工作区过滤 \(rejectedOutOfScope) 项，或源文件不存在）",
-                isError: true
+            return (
+                encodeToolText(
+                    id: id,
+                    text: "计划未生成任何可执行项（被隐私护栏过滤 \(rejectedSensitive) 项，越出工作区过滤 \(rejectedOutOfScope) 项，或源文件不存在）",
+                    isError: true
+                ),
+                privacyContext.metrics
             )
         }
 
@@ -519,13 +563,13 @@ public final class MCPServerBridge: @unchecked Sendable {
                 "rejected_out_of_scope": rejectedOutOfScope,
                 "staged_file": outURL.path,
             ])
-            return encodeToolText(id: id, text: resp, isError: false)
+            return (encodeToolText(id: id, text: resp, isError: false), privacyContext.metrics)
         } catch {
             let mapped = UserFacingErrorCore.map(
                 error,
                 action: GotooAIL10n.text("mcp.action.writePendingQueue", defaultValue: "Write pending approval queue")
             )
-            return encodeToolText(id: id, text: mapped.message, isError: true)
+            return (encodeToolText(id: id, text: mapped.message, isError: true), privacyContext.metrics)
         }
     }
 

@@ -2812,6 +2812,128 @@ extension GotooAITests {
         #expect(renameRun.metrics.cloudAccessEvaluations == 1)
         #expect(renameRun.metrics.fileCanonicalizations == fileSummaries.count + 1)
     }
+
+    @Test("BatchEvaluationContext allowedRoots and directory sensitivity match uncached PrivacyGuard and MCPServerBridge semantics")
+    func batchEvaluationContextAllowedRootsAndDirectoryParity() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rootA = dir.appendingPathComponent("RootA", isDirectory: true)
+        let rootB = dir.appendingPathComponent("RootB", isDirectory: true)
+        let outsideDir = dir.appendingPathComponent("Outside", isDirectory: true)
+        let nestedDir = rootA.appendingPathComponent("projects/alpha", isDirectory: true)
+        let ignoredByParentDir = rootA.appendingPathComponent("private-drafts", isDirectory: true)
+        let selfIgnoredDir = rootA.appendingPathComponent("self-ignored", isDirectory: true)
+        let ignoredNestedDir = rootB.appendingPathComponent("sub/secret-cache", isDirectory: true)
+
+        for folder in [rootA, rootB, outsideDir, nestedDir, ignoredByParentDir, selfIgnoredDir, ignoredNestedDir] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+
+        try "private-drafts/\nignored_*.txt\n".write(
+            to: rootA.appendingPathComponent(".gotooignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "self-ignored/\n".write(
+            to: selfIgnoredDir.appendingPathComponent(".gotooignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "secret-cache/\n".write(
+            to: rootB.appendingPathComponent("sub/.gotooignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let normalFile = nestedDir.appendingPathComponent("report.txt")
+        let ignoredFile = nestedDir.appendingPathComponent("ignored_notes.txt")
+        let outsideFile = outsideDir.appendingPathComponent("external.txt")
+        let escapeFileLink = rootA.appendingPathComponent("escape_file.txt")
+        let escapeDirLink = rootA.appendingPathComponent("escape_dir")
+        let brokenLink = rootA.appendingPathComponent("broken_link.txt")
+        let loopA = rootA.appendingPathComponent("loop_a")
+        let loopB = rootA.appendingPathComponent("loop_b")
+
+        try Data("report".utf8).write(to: normalFile)
+        try Data("ignored".utf8).write(to: ignoredFile)
+        try Data("outside".utf8).write(to: outsideFile)
+        try FileManager.default.createSymbolicLink(at: escapeFileLink, withDestinationURL: outsideFile)
+        try FileManager.default.createSymbolicLink(at: escapeDirLink, withDestinationURL: outsideDir)
+        try FileManager.default.createSymbolicLink(
+            at: brokenLink,
+            withDestinationURL: dir.appendingPathComponent("missing-target.txt")
+        )
+        try FileManager.default.createSymbolicLink(at: loopA, withDestinationURL: loopB)
+        try FileManager.default.createSymbolicLink(at: loopB, withDestinationURL: loopA)
+
+        let supportFile = try #require(PrivacyGuard.protectedSupportDirectoryURLs.first)
+            .appendingPathComponent("settings.json")
+
+        var settings = AISettings()
+        settings.indexedRoots = [rootA.path, rootB.path]
+        settings.customIgnorePatterns = ["custom_blocked_*.txt"]
+        settings.setPathPermission(.allowCloud, forPath: rootA.path)
+        settings.setPathPermission(.localOnly, forPath: rootB.path)
+
+        let allowedRoots = [rootA, rootB]
+        var batch = PrivacyGuard.BatchEvaluationContext(settings: settings, allowedRoots: allowedRoots)
+        #expect(batch.metrics.allowedRootCanonicalizations == 2)
+        #expect(batch.metrics.ruleCanonicalizations == 0)
+
+        let fileCandidates = [
+            normalFile,
+            ignoredFile,
+            outsideFile,
+            escapeFileLink,
+            brokenLink,
+            loopA,
+            supportFile,
+        ]
+        for url in fileCandidates {
+            let expectedAllowed = PrivacyGuard.isWithinAllowedRoots(url, allowedRoots: allowedRoots)
+            let actualAllowed = batch.isWithinAllowedRoots(url)
+            #expect(actualAllowed == expectedAllowed, "Allowed root mismatch for file \(url.lastPathComponent)")
+
+            let expectedProtected = MCPServerBridge.isProtectedByPrivacyOrIgnore(url, settings: settings, isDirectory: false)
+            let actualProtected = batch.isSensitive(url: url, isDirectory: false)
+            #expect(actualProtected == expectedProtected, "Sensitivity mismatch for file \(url.lastPathComponent)")
+        }
+
+        let directoryCandidates = [
+            rootA,
+            nestedDir,
+            ignoredByParentDir,
+            selfIgnoredDir,
+            ignoredNestedDir,
+            outsideDir,
+            escapeDirLink,
+        ]
+        for dirURL in directoryCandidates {
+            let expectedAllowed = PrivacyGuard.isWithinAllowedRoots(dirURL, allowedRoots: allowedRoots)
+            let actualAllowed = batch.isWithinAllowedRoots(dirURL)
+            #expect(actualAllowed == expectedAllowed, "Allowed root mismatch for dir \(dirURL.lastPathComponent)")
+
+            let expectedProtected = MCPServerBridge.isProtectedByPrivacyOrIgnore(dirURL, settings: settings, isDirectory: true)
+            let actualProtected = batch.isSensitive(url: dirURL, isDirectory: true)
+            #expect(actualProtected == expectedProtected, "Sensitivity mismatch for dir \(dirURL.lastPathComponent)")
+        }
+
+        // Verify self-ignored directory is actually caught when isDirectory == true
+        #expect(batch.isSensitive(url: selfIgnoredDir, isDirectory: true) == true)
+        #expect(batch.isSensitive(url: ignoredByParentDir, isDirectory: true) == true)
+        #expect(batch.isSensitive(url: nestedDir, isDirectory: true) == false)
+
+        // Lazy path-rule normalization: still 0 until a permission lookup runs
+        #expect(batch.metrics.ruleCanonicalizations == 0)
+        _ = batch.effectivePathPermissionDetail(for: normalFile)
+        #expect(batch.metrics.ruleCanonicalizations == settings.pathPermissionRules.count)
+
+        // Empty allowedRoots must fail closed
+        var emptyRootsBatch = PrivacyGuard.BatchEvaluationContext(settings: settings, allowedRoots: [])
+        #expect(emptyRootsBatch.metrics.allowedRootCanonicalizations == 0)
+        #expect(emptyRootsBatch.isWithinAllowedRoots(normalFile) == false)
+    }
 }
 
 private struct MockRenameSuggestionsAIProvider: AIPlanningProvider {
