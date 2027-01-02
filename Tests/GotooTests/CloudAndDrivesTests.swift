@@ -6112,7 +6112,8 @@ struct CloudAndDrivesTests {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "Multi-slice Pan123 Upload", destination: URL(string: "https://upload-node.123pan.com/upload/v2/")!)
+        let taskItem = TaskQueue.TaskItem(
+            kind: .upload, title: "Multi-slice Pan123 Upload", destination: URL(string: "https://upload-node.123pan.com/upload/v2/")!)
         let onTaskCreated = CloudDriveService.makeTaskCancelBridge(for: taskItem)
 
         let t1 = session.dataTask(with: URL(string: "https://upload-node.123pan.com/upload/v2/file/slice?n=1")!)

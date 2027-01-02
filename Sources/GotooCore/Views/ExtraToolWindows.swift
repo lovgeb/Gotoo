@@ -95,18 +95,20 @@ public struct UtilityWindowScaledLayout: Sendable {
 public final class FileInfoWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public struct RemotePermissionContext: Sendable {
-        public typealias ApplyPermissionsHandler = @Sendable (
-            _ mode: Int,
-            _ recursive: Bool,
-            _ scope: RemoteRecursiveScope,
-            _ addDirectoryExecuteBit: Bool
-        ) async -> OpResult
-        public typealias ApplyOwnershipHandler = @Sendable (
-            _ owner: String?,
-            _ group: String?,
-            _ recursive: Bool,
-            _ scope: RemoteRecursiveScope
-        ) async -> OpResult
+        public typealias ApplyPermissionsHandler =
+            @Sendable (
+                _ mode: Int,
+                _ recursive: Bool,
+                _ scope: RemoteRecursiveScope,
+                _ addDirectoryExecuteBit: Bool
+            ) async -> OpResult
+        public typealias ApplyOwnershipHandler =
+            @Sendable (
+                _ owner: String?,
+                _ group: String?,
+                _ recursive: Bool,
+                _ scope: RemoteRecursiveScope
+            ) async -> OpResult
 
         public let serverKind: ServerProtocolKind
         public let supportsRecursiveChmod: Bool
