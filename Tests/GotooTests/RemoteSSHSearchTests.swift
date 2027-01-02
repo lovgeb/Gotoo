@@ -438,7 +438,7 @@ struct RemoteSSHSearchTests {
                 fileSize: 512,
                 modificationDate: Date(),
                 isRemote: true
-            ),
+            )
         ]
 
         let sessionState = SearchService.SFTPPrefixSearchSessionState()
