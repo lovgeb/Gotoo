@@ -35,6 +35,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case quickLook
     case systemQuickLook
     case showQuickActionsBar
+    case airDrop
     case showInfo
     case showInspector
     case showOriginal
@@ -379,6 +380,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.showQuickActionsBar", defaultValue: "Show Quick Actions Bar"),
             category: catFile,
             defaultBinding: KeyBinding(key: ".", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .airDrop,
+            title: GotooL10n.text("shortcuts.action.airDrop", defaultValue: "AirDrop…"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "r", modifiers: [.command, .shift])
         ),
         ShortcutDescriptor(
             action: .showInfo,
