@@ -1602,7 +1602,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         performDeleteRule(rule, focusSnapshot: focusSnapshot)
     }
 
-    private func performDeleteRule(_ rule: WatchRule, focusSnapshot: DualHostWindowChrome.TableFocusSnapshot) {
+    private func performDeleteRule(_ rule: WatchRule, focusSnapshot: DualHostWindowChrome.TableFocusSnapshot?) {
         do {
             try engine.deleteRule(id: rule.id)
         } catch {
