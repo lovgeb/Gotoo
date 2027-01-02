@@ -1205,7 +1205,7 @@ struct IterationOptimizationTests {
         // 1. Non-blocking startup + pendingSelectEntryName (DebugCapture pattern)
         let ctrl = ArchiveInspectorWindowController(archiveURL: zipURL)
         #expect(ctrl.isLoadingForTesting == true)
-        #expect(ctrl.statsTextForTesting.contains("正在读取"))
+        #expect(ctrl.statsTextForTesting == GotooL10n.text("archiveInspector.status.reading", defaultValue: "Reading archive contents…"))
         #expect(ctrl.selectEntry(named: "README.md") == false)
 
         await ctrl.waitForLoadForTesting()
@@ -1237,7 +1237,15 @@ struct IterationOptimizationTests {
         #expect(ctrl.isExtractingForTesting == false)
         #expect(ctrl.isExtractPrimaryEnabledForTesting == true)
         #expect(ctrl.isExtractToEnabledForTesting == true)
-        #expect(extractedMsg?.contains("已按需提取 1 项") == true)
+        #expect(
+            extractedMsg
+                == GotooL10n.format(
+                    "archiveInspector.status.extractedToFormat",
+                    defaultValue: "Extracted %lld items to %@",
+                    Int64(1),
+                    extractDest.lastPathComponent
+                )
+        )
         #expect(try String(contentsOf: extractDest.appendingPathComponent("alpha.txt"), encoding: .utf8) == "alpha-body")
 
         // 4. Error display in statsLabel for missing archive
@@ -1353,7 +1361,11 @@ struct IterationOptimizationTests {
         )
         #expect(previewDispatchDuration < baselinePreviewDuration)
         await inspector.waitForPreviewForTesting()
-        #expect(inspector.previewTextForTesting.contains("仅显示前 512 KB 预览"))
+        #expect(
+            inspector.previewTextForTesting.contains(
+                GotooL10n.text("archiveInspector.preview.truncatedNotice", defaultValue: "\n\n…(Showing first 512 KB only)")
+            )
+        )
 
         let asyncExtractDir = dir.appendingPathComponent("AsyncBenchOut", isDirectory: true)
         let extractDispatchDuration = clock.measure {

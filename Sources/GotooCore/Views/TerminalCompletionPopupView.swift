@@ -4,8 +4,14 @@ import AppKit
 @MainActor
 public final class TerminalCompletionPopupView: NSView, TextScaleResponsive {
 
-    private static let defaultScopeLabel = "当前位置"
-    private static let historySearchAccessibilityLabel = "搜索终端命令历史"
+    private static let defaultScopeLabel = GotooL10n.text(
+        "terminal.completion.scope.currentLocation",
+        defaultValue: "Current Location"
+    )
+    private static let historySearchAccessibilityLabel = GotooL10n.text(
+        "terminal.completion.historySearchA11y",
+        defaultValue: "Search terminal command history"
+    )
 
     public enum Mode: Equatable, Sendable {
         case inlineSuggestions
@@ -37,7 +43,7 @@ public final class TerminalCompletionPopupView: NSView, TextScaleResponsive {
     let scopeButton = GotooPillButton(
         title: TerminalCompletionPopupView.defaultScopeLabel,
         style: .neutral,
-        tooltip: "切换搜索作用域 (⌃R)",
+        tooltip: GotooL10n.text("terminal.completion.scope.toggleTooltip", defaultValue: "Toggle search scope (⌃R)"),
         isToggleable: true
     )
     private let headerHairline = HairlineView(frame: .zero)
@@ -274,7 +280,10 @@ public final class TerminalCompletionPopupView: NSView, TextScaleResponsive {
     }
 
     private func updateScopeButtonTitle() {
-        scopeButton.title = limitToCurrentScope ? scopeDisplayLabel : "全部位置"
+        scopeButton.title =
+            limitToCurrentScope
+            ? scopeDisplayLabel
+            : GotooL10n.text("terminal.completion.scope.allLocations", defaultValue: "All Locations")
         scopeButton.isToggledOn = limitToCurrentScope
         needsLayout = true
     }
@@ -344,7 +353,11 @@ public final class TerminalCompletionPopupView: NSView, TextScaleResponsive {
         let message =
             suggestions.isEmpty
             ? CompletionSuggestionListView.emptyStateMessage
-            : "找到 \(suggestions.count) 条匹配命令"
+            : GotooL10n.format(
+                "terminal.completion.a11y.matchCountFormat",
+                defaultValue: "Found %lld matching commands",
+                Int64(suggestions.count)
+            )
         announcementService.announce(
             message,
             priority: .low,
@@ -560,7 +573,7 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
     var onDeleteRow: ((Int) -> Void)?
     var onMoveSelection: ((Int) -> Void)?
 
-    static let emptyStateMessage = "暂无匹配的命令记忆"
+    static let emptyStateMessage = GotooL10n.text("terminal.completion.empty", defaultValue: "No matching command history")
 
     private var hoveredRow: Int?
     private var hoveredDeleteRow: Int?
@@ -767,7 +780,10 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
                     weight: .medium,
                     tint: delHover ? theme.danger : theme.inkTertiary,
                     in: NSRect(x: dRect.minX, y: renderedMidY - rowRect.height / 2, width: dRect.width, height: rowRect.height),
-                    accessibilityDescription: "删除该命令记忆",
+                    accessibilityDescription: GotooL10n.text(
+                        "terminal.completion.deleteMemory",
+                        defaultValue: "Delete this command memory"
+                    ),
                     backingScale: scale,
                     isFlipped: true
                 )
@@ -784,7 +800,9 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .list }
     override func accessibilityLabel() -> String? {
-        mode == .historySearch ? "命令历史搜索建议" : "命令补全建议"
+        mode == .historySearch
+            ? GotooL10n.text("terminal.completion.a11y.historySuggestions", defaultValue: "Command history search suggestions")
+            : GotooL10n.text("terminal.completion.a11y.inlineSuggestions", defaultValue: "Command completion suggestions")
     }
 
     private func rowRect(forRow row: Int) -> NSRect {
@@ -805,7 +823,15 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
 
         var children: [Any] = []
         for (idx, item) in suggestions.enumerated() {
-            let labelText = item.count > 1 ? "\(item.command)，使用 \(item.count) 次" : item.command
+            let labelText =
+                item.count > 1
+                ? GotooL10n.format(
+                    "terminal.completion.a11y.commandUsageFormat",
+                    defaultValue: "%@, used %lld times",
+                    item.command,
+                    Int64(item.count)
+                )
+                : item.command
             let rowProxy = GotooAccessibilityProxyElement(
                 hostView: self,
                 role: .row,
@@ -825,7 +851,13 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
                     hostView: self,
                     role: .button,
                     localFrame: { [weak self] in self?.deleteRect(forRow: idx) ?? .zero },
-                    label: { "删除命令记忆：\(item.command)" },
+                    label: {
+                        GotooL10n.format(
+                            "terminal.completion.a11y.deleteMemoryFormat",
+                            defaultValue: "Delete command memory: %@",
+                            item.command
+                        )
+                    },
                     onPress: { [weak self] in
                         self?.onDeleteRow?(idx)
                         return true
@@ -846,9 +878,15 @@ internal final class CompletionFooterBarView: NSView {
     var hintText: String {
         switch mode {
         case .inlineSuggestions:
-            return "→ 补全 · ⌥→ 逐词 · ⌃N/P 切换 · ⌥↵ 执行 · Esc 隐藏"
+            return GotooL10n.text(
+                "terminal.completion.footer.inlineHint",
+                defaultValue: "→ Accept · ⌥→ Word · ⌃N/P Select · ⌥↵ Run · Esc Hide"
+            )
         case .historySearch:
-            return "⌃R 切换范围 · ↑↓ 选择 · ↵ 写入 · ⇧↵ 执行 · Esc 关闭"
+            return GotooL10n.text(
+                "terminal.completion.footer.historyHint",
+                defaultValue: "⌃R Scope · ↑↓ Select · ↵ Insert · ⇧↵ Run · Esc Close"
+            )
         }
     }
 

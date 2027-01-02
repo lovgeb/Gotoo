@@ -721,6 +721,92 @@ struct LocalizationAndEnumCompatibilityTests {
         #expect(similarTooltip == GotooL10n.text("inspector.action.findSimilarTooltip", defaultValue: "Find Similar Files"))
     }
 
+    @Test("Wave 6A and 6B remaining views resolve en and zh-Hans strings with placeholder parity")
+    func wave6ViewStringsBilingualCatalogCoverage() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            // Wave 6A: TerminalSessionTabBarView
+            ("terminal.tabBar.newTab", "New Terminal Tab", "新建终端标签"),
+            ("terminal.tabBar.closeTab", "Close Tab", "关闭标签"),
+            // Wave 6A: TerminalCompletionPopupView
+            ("terminal.completion.empty", "No matching command history", "暂无匹配的命令记忆"),
+            ("terminal.completion.scope.allLocations", "All Locations", "全部位置"),
+            // Wave 6A: StashPopovers
+            ("stash.popover.clearAll", "Clear", "清空"),
+            ("stash.popover.smartClassify.confirmMove", "Confirm Move ↵", "确认移动 ↵"),
+            // Wave 6A: DedupeStudioWindow
+            ("dedupeStudio.empty.title", "No Duplicate Files Found", "未发现重复文件"),
+            ("dedupeStudio.badge.recommendedKeep", "Recommended", "推荐保留"),
+            // Wave 6A: TransactionTimelineWindow
+            ("timeline.rollback.button", "Rollback", "回滚"),
+            ("timeline.splitLayout.tooltip", "Adjust split ratio", "调整左右分栏比例"),
+            // Wave 6A: FileToolsSheets
+            ("fileTools.hash.copyAllReport", "Copy Full Report", "复制全部报告"),
+            ("connectServer.windowTitle", "Connect to Server", "连接服务器"),
+            ("sshQuickConnect.windowTitle", "SSH Quick Connect", "SSH 快速连接"),
+            // Wave 6B: ArchiveInspectorWindow
+            ("archiveInspector.extractAll", "Extract All", "全部解压"),
+            ("archiveInspector.status.queuedExtractAll", "Added full extraction to Task Queue", "已将完整解压加入任务队列"),
+            // Wave 6B: CloudDriveWindowController
+            ("cloud.drive.location_color", "Location Color", "位置颜色"),
+            ("cloud.drive.save_connect_btn", "Save & Connect", "保存并连接"),
+            // Wave 6B: ExtraToolWindows (FileInfoWindowController)
+            ("fileInfo.section.permissions", "Permissions", "读写权限"),
+            ("fileInfo.action.calculate_hash", "Calculate Hash…", "计算哈希…"),
+            // Wave 6B: FontPickerView
+            ("fontPicker.mode.terminal", "Terminal Font", "终端字体"),
+            ("fontPicker.search.placeholder", "Search installed fonts…", "搜索已安装字体…"),
+            // Wave 6B: SpatialCanvasView
+            ("spatial.mode.relationMap", "Relation Map", "关联图谱"),
+            ("spatial.mode.smartClusters", "Smart Clusters", "智能聚簇"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        // Format placeholder parity across Wave 6A & 6B format keys
+        let formatKeys: [(key: String, placeholders: [String])] = [
+            ("terminal.tabBar.closeSessionFormat", ["%@"]),
+            ("terminal.completion.a11y.matchCountFormat", ["%lld"]),
+            ("stash.popover.itemsTitleFormat", ["%lld"]),
+            ("dedupeStudio.threshold.labelFormat", ["%lld", "%%"]),
+            ("timeline.summary.batchesFormat", ["%lld"]),
+            ("fileTools.hash.completedSummaryFormat", ["%@"]),
+            ("archiveInspector.status.extractedToFormat", ["%lld", "%@"]),
+            ("cloud.drive.quota_usage", ["%@", "%@", "%@"]),
+            ("fileInfo.size.multi_total", ["%@", "%lld", "%lld"]),
+            ("fontPicker.count.matchedFormat", ["%lld", "%lld"]),
+            ("spatial.canvas.relation_subtitle", ["%lld", "%%", "%@"]),
+        ]
+        for item in formatKeys {
+            let en = GotooL10n.text(item.key, localeIdentifier: "en")
+            let zh = GotooL10n.text(item.key, localeIdentifier: "zh-Hans")
+            for placeholder in item.placeholders {
+                #expect(en.contains(placeholder), "Missing \(placeholder) in en for \(item.key)")
+                #expect(zh.contains(placeholder), "Missing \(placeholder) in zh-Hans for \(item.key)")
+            }
+        }
+
+        // Verify positional format interpolation in both en and zh-Hans
+        #expect(
+            GotooL10n.format("fileInfo.status.tag_added_multi", localeIdentifier: "en", "Work", Int64(3))
+                == "Added tag “Work” to 3 items"
+        )
+        #expect(
+            GotooL10n.format("fileInfo.status.tag_added_multi", localeIdentifier: "zh-Hans", "Work", Int64(3))
+                == "已为 3 项添加标签「Work」"
+        )
+        #expect(
+            GotooL10n.format("spatial.canvas.relation_subtitle", localeIdentifier: "en", Int64(85), "Folder")
+                == "Related 85% · Folder"
+        )
+        #expect(
+            GotooL10n.format("spatial.canvas.relation_subtitle", localeIdentifier: "zh-Hans", Int64(85), "文件夹")
+                == "关联 85% · 文件夹"
+        )
+    }
+
     @MainActor
     private func findSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
         var result: [T] = []

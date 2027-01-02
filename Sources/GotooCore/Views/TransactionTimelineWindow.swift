@@ -106,12 +106,19 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private let opsHeaderDivider = HairlineView(frame: .zero)
     private let summaryCountLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
-    private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
+    private let splitLayoutBtn = IconToolButton(
+        symbol: "rectangle.split.2x1",
+        tooltip: GotooL10n.text("timeline.splitLayout.tooltip", defaultValue: "Adjust split ratio")
+    )
     private let refreshIconBtn = IconToolButton(
         symbol: "arrow.clockwise",
         tooltip: GotooL10n.text("timeline.refresh.tooltip", defaultValue: "Reload operation history")
     )
-    private let rollbackBtn = GotooPillButton(title: "回滚", symbol: "arrow.uturn.backward", style: .destructive)
+    private let rollbackBtn = GotooPillButton(
+        title: GotooL10n.text("timeline.rollback.button", defaultValue: "Rollback"),
+        symbol: "arrow.uturn.backward",
+        style: .destructive
+    )
 
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -127,7 +134,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         self.emptyTxBox = PanelEmptyOverlayView(
             symbolName: "clock.arrow.2.circlepath",
             title: GotooL10n.text("timeline.empty.title", defaultValue: "No history yet"),
-            subtitle: "AI 整理或批量文件操作将自动记录于此",
+            subtitle: GotooL10n.text("timeline.empty.subtitle", defaultValue: "AI organize and batch file operations are recorded here automatically"),
             symbolPointSize: 18,
             iconBoxSize: 20,
             titleFontSize: 11.5
@@ -175,7 +182,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         DesignTokens.configureScaledRowHeight(38, for: txTable)
         txTable.dataSource = self
         txTable.delegate = self
-        GotooAccessibilityHelpers.labelTable(txTable, label: "文件变更批次列表")
+        GotooAccessibilityHelpers.labelTable(
+            txTable,
+            label: GotooL10n.text("timeline.txTable.a11y", defaultValue: "File change batches list")
+        )
 
         let leftScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: txTable)
         emptyTxBox.isHidden = true
@@ -193,7 +203,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
-        GotooAccessibilityHelpers.labelTable(opsTable, label: "批次操作明细列表")
+        GotooAccessibilityHelpers.labelTable(
+            opsTable,
+            label: GotooL10n.text("timeline.opsTable.a11y", defaultValue: "Batch operation details list")
+        )
 
         let rightScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: opsTable)
 
@@ -214,7 +227,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
         opsHeaderDivider.translatesAutoresizingMaskIntoConstraints = false
 
-        rollbackBtn.toolTip = "按逆序安全撤销选中批次中的所有文件变更"
+        rollbackBtn.toolTip = GotooL10n.text(
+            "timeline.rollback.tooltip",
+            defaultValue: "Safely revert all file changes in the selected batch in reverse order"
+        )
         rollbackBtn.target = self
         rollbackBtn.action = #selector(performRollback)
 
@@ -243,7 +259,9 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
 
         splitLayoutBtn.acceptsKeyboardFocus = true
         splitLayoutBtn.symbolPointSize = 11.5
-        splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
+        splitLayoutBtn.setAccessibilityLabel(
+            GotooL10n.text("timeline.splitLayout.tooltip", defaultValue: "Adjust split ratio")
+        )
         splitLayoutBtn.onClick = { [weak self] in
             self?.presentSplitLayoutMenu()
         }
@@ -269,7 +287,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
             refreshIconBtn.heightAnchor.constraint(equalToConstant: btnSize),
         ])
 
-        rollbackBtn.title = "回滚"
+        rollbackBtn.title = GotooL10n.text("timeline.rollback.button", defaultValue: "Rollback")
         rollbackBtn.font = DesignTokens.fontMicro(10.5)
         rollbackBtn.cornerRadius = DesignTokens.radiusControl
         rollbackBtn.horizontalPadding = 7
@@ -532,7 +550,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         } else {
             loadErrorView.isHidden = true
             emptyTxBox.isHidden = !records.isEmpty
-            summaryCountLabel.stringValue = records.isEmpty ? "暂无记录" : "\(records.count) 批次"
+            summaryCountLabel.stringValue =
+                records.isEmpty
+                ? GotooL10n.text("timeline.summary.empty", defaultValue: "No records")
+                : GotooL10n.format("timeline.summary.batchesFormat", defaultValue: "%lld batches", Int64(records.count))
             rollbackBtn.isHidden = records.isEmpty
         }
 
@@ -557,7 +578,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
                     sel.operations.count
                 )
             } else {
-                countText = "\(sel.operations.count) 项"
+                countText = GotooL10n.format("timeline.ops.countFormat", defaultValue: "%lld items", Int64(sel.operations.count))
             }
             opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(countText)"
             rollbackBtn.isEnabled = (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
@@ -570,7 +591,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
                 records.isEmpty
                 ? GotooL10n.text("timeline.empty.detailTitle", defaultValue: "No operation history yet")
                 : GotooL10n.text("timeline.selectBatch", defaultValue: "Select a history batch")
-            opsHeaderMeta.stringValue = records.isEmpty ? "操作后自动记录" : "点击左侧查看明细"
+            opsHeaderMeta.stringValue =
+                records.isEmpty
+                ? GotooL10n.text("timeline.empty.autoRecordHint", defaultValue: "Recorded automatically after actions")
+                : GotooL10n.text("timeline.detail.selectLeftHint", defaultValue: "Select a batch on the left for details")
             rollbackBtn.isEnabled = false
         }
         opsTable.reloadData()
@@ -583,7 +607,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         rollbackBtn.isEnabled = false
         refreshIconBtn.isEnabled = false
         inlineStatusLabel.setAccessibleStatus(
-            "正在回滚…",
+            GotooL10n.text("timeline.rollback.inProgress", defaultValue: "Rolling back…"),
             priority: .low,
             channel: .transactionTimeline,
             service: announcementService,
@@ -644,7 +668,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
             channel: .transactionTimeline,
             service: announcementService,
             element: announcementElement,
-            announcementMessage: "回滚异常：\(errorMessage)"
+            announcementMessage: GotooL10n.format("timeline.rollback.failedSingle", defaultValue: "Rollback failed: %@", errorMessage)
         )
         inlineStatusLabel.isHidden = false
     }
@@ -905,7 +929,9 @@ private final class TimelineOpCell: NSTableCellView, TextScaleResponsive {
         case .moveToTrash:
             tint = theme.danger
             titleLbl.stringValue = src
-            pathLbl.stringValue = op.srcPath.map(Self.shortenPath) ?? "已移入废纸篓"
+            pathLbl.stringValue =
+                op.srcPath.map(Self.shortenPath)
+                ?? GotooL10n.text("timeline.op.movedToTrash", defaultValue: "Moved to Trash")
         case .rename, .move:
             tint = theme.accent
             titleLbl.stringValue = (src == dst || dst.isEmpty) ? src : "\(src) → \(dst)"

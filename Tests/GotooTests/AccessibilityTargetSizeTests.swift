@@ -443,7 +443,7 @@ struct AccessibilityTargetSizeTests {
         // 4. Color picker radio group & 24x24pt GotooHoverButton swatches
         let stack = googleWC.colorPickerStackForTesting
         #expect(stack.accessibilityRole() == .radioGroup)
-        #expect(stack.accessibilityLabel() == "位置颜色")
+        #expect(stack.accessibilityLabel() == GotooL10n.text("cloud.drive.location_color", defaultValue: "Location Color"))
         #expect(stack.spacing >= DesignTokens.compactControlGap)
         #expect(stack.frame.height >= DesignTokens.minPointerTarget)
 
@@ -469,7 +469,9 @@ struct AccessibilityTargetSizeTests {
                 let expectedMatch = (hex.caseInsensitiveCompare(firstHex) == .orderedSame)
                 #expect(hoverBtn.state == (expectedMatch ? .on : .off))
                 #expect(hoverBtn.tagSelectionState == (expectedMatch ? .on : .off))
-                #expect((hoverBtn.accessibilityValue() as? String) == (expectedMatch ? "已选" : "未选"))
+                let selectedValue = GotooL10n.text("common.accessibility.selected", defaultValue: "Selected")
+                let unselectedValue = GotooL10n.text("common.accessibility.unselected", defaultValue: "Not selected")
+                #expect((hoverBtn.accessibilityValue() as? String) == (expectedMatch ? selectedValue : unselectedValue))
             }
         }
     }

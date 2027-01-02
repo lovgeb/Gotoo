@@ -630,7 +630,7 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.21)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .low)
-        #expect(h.poster.posted[0].message == "参数已变")
+        #expect(h.poster.posted[0].message == GotooL10n.text("dedupeStudio.status.paramsChanged", defaultValue: "Settings changed"))
 
         let group = DuplicateGroup(
             kind: .exactByte,
@@ -654,13 +654,17 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.21)
         #expect(h.poster.posted.count == 2)
         #expect(h.poster.posted[1].priority == .medium)
-        #expect(h.poster.posted[1].message.contains("1 组 ·"))
+        #expect(
+            h.poster.posted[1].message.contains(
+                GotooL10n.format("dedupeStudio.summary.groupsWithSizeFormat", defaultValue: "%lld groups · %@", Int64(1), FileSizeFormatter.formatCompact(1024))
+            )
+        )
 
         controller.applyScanResultsForTesting([])
         h.scheduler.advance(by: 0.21)
         #expect(h.poster.posted.count == 3)
         #expect(h.poster.posted[2].priority == .medium)
-        #expect(h.poster.posted[2].message == "未发现重复文件")
+        #expect(h.poster.posted[2].message == GotooL10n.text("dedupeStudio.empty.title", defaultValue: "No Duplicate Files Found"))
 
         // Pending announcement is cancelled when closing
         controller.triggerParamsDirtyForTesting()
@@ -1015,20 +1019,30 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.26)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .medium)
-        #expect(h.poster.posted[0].message == "大小：128 B · 6 项算法已完成")
+        #expect(
+            h.poster.posted[0].message
+                == GotooL10n.format(
+                    "fileTools.hash.completedSummaryFormat",
+                    defaultValue: "Size: %@ · 6 algorithms completed",
+                    FileSizeFormatter.formatCompact(128)
+                )
+        )
 
         // Matching checksum announces at .medium
         controller.setCompareText(sample.sha256)
         h.scheduler.advance(by: 0.26)
         #expect(h.poster.posted.count == 2)
         #expect(h.poster.posted[1].priority == .medium)
-        #expect(h.poster.posted[1].message == "校验匹配 SHA-256")
+        #expect(
+            h.poster.posted[1].message
+                == GotooL10n.format("fileTools.hash.a11y.matchedFormat", defaultValue: "Checksum matches %@", "SHA-256")
+        )
 
         // Mismatching checksum announces immediately at .high
         controller.setCompareText("deadbeef")
         #expect(h.poster.posted.count == 3)
         #expect(h.poster.posted[2].priority == .high)
-        #expect(h.poster.posted[2].message == "校验不匹配")
+        #expect(h.poster.posted[2].message == GotooL10n.text("fileTools.hash.a11y.mismatch", defaultValue: "Checksum mismatch"))
 
         // Theme refresh must never re-announce checksum comparison
         controller.applyTheme()
@@ -1039,7 +1053,10 @@ struct AccessibilityAnnouncementTests {
         controller.applyHashResultForTesting(.failure(FileOpError(message: "读取失败")))
         #expect(h.poster.posted.count == 4)
         #expect(h.poster.posted[3].priority == .high)
-        #expect(h.poster.posted[3].message == "计算失败：读取失败")
+        #expect(
+            h.poster.posted[3].message
+                == GotooL10n.format("fileTools.hash.failedFormat", defaultValue: "Calculation failed: %@", "读取失败")
+        )
     }
 
     @MainActor

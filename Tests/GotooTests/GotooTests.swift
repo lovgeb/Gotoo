@@ -5855,8 +5855,13 @@ struct GotooTests {
 
         let infoWC = FileInfoWindowController(entry: smallEntry)
         let infoLabels: [NSTextField] = findViews(in: infoWC.window?.contentView)
-        #expect(!infoLabels.contains { $0.stringValue == "尺寸" })
-        #expect(!infoLabels.contains { $0.stringValue.contains("679 字节") })
+        let dimsLabel = GotooL10n.text("fileInfo.label.dimensions", defaultValue: "Dimensions")
+        #expect(!infoLabels.contains { $0.stringValue == dimsLabel })
+        #expect(
+            !infoLabels.contains {
+                $0.stringValue == GotooL10n.format("fileInfo.size.with_bytes", defaultValue: "%@ (%lld bytes)", "679 B", Int64(679))
+            }
+        )
         #expect(infoLabels.contains { $0.stringValue == "679 B" })
 
         let dedupeItemA = DuplicateGroup.Item(
@@ -5868,7 +5873,9 @@ struct GotooTests {
         dedupeWC.rootView.frame = NSRect(x: 0, y: 0, width: 720, height: 260)
         dedupeWC.rootView.layoutSubtreeIfNeeded()
         let dedupeButtons: [GotooPillButton] = findViews(in: dedupeWC.embeddedHeaderAccessoryView)
-        #expect(dedupeButtons.contains { $0.title == "清理" || $0.title == "清理 1" })
+        let cleanTitle = GotooL10n.text("dedupeStudio.clean", defaultValue: "Clean")
+        let cleanOneTitle = GotooL10n.format("dedupeStudio.cleanCountFormat", defaultValue: "Clean %lld", Int64(1))
+        #expect(dedupeButtons.contains { $0.title == cleanTitle || $0.title == cleanOneTitle })
         let dedupeTables: [NSTableView] = findViews(in: dedupeWC.rootView)
         if let tbl = dedupeTables.first, let rowView = tbl.view(atColumn: 0, row: 1, makeIfNecessary: true) {
             let imgs: [NSImageView] = findViews(in: rowView)
@@ -6126,7 +6133,10 @@ struct GotooTests {
         defer { multiInfo.close() }
         #expect(multiInfo.isMultiSelectionMode == true)
         #expect(multiInfo.entryCount == 2)
-        #expect(multiInfo.window?.title == "多项简介（2 个项目）")
+        #expect(
+            multiInfo.window?.title
+                == GotooL10n.format("fileInfo.title.multi", defaultValue: "Multiple Item Info (%lld items)", Int64(2))
+        )
         #expect(multiInfo.displayedSizeText.contains("400"))
     }
 

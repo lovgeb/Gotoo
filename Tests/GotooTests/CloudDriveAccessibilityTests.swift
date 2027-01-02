@@ -188,12 +188,15 @@ struct CloudDriveAccessibilityTests {
         let items = controller.colorPickerButtonsForTesting
         #expect(items.count == LocationColorPalette.options.count + 1)
 
+        let selectedValue = GotooL10n.text("common.accessibility.selected", defaultValue: "Selected")
+        let unselectedValue = GotooL10n.text("common.accessibility.unselected", defaultValue: "Not selected")
+
         // Default selection (nil) should mark the default button selected with consistent radioButton semantics
         for item in items {
             let expectedSelected = (item.hex == nil)
             #expect(item.button.accessibilityRole() == .radioButton)
             #expect(item.button.isAccessibilitySelected() == expectedSelected)
-            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? "已选" : "未选"))
+            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? selectedValue : unselectedValue))
         }
 
         // Selecting a palette swatch updates all radio buttons consistently
@@ -203,7 +206,7 @@ struct CloudDriveAccessibilityTests {
             let expectedSelected = item.hex?.caseInsensitiveCompare(targetHex) == .orderedSame
             #expect(item.button.accessibilityRole() == .radioButton)
             #expect(item.button.isAccessibilitySelected() == expectedSelected)
-            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? "已选" : "未选"))
+            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? selectedValue : unselectedValue))
         }
 
         // Focusing a GotooHoverButton swatch via keyboard activates its focus ring and clears when focus leaves

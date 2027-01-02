@@ -55,17 +55,6 @@
     "Sources/GotooCore/Services/TerminalEmulator.swift": 3,
     "Sources/GotooCore/Services/TerminalService.swift": 22,
     "Sources/GotooCore/Services/TransferDelegateHelpers.swift": 3,
-    "Sources/GotooCore/Services/UndoService.swift": 7,
-    "Sources/GotooCore/Views/ArchiveInspectorWindow.swift": 34,
-    "Sources/GotooCore/Views/CloudDriveWindowController.swift": 72,
-    "Sources/GotooCore/Views/DedupeStudioWindow.swift": 27,
-    "Sources/GotooCore/Views/ExtraToolWindows.swift": 107,
-    "Sources/GotooCore/Views/FileToolsSheets.swift": 98,
-    "Sources/GotooCore/Views/FontPickerView.swift": 19,
-    "Sources/GotooCore/Views/SpatialCanvasView.swift": 63,
-    "Sources/GotooCore/Views/StashPopovers.swift": 33,
-    "Sources/GotooCore/Views/TerminalCompletionPopupView.swift": 13,
-    "Sources/GotooCore/Views/TerminalSessionTabBarView.swift": 13,
-    "Sources/GotooCore/Views/TransactionTimelineWindow.swift": 16
+    "Sources/GotooCore/Services/UndoService.swift": 7
   }
 }

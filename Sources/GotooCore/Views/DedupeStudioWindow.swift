@@ -72,13 +72,16 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private let dirPillBtn = GotooPillButton(title: "", symbol: "folder", style: .ghost)
     private let thresholdLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let thresholdSlider = NSSlider(value: 86, minValue: 75, maxValue: 99, target: nil, action: nil)
-    private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
+    private let rescanIconBtn = IconToolButton(
+        symbol: "arrow.clockwise",
+        tooltip: GotooL10n.text("dedupeStudio.rescan.tooltip", defaultValue: "Rescan Current Folder")
+    )
     private let recursiveToggleBtn = GotooPillButton(
         title: "",
         symbol: "folder.badge.gearshape",
         style: .ghost,
         compactIconOnly: true,
-        tooltip: "包含子目录递归扫描：已关闭",
+        tooltip: GotooL10n.text("dedupeStudio.recursive.tooltipOff", defaultValue: "Include subfolders: Off"),
         isToggleable: true
     )
 
@@ -87,13 +90,20 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private let emptyStateBox: PanelEmptyOverlayView
     private let operationBar = ToolOperationBar(frame: .zero, compact: true)
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("")
-    private let sendToDiffBtn = GotooPillButton(title: "清理", symbol: "trash", style: .destructivePrimary)
+    private let sendToDiffBtn = GotooPillButton(
+        title: GotooL10n.text("dedupeStudio.clean", defaultValue: "Clean"),
+        symbol: "trash",
+        style: .destructivePrimary
+    )
 
     private var dirMaxWidthConstraint: NSLayoutConstraint?
     private var operationBarMinHeightConstraint: NSLayoutConstraint?
 
-    private static let defaultEmptyTitle = "未发现重复文件"
-    private static let defaultEmptySubtitle = "可调低相似度阈值或开启「子目录」后重新扫描"
+    private static let defaultEmptyTitle = GotooL10n.text("dedupeStudio.empty.title", defaultValue: "No Duplicate Files Found")
+    private static let defaultEmptySubtitle = GotooL10n.text(
+        "dedupeStudio.empty.subtitle",
+        defaultValue: "Lower the similarity threshold or enable Subfolders and rescan"
+    )
 
     public init(directory: URL, precomputedGroups: [DuplicateGroup]? = nil, embedded: Bool = true) {
         _ = embedded
@@ -120,7 +130,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func formatThresholdTitle(_ val: Int) -> String {
-        "相似度 \(val)%"
+        GotooL10n.format("dedupeStudio.threshold.labelFormat", defaultValue: "Similarity %lld%%", Int64(val))
     }
 
     private func buildUI() {
@@ -135,7 +145,11 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         thresholdLabel.font = DesignTokens.fontMonoDigits(10.5)
         thresholdLabel.textColor = theme.inkSecondary
         thresholdLabel.stringValue = formatThresholdTitle(86)
-        thresholdLabel.toolTip = "视觉相似度阈值：86%（越高越严格）"
+        thresholdLabel.toolTip = GotooL10n.format(
+            "dedupeStudio.threshold.tooltipFormat",
+            defaultValue: "Visual similarity threshold: %lld%% (higher is stricter)",
+            Int64(86)
+        )
 
         thresholdSlider.cell = GotooThemedSliderCell(trackStyle: .accentFill, knobStyle: .system)
         thresholdSlider.minValue = 75
@@ -143,7 +157,10 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         thresholdSlider.doubleValue = 86
         thresholdSlider.isContinuous = true
         thresholdSlider.trackFillColor = theme.accent
-        thresholdSlider.toolTip = "调整相似图片判定阈值（越高越严格）"
+        thresholdSlider.toolTip = GotooL10n.text(
+            "dedupeStudio.threshold.sliderTooltip",
+            defaultValue: "Adjust similar image matching threshold (higher is stricter)"
+        )
         thresholdSlider.target = self
         thresholdSlider.action = #selector(sliderChanged)
         GotooAccessibilityHelpers.associateLabel(thresholdLabel, with: thresholdSlider)
@@ -167,7 +184,10 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         table.onSpacePressed = { [weak self] row in
             self?.toggleTrashForRow(row)
         }
-        GotooAccessibilityHelpers.labelTable(table, label: "重复文件与相似图片列表")
+        GotooAccessibilityHelpers.labelTable(
+            table,
+            label: GotooL10n.text("dedupeStudio.table.a11y", defaultValue: "Duplicate files and similar images list")
+        )
 
         emptyStateBox.isHidden = true
 
@@ -227,14 +247,17 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
             prefRescanH,
         ])
 
-        sendToDiffBtn.title = "清理"
+        sendToDiffBtn.title = GotooL10n.text("dedupeStudio.clean", defaultValue: "Clean")
         sendToDiffBtn.font = DesignTokens.fontMicro(10.5)
         sendToDiffBtn.cornerRadius = DesignTokens.radiusControl
         sendToDiffBtn.horizontalPadding = 7
         sendToDiffBtn.verticalPadding = 2
         sendToDiffBtn.symbolPointSize = 9.5
         sendToDiffBtn.isHidden = true
-        sendToDiffBtn.toolTip = "将已勾选项送入变更预览确认后再移入废纸篓"
+        sendToDiffBtn.toolTip = GotooL10n.text(
+            "dedupeStudio.clean.tooltip",
+            defaultValue: "Review checked items in Ghost Diff before moving to Trash"
+        )
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
         sendToDiffBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -335,13 +358,25 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         if let hint = pendingDirectoryHint {
             dirPillBtn.style = .accent
             dirPillBtn.symbolName = "arrow.triangle.2.circlepath"
-            dirPillBtn.title = "切到 \(hint.lastPathComponent)"
-            dirPillBtn.toolTip = "点击切换去重扫描目录到 \(hint.path)"
+            dirPillBtn.title = GotooL10n.format(
+                "dedupeStudio.dirPill.switchToFormat",
+                defaultValue: "Switch to %@",
+                hint.lastPathComponent
+            )
+            dirPillBtn.toolTip = GotooL10n.format(
+                "dedupeStudio.dirPill.switchTooltipFormat",
+                defaultValue: "Click to switch dedupe scan folder to %@",
+                hint.path
+            )
         } else {
             dirPillBtn.style = .ghost
             dirPillBtn.symbolName = "folder"
             dirPillBtn.title = targetDirectory.lastPathComponent
-            dirPillBtn.toolTip = "当前扫描目录：\(targetDirectory.path)"
+            dirPillBtn.toolTip = GotooL10n.format(
+                "dedupeStudio.dirPill.currentTooltipFormat",
+                defaultValue: "Current scan folder: %@",
+                targetDirectory.path
+            )
         }
     }
 
@@ -407,7 +442,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         rescanIconBtn.isToggledOn = true
         statusLabel.toolTip = nil
         statusLabel.setAccessibleStatus(
-            "参数已变",
+            GotooL10n.text("dedupeStudio.status.paramsChanged", defaultValue: "Settings changed"),
             priority: .low,
             channel: .dedupeStudio,
             service: announcementService,
@@ -453,8 +488,8 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private func refreshRecursiveButtonTooltip() {
         recursiveToggleBtn.toolTip =
             recursiveToggleBtn.isToggledOn
-            ? "包含子目录递归扫描：已开启"
-            : "包含子目录递归扫描：已关闭"
+            ? GotooL10n.text("dedupeStudio.recursive.tooltipOn", defaultValue: "Include subfolders: On")
+            : GotooL10n.text("dedupeStudio.recursive.tooltipOff", defaultValue: "Include subfolders: Off")
     }
 
     @objc private func recursiveBtnToggled() {
@@ -466,7 +501,11 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     @objc private func sliderChanged() {
         let val = Int(thresholdSlider.doubleValue.rounded())
         thresholdLabel.stringValue = formatThresholdTitle(val)
-        thresholdLabel.toolTip = "视觉相似度阈值：\(val)%（越高越严格）"
+        thresholdLabel.toolTip = GotooL10n.format(
+            "dedupeStudio.threshold.tooltipFormat",
+            defaultValue: "Visual similarity threshold: %lld%% (higher is stricter)",
+            Int64(val)
+        )
         GotooAccessibilityHelpers.associateLabel(thresholdLabel, with: thresholdSlider)
         markParamsDirty()
     }
@@ -509,7 +548,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         rebuildDisplayRows(reloadAll: false, announce: false)
         statusLabel.toolTip = nil
         statusLabel.setAccessibleStatus(
-            "已取消扫描",
+            GotooL10n.text("dedupeStudio.status.scanCancelled", defaultValue: "Scan cancelled"),
             priority: .medium,
             channel: .dedupeStudio,
             service: announcementService,
@@ -535,7 +574,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         sendToDiffBtn.isEnabled = false
         statusLabel.toolTip = nil
         statusLabel.isHidden = true
-        operationBar.startIndeterminate(status: "扫描中…")
+        operationBar.startIndeterminate(status: GotooL10n.text("dedupeStudio.status.scanning", defaultValue: "Scanning…"))
 
         scanTask = Task { @MainActor [weak self] in
             let report = await BlockingIOExecutor.run(qos: .userInitiated) {
@@ -625,7 +664,10 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         let sizeStr = FileSizeFormatter.formatSystem(trashBytes)
 
         sendToDiffBtn.isHidden = groups.isEmpty
-        sendToDiffBtn.title = trashCount > 0 ? "清理 \(trashCount)" : "清理"
+        sendToDiffBtn.title =
+            trashCount > 0
+            ? GotooL10n.format("dedupeStudio.cleanCountFormat", defaultValue: "Clean %lld", Int64(trashCount))
+            : GotooL10n.text("dedupeStudio.clean", defaultValue: "Clean")
         sendToDiffBtn.isEnabled = trashCount > 0
         if groups.isEmpty {
             statusLabel.stringValue = ""
@@ -677,7 +719,15 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
                 }
             }
         } else {
-            let baseSummary = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            let baseSummary =
+                trashCount > 0
+                ? GotooL10n.format(
+                    "dedupeStudio.summary.groupsWithSizeFormat",
+                    defaultValue: "%lld groups · %@",
+                    Int64(groups.count),
+                    sizeStr
+                )
+                : GotooL10n.format("dedupeStudio.summary.groupsFormat", defaultValue: "%lld groups", Int64(groups.count))
             let summaryText: String
             if let scan = lastScanResult, scan.isPartialScan {
                 let cue = GotooL10n.text("dedupeStudio.status.partialScanCue", defaultValue: "Partial scan")
@@ -984,16 +1034,33 @@ private final class DedupeItemCell: NSTableCellView {
         metaLbl.textColor = theme.inkTertiary
 
         if item.selectedForTrash {
-            badge.configure(text: "移入废纸篓 · \(Int((item.similarity * 100).rounded()))%", tint: theme.danger)
+            badge.configure(
+                text: GotooL10n.format(
+                    "dedupeStudio.badge.moveToTrashSimilarityFormat",
+                    defaultValue: "Trash · %lld%%",
+                    Int64(Int((item.similarity * 100).rounded()))
+                ),
+                tint: theme.danger
+            )
         } else if item.isRecommendedKeeper {
-            badge.configure(text: "建议保留", tint: theme.success)
+            badge.configure(
+                text: GotooL10n.text("dedupeStudio.badge.recommendedKeep", defaultValue: "Recommended"),
+                tint: theme.success
+            )
         } else if isSoleKeeper {
             badge.configure(
                 text: GotooL10n.text("dedupeStudio.badge.soleKeeper", defaultValue: "Kept (Last Copy)"),
                 tint: theme.success
             )
         } else {
-            badge.configure(text: "相似 \(Int((item.similarity * 100).rounded()))%", tint: theme.inkSecondary)
+            badge.configure(
+                text: GotooL10n.format(
+                    "dedupeStudio.badge.similarFormat",
+                    defaultValue: "Similar %lld%%",
+                    Int64(Int((item.similarity * 100).rounded()))
+                ),
+                tint: theme.inkSecondary
+            )
         }
         needsLayout = true
     }

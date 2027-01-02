@@ -63,3 +63,18 @@ Sources/GotooCore/Views/WorkspaceSwitcherView.swift
 Sources/GotooCore/Views/WorkspaceGridView.swift
 Sources/GotooCore/Views/StashShelfView.swift
 Sources/GotooCore/Services/SystemIntegrationService.swift
+
+# Wave 6A migrated files: terminal chrome, stash popovers, dedupe studio, transaction timeline, and file tools sheets.
+Sources/GotooCore/Views/TerminalSessionTabBarView.swift
+Sources/GotooCore/Views/TerminalCompletionPopupView.swift
+Sources/GotooCore/Views/StashPopovers.swift
+Sources/GotooCore/Views/DedupeStudioWindow.swift
+Sources/GotooCore/Views/TransactionTimelineWindow.swift
+Sources/GotooCore/Views/FileToolsSheets.swift
+
+# Wave 6B migrated files: archive inspector, cloud drive, file info/inspector, font picker, and spatial canvas.
+Sources/GotooCore/Views/ArchiveInspectorWindow.swift
+Sources/GotooCore/Views/CloudDriveWindowController.swift
+Sources/GotooCore/Views/ExtraToolWindows.swift
+Sources/GotooCore/Views/FontPickerView.swift
+Sources/GotooCore/Views/SpatialCanvasView.swift

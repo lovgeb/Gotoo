@@ -317,7 +317,9 @@ struct TextScaleResponsiveTests {
             #expect(!label.isEmpty)
             if let hex = item.hex {
                 let isSelected = (hex.caseInsensitiveCompare(targetHex) == .orderedSame)
-                #expect((item.button.accessibilityValue() as? String) == (isSelected ? "已选" : "未选"))
+                let selectedValue = GotooL10n.text("common.accessibility.selected", defaultValue: "Selected")
+                let unselectedValue = GotooL10n.text("common.accessibility.unselected", defaultValue: "Not selected")
+                #expect((item.button.accessibilityValue() as? String) == (isSelected ? selectedValue : unselectedValue))
             }
         }
 

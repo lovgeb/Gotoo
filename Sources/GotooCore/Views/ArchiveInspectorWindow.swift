@@ -42,7 +42,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var isMutating = false
 
     private let mainCard = GotooCardView(frame: .zero)
-    private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
+    private let upBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.up", defaultValue: "Up"),
+        symbol: "chevron.up",
+        style: .neutral
+    )
     private let pathLabel = NSTextField(labelWithString: "")
     private let statsLabel = NSTextField(labelWithString: "")
     private let searchField = GotooCapsuleSearchField(frame: .zero)
@@ -76,7 +80,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var standardLayoutConstraints: [NSLayoutConstraint] = []
     private var wrappedLayoutConstraints: [NSLayoutConstraint] = []
     private let dividerLine = HairlineView(frame: .zero)
-    private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
+    private let previewTitleLabel = NSTextField(
+        labelWithString: GotooL10n.text("archiveInspector.preview.selectPrompt", defaultValue: "Select a file to preview")
+    )
     private let previewHeaderDivider = HairlineView(frame: .zero)
     private let previewTextScroll = GotooScrollView(frame: .zero)
     private lazy var previewTextContainer = GotooFocusableScrollContainer(scrollView: previewTextScroll)
@@ -93,8 +99,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         symbol: "checkmark.shield",
         style: .neutral
     )
-    private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
-    private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
+    private let extractPrimaryBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.extractAll", defaultValue: "Extract All"),
+        symbol: "archivebox",
+        style: .accent
+    )
+    private let extractToBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.extractTo", defaultValue: "Extract To…"),
+        symbol: "folder.badge.plus",
+        style: .neutral
+    )
 
     public init(
         archiveURL: URL,
@@ -110,7 +124,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             backing: .buffered,
             defer: false
         )
-        window.title = "归档内容浏览器 — \(archiveURL.lastPathComponent)"
+        window.title = GotooL10n.format(
+            "archiveInspector.windowTitleFormat",
+            defaultValue: "Archive Inspector — %@",
+            archiveURL.lastPathComponent
+        )
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 700, height: 440)
         super.init(window: window)
@@ -193,7 +211,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 passwordStore.setPassword(entered, for: archiveURL, sessionID: passwordSessionID)
             }
         }
-        return .failure(FileOpError(message: "操作已取消"))
+        return .failure(FileOpError(message: GotooL10n.text("archiveInspector.error.cancelled", defaultValue: "Operation cancelled")))
     }
 
     private func cancelReadOnlyTasks() {
@@ -240,7 +258,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             extractTask = nil
             extractGeneration &+= 1
             isExtracting = false
-            let cancelMsg = "已取消提取"
+            let cancelMsg = GotooL10n.text("archiveInspector.status.extractCancelled", defaultValue: "Extraction cancelled")
             operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
             selectionSummaryLabel.isHidden = false
             updateActionButtons()
@@ -255,7 +273,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             previewTask?.cancel()
             previewTask = nil
             previewGeneration &+= 1
-            let cancelMsg = "已取消读取归档"
+            let cancelMsg = GotooL10n.text("archiveInspector.status.loadCancelled", defaultValue: "Archive loading cancelled")
             operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
             selectionSummaryLabel.isHidden = false
             updateActionButtons()
@@ -280,12 +298,13 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         currentDirPath = ""
         upBtn.isEnabled = false
         pathLabel.stringValue = archiveURL.lastPathComponent
-        statsLabel.stringValue = "正在读取归档目录…"
+        let readingMsg = GotooL10n.text("archiveInspector.status.reading", defaultValue: "Reading archive contents…")
+        statsLabel.stringValue = readingMsg
         tableView.reloadData()
         updateActionButtons()
-        showPreviewMessage("正在读取归档目录…")
+        showPreviewMessage(readingMsg)
         selectionSummaryLabel.isHidden = true
-        operationBar.startIndeterminate(status: "正在读取归档目录…")
+        operationBar.startIndeterminate(status: readingMsg)
 
         let url = archiveURL
         loadTask = Task { [weak self] in
@@ -364,8 +383,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let formatted = FileSizeFormatter.formatCompact(totalBytes)
         let statsText =
             trimmed.isEmpty
-            ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
-            : "匹配 \(displayedEntries.count) 项"
+            ? GotooL10n.format("archiveInspector.stats.totalFormat", defaultValue: "%lld files · %@ uncompressed", Int64(fileCount), formatted)
+            : GotooL10n.format("archiveInspector.stats.matchedFormat", defaultValue: "%lld matches", Int64(displayedEntries.count))
         statsLabel.stringValue = statsText
         if !trimmed.isEmpty {
             announcementService.announce(
@@ -474,7 +493,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         statsLabel.lineBreakMode = .byTruncatingTail
         statsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        searchField.placeholderString = "过滤归档内文件…"
+        searchField.placeholderString = GotooL10n.text("archiveInspector.search.placeholder", defaultValue: "Filter files in archive…")
         searchField.setAccessibilityLabel(
             GotooL10n.text("sidebar.search.accessibilityLabel", defaultValue: "Search Files")
         )
@@ -516,7 +535,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
-        GotooAccessibilityHelpers.labelTable(tableView, label: "归档内容列表")
+        GotooAccessibilityHelpers.labelTable(
+            tableView,
+            label: GotooL10n.text("archiveInspector.table.a11y", defaultValue: "Archive contents list")
+        )
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
         tableView.onOpenSelectedDirectory = { [weak self] in
@@ -772,10 +794,14 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let selCount = tableView.selectedRowIndexes.count
         let hasSel = selCount > 0
         if hasSel {
-            extractPrimaryBtn.title = "解压所选 (\(selCount))"
+            extractPrimaryBtn.title = GotooL10n.format(
+                "archiveInspector.extractSelectedFormat",
+                defaultValue: "Extract Selected (%lld)",
+                Int64(selCount)
+            )
             extractPrimaryBtn.symbolName = "tray.and.arrow.down"
         } else {
-            extractPrimaryBtn.title = "全部解压"
+            extractPrimaryBtn.title = GotooL10n.text("archiveInspector.extractAll", defaultValue: "Extract All")
             extractPrimaryBtn.symbolName = "archivebox"
         }
         extractPrimaryBtn.invalidateIntrinsicContentSize()
@@ -790,8 +816,17 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         deleteEntryBtn.isEnabled = canWrite && hasSel
         selectionSummaryLabel.stringValue =
             hasSel
-            ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
-            : "当前目录 \(displayedEntries.count) 项"
+            ? GotooL10n.format(
+                "archiveInspector.selection.summaryFormat",
+                defaultValue: "%lld selected · %lld total",
+                Int64(selCount),
+                Int64(displayedEntries.count)
+            )
+            : GotooL10n.format(
+                "archiveInspector.selection.currentFolderCountFormat",
+                defaultValue: "%lld items in current folder",
+                Int64(displayedEntries.count)
+            )
     }
 
     private func configureEditBar(theme: ResolvedTheme) {
@@ -917,13 +952,25 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         let sel = selectedArchiveEntries()
         guard let first = sel.first else {
-            showPreviewMessage("单击文件即可免解压预览文本或图片，双击文件夹可深入浏览层级目录。")
+            showPreviewMessage(
+                GotooL10n.text(
+                    "archiveInspector.preview.emptyHint",
+                    defaultValue: "Click a file to preview text or images without extracting. Double-click a folder to browse inside."
+                )
+            )
             return
         }
         previewTitleLabel.stringValue = first.name
         if first.isDirectory {
             let childCount = ArchiveBrowseService.children(of: first.path, in: allEntries).count
-            showPreviewMessage("虚拟文件夹：\(first.path)\n包含 \(childCount) 个直接子项目。")
+            showPreviewMessage(
+                GotooL10n.format(
+                    "archiveInspector.preview.virtualFolderFormat",
+                    defaultValue: "Virtual folder: %@\nContains %lld direct items.",
+                    first.path,
+                    Int64(childCount)
+                )
+            )
             return
         }
 
@@ -935,7 +982,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"]
         let url = archiveURL
 
-        showPreviewMessage("正在加载预览…")
+        showPreviewMessage(GotooL10n.text("archiveInspector.preview.loading", defaultValue: "Loading preview…"))
         previewTask = Task { [weak self] in
             guard let self else { return }
             let previewResult = await self.runWithArchivePassword { password in
@@ -992,11 +1039,24 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             }
             let isBinaryZero = data.prefix(2048).contains(0)
             if !isBinaryZero, let txt = String(data: data, encoding: .utf8) {
-                let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
+                let truncated =
+                    data.count >= 512 * 1024
+                    ? GotooL10n.text("archiveInspector.preview.truncatedNotice", defaultValue: "\n\n…(Showing first 512 KB only)")
+                    : ""
                 self.showPreviewMessage(txt + truncated)
             } else {
                 let sizeStr = FileSizeFormatter.formatSystem(entrySize)
-                self.showPreviewMessage("二进制文件（\(ext.isEmpty ? "未知类型" : ext.uppercased())）\n大小：\(sizeStr)\n修改时间：\(entryModifiedText)\n路径：\(entryPath)")
+                let typeStr = ext.isEmpty ? GotooL10n.text("archiveInspector.preview.unknownType", defaultValue: "Unknown") : ext.uppercased()
+                self.showPreviewMessage(
+                    GotooL10n.format(
+                        "archiveInspector.preview.binaryDetailsFormat",
+                        defaultValue: "Binary file (%@)\nSize: %@\nModified: %@\nPath: %@",
+                        typeStr,
+                        sizeStr,
+                        entryModifiedText,
+                        entryPath
+                    )
+                )
             }
         }
     }
@@ -1014,7 +1074,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func announceCurrentDirectory() {
-        let message = "\(pathLabel.stringValue)，共 \(displayedEntries.count) 项"
+        let message = GotooL10n.format(
+            "archiveInspector.a11y.directoryCountFormat",
+            defaultValue: "%@, %lld items",
+            pathLabel.stringValue,
+            Int64(displayedEntries.count)
+        )
         announcementService.announce(
             message,
             priority: .medium,
@@ -1107,8 +1172,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.directoryURL = archiveURL.deletingLastPathComponent()
-        panel.prompt = "提取到此处"
-        panel.message = "选择所选归档条目的提取目标目录"
+        panel.prompt = GotooL10n.text("archiveInspector.extractPanel.prompt", defaultValue: "Extract Here")
+        panel.message = GotooL10n.text("archiveInspector.extractPanel.message", defaultValue: "Choose destination folder for selected archive items")
         let hostWindow = window
         Task { @MainActor [weak self] in
             guard let dest = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
@@ -1125,9 +1190,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let generation = extractGeneration
         isExtracting = true
         updateActionButtons()
-        statsLabel.stringValue = "正在提取 \(paths.count) 项至 \(destination.lastPathComponent)…"
+        statsLabel.stringValue = GotooL10n.format(
+            "archiveInspector.status.extractingToFormat",
+            defaultValue: "Extracting %lld items to %@…",
+            Int64(paths.count),
+            destination.lastPathComponent
+        )
         selectionSummaryLabel.isHidden = true
-        operationBar.startIndeterminate(status: "正在提取 \(paths.count) 项…")
+        operationBar.startIndeterminate(
+            status: GotooL10n.format("archiveInspector.status.extractingFormat", defaultValue: "Extracting %lld items…", Int64(paths.count))
+        )
 
         let url = archiveURL
         extractTask = Task { [weak self] in
@@ -1147,7 +1219,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             self.updateActionButtons()
             switch result {
             case .success(let count):
-                let msg = "已按需提取 \(count) 项至 \(destination.lastPathComponent)"
+                let msg = GotooL10n.format(
+                    "archiveInspector.status.extractedToFormat",
+                    defaultValue: "Extracted %lld items to %@",
+                    Int64(count),
+                    destination.lastPathComponent
+                )
                 self.statsLabel.stringValue = msg
                 self.operationBar.stop(hide: true, finalStatus: msg, priority: .medium)
                 self.onExtracted?(msg)
@@ -1195,7 +1272,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     password = nil
                 }
                 TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: password)
-                let msg = "已将全量解压加入任务队列"
+                let msg = GotooL10n.text("archiveInspector.status.queuedExtractAll", defaultValue: "Added full extraction to Task Queue")
                 self.statsLabel.stringValue = msg
                 self.announcementService.announce(
                     msg,
@@ -1208,7 +1285,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             return
         }
         TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: storedPassword)
-        let msg = "已将全量解压加入任务队列"
+        let msg = GotooL10n.text("archiveInspector.status.queuedExtractAll", defaultValue: "Added full extraction to Task Queue")
         statsLabel.stringValue = msg
         announcementService.announce(
             msg,
@@ -1869,8 +1946,8 @@ private final class ArchiveRowCell: NSTableCellView {
         metaLabel.font = DesignTokens.fontMonoDigits(11)
 
         if entry.isDirectory {
-            metaLabel.stringValue = "文件夹"
             let folderKind = GotooL10n.text("appUninstall.sheet.badgeFolder", defaultValue: "Folder")
+            metaLabel.stringValue = folderKind
             setAccessibilityLabel("\(folderKind), \(displayName)")
         } else {
             let sz = FileSizeFormatter.formatCompact(entry.uncompressedSize)

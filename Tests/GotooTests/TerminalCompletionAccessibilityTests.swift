@@ -228,7 +228,10 @@ struct TerminalCompletionAccessibilityTests {
     @Test("VoiceOver exposes search field label, empty-state staticText proxy, and footer bar hints")
     func voiceOverSemanticsForSearchEmptyStateAndFooter() throws {
         let popup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 340, height: 180))
-        #expect(popup.searchField.textField.accessibilityLabel() == "搜索终端命令历史")
+        #expect(
+            popup.searchField.textField.accessibilityLabel()
+                == GotooL10n.text("terminal.completion.historySearchA11y", defaultValue: "Search terminal command history")
+        )
 
         // Empty state exposes staticText proxy element
         popup.configure(mode: .historySearch, suggestions: [], selectedIndex: 0, limitToCurrentScope: true, scopeLabel: "Gotoo")
@@ -236,7 +239,7 @@ struct TerminalCompletionAccessibilityTests {
         #expect(emptyChildren.count == 1)
         let emptyProxy = try #require(emptyChildren.first as? GotooAccessibilityProxyElement)
         #expect(emptyProxy.accessibilityRole() == .staticText)
-        #expect(emptyProxy.accessibilityLabel() == "暂无匹配的命令记忆")
+        #expect(emptyProxy.accessibilityLabel() == GotooL10n.text("terminal.completion.empty", defaultValue: "No matching command history"))
 
         // Footer bar exposes NSAccessibility metadata in both modes
         let footer = popup.footerViewForTesting
@@ -293,14 +296,17 @@ struct TerminalCompletionAccessibilityTests {
 
         scheduler.advance(by: 0.06)
         #expect(poster.posted.count == 1)
-        #expect(poster.posted[0].message == "找到 3 条匹配命令")
+        #expect(
+            poster.posted[0].message
+                == GotooL10n.format("terminal.completion.a11y.matchCountFormat", defaultValue: "Found %lld matching commands", Int64(3))
+        )
         #expect(poster.posted[0].priority == .low)
 
         // Empty results announce empty-state message after 0.25s
         popup.configure(mode: .historySearch, suggestions: [], selectedIndex: 0, limitToCurrentScope: true, scopeLabel: "Gotoo")
         scheduler.advance(by: 0.26)
         #expect(poster.posted.count == 2)
-        #expect(poster.posted[1].message == "暂无匹配的命令记忆")
+        #expect(poster.posted[1].message == GotooL10n.text("terminal.completion.empty", defaultValue: "No matching command history"))
 
         // Hiding popup cancels pending announcement
         popup.configure(mode: .historySearch, suggestions: [makeSuggestion("pwd")], selectedIndex: 0, limitToCurrentScope: true, scopeLabel: "Gotoo")
