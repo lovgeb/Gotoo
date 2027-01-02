@@ -440,10 +440,21 @@ struct AccessibilityTargetSizeTests {
         googleContent.layoutSubtreeIfNeeded()
         assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
 
+        // 3b. Dropbox OAuth provider targets
+        googleWC.selectProviderForTesting(.dropbox)
+        googleContent.layoutSubtreeIfNeeded()
+        assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
+        let copyRect = googleWC.oauthCopyRedirectURIButtonForTesting.convert(
+            googleWC.oauthCopyRedirectURIButtonForTesting.bounds,
+            to: googleContent
+        )
+        #expect(copyRect.width >= DesignTokens.minPointerTarget)
+        #expect(copyRect.height >= DesignTokens.minPointerTarget)
+
         // 4. Color picker radio group & 24x24pt GotooHoverButton swatches
         let stack = googleWC.colorPickerStackForTesting
         #expect(stack.accessibilityRole() == .radioGroup)
-        #expect(stack.accessibilityLabel() == "位置颜色")
+        #expect(stack.accessibilityLabel() == GotooL10n.text("cloud.color.label", defaultValue: "Location Color"))
         #expect(stack.spacing >= DesignTokens.compactControlGap)
         #expect(stack.frame.height >= DesignTokens.minPointerTarget)
 

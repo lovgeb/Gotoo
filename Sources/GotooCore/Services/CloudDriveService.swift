@@ -1924,6 +1924,7 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         clientID: String,
         clientSecret: String?,
+        preferredPort: UInt16? = LoopbackOAuthListener.defaultFixedPort,
         openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
         let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1940,7 +1941,7 @@ public final class CloudDriveService {
         let listener = LoopbackOAuthListener(providerDisplayName: "Dropbox")
         defer { listener.stop() }
         do {
-            let redirectURL = try await listener.start()
+            let redirectURL = try await listener.start(preferredPort: preferredPort)
             let verifier = CloudOAuthHelper.generateCodeVerifier()
             let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
             let state = CloudOAuthHelper.generateState()
@@ -1982,6 +1983,7 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         clientID: String,
         clientSecret: String?,
+        preferredPort: UInt16? = LoopbackOAuthListener.defaultFixedPort,
         openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
         let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1998,7 +2000,7 @@ public final class CloudDriveService {
         let listener = LoopbackOAuthListener(providerDisplayName: "OneDrive")
         defer { listener.stop() }
         do {
-            let redirectURL = try await listener.start()
+            let redirectURL = try await listener.start(preferredPort: preferredPort)
             let verifier = CloudOAuthHelper.generateCodeVerifier()
             let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
             let state = CloudOAuthHelper.generateState()

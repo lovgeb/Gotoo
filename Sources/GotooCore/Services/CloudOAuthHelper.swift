@@ -6,9 +6,15 @@ import Network
 import Security
 import os
 
-// MARK: - Loopback OAuth Callback Listener (127.0.0.1 ephemeral port)
+// MARK: - Loopback OAuth Callback Listener (127.0.0.1 fixed or ephemeral port)
 
 public final class LoopbackOAuthListener: Sendable {
+    public static let defaultFixedPort: UInt16 = 53682
+    public static let callbackPath = "/oauth2callback"
+    public static var defaultFixedRedirectURI: String {
+        "http://127.0.0.1:\(defaultFixedPort)\(callbackPath)"
+    }
+
     private struct State {
         var listener: NWListener?
         var boundPort: UInt16?
@@ -29,42 +35,110 @@ public final class LoopbackOAuthListener: Sendable {
         stop()
     }
 
-    public func start() async throws -> URL {
+    public func start(preferredPort: UInt16? = nil) async throws -> URL {
+        if Task.isCancelled {
+            stop()
+            throw FileOpError(
+                message: GotooL10n.text("cloud.oauth.error.cancelled", defaultValue: "Authorization was cancelled")
+            )
+        }
+
+        let endpointPort: NWEndpoint.Port
+        if let preferredPort {
+            guard let fixedPort = NWEndpoint.Port(rawValue: preferredPort) else {
+                throw FileOpError(
+                    message: GotooL10n.text(
+                        "cloud.oauth.error.portUnavailable",
+                        defaultValue: "Unable to acquire local OAuth callback port"
+                    )
+                )
+            }
+            endpointPort = fixedPort
+        } else {
+            endpointPort = .any
+        }
+
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: endpointPort)
         let nwListener = try NWListener(using: params)
 
-        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let stateBox = ListenerStartBox(continuation: continuation)
-            nwListener.stateUpdateHandler = { [weak self] state in
-                switch state {
-                case .ready:
-                    if let rawPort = nwListener.port?.rawValue {
-                        self?.state.withLockUnchecked {
-                            $0.boundPort = rawPort
+        self.state.withLockUnchecked {
+            $0.listener = nwListener
+            $0.boundPort = nil
+            $0.isStopped = false
+        }
+
+        let port: UInt16 = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt16, Error>) in
+                let stateBox = ListenerStartBox(continuation: continuation)
+                nwListener.stateUpdateHandler = { [weak self] state in
+                    switch state {
+                    case .ready:
+                        if let rawPort = nwListener.port?.rawValue {
+                            self?.state.withLockUnchecked {
+                                $0.boundPort = rawPort
+                            }
+                            stateBox.succeed(rawPort)
+                        } else {
+                            self?.clearListener(nwListener)
+                            stateBox.fail(
+                                FileOpError(
+                                    message: GotooL10n.text(
+                                        "cloud.oauth.error.portUnavailable",
+                                        defaultValue: "Unable to acquire local OAuth callback port"
+                                    )
+                                )
+                            )
                         }
-                        stateBox.succeed(rawPort)
-                    } else {
+                    case .failed(let error):
+                        self?.clearListener(nwListener)
+                        nwListener.cancel()
+                        if let preferredPort, case .posix(let code) = error, code == .EADDRINUSE {
+                            stateBox.fail(
+                                FileOpError(
+                                    message: String(
+                                        format: GotooL10n.text(
+                                            "cloud.oauth.error.portInUseFormat",
+                                            defaultValue:
+                                                "Local OAuth callback port %lld is already in use. Close any other app or sign-in using port %lld and try again."
+                                        ),
+                                        Int(preferredPort),
+                                        Int(preferredPort)
+                                    )
+                                )
+                            )
+                        } else {
+                            stateBox.fail(
+                                FileOpError.from(
+                                    error,
+                                    action: GotooL10n.text(
+                                        "cloud.oauth.action.startListener",
+                                        defaultValue: "Start local OAuth callback listener"
+                                    )
+                                )
+                            )
+                        }
+                    case .cancelled:
+                        self?.clearListener(nwListener)
                         stateBox.fail(
                             FileOpError(
                                 message: GotooL10n.text(
-                                    "cloud.oauth.error.portUnavailable",
-                                    defaultValue: "Unable to acquire local OAuth callback port"
+                                    "cloud.oauth.error.listenerCancelled",
+                                    defaultValue: "Local OAuth listener was cancelled"
                                 )
                             )
                         )
+                    default:
+                        break
                     }
-                case .failed(let error):
-                    stateBox.fail(
-                        FileOpError.from(
-                            error,
-                            action: GotooL10n.text(
-                                "cloud.oauth.action.startListener",
-                                defaultValue: "Start local OAuth callback listener"
-                            )
-                        )
-                    )
-                case .cancelled:
+                }
+                nwListener.newConnectionHandler = { [weak self] connection in
+                    self?.handleConnection(connection)
+                }
+                let alreadyStopped = self.state.withLockUnchecked { $0.isStopped }
+                if alreadyStopped {
+                    nwListener.cancel()
                     stateBox.fail(
                         FileOpError(
                             message: GotooL10n.text(
@@ -73,21 +147,15 @@ public final class LoopbackOAuthListener: Sendable {
                             )
                         )
                     )
-                default:
-                    break
+                    return
                 }
+                nwListener.start(queue: self.queue)
             }
-            nwListener.newConnectionHandler = { [weak self] connection in
-                self?.handleConnection(connection)
-            }
-            self.state.withLockUnchecked {
-                $0.listener = nwListener
-                $0.isStopped = false
-            }
-            nwListener.start(queue: self.queue)
+        } onCancel: {
+            self.stop()
         }
 
-        guard let url = URL(string: "http://127.0.0.1:\(port)/oauth2callback") else {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(Self.callbackPath)") else {
             stop()
             throw FileOpError(
                 message: GotooL10n.text(
@@ -97,6 +165,14 @@ public final class LoopbackOAuthListener: Sendable {
             )
         }
         return url
+    }
+
+    private func clearListener(_ target: NWListener) {
+        state.withLockUnchecked { state in
+            if state.listener === target {
+                state.listener = nil
+            }
+        }
     }
 
     public func waitForCallback(expectedState: String, timeout: TimeInterval = 180) async throws -> String {

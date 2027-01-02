@@ -8,6 +8,7 @@ public final class DropboxClient: Sendable {
     public static let defaultContentBaseURL = "https://content.dropboxapi.com"
     public static let defaultAuthEndpoint = "https://www.dropbox.com/oauth2/authorize"
     public static let defaultTokenEndpoint = "https://api.dropboxapi.com/oauth2/token"
+    public static let recommendedScopes = "account_info.read files.metadata.read files.content.read files.content.write"
     public static let simpleUploadThreshold: Int64 = 150 * 1024 * 1024
     public static let defaultChunkSize: Int = 8 * 1024 * 1024
     public static let allowedDomainSuffixes: [String] = [
