@@ -2885,6 +2885,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onSelectGitFile = { [weak self] fileURL in
             self?.revealGitChangedFile(at: fileURL)
         }
+        statusBar.onRevealFile = { [weak self] fileURL in
+            self?.revealFileInMiddlePane(at: fileURL)
+        }
         statusBar.onSelectCloudFolder = { [weak self] accountID, folderID in
             guard let self, let paneID = self.state.activePane?.id else { return }
             self.loadCloudDirectory(
