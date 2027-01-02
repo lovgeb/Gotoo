@@ -382,7 +382,11 @@ public enum InWindowPeekPolicy {
 @MainActor
 public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            hexViewer.announcementService = announcementService
+        }
+    }
 
     public var disableLiveQuickLookView: Bool = false {
         didSet {
@@ -816,6 +820,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         hexViewer.showsToolbar = true
         hexViewer.layoutMode = .standard16
         hexViewer.isHidden = true
+        hexViewer.announcementService = announcementService
         hexViewer.onNavigationKeyDown = { [weak self] event in
             self?.handleKeyEvent(event) ?? false
         }
@@ -2293,6 +2298,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     internal func handleKeyEvent(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let editingHexInput = !hexViewer.isHidden && hexViewer.isEditingTextInput
+        let hexTableFocused = !hexViewer.isHidden && hexViewer.isByteTableFirstResponder
         if mods.isEmpty {
             switch event.keyCode {
             case 53:  // Esc
@@ -2303,11 +2309,11 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
                 onDismiss?()
                 return true
             case 123:  // Left arrow
-                if editingHexInput { return false }
+                if editingHexInput || hexTableFocused { return false }
                 onStepPrevious?()
                 return true
             case 124:  // Right arrow
-                if editingHexInput { return false }
+                if editingHexInput || hexTableFocused { return false }
                 onStepNext?()
                 return true
             default:
