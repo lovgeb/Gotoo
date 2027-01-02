@@ -6726,3 +6726,596 @@ private final class BatchFinalizer {
 private final class FlippedConvertFailureListView: NSView {
     override var isFlipped: Bool { true }
 }
+
+// MARK: - 4. 符号链接 / 硬链接创建与修复 Sheet
+
+@MainActor
+public final class LinkCreationWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+
+    public enum LinkKind: String, Sendable, Equatable {
+        case symlink
+        case hardlink
+    }
+
+    public enum Mode: Sendable {
+        case create(kind: LinkKind, sources: [FileEntry], defaultDestination: URL, isOppositePaneDefault: Bool)
+        case retarget(entry: FileEntry, currentTarget: String)
+    }
+
+    public enum Submission: Sendable, Equatable {
+        case create(kind: LinkKind, destinationDirectory: URL, customSingleName: String?, useRelativePath: Bool)
+        case retarget(newTargetPath: String, useRelativePath: Bool)
+    }
+
+    private let mode: Mode
+    private var submission: Submission?
+    private var didFinish = false
+
+    private let headerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontTitle(14), alignment: .left)
+    private let summaryCard = BackgroundView(frame: .zero)
+    private let summaryTitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12), alignment: .left)
+    private let summaryDetailLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+
+    private let primaryPathLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5), alignment: .left)
+    private let primaryPathField = GotooCapsuleTextField(frame: .zero)
+    private let browseButton = GotooPillButton(
+        title: GotooL10n.text("linkSheet.browseButton", defaultValue: "Browse…"),
+        style: .neutral
+    )
+
+    private let linkNameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("linkSheet.linkNameLabel", defaultValue: "Link Name"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
+    private let linkNameField = GotooCapsuleTextField(frame: .zero)
+    private let batchHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+
+    private let relativePathCheck = GotooCheckBox(
+        title: GotooL10n.text("linkSheet.useRelativePath", defaultValue: "Use relative path when possible"),
+        isChecked: false
+    )
+    private let previewLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), alignment: .left)
+
+    private let cancelButton = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    private let confirmButton = GotooPillButton(
+        title: GotooL10n.text("linkSheet.createButton", defaultValue: "Create"),
+        style: .accent
+    )
+
+    private var hasUserEditedLinkName = false
+
+    internal var primaryPathFieldForTesting: GotooCapsuleTextField { primaryPathField }
+    internal var linkNameFieldForTesting: GotooCapsuleTextField { linkNameField }
+    internal var relativePathCheckForTesting: GotooCheckBox { relativePathCheck }
+    internal var confirmButtonForTesting: GotooPillButton { confirmButton }
+    internal var browseButtonForTesting: GotooPillButton { browseButton }
+    internal var summaryTitleLabelForTesting: NSTextField { summaryTitleLabel }
+    internal var summaryDetailLabelForTesting: NSTextField { summaryDetailLabel }
+    internal var previewLabelForTesting: NSTextField { previewLabel }
+    internal var submissionForTesting: Submission? { submission }
+
+    public static func presentSheet(
+        in hostWindow: NSWindow?,
+        mode: Mode
+    ) async -> Submission? {
+        let ctrl = LinkCreationWindowController(mode: mode)
+        if let win = ctrl.window {
+            let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
+            if response == .cancel && !ctrl.didFinish {
+                ctrl.submission = nil
+            }
+        }
+        return ctrl.submission
+    }
+
+    public init(mode: Mode) {
+        self.mode = mode
+        let layout = UtilityWindowScaledLayout()
+        let desiredHeight: CGFloat
+        switch mode {
+        case .create(let kind, _, _, _):
+            desiredHeight = kind == .symlink ? 292 : 254
+        case .retarget:
+            desiredHeight = 258
+        }
+        let initialSize = layout.clampedWindowContentSize(
+            desired: NSSize(width: layout.dimension(520), height: layout.dimension(desiredHeight)),
+            visibleFrame: NSScreen.main?.visibleFrame
+        ).contentSize
+        let win = NSWindow(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = Self.windowTitle(for: mode)
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        buildUI()
+        configureInitialState()
+        registerForThemeUpdates()
+        applyTheme()
+        applyTextScale()
+        rebuildKeyViewLoop()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func windowTitle(for mode: Mode) -> String {
+        switch mode {
+        case .create(let kind, let sources, _, _):
+            let isBatch = sources.count > 1
+            switch kind {
+            case .symlink:
+                return isBatch
+                    ? GotooL10n.text("linkSheet.title.createSymlinksBatch", defaultValue: "Create Symbolic Links")
+                    : GotooL10n.text("linkSheet.title.createSymlink", defaultValue: "Create Symbolic Link")
+            case .hardlink:
+                return isBatch
+                    ? GotooL10n.text("linkSheet.title.createHardlinksBatch", defaultValue: "Create Hard Links")
+                    : GotooL10n.text("linkSheet.title.createHardlink", defaultValue: "Create Hard Link")
+            }
+        case .retarget(let entry, _):
+            return entry.isBrokenSymlink
+                ? GotooL10n.text("linkSheet.title.repairBrokenSymlink", defaultValue: "Repair Broken Symlink")
+                : GotooL10n.text("linkSheet.title.editSymlinkTarget", defaultValue: "Edit Symlink Target")
+        }
+    }
+
+    private func buildUI() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        headerLabel.stringValue = Self.windowTitle(for: mode)
+        headerLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(headerLabel)
+
+        summaryCard.cornerRadius = DesignTokens.radiusPanel
+        summaryTitleLabel.lineBreakMode = .byTruncatingMiddle
+        summaryDetailLabel.lineBreakMode = .byTruncatingMiddle
+        summaryCard.addSubview(summaryTitleLabel)
+        summaryCard.addSubview(summaryDetailLabel)
+        content.addSubview(summaryCard)
+
+        primaryPathLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(primaryPathLabel)
+
+        primaryPathField.lineBreakMode = .byTruncatingHead
+        primaryPathField.onTextChanged = { [weak self] _ in
+            self?.handlePrimaryPathChanged()
+        }
+        primaryPathField.onSubmit = { [weak self] _ in
+            self?.handleConfirm()
+        }
+        content.addSubview(primaryPathField)
+
+        browseButton.target = self
+        browseButton.action = #selector(handleBrowse)
+        content.addSubview(browseButton)
+
+        linkNameLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(linkNameLabel)
+
+        linkNameField.lineBreakMode = .byTruncatingMiddle
+        linkNameField.onTextChanged = { [weak self] _ in
+            guard let self else { return }
+            self.hasUserEditedLinkName = true
+            self.updateValidationAndPreview()
+        }
+        linkNameField.onSubmit = { [weak self] _ in
+            self?.handleConfirm()
+        }
+        content.addSubview(linkNameField)
+
+        batchHintLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(batchHintLabel)
+
+        relativePathCheck.onToggle = { [weak self] _ in
+            self?.updateValidationAndPreview()
+        }
+        content.addSubview(relativePathCheck)
+
+        previewLabel.lineBreakMode = .byTruncatingMiddle
+        content.addSubview(previewLabel)
+
+        cancelButton.keyEquivalent = "\u{1B}"
+        cancelButton.target = self
+        cancelButton.action = #selector(handleCancel)
+        content.addSubview(cancelButton)
+
+        confirmButton.keyEquivalent = "\r"
+        confirmButton.target = self
+        confirmButton.action = #selector(handleConfirm)
+        content.addSubview(confirmButton)
+    }
+
+    private func configureInitialState() {
+        switch mode {
+        case .create(let kind, let sources, let defaultDestination, let isOppositePaneDefault):
+            primaryPathLabel.stringValue = GotooL10n.text("linkSheet.destinationLabel", defaultValue: "Destination Folder")
+            primaryPathField.stringValue = defaultDestination.path
+            primaryPathField.placeholderString = GotooL10n.text("linkSheet.destinationPlaceholder", defaultValue: "Enter or browse destination folder")
+            confirmButton.title = GotooL10n.text("linkSheet.createButton", defaultValue: "Create")
+
+            if sources.count == 1, let single = sources.first {
+                summaryTitleLabel.stringValue = single.name
+                summaryDetailLabel.stringValue =
+                    isOppositePaneDefault
+                    ? GotooL10n.text("linkSheet.summary.oppositePaneDefault", defaultValue: "Pre-filled with opposite pane folder")
+                    : single.url.deletingLastPathComponent().path
+                linkNameLabel.isHidden = false
+                linkNameField.isHidden = false
+                batchHintLabel.isHidden = true
+                linkNameField.stringValue = defaultSingleLinkName(for: single, kind: kind, destination: defaultDestination)
+                linkNameField.placeholderString = single.name
+            } else {
+                summaryTitleLabel.stringValue = String(
+                    format: GotooL10n.text("linkSheet.summary.batchCount", defaultValue: "%d items selected"),
+                    sources.count
+                )
+                let directoryCount = sources.filter(\.isDirectory).count
+                if kind == .hardlink && directoryCount > 0 {
+                    summaryDetailLabel.stringValue = String(
+                        format: GotooL10n.text("linkSheet.summary.hardlinkSkipDirs", defaultValue: "%d folder(s) will be skipped (hard links require files)"),
+                        directoryCount
+                    )
+                } else if isOppositePaneDefault {
+                    summaryDetailLabel.stringValue = GotooL10n.text(
+                        "linkSheet.summary.oppositePaneDefault",
+                        defaultValue: "Pre-filled with opposite pane folder"
+                    )
+                } else {
+                    summaryDetailLabel.stringValue = GotooL10n.text("linkSheet.summary.batchNaming", defaultValue: "Links keep each item's original name")
+                }
+                linkNameLabel.isHidden = true
+                linkNameField.isHidden = true
+                batchHintLabel.isHidden = false
+                batchHintLabel.stringValue = GotooL10n.text(
+                    "linkSheet.batchNameNote",
+                    defaultValue: "Each selected item will be linked individually into the destination folder."
+                )
+            }
+
+            let isSymlink = (kind == .symlink)
+            relativePathCheck.isHidden = !isSymlink
+            previewLabel.isHidden = !isSymlink
+
+        case .retarget(let entry, let currentTarget):
+            primaryPathLabel.stringValue = GotooL10n.text("linkSheet.targetPathLabel", defaultValue: "Target Path")
+            primaryPathField.stringValue = currentTarget
+            primaryPathField.placeholderString = GotooL10n.text("linkSheet.targetPlaceholder", defaultValue: "Enter or browse new symlink target")
+            confirmButton.title =
+                entry.isBrokenSymlink
+                ? GotooL10n.text("linkSheet.repairButton", defaultValue: "Repair")
+                : GotooL10n.text("linkSheet.updateButton", defaultValue: "Update")
+
+            summaryTitleLabel.stringValue = entry.name
+            summaryDetailLabel.stringValue = String(
+                format: GotooL10n.text("linkSheet.currentTargetFormat", defaultValue: "Current target: %@"),
+                currentTarget.isEmpty ? "—" : currentTarget
+            )
+
+            linkNameLabel.isHidden = true
+            linkNameField.isHidden = true
+            batchHintLabel.isHidden = true
+            relativePathCheck.isHidden = false
+            relativePathCheck.isChecked = !currentTarget.isEmpty && !currentTarget.hasPrefix("/")
+            previewLabel.isHidden = false
+        }
+
+        updateValidationAndPreview()
+    }
+
+    private func defaultSingleLinkName(for entry: FileEntry, kind: LinkKind, destination: URL) -> String {
+        let sameParent =
+            entry.url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+            == destination.resolvingSymlinksInPath().standardizedFileURL.path
+        if !sameParent {
+            return entry.name
+        }
+        switch kind {
+        case .symlink:
+            return String(
+                format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
+                entry.name
+            )
+        case .hardlink:
+            return FileService.uniqueCopyName(destination, entry.name).lastPathComponent
+        }
+    }
+
+    private func handlePrimaryPathChanged() {
+        if case .create(let kind, let sources, _, _) = mode,
+            sources.count == 1,
+            let single = sources.first,
+            !hasUserEditedLinkName
+        {
+            let trimmedDest = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDest.isEmpty {
+                let destURL = URL(fileURLWithPath: (trimmedDest as NSString).expandingTildeInPath, isDirectory: true)
+                linkNameField.stringValue = defaultSingleLinkName(for: single, kind: kind, destination: destURL)
+            }
+        }
+        updateValidationAndPreview()
+    }
+
+    private func updateValidationAndPreview() {
+        let trimmedPrimary = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case .create(let kind, let sources, _, _):
+            var isValid = !trimmedPrimary.isEmpty
+            if sources.count == 1 {
+                let trimmedName = linkNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedName.isEmpty && !FileService.isValidItemName(trimmedName) {
+                    isValid = false
+                }
+            }
+            confirmButton.isEnabled = isValid
+
+            if kind == .symlink {
+                if !trimmedPrimary.isEmpty, let first = sources.first {
+                    let destURL = URL(fileURLWithPath: (trimmedPrimary as NSString).expandingTildeInPath, isDirectory: true)
+                    let targetStr =
+                        relativePathCheck.isChecked
+                        ? FileService.relativeSymlinkDestination(from: destURL, to: first.url)
+                        : first.url.standardizedFileURL.path
+                    previewLabel.stringValue = String(
+                        format: GotooL10n.text("linkSheet.targetPreviewFormat", defaultValue: "Target: %@"),
+                        targetStr
+                    )
+                } else {
+                    previewLabel.stringValue = ""
+                }
+            }
+
+        case .retarget(let entry, _):
+            confirmButton.isEnabled = !trimmedPrimary.isEmpty
+            if !trimmedPrimary.isEmpty {
+                let resolved = FileService.resolvedSymlinkDestination(
+                    targetPath: trimmedPrimary,
+                    linkParentDirectory: entry.url.deletingLastPathComponent(),
+                    useRelativePath: relativePathCheck.isChecked
+                )
+                previewLabel.stringValue = String(
+                    format: GotooL10n.text("linkSheet.targetPreviewFormat", defaultValue: "Target: %@"),
+                    resolved
+                )
+            } else {
+                previewLabel.stringValue = ""
+            }
+        }
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        if !linkNameField.isHidden {
+            return linkNameField.textField
+        }
+        return primaryPathField.textField
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        headerLabel.textColor = theme.inkPrimary
+        summaryCard.backgroundColor = theme.surfaceRaised
+        summaryCard.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        if case .retarget(let entry, _) = mode, entry.isBrokenSymlink {
+            summaryCard.borderColor = theme.danger.withAlphaComponent(theme.isIncreasedContrast ? 0.85 : 0.45)
+            summaryDetailLabel.textColor = theme.danger
+        } else {
+            summaryCard.borderColor = theme.hairline
+            summaryDetailLabel.textColor = theme.inkSecondary
+        }
+        summaryTitleLabel.textColor = theme.inkPrimary
+
+        primaryPathLabel.textColor = theme.inkSecondary
+        primaryPathField.applyTheme()
+        browseButton.needsDisplay = true
+
+        linkNameLabel.textColor = theme.inkSecondary
+        linkNameField.applyTheme()
+        batchHintLabel.textColor = theme.inkSecondary
+
+        relativePathCheck.applyTheme()
+        previewLabel.textColor = theme.inkTertiary
+
+        cancelButton.needsDisplay = true
+        confirmButton.needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        headerLabel.font = DesignTokens.fontTitle(14)
+        summaryTitleLabel.font = DesignTokens.fontMedium(12)
+        summaryDetailLabel.font = DesignTokens.fontSmall(11)
+        primaryPathLabel.font = DesignTokens.fontSmall(11.5)
+        primaryPathField.applyTextScale()
+        browseButton.font = DesignTokens.fontSmall(12)
+        browseButton.invalidateIntrinsicContentSize()
+        linkNameLabel.font = DesignTokens.fontSmall(11.5)
+        linkNameField.applyTextScale()
+        batchHintLabel.font = DesignTokens.fontSmall(11)
+        relativePathCheck.applyTextScale()
+        previewLabel.font = DesignTokens.fontMonoDigits(10.5)
+        cancelButton.font = DesignTokens.fontSmall(12)
+        cancelButton.invalidateIntrinsicContentSize()
+        confirmButton.font = DesignTokens.fontSmall(12)
+        confirmButton.invalidateIntrinsicContentSize()
+        layoutViews()
+    }
+
+    private func layoutViews() {
+        guard let win = window, let content = win.contentView else { return }
+        let layout = UtilityWindowScaledLayout()
+        let padX: CGFloat = 20
+        let padTop: CGFloat = 18
+        let padBottom: CGFloat = 16
+        let gap: CGFloat = layout.rowSpacing(10)
+        let width = content.bounds.width
+        let innerW = max(280, width - padX * 2)
+
+        let headerH = layout.labelHeight(20)
+        let cardH = layout.cardHeight(
+            rows: [layout.labelHeight(17), layout.labelHeight(16)],
+            rowGap: 4,
+            topPadding: 10,
+            bottomPadding: 10
+        )
+        let labelH = layout.labelHeight(16)
+        let fieldH = layout.targetHeight(28)
+        let checkH = max(DesignTokens.minPointerTarget, relativePathCheck.intrinsicContentSize.height)
+        let previewH = layout.labelHeight(16)
+        let btnH = layout.targetHeight(28)
+
+        var y = content.bounds.height - padTop
+
+        y -= headerH
+        headerLabel.frame = NSRect(x: padX, y: y, width: innerW, height: headerH)
+
+        y -= (gap + cardH)
+        summaryCard.frame = NSRect(x: padX, y: y, width: innerW, height: cardH)
+        let cardPadX: CGFloat = 12
+        let cardInnerW = max(120, innerW - cardPadX * 2)
+        summaryTitleLabel.frame = NSRect(
+            x: cardPadX,
+            y: cardH - 10 - layout.labelHeight(17),
+            width: cardInnerW,
+            height: layout.labelHeight(17)
+        )
+        summaryDetailLabel.frame = NSRect(
+            x: cardPadX,
+            y: 10,
+            width: cardInnerW,
+            height: layout.labelHeight(16)
+        )
+
+        y -= (gap + labelH)
+        primaryPathLabel.frame = NSRect(x: padX, y: y, width: innerW, height: labelH)
+
+        let browseW = max(78, ceil(browseButton.intrinsicContentSize.width) + 12)
+        y -= (4 + fieldH)
+        primaryPathField.frame = NSRect(x: padX, y: y, width: max(120, innerW - browseW - 8), height: fieldH)
+        browseButton.frame = NSRect(x: padX + innerW - browseW, y: y, width: browseW, height: fieldH)
+
+        if !linkNameField.isHidden {
+            y -= (gap + labelH)
+            linkNameLabel.frame = NSRect(x: padX, y: y, width: innerW, height: labelH)
+            y -= (4 + fieldH)
+            linkNameField.frame = NSRect(x: padX, y: y, width: innerW, height: fieldH)
+        } else if !batchHintLabel.isHidden {
+            y -= (gap + labelH)
+            batchHintLabel.frame = NSRect(x: padX, y: y, width: innerW, height: labelH)
+        }
+
+        if !relativePathCheck.isHidden {
+            y -= (gap + checkH)
+            relativePathCheck.frame = NSRect(x: padX, y: y, width: innerW, height: checkH)
+        }
+
+        if !previewLabel.isHidden {
+            y -= (4 + previewH)
+            previewLabel.frame = NSRect(x: padX, y: y, width: innerW, height: previewH)
+        }
+
+        let confirmW = max(84, ceil(confirmButton.intrinsicContentSize.width) + 16)
+        let cancelW = max(78, ceil(cancelButton.intrinsicContentSize.width) + 16)
+        confirmButton.frame = NSRect(x: padX + innerW - confirmW, y: padBottom, width: confirmW, height: btnH)
+        cancelButton.frame = NSRect(x: confirmButton.frame.minX - 8 - cancelW, y: padBottom, width: cancelW, height: btnH)
+    }
+
+    @objc private func handleBrowse() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        switch mode {
+        case .create:
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = GotooL10n.text("common.choose", defaultValue: "Choose")
+            let currentPath = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !currentPath.isEmpty {
+                panel.directoryURL = URL(fileURLWithPath: (currentPath as NSString).expandingTildeInPath, isDirectory: true)
+            }
+        case .retarget(let entry, _):
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = true
+            panel.canCreateDirectories = false
+            panel.prompt = GotooL10n.text("common.choose", defaultValue: "Choose")
+            panel.directoryURL = entry.url.deletingLastPathComponent()
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let chosen = await WindowSheetCoordinator.presentOpenPanelSingle(panel, in: self.window) else {
+                return
+            }
+            self.primaryPathField.stringValue = chosen.path
+            self.handlePrimaryPathChanged()
+        }
+    }
+
+    @objc private func handleCancel() {
+        cancelForTesting()
+    }
+
+    @objc private func handleConfirm() {
+        submitForTesting()
+    }
+
+    @discardableResult
+    internal func submitForTesting() -> Submission? {
+        guard confirmButton.isEnabled else { return nil }
+        let trimmedPrimary = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPrimary.isEmpty else { return nil }
+
+        let result: Submission
+        switch mode {
+        case .create(let kind, let sources, _, _):
+            let destURL = URL(fileURLWithPath: (trimmedPrimary as NSString).expandingTildeInPath, isDirectory: true)
+            let customName: String?
+            if sources.count == 1 {
+                let trimmedName = linkNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                customName = trimmedName.isEmpty ? nil : trimmedName
+            } else {
+                customName = nil
+            }
+            result = .create(
+                kind: kind,
+                destinationDirectory: destURL,
+                customSingleName: customName,
+                useRelativePath: kind == .symlink && relativePathCheck.isChecked
+            )
+        case .retarget:
+            result = .retarget(
+                newTargetPath: trimmedPrimary,
+                useRelativePath: relativePathCheck.isChecked
+            )
+        }
+
+        submission = result
+        didFinish = true
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .OK)
+        }
+        return result
+    }
+
+    internal func cancelForTesting() {
+        submission = nil
+        didFinish = true
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .cancel)
+        }
+    }
+}

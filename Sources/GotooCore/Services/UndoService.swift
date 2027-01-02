@@ -17,6 +17,7 @@ public final class UndoService: Sendable {
             label: String
         )
         case timestampChanges([FileService.TimestampChangeRecord], label: String)
+        case symlinkRetargets([FileService.SymlinkRetargetRecord], label: String)
         case composite([Action], label: String)
         case journalTransaction(id: UUID, label: String)
 
@@ -29,6 +30,7 @@ public final class UndoService: Sendable {
                 .tagChanges(_, let l),
                 .folderAppearanceChanges(_, let l),
                 .timestampChanges(_, let l),
+                .symlinkRetargets(_, let l),
                 .composite(_, let l),
                 .journalTransaction(_, let l):
                 return l
@@ -188,6 +190,8 @@ public final class UndoService: Sendable {
         case .folderAppearanceChanges:
             return []
         case .timestampChanges:
+            return []
+        case .symlinkRetargets:
             return []
         case .composite(let steps, _):
             var result: [TransactionOpRecord] = []
@@ -560,6 +564,27 @@ public final class UndoService: Sendable {
                     )
                 )
             }
+
+        case .symlinkRetargets(let records, let label):
+            var applied: [FileService.SymlinkRetargetRecord] = []
+            for record in records {
+                switch FileService.retargetSymbolicLink(at: record.linkURL, to: record.previousTarget) {
+                case .success:
+                    applied.append(
+                        FileService.SymlinkRetargetRecord(
+                            linkURL: record.linkURL,
+                            previousTarget: record.updatedTarget,
+                            updatedTarget: record.previousTarget
+                        )
+                    )
+                case .failure(let err):
+                    for done in applied.reversed() {
+                        _ = FileService.retargetSymbolicLink(at: done.linkURL, to: done.previousTarget)
+                    }
+                    return .failure(err)
+                }
+            }
+            return .success(.symlinkRetargets(applied, label: label))
 
         case .composite(let steps, let label):
             let hasMoves = steps.contains {

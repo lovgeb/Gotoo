@@ -718,6 +718,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l",
                 mods: [.control, .command], actionID: .showOriginal))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.makeSymlink", defaultValue: "Make Symlink…", comment: "Make symlink menu item"), #selector(makeSymlink), key: "l",
+                mods: [.command, .option, .shift], actionID: .makeSymlink))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.makeHardlink", defaultValue: "Make Hardlink…", comment: "Make hardlink menu item"), #selector(makeHardlink), key: "h",
+                mods: [.control, .command], actionID: .makeHardlink))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.editSymlinkTarget", defaultValue: "Edit Symlink Target…", comment: "Edit symlink target menu item"),
+                #selector(editSymlinkTarget),
+                key: "l",
+                mods: [.control, .shift],
+                actionID: .editSymlinkTarget))
         fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
         fileMenu.addItem(
             makeItem(
@@ -1981,6 +1996,41 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         case #selector(showOriginal):
             guard sel.count == 1, let first = sel.first, !first.isRemote else { return false }
             return first.isSymlink || FileService.isAliasFile(at: first.url)
+        case #selector(makeSymlink):
+            guard let pane, pane.isLocalDirectoryPane else { return false }
+            return sel.contains { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+        case #selector(makeHardlink):
+            guard let pane, pane.isLocalDirectoryPane else { return false }
+            return sel.contains { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL && !$0.isDirectory }
+        case #selector(editSymlinkTarget):
+            guard let pane, pane.isLocalDirectoryPane,
+                sel.count == 1,
+                let first = sel.first,
+                !first.isRemote,
+                !first.isArchiveMember,
+                first.url.isFileURL,
+                first.isSymlink
+            else {
+                menuItem.title = GotooL10n.text(
+                    "menu.file.editSymlinkTarget",
+                    defaultValue: "Edit Symlink Target…",
+                    comment: "Edit symlink target menu item"
+                )
+                return false
+            }
+            menuItem.title =
+                first.isBrokenSymlink
+                ? GotooL10n.text(
+                    "menu.file.repairBrokenSymlink",
+                    defaultValue: "Repair Broken Symlink…",
+                    comment: "Repair broken symlink menu item"
+                )
+                : GotooL10n.text(
+                    "menu.file.editSymlinkTarget",
+                    defaultValue: "Edit Symlink Target…",
+                    comment: "Edit symlink target menu item"
+                )
+            return true
         case #selector(extractSelected), #selector(extractToFolder), #selector(testSelectedArchives):
             return sel.contains { $0.isArchive && !$0.isRemote }
         case #selector(installSelectedPackages):
@@ -2190,6 +2240,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func showInfo() { activeController?.showInfoDialog() }
     @objc private func showInspector() { activeController?.toggleInspectorWindow() }
     @objc private func showOriginal() { activeController?.showOriginal() }
+    @objc private func makeSymlink() { activeController?.showLinkCreationSheet(kind: .symlink) }
+    @objc private func makeHardlink() { activeController?.showLinkCreationSheet(kind: .hardlink) }
+    @objc private func editSymlinkTarget() { activeController?.showEditSymlinkTargetSheet() }
     @objc private func shareSelected() { activeController?.shareSelected() }
     @objc private func showQuickActionsBar() { activeController?.showQuickActionsBar() }
     @objc private func emptyTrash() { activeController?.emptyTrash() }

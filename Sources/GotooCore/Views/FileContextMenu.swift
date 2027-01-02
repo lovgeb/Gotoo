@@ -40,6 +40,7 @@ public final class FileContextMenu: NSObject {
         case makeAlias
         case makeSymlink
         case makeHardlink
+        case editSymlinkTarget
         case toggleExecutable
         case touchDate
         case newFolder
@@ -1800,14 +1801,35 @@ public final class FileContextMenu: NSObject {
         )
         let linkMenu = NSMenu()
         linkMenu.autoenablesItems = false
-        add(linkMenu, GotooL10n.text("contextMenu.makeAlias", defaultValue: "Make Alias"), #selector(actMakeAlias), enabled: single)
-        add(linkMenu, GotooL10n.text("contextMenu.makeSymlink", defaultValue: "Make Symlink"), #selector(actMakeSymlink), enabled: single)
+        let hasRegularLocalFile = localEntries.contains { !$0.isDirectory }
+        add(linkMenu, GotooL10n.text("contextMenu.makeAlias", defaultValue: "Make Alias"), #selector(actMakeAlias), enabled: hasLocalEntries)
         add(
             linkMenu,
-            GotooL10n.text("contextMenu.makeHardlink", defaultValue: "Make Hardlink"),
-            #selector(actMakeHardlink),
-            enabled: single && !entries[0].isDirectory
+            GotooL10n.text("contextMenu.makeSymlinkEllipsis", defaultValue: "Make Symlink…"),
+            #selector(actMakeSymlink),
+            enabled: hasLocalEntries,
+            actionID: .makeSymlink
         )
+        add(
+            linkMenu,
+            GotooL10n.text("contextMenu.makeHardlinkEllipsis", defaultValue: "Make Hardlink…"),
+            #selector(actMakeHardlink),
+            enabled: hasRegularLocalFile,
+            actionID: .makeHardlink
+        )
+        if single, let first = entries.first, !first.isRemote, !first.isArchiveMember, first.url.isFileURL, first.isSymlink {
+            let retargetTitle =
+                first.isBrokenSymlink
+                ? GotooL10n.text("contextMenu.repairBrokenSymlink", defaultValue: "Repair Broken Symlink…")
+                : GotooL10n.text("contextMenu.editSymlinkTarget", defaultValue: "Edit Symlink Target…")
+            add(
+                linkMenu,
+                retargetTitle,
+                #selector(actEditSymlinkTarget),
+                enabled: true,
+                actionID: .editSymlinkTarget
+            )
+        }
         linkMenu.addItem(.separator())
         add(
             linkMenu,
@@ -2233,6 +2255,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actMakeAlias() { onAction?(.makeAlias) }
     @objc private func actMakeSymlink() { onAction?(.makeSymlink) }
     @objc private func actMakeHardlink() { onAction?(.makeHardlink) }
+    @objc private func actEditSymlinkTarget() { onAction?(.editSymlinkTarget) }
     @objc private func actToggleExec() { onAction?(.toggleExecutable) }
     @objc private func actTouchDate() { onAction?(.touchDate) }
     @objc private func actMergeFolders() { onAction?(.mergeFolders) }

@@ -3038,8 +3038,22 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var folderAppearanceTask: Task<Void, Never>?
     private var folderNoteTask: Task<Void, Never>?
 
+    private var isShowingBrokenSymlinkBadge = false
+
     var isShowingFolderNoteBadgeForTesting: Bool {
         !folderNoteBadgeView.isHidden
+    }
+
+    var isShowingSymlinkBadgeForTesting: Bool {
+        !symlinkBadge.isHidden
+    }
+
+    var isShowingBrokenSymlinkBadgeForTesting: Bool {
+        !symlinkBadge.isHidden && isShowingBrokenSymlinkBadge
+    }
+
+    var symlinkBadgeTooltipForTesting: String? {
+        symlinkBadge.toolTip
     }
 
     override func prepareForReuse() {
@@ -3056,6 +3070,10 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         folderNoteTask = nil
         folderNoteBadgeView.isHidden = true
         folderNoteBadgeView.toolTip = nil
+        symlinkBadge.isHidden = true
+        symlinkBadge.toolTip = nil
+        symlinkBadge.contentTintColor = nil
+        isShowingBrokenSymlinkBadge = false
         currentEntryID = ""
     }
 
@@ -3338,7 +3356,44 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             }
         }
         transferLabel.font = scale.microFont
-        symlinkBadge.isHidden = !entry.isSymlink
+        if entry.isSymlink {
+            symlinkBadge.isHidden = false
+            if entry.isBrokenSymlink {
+                isShowingBrokenSymlinkBadge = true
+                let brokenA11y = GotooL10n.text("list.badge.brokenSymlinkA11y", defaultValue: "Broken Symlink")
+                let img = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: brokenA11y)
+                img?.isTemplate = true
+                symlinkBadge.image = img
+                symlinkBadge.contentTintColor = theme.danger
+                if let target = entry.symlinkTarget, !target.isEmpty {
+                    symlinkBadge.toolTip = String(
+                        format: GotooL10n.text("list.badge.brokenSymlinkTooltip", defaultValue: "Broken symlink — target not found: %@"),
+                        target
+                    )
+                } else {
+                    symlinkBadge.toolTip = GotooL10n.text("list.badge.brokenSymlinkTooltipUnknown", defaultValue: "Broken symlink — target not found")
+                }
+            } else {
+                isShowingBrokenSymlinkBadge = false
+                let validA11y = GotooL10n.text("list.badge.aliasA11y", defaultValue: "Alias")
+                let img = NSImage(systemSymbolName: "arrow.uturn.forward.circle.fill", accessibilityDescription: validA11y)
+                img?.isTemplate = true
+                symlinkBadge.image = img
+                symlinkBadge.contentTintColor = theme.inkSecondary
+                if let target = entry.symlinkTarget, !target.isEmpty {
+                    symlinkBadge.toolTip = String(
+                        format: GotooL10n.text("list.badge.symlinkTooltip", defaultValue: "Symlink → %@"),
+                        target
+                    )
+                } else {
+                    symlinkBadge.toolTip = nil
+                }
+            }
+        } else {
+            isShowingBrokenSymlinkBadge = false
+            symlinkBadge.isHidden = true
+            symlinkBadge.toolTip = nil
+        }
 
         let displayName = entry.displayName(showExtension: showExtension)
 
