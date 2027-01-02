@@ -987,7 +987,7 @@ struct CloudAndDrivesTests {
         #expect(attemptsForCreate.current == 2)
 
         // rename
-        let renamed = try await client.rename(account: account, fileID: "item-1", newName: "Renamed.pdf")
+        let renamed: FileEntry = try await client.rename(account: account, fileID: "item-1", newName: "Renamed.pdf")
         #expect(renamed.name == "Renamed.pdf")
 
         // move without explicit currentParentIDs triggers GET fields=parents then PATCH addParents/removeParents

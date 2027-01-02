@@ -636,12 +636,19 @@ public enum PasteRoutingService {
                 isCancelled: isCancelled
             )
         case .s3:
-            return await NetworkService.copyS3(
+            let copyResult = await NetworkService.copyS3(
                 config: config,
                 sourcePath: fromPath,
                 destinationPath: toPath,
-                password: password
+                password: password,
+                tailscaleRoute: tailscaleRoute
             )
+            switch copyResult {
+            case .success:
+                return .success(())
+            case .failure(let error):
+                return .failure(.failed(error))
+            }
         case .ftp:
             return .failure(
                 .unsupported(

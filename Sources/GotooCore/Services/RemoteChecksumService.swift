@@ -367,8 +367,7 @@ public enum RemoteChecksumService {
             )
 
         case .s3:
-            return .unsupported(
-                protocolLabel: "S3",
+            return .serverUnsupported(
                 reason: GotooL10n.text(
                     "remoteChecksum.s3.unsupported",
                     defaultValue: "S3 objects require streaming locally to calculate full checksums."
