@@ -241,23 +241,6 @@
         }
       }
     },
-    "about.informativeText": {
-      "comment": "About Gotoo dialog description",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local-first intelligent file workspace built with pure Swift 6 + AppKit.\n\nCore features: multi-pane workspace, 5 view modes (including ⌘5 Spatial Semantic Star Map), Stash Shelf, streaming transfer queue, WebDAV & SFTP, on-device multimodal semantic indexing via Apple Vision/NL/FoundationModels, Ghost-Diff reviewable refactors, natural-language Auto-Inbox, visual deduplication, transactional time-travel undo, and Gotoo MCP Server.\nCraft: restrained layered design tokens with selective Liquid Glass surfaces on macOS 26+."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。\n\n核心能力：多窗格工作区 / 5 种视图模式（含 ⌘5 空间语义星图）/ 暂存架 / 流式传输队列 / WebDAV & SFTP + Apple Vision/NL/FoundationModels 本地多模态语义索引、Ghost-Diff 可审批重构、自然语言智能收件箱、视觉去重、事务级时间旅行撤销与 Gotoo MCP Server。\n界面工艺：克制分层设计令牌 + macOS 26+ 选择性 Liquid Glass 浮层。"
-          }
-        }
-      }
-    },
     "aboutMac.action.copyPicture": {
       "localizations": {
         "en": {
@@ -10830,38 +10813,6 @@
         }
       }
     },
-    "commandPalette.action.convertImages.subtitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Batch convert and resize PNG/JPEG/HEIC/TIFF/BMP images"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PNG/JPEG/HEIC/TIFF/BMP 批量转换与缩放"
-          }
-        }
-      }
-    },
-    "commandPalette.action.convertImages.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Convert Image Format & Size…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "转换图片格式与尺寸…"
-          }
-        }
-      }
-    },
     "commandPalette.action.copyFileDetails.subtitle": {
       "localizations": {
         "en": {
@@ -13750,22 +13701,6 @@
         }
       }
     },
-    "commandPalette.footer.aiOrganize": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Describe goal or pick a preset  ·  ↵ Preview Plan  ·  Esc Close"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入整理需求或选择预设  ·  ↵ 生成预览方案  ·  Esc 关闭"
-          }
-        }
-      }
-    },
     "commandPalette.footer.default": {
       "localizations": {
         "en": {
@@ -16584,22 +16519,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "压缩为 ZIP"
-          }
-        }
-      }
-    },
-    "contextMenu.convertImages": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Convert Format & Resize…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "转换格式与尺寸…"
           }
         }
       }
@@ -19837,40 +19756,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "转换与压缩"
-          }
-        }
-      }
-    },
-    "convertImage.status.completed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Converted %d of %d items"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成 %d / %d 项转换"
-          }
-        }
-      }
-    },
-    "convertImage.status.completedWithFailures": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Converted %d items (%d failed)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成 %d 项转换（失败 %d 项）"
           }
         }
       }
@@ -28913,22 +28798,6 @@
         }
       }
     },
-    "fileOp.action.createExtractDir": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create extraction folder"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建解压目录"
-          }
-        }
-      }
-    },
     "fileOp.action.createStagingDir": {
       "localizations": {
         "en": {
@@ -29060,22 +28929,6 @@
         }
       }
     },
-    "fileOp.error.compressItemsSameDir": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "All items to compress must be in the same folder"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所有待压缩条目必须位于同一目录"
-          }
-        }
-      }
-    },
     "fileOp.error.compressPasswordRequired": {
       "localizations": {
         "en": {
@@ -29184,38 +29037,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标名称重复：%@"
-          }
-        }
-      }
-    },
-    "fileOp.error.extractCancelled": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Extraction cancelled"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "解压已取消"
-          }
-        }
-      }
-    },
-    "fileOp.error.extractFailedExit": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Extraction failed (exit %d)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "解压失败 (exit %d)"
           }
         }
       }
@@ -30226,22 +30047,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "标签：%@"
-          }
-        }
-      }
-    },
-    "fileService.volume.readOnly": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Read-only"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "只读"
           }
         }
       }
@@ -32210,38 +32015,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂存区中没有可计算哈希的文件或文件夹。"
-          }
-        }
-      }
-    },
-    "fileTools.hash.status.noLocalSelection": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select one or more local files or folders to calculate hashes."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请选择一个或多个本地文件或文件夹以计算哈希。"
-          }
-        }
-      }
-    },
-    "fileTools.hash.status.noLocalStash": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No local files or folders in Stash to calculate hashes."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂存架中没有可计算哈希值的本地文件或文件夹。"
           }
         }
       }
@@ -37028,86 +36801,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载预设「%@」：关联的服务器或云盘账号不可用"
-          }
-        }
-      }
-    },
-    "folderSync.preset.prompt.cancel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消"
-          }
-        }
-      }
-    },
-    "folderSync.preset.prompt.confirm": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存"
-          }
-        }
-      }
-    },
-    "folderSync.preset.prompt.message": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter a name for this sync preset (only endpoint references are saved, not passwords)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入同步预设名称（仅保存端点引用，不保存密码）"
-          }
-        }
-      }
-    },
-    "folderSync.preset.prompt.placeholder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g., Deploy site to production server"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如：部署站点到生产服务器"
-          }
-        }
-      }
-    },
-    "folderSync.preset.prompt.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save Sync Preset"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存同步预设"
           }
         }
       }
@@ -42073,23 +41766,6 @@
         }
       }
     },
-    "hub.badge.offline": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "离线"
-          }
-        }
-      }
-    },
     "hub.defaultTitle": {
       "extractionState": "manual",
       "localizations": {
@@ -44698,22 +44374,6 @@
         }
       }
     },
-    "markdown.peek.a11y.previewView": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown 预览"
-          }
-        }
-      }
-    },
     "markdown.peek.a11y.showingPreview": {
       "localizations": {
         "en": {
@@ -44742,22 +44402,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已切换至 Markdown 源码视图"
-          }
-        }
-      }
-    },
-    "markdown.peek.a11y.sourceView": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown Source"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown 源码"
           }
         }
       }
@@ -45505,23 +45149,6 @@
         }
       }
     },
-    "menu.file.closeApp": {
-      "comment": "Close app menu item when on last remaining pane",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Gotoo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭 Gotoo"
-          }
-        }
-      }
-    },
     "menu.file.closePane": {
       "comment": "Close active split pane menu item",
       "localizations": {
@@ -45874,23 +45501,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "快速预览"
-          }
-        }
-      }
-    },
-    "menu.file.quickLook": {
-      "comment": "Quick Look menu item",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Look"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "快速查看"
           }
         }
       }
@@ -46598,23 +46208,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭终端标签"
-          }
-        }
-      }
-    },
-    "menu.tools.convertImages": {
-      "comment": "Convert images menu item",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Convert Image Format & Size…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "转换图片格式与尺寸…"
           }
         }
       }
@@ -48596,22 +48189,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gotoo 快捷访问 — 点击打开，或拖入文件以暂存到暂存架"
-          }
-        }
-      }
-    },
-    "network.transfer.incomplete": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Transfer did not complete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "传输未完成"
           }
         }
       }
@@ -52786,23 +52363,6 @@
         }
       }
     },
-    "plugin.bridge.error.storageReadFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to read plugin storage: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "读取插件存储失败：%@"
-          }
-        }
-      }
-    },
     "plugin.bridge.error.storageUnsupportedJSON": {
       "extractionState": "manual",
       "localizations": {
@@ -52816,23 +52376,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "存储值包含不支持的 JSON 类型"
-          }
-        }
-      }
-    },
-    "plugin.bridge.error.storageWriteFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to write plugin storage: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "写入插件存储失败：%@"
           }
         }
       }
@@ -52952,23 +52495,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "不支持的桥接方法：%@"
-          }
-        }
-      }
-    },
-    "plugin.bridge.error.writeFileFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed to write file: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "写入文件失败：%@"
           }
         }
       }
@@ -53564,23 +53090,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "unzip 解压失败（退出码 %lld）"
-          }
-        }
-      }
-    },
-    "plugin.manager.error.unzipLaunchFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unable to launch unzip: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法启动 unzip：%@"
           }
         }
       }
@@ -78635,118 +78144,6 @@
         }
       }
     },
-    "sidebar.filter.activeTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filtering: \"%@\" (%lld items) · Click to edit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "筛选中：「%@」（%lld 项）· 点击编辑"
-          }
-        }
-      }
-    },
-    "sidebar.filter.clear": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clear Filter"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除筛选"
-          }
-        }
-      }
-    },
-    "sidebar.filter.clearTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clear Filter (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "清除筛选 (Esc)"
-          }
-        }
-      }
-    },
-    "sidebar.filter.closeTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close Filter (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关闭筛选 (Esc)"
-          }
-        }
-      }
-    },
-    "sidebar.filter.noMatches": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Matches"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无匹配项"
-          }
-        }
-      }
-    },
-    "sidebar.filter.placeholderLong": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filter locations, workspaces, tags…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "筛选位置、工作区、标签…"
-          }
-        }
-      }
-    },
-    "sidebar.filter.placeholderShort": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filter sidebar…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "筛选侧栏…"
-          }
-        }
-      }
-    },
     "sidebar.filter.tooltip": {
       "localizations": {
         "en": {
@@ -79466,23 +78863,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除书签"
-          }
-        }
-      }
-    },
-    "sidebar.menu.renameProjectHubEllipsis": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rename Project Hub…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重命名项目主页…"
           }
         }
       }
@@ -84873,22 +84253,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前路径"
-          }
-        }
-      }
-    },
-    "statusBar.path.labelA11y": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Current Working Path"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前工作路径"
           }
         }
       }
