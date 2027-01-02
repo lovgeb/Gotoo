@@ -64211,6 +64211,102 @@
         }
       }
     },
+    "prefs.quickLaunch.editor.a11y.invalidShortcut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid keyboard shortcut. Include a modifier key such as Command, Option, or Control."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效快捷键。请包含修饰键，如 Command、Option 或 Control。"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.a11y.recordingCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shortcut recording cancelled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消录制快捷键。"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.a11y.recordingStarted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording keyboard shortcut. Press a key combination, Escape to cancel, or Delete to clear."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在录制快捷键。请按下组合键，按 Esc 取消，或按删除键清除。"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.a11y.shortcutAssigned": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard shortcut set to %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷键已设置为 %@。"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.a11y.shortcutCleared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard shortcut cleared."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清除快捷键。"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.a11y.shortcutNotAssigned": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not assigned"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未设置"
+          }
+        }
+      }
+    },
     "prefs.quickLaunch.editor.argumentsPlaceholder": {
       "localizations": {
         "en": {
@@ -72166,6 +72262,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法在内置终端中启动「%@」。"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.a11y.copiedAnnouncement": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command output copied to clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将命令输出复制到剪贴板。"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.a11y.outputLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command Output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令输出"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.a11y.statusExitCode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command failed with exit code %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令执行失败，退出码 %d"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.a11y.statusLaunchError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command status: Launch Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令状态：启动失败"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.a11y.statusSuccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command exited successfully, code 0"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令执行成功，退出码 0"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.a11y.statusTimedOut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command status: Timed Out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令状态：执行超时"
           }
         }
       }
