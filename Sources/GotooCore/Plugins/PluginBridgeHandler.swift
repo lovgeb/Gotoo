@@ -465,12 +465,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
         func worstCaseContrast(for candidate: NSColor) -> Double {
             let quantizedFg = quantizedSRGBColor(candidate, appearance: theme.appearance)
-            return surfaces
-                .map { surface in
-                    let effectiveSurface = quantizedBg.composited(over: surface)
-                    return quantizedFg.wcagContrastRatio(over: effectiveSurface)
-                }
-                .min() ?? 0
+            let ratios = surfaces.map { surface in
+                let effectiveSurface = quantizedBg.composited(over: surface)
+                return quantizedFg.wcagContrastRatio(over: effectiveSurface)
+            }
+            return ratios.min() ?? 0
         }
 
         var foreground =
