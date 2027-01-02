@@ -251,9 +251,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var newSkipRulePatternField: GotooCapsuleTextField?
     private var newEditorRuleExtensionsField: GotooCapsuleTextField?
     private var newTemplatePatternField: GotooCapsuleTextField?
-    private var newQuickLaunchNameField: GotooCapsuleTextField?
-    private var newQuickLaunchTargetField: GotooCapsuleTextField?
-    private var newQuickLaunchKind: QuickLaunchKind = .shellCommand
     private var availableQuickActionOptions: [PinnedQuickActionOption] = []
     private var selectedQuickActionAddIndex: Int = 0
 
@@ -3798,66 +3795,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     )
                 })
         }
-        let qlNameField = GotooCapsuleTextField()
-        qlNameField.placeholderString = GotooL10n.text(
-            "prefs.locations.quickLaunchNamePlaceholder", defaultValue: "Display name, e.g. Git Status / Preview Script")
-        qlNameField.setAccessibilityLabel(
-            GotooL10n.text("prefs.accessibility.newQuickLaunchName", defaultValue: "New quick launch item name")
+        let addQLBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.addQuickLaunchItemBtn", defaultValue: "Add Quick Launch Item"),
+            style: .accent
         )
-        assignDeterministicIdentifier(to: qlNameField.textField, kind: "textField", key: "newQuickLaunchName")
-        self.newQuickLaunchNameField = qlNameField
-        let qlTargetField = GotooCapsuleTextField()
-        qlTargetField.font = DesignTokens.fontMonoDigits(11.5)
-        qlTargetField.placeholderString = GotooL10n.text(
-            "prefs.locations.quickLaunchTargetPlaceholder", defaultValue: "Command or app path, e.g. open -a Fork $folder")
-        qlTargetField.setAccessibilityLabel(
-            GotooL10n.text("prefs.accessibility.newQuickLaunchTarget", defaultValue: "New quick launch command or path")
-        )
-        assignDeterministicIdentifier(to: qlTargetField.textField, kind: "textField", key: "newQuickLaunchTarget")
-        self.newQuickLaunchTargetField = qlTargetField
-        let qlKindSeg = GotooSegmentedPill(titles: [QuickLaunchKind.shellCommand.localizedTitle, QuickLaunchKind.application.localizedTitle])
-        qlKindSeg.setAccessibilityLabel(
-            GotooL10n.text("prefs.accessibility.newQuickLaunchKind", defaultValue: "New quick launch item type")
-        )
-        assignDeterministicIdentifier(to: qlKindSeg, kind: "segmented", key: "newQuickLaunchKind")
-        qlKindSeg.selectedIndex = (newQuickLaunchKind == .application) ? 1 : 0
-        qlKindSeg.onSelect = { [weak self] idx in
-            self?.newQuickLaunchKind = (idx == 1) ? .application : .shellCommand
-        }
-        let addQLBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.addQuickLaunchBtn", defaultValue: "Add Item"), style: .accent)
         addQLBtn.controlSize = .small
         addQLBtn.target = self
         addQLBtn.action = #selector(addQuickLaunchClicked)
         assignDeterministicIdentifier(to: addQLBtn, kind: "button", key: "addQuickLaunch")
-        let qlFieldH = max(DesignTokens.scaledDimension(28), ceil(qlNameField.intrinsicContentSize.height))
-        let qlCtrlH = max(DesignTokens.scaledDimension(26), max(ceil(qlKindSeg.intrinsicContentSize.height), ceil(addQLBtn.intrinsicContentSize.height)))
-        let qlLineH = max(qlFieldH, qlCtrlH)
-        let qlAddRowH = max(DesignTokens.scaledDimension(78), 8 + qlLineH + 6 + qlLineH + 8)
         qlRows.append(
-            .customView(height: qlAddRowH) { rowView, rowW, _ in
-                let segW = max(116, ceil(qlKindSeg.intrinsicContentSize.width) + 12)
-                let addW = max(86, ceil(addQLBtn.intrinsicContentSize.width) + 8)
-                let row1Y: CGFloat = 8
-                let row2Y = row1Y + qlLineH + 6
-                qlKindSeg.frame = NSRect(x: rowW - 14 - segW, y: row1Y + max(0, floor((qlLineH - qlCtrlH) / 2)), width: segW, height: qlCtrlH)
-                qlNameField.frame = NSRect(
-                    x: 14,
-                    y: row1Y + max(0, floor((qlLineH - qlFieldH) / 2)),
-                    width: max(120, qlKindSeg.frame.minX - 10 - 14),
-                    height: qlFieldH
-                )
-                addQLBtn.frame = NSRect(x: rowW - 14 - addW, y: row2Y + max(0, floor((qlLineH - qlCtrlH) / 2)), width: addW, height: qlCtrlH)
-                qlTargetField.frame = NSRect(
-                    x: 14,
-                    y: row2Y + max(0, floor((qlLineH - qlFieldH) / 2)),
-                    width: max(120, addQLBtn.frame.minX - 10 - 14),
-                    height: qlFieldH
-                )
-                rowView.addSubview(qlNameField)
-                rowView.addSubview(qlKindSeg)
-                rowView.addSubview(qlTargetField)
-                rowView.addSubview(addQLBtn)
-            })
+            .action(
+                title: GotooL10n.text("prefs.locations.addQuickLaunchTitle", defaultValue: "Add Quick Launch Item"),
+                subtitle: GotooL10n.text(
+                    "prefs.locations.addQuickLaunchSub",
+                    defaultValue: "Configure a shell command or macOS application with arguments, execution mode, and shortcut"
+                ),
+                buttons: [addQLBtn]
+            )
+        )
         y = addSettingGroup(qlRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
@@ -9641,13 +9596,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func addQuickLaunchClicked() {
-        let name = newQuickLaunchNameField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let target = newQuickLaunchTargetField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !name.isEmpty, !target.isEmpty else { return }
-        let sym = (newQuickLaunchKind == .application) ? "app.badge" : "terminal.fill"
-        let item = QuickLaunchItem(name: name, kind: newQuickLaunchKind, target: target, symbolName: sym)
-        AppState.shared.updateSettings { $0.quickLaunchItems.append(item) }
-        showPage(.locations, preserveScroll: true)
+        presentQuickLaunchEditor(existing: nil)
     }
 
     @objc private func editQuickLaunchClicked(_ sender: NSButton) {
@@ -9656,6 +9605,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let id = UUID(uuidString: String(raw.dropFirst("qledit:".count))),
             let existing = AppState.shared.settings.quickLaunchItems.first(where: { $0.id == id })
         else { return }
+        presentQuickLaunchEditor(existing: existing)
+    }
+
+    private func presentQuickLaunchEditor(existing: QuickLaunchItem?) {
         let hostWindow = window
         let allItems = AppState.shared.settings.quickLaunchItems
         Task { @MainActor [weak self] in
@@ -9663,10 +9616,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let controller = QuickLaunchEditorSheetController(existing: existing, allQuickLaunchItems: allItems)
             guard let sheetWindow = controller.window else { return }
             let response = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
-            guard response == .OK, let updated = controller.resultItem else { return }
+            guard response == .OK, let saved = controller.resultItem else { return }
             AppState.shared.updateSettings { s in
-                if let idx = s.quickLaunchItems.firstIndex(where: { $0.id == updated.id }) {
-                    s.quickLaunchItems[idx] = updated
+                if let idx = s.quickLaunchItems.firstIndex(where: { $0.id == saved.id }) {
+                    s.quickLaunchItems[idx] = saved
+                } else {
+                    s.quickLaunchItems.append(saved)
                 }
             }
             self.showPage(.locations, preserveScroll: true)

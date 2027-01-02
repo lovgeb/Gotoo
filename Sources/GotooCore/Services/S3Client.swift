@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import os
 
 // MARK: - S3 Provider Presets
 
@@ -75,6 +74,48 @@ public enum S3ProviderPreset: String, CaseIterable, Sendable {
         case .minio, .cloudflareR2, .backblazeB2: return true
         default: return false
         }
+    }
+
+    public var isTemplateHost: Bool {
+        defaultHost.contains("<") || defaultHost.contains(">")
+    }
+
+    public static func infer(from host: String, port: Int? = nil) -> S3ProviderPreset {
+        let normalized =
+            host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !normalized.isEmpty else { return .custom }
+        if normalized == "s3.amazonaws.com"
+            || normalized.hasSuffix(".amazonaws.com")
+            || normalized.hasSuffix(".amazonaws.com.cn")
+        {
+            return .awsS3
+        }
+        if normalized == "r2.cloudflarestorage.com" || normalized.hasSuffix(".r2.cloudflarestorage.com") {
+            return .cloudflareR2
+        }
+        if normalized == "backblazeb2.com" || normalized.hasSuffix(".backblazeb2.com") {
+            return .backblazeB2
+        }
+        if normalized == "digitaloceanspaces.com" || normalized.hasSuffix(".digitaloceanspaces.com") {
+            return .digitalOceanSpaces
+        }
+        if normalized == "wasabisys.com" || normalized.hasSuffix(".wasabisys.com") {
+            return .wasabi
+        }
+        if normalized == "127.0.0.1"
+            || normalized == "localhost"
+            || normalized == "::1"
+            || normalized == "minio"
+            || normalized.hasPrefix("minio.")
+            || normalized.contains(".minio.")
+            || port == 9000
+        {
+            return .minio
+        }
+        return .custom
     }
 }
 
@@ -168,7 +209,6 @@ public struct S3ErrorResponse: Sendable, Equatable {
 
 public enum S3SigV4Signer: Sendable {
     public static let emptyPayloadSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    public static let unsignedPayload = "UNSIGNED-PAYLOAD"
 
     public struct SignedRequestComponents: Sendable, Equatable {
         public let canonicalRequest: String
@@ -493,7 +533,6 @@ public enum S3XMLCodec: Sendable {
 private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
     var buckets: [S3BucketInfo] = []
     private var inBucket = false
-    private var currentElement = ""
     private var currentText = ""
     private var currentName = ""
     private var currentDate: Date?
@@ -505,7 +544,6 @@ private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String] = [:]
     ) {
-        currentElement = elementName
         currentText = ""
         if elementName == "Bucket" {
             inBucket = true
@@ -537,7 +575,6 @@ private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
                 inBucket = false
             }
         }
-        currentElement = ""
         currentText = ""
     }
 }
@@ -696,10 +733,17 @@ public final class S3Client: Sendable {
 
     public static func loadCredentials(
         for config: ServerConnectionConfig,
-        passwordOverride: String? = nil
+        passwordOverride: String? = nil,
+        sessionTokenOverride: String? = nil
     ) -> S3Credentials {
         let secret = passwordOverride ?? KeychainHelper.loadPassword(account: config.id.uuidString) ?? ""
-        let token = KeychainHelper.loadPassword(account: config.effectiveS3SessionTokenAccountKey)
+        let token: String?
+        if let sessionTokenOverride {
+            let trimmed = sessionTokenOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            token = trimmed.isEmpty ? nil : trimmed
+        } else {
+            token = KeychainHelper.loadPassword(account: config.effectiveS3SessionTokenAccountKey)
+        }
         return S3Credentials(
             accessKeyID: config.username.trimmingCharacters(in: .whitespacesAndNewlines),
             secretAccessKey: secret,
@@ -954,32 +998,6 @@ public final class S3Client: Sendable {
         } while continuationToken != nil
 
         return entries
-    }
-
-    public func headObject(
-        config: ServerConnectionConfig,
-        bucket: String,
-        key: String,
-        credentials: S3Credentials,
-        tailscaleRoute: TailscaleDialRoute? = nil
-    ) async throws -> S3ObjectInfo {
-        guard let url = Self.buildEndpointURL(config: config, bucket: bucket, key: key) else {
-            throw FileOpError(message: GotooL10n.text("s3.error.invalidEndpoint", defaultValue: "Invalid S3 endpoint URL"))
-        }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.httpMethod = "HEAD"
-        S3SigV4Signer.signRequest(
-            &request,
-            payloadHash: S3SigV4Signer.emptyPayloadSHA256,
-            credentials: credentials,
-            region: config.effectiveS3Region
-        )
-        let (data, response) = try await send(request, config: config, tailscaleRoute: tailscaleRoute)
-        try validateHTTP(response: response, data: data, action: "HeadObject")
-        let size = Int64(response.value(forHTTPHeaderField: "Content-Length") ?? "") ?? 0
-        let eTag = response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        let contentType = response.value(forHTTPHeaderField: "Content-Type")
-        return S3ObjectInfo(key: key, size: size, lastModified: nil, eTag: eTag, contentType: contentType)
     }
 
     public func getObjectData(
@@ -1391,6 +1409,28 @@ public final class S3Client: Sendable {
         return trimmed.isEmpty ? "/\(bucket)" : "/\(bucket)/\(trimmed)"
     }
 
+    internal static func makeURLSession(
+        for request: URLRequest,
+        config: ServerConnectionConfig,
+        tailscaleRoute: TailscaleDialRoute?
+    ) -> URLSession {
+        let sessionConfig = NetworkService.makeWebDAVConfiguration(
+            tailscaleRoute: tailscaleRoute,
+            timeoutInterval: request.timeoutInterval
+        )
+        let allowInsecureTLS = config.useTLS && config.allowInsecureTLS
+        if allowInsecureTLS || tailscaleRoute != nil {
+            let delegateHost = request.url?.host ?? config.host
+            let delegate = WebDAVSessionDelegate(
+                host: delegateHost,
+                allowInsecureTLS: allowInsecureTLS,
+                tailscaleRoute: tailscaleRoute
+            )
+            return URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
+        }
+        return URLSession(configuration: sessionConfig)
+    }
+
     private func send(
         _ request: URLRequest,
         config: ServerConnectionConfig,
@@ -1410,11 +1450,11 @@ public final class S3Client: Sendable {
             if let customSender {
                 result = try await customSender(request)
             } else {
-                let sessionConfig = NetworkService.makeWebDAVConfiguration(
-                    tailscaleRoute: tailscaleRoute,
-                    timeoutInterval: request.timeoutInterval
+                let session = Self.makeURLSession(
+                    for: request,
+                    config: config,
+                    tailscaleRoute: tailscaleRoute
                 )
-                let session = URLSession(configuration: sessionConfig)
                 defer { session.finishTasksAndInvalidate() }
                 let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse else {

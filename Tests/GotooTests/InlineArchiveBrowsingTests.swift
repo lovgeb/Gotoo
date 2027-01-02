@@ -1594,6 +1594,7 @@ struct InlineArchiveBrowsingTests {
         let inspectorStore = ArchiveSessionPasswordStore()
         let inspector = ArchiveInspectorWindowController(archiveURL: largeZipURL, passwordStore: inspectorStore)
         defer { inspector.close() }
+        await inspector.waitForLoadForTesting()
         var extractedMessage: String?
         inspector.onExtracted = { msg in
             extractedMessage = msg

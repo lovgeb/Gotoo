@@ -1216,8 +1216,7 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     private let accumulatedData = OSAllocatedUnfairLock(initialState: Data())
     private let expectedUploadBytes: Int64
     private let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
-    private let uploadStreamLock = NSLock()
-    private var activeUploadStream: ThrottledUploadStream?
+    private let activeUploadStream: OSAllocatedUnfairLock<ThrottledUploadStream?>
     private let uploadThrottle = TransferThrottleController(direction: .upload)
 
     public convenience init(
@@ -1253,7 +1252,7 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         completion: @escaping @Sendable (Result<(Data, HTTPURLResponse), FileOpError>) -> Void
     ) {
         self.expectedUploadBytes = max(0, expectedUploadBytes)
-        self.activeUploadStream = uploadStream
+        self.activeUploadStream = OSAllocatedUnfairLock(initialState: uploadStream)
         self.makeUploadStream = makeUploadStream
         self.onProgress = onProgress
         self.guardState = CloudTransferGuard(
@@ -1277,9 +1276,9 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         _ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
     ) {
         let newStream = makeUploadStream?()
-        let previous: ThrottledUploadStream? = uploadStreamLock.withLock {
-            let old = activeUploadStream
-            activeUploadStream = newStream
+        let previous: ThrottledUploadStream? = activeUploadStream.withLock { stream in
+            let old = stream
+            stream = newStream
             return old
         }
         previous?.cancel()
@@ -1291,7 +1290,7 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     ) {
         let expected = totalBytesExpectedToSend > 0 ? totalBytesExpectedToSend : expectedUploadBytes
         TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: expected, to: onProgress)
-        let usesThrottledStream = uploadStreamLock.withLock { activeUploadStream != nil }
+        let usesThrottledStream = activeUploadStream.withLock { $0 != nil }
         if !usesThrottledStream, bytesSent > 0 {
             uploadThrottle.pace(bytes: Int(min(bytesSent, Int64(Int.max))), for: task)
         }
@@ -1303,9 +1302,9 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         uploadThrottle.cancel()
-        let streamToCancel: ThrottledUploadStream? = uploadStreamLock.withLock {
-            let current = activeUploadStream
-            activeUploadStream = nil
+        let streamToCancel: ThrottledUploadStream? = activeUploadStream.withLock { stream in
+            let current = stream
+            stream = nil
             return current
         }
         streamToCancel?.cancel()

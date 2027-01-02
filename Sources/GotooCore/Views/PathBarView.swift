@@ -45,7 +45,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     internal var isEditingForTesting: Bool { isEditing }
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
-    private let ellipsisButton = EllipsisSegmentButton()
+    private let ellipsisButton = BreadcrumbEllipsisButton(style: .pathBar)
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("archive.badge.readOnly", defaultValue: "Read-Only Archive"),
         font: DesignTokens.fontMicro(10),
@@ -121,7 +121,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         gitStatusChip.typographyTier = tier
         folderNoteChip.setTypographyTier(tier)
         for v in segmentViews {
-            if let btn = v as? SegmentButton {
+            if let btn = v as? BreadcrumbSegmentView {
                 btn.typographyTier = tier
                 btn.invalidateIntrinsicContentSize()
                 btn.needsDisplay = true
@@ -157,9 +157,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         super.keyDown(with: event)
     }
 
-    internal var visibleSegmentButtonsForTesting: [SegmentButton] {
-        segmentViews.compactMap { v -> SegmentButton? in
-            guard !v.isHidden, let seg = v as? SegmentButton else { return nil }
+    internal var visibleSegmentButtonsForTesting: [BreadcrumbSegmentView] {
+        segmentViews.compactMap { v -> BreadcrumbSegmentView? in
+            guard !v.isHidden, let seg = v as? BreadcrumbSegmentView else { return nil }
             return seg
         }
     }
@@ -301,7 +301,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public var visibleSegmentTitles: [String] {
         segmentViews.compactMap { v -> String? in
-            guard !v.isHidden, let seg = v as? SegmentButton else { return nil }
+            guard !v.isHidden, let seg = v as? BreadcrumbSegmentView else { return nil }
             return seg.segmentTitle
         }
     }
@@ -705,13 +705,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
             for (i, segment) in chain.visibleSegments.enumerated() {
                 let isLast = (i == chain.visibleSegments.count - 1)
-                let btn = SegmentButton(
+                let btn = BreadcrumbSegmentView(
                     title: segment.title,
                     url: segment.url,
                     isLast: isLast,
                     hasSiblingMenu: false,
                     cloudAccountID: segment.cloudAccountID,
-                    cloudFolderID: segment.cloudFolderID
+                    cloudFolderID: segment.cloudFolderID,
+                    style: .pathBar
                 )
                 btn.typographyTier = typographyTier
                 let crumbID = segment.cloudFolderID ?? ""
@@ -722,6 +723,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                     } else {
                         self.onNavigate?(target)
                     }
+                }
+                btn.onDropFiles = { [weak self] urls, dest, isCopy in
+                    self?.onDropURLsToDirectory?(urls, dest, isCopy)
                 }
                 scrollContainer.addSubview(btn)
                 segmentViews.append(btn)
@@ -756,7 +760,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             truncatedAncestors = chain.truncatedAncestors.map(\.ancestorItem)
             for (i, item) in chain.visibleSegments.enumerated() {
                 let isLast = (i == chain.visibleSegments.count - 1)
-                let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: false)
+                let btn = BreadcrumbSegmentView(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: false, style: .pathBar)
                 btn.typographyTier = typographyTier
                 btn.onClick = { [weak self] target in self?.onNavigate?(target) }
                 scrollContainer.addSubview(btn)
@@ -769,7 +773,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         if let hubID = ProjectHubLocationURL.parse(url) {
             let hub = AppState.shared.projectHub(id: hubID)
             let title = hub?.name ?? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
-            let btn = SegmentButton(title: title, url: url, isLast: true, hasSiblingMenu: false)
+            let btn = BreadcrumbSegmentView(title: title, url: url, isLast: true, hasSiblingMenu: false, style: .pathBar)
             btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
             scrollContainer.addSubview(btn)
@@ -779,13 +783,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
 
         if HomeLocationURL.isHomeURL(url) {
-            let btn = SegmentButton(
+            let btn = BreadcrumbSegmentView(
                 title: HomeLocationURL.localizedTitle,
                 url: HomeLocationURL.startURL,
                 isLast: true,
                 hasSiblingMenu: false,
                 leadingSymbol: "sparkles.rectangle.stack",
-                leadingSymbolTint: AppState.shared.resolvedTheme.accent
+                leadingSymbolTint: AppState.shared.resolvedTheme.accent,
+                style: .pathBar
             )
             btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
@@ -796,13 +801,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
 
         if AboutMacLocationURL.isAboutMacURL(url) {
-            let btn = SegmentButton(
+            let btn = BreadcrumbSegmentView(
                 title: AboutMacLocationURL.localizedTitle,
                 url: AboutMacLocationURL.overviewURL,
                 isLast: true,
                 hasSiblingMenu: false,
                 leadingSymbol: "desktopcomputer",
-                leadingSymbolTint: AppState.shared.resolvedTheme.accent
+                leadingSymbolTint: AppState.shared.resolvedTheme.accent,
+                style: .pathBar
             )
             btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
@@ -836,13 +842,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             }
             for (idx, crumb) in crumbs.enumerated() {
                 let isLast = (idx == crumbs.count - 1)
-                let btn = SegmentButton(
+                let btn = BreadcrumbSegmentView(
                     title: crumb.title,
                     url: crumb.url,
                     isLast: isLast,
                     hasSiblingMenu: false,
                     leadingSymbol: crumb.symbol,
-                    leadingSymbolTint: idx == 0 ? accent : nil
+                    leadingSymbolTint: idx == 0 ? accent : nil,
+                    style: .pathBar
                 )
                 btn.typographyTier = typographyTier
                 btn.onClick = { [weak self] targetURL in self?.onNavigate?(targetURL) }
@@ -865,16 +872,20 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
             for (i, item) in chain.visibleSegments.enumerated() {
                 let isLast = (i == chain.visibleSegments.count - 1)
-                let btn = SegmentButton(
+                let btn = BreadcrumbSegmentView(
                     title: item.title,
                     url: item.url,
                     isLast: isLast,
                     hasSiblingMenu: false,
                     leadingSymbol: item.leadingSymbol,
-                    leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil
+                    leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil,
+                    style: .pathBar
                 )
                 btn.typographyTier = typographyTier
                 btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+                btn.onDropFiles = { [weak self] urls, dest, isCopy in
+                    self?.onDropURLsToDirectory?(urls, dest, isCopy)
+                }
                 scrollContainer.addSubview(btn)
                 segmentViews.append(btn)
             }
@@ -887,7 +898,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
 
         if !url.isFileURL {
-            let btn = SegmentButton(title: url.absoluteString, url: url, isLast: true, hasSiblingMenu: false)
+            let btn = BreadcrumbSegmentView(title: url.absoluteString, url: url, isLast: true, hasSiblingMenu: false, style: .pathBar)
             btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
             scrollContainer.addSubview(btn)
@@ -904,7 +915,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
         for (i, item) in localChain.visibleSegments.enumerated() {
             let isLast = (i == localChain.visibleSegments.count - 1)
-            let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: item.hasSiblingMenu)
+            let btn = BreadcrumbSegmentView(
+                title: item.title,
+                url: item.url,
+                isLast: isLast,
+                hasSiblingMenu: item.hasSiblingMenu,
+                style: .pathBar
+            )
             btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
             btn.onShowSiblings = { [weak self] target, anchor in
@@ -1104,7 +1121,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         for idx in metrics.indices where !visibleIndices.contains(idx) {
             metrics[idx].view.isHidden = true
             metrics[idx].view.frame = .zero
-            if let seg = metrics[idx].view as? SegmentButton {
+            if let seg = metrics[idx].view as? BreadcrumbSegmentView {
                 overflowAncestors.append(
                     AncestorItem(
                         title: seg.segmentTitle,
@@ -1132,12 +1149,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
         focusables.append(contentsOf: visibleSegments)
         for (idx, view) in focusables.enumerated() {
-            if let seg = view as? SegmentButton {
-                seg.onMoveFocus = { [weak self] delta in
-                    self?.moveSegmentFocus(from: idx, delta: delta)
-                }
-            } else if let ellipsis = view as? EllipsisSegmentButton {
-                ellipsis.onMoveFocus = { [weak self] delta in
+            if let control = view as? BreadcrumbControlBaseView {
+                control.onMoveFocus = { [weak self] delta in
                     self?.moveSegmentFocus(from: idx, delta: delta)
                 }
             }
@@ -1178,12 +1191,12 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     internal var visibleSegmentFramesForTesting: [NSRect] {
-        segmentViews.compactMap { ($0 as? SegmentButton).flatMap { $0.isHidden ? nil : $0.frame } }
+        segmentViews.compactMap { ($0 as? BreadcrumbSegmentView).flatMap { $0.isHidden ? nil : $0.frame } }
     }
 
     internal var visibleChevronHitRectsForTesting: [(segmentFrame: NSRect, clickRect: NSRect, chevronRect: NSRect)] {
         segmentViews.compactMap { v in
-            guard let seg = v as? SegmentButton, !seg.isHidden, !seg.chevronHitRect.isEmpty else { return nil }
+            guard let seg = v as? BreadcrumbSegmentView, !seg.isHidden, !seg.chevronHitRect.isEmpty else { return nil }
             return (seg.frame, seg.segmentClickRect, seg.chevronHitRect)
         }
     }
@@ -1363,534 +1376,5 @@ private final class AncestorDropPayload: NSObject {
         self.urls = urls
         self.destination = destination
         self.isCopy = isCopy
-    }
-}
-
-@MainActor
-private final class EllipsisSegmentButton: GotooFocusableView, NSSpringLoadingDestination {
-    private var hovered = false
-    private var isDropHighlighted = false
-    private var springLoadingState = SpringLoadingState<Bool>()
-
-    var onClick: ((NSView) -> Void)?
-    var onMoveFocus: ((Int) -> Void)?
-    var onValidateDrag: ((NSDraggingInfo) -> NSDragOperation)?
-    var onDragHoverTriggered: (([URL], Bool, NSView) -> Void)?
-    var onPerformDrop: (([URL], Bool, NSView) -> Bool)?
-    var typographyTier: TypographyTier = .standard
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        registerForDraggedTypes([.fileURL])
-        toolTip = GotooL10n.text("pathBar.overflow.tooltip", defaultValue: "Show Hidden Parent Folders")
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var focusRingCornerRadius: CGFloat { 4 }
-
-    func cancelPendingDragHover() {
-        let hadHighlight = springLoadingState.highlight != .none || springLoadingState.target != nil
-        springLoadingState.exit()
-        if hadHighlight {
-            needsDisplay = true
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if mods.isEmpty && event.keyCode == 123 {
-            onMoveFocus?(-1)
-            return
-        }
-        if mods.isEmpty && event.keyCode == 124 {
-            onMoveFocus?(1)
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    override func handleKeyboardPrimaryAction() -> Bool {
-        onClick?(self)
-        return true
-    }
-
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? {
-        GotooL10n.text("pathBar.overflow.a11y", defaultValue: "More Parent Folders")
-    }
-    override func accessibilityPerformPress() -> Bool {
-        onClick?(self)
-        return true
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let scale = DesignTokens.typography(for: typographyTier)
-        let w = ("…" as NSString).size(withAttributes: [.font: scale.chromeTabRegularFont]).width
-        let minTarget = DesignTokens.minPointerTarget
-        let labelW = max(minTarget, ceil(w) + 12)
-        return NSSize(width: labelW + 12, height: minTarget)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        needsDisplay = true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        clearKeyboardFocusRing()
-        onClick?(self)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        if springLoadingState.highlight == .emphasized {
-            theme.accent.withAlphaComponent(0.28).setFill()
-            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-            let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
-            p.fill()
-            theme.accent.setStroke()
-            p.lineWidth = 1.8
-            p.stroke()
-        } else if isDropHighlighted || springLoadingState.highlight != .none {
-            theme.accent.withAlphaComponent(0.18).setFill()
-            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-            let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
-            p.fill()
-            theme.accent.setStroke()
-            p.lineWidth = 1.2
-            p.stroke()
-        } else if hovered {
-            theme.controlHover.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
-        }
-
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-        let typeScale = DesignTokens.typography(for: typographyTier)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: typeScale.chromeTabRegularFont,
-            .foregroundColor: theme.inkSecondary,
-        ]
-        let textW = max(10, bounds.width - 18)
-        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
-            "…",
-            attributes: attrs,
-            in: NSRect(x: 6, y: 0, width: textW, height: bounds.height),
-            isFlipped: false,
-            backingScale: scale
-        )
-        let chevronBox = NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
-        GotooSymbolMetrics.drawCenteredSymbol(
-            "chevron.right",
-            pointSize: 8.5,
-            weight: .semibold,
-            tint: theme.inkTertiary,
-            in: chevronBox,
-            backingScale: scale,
-            isFlipped: false
-        )
-        drawKeyboardFocusRingIfNeeded(
-            in: NSRect(x: 1, y: 1, width: max(2, bounds.width - 2), height: max(2, bounds.height - 2)),
-            cornerRadius: 4
-        )
-    }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let op = onValidateDrag?(sender) ?? []
-        let nextHighlight = !op.isEmpty
-        if isDropHighlighted != nextHighlight {
-            isDropHighlighted = nextHighlight
-            needsDisplay = true
-        }
-        return op
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let op = onValidateDrag?(sender) ?? []
-        let nextHighlight = !op.isEmpty
-        if isDropHighlighted != nextHighlight {
-            isDropHighlighted = nextHighlight
-            needsDisplay = true
-        }
-        return op
-    }
-
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let valid = !(onValidateDrag?(draggingInfo) ?? []).isEmpty
-        let options = springLoadingState.enter(target: valid ? true : nil)
-        needsDisplay = true
-        return options
-    }
-
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let valid = !(onValidateDrag?(draggingInfo) ?? []).isEmpty
-        let (options, targetChanged) = springLoadingState.update(target: valid ? true : nil)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            needsDisplay = true
-        }
-        return options
-    }
-
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            needsDisplay = true
-        }
-    }
-
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        let target = springLoadingState.activate(activated)
-        needsDisplay = true
-        if target == true {
-            let urls = FileDragDrop.fileURLs(from: draggingInfo)
-            guard !urls.isEmpty else { return }
-            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-            onDragHoverTriggered?(urls, isCopy, self)
-        }
-    }
-
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        springLoadingState.exit()
-        needsDisplay = true
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        cancelPendingDragHover()
-        isDropHighlighted = false
-        needsDisplay = true
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        cancelPendingDragHover()
-        isDropHighlighted = false
-        needsDisplay = true
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        cancelPendingDragHover()
-        isDropHighlighted = false
-        needsDisplay = true
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        cancelPendingDragHover()
-        isDropHighlighted = false
-        needsDisplay = true
-        let urls = FileDragDrop.fileURLs(from: sender)
-        guard !urls.isEmpty else { return false }
-        let isCopy = FileDragDrop.isCopyForced(info: sender)
-        return onPerformDrop?(urls, isCopy, self) ?? false
-    }
-}
-
-@MainActor
-internal final class SegmentButton: GotooFocusableView, NSSpringLoadingDestination {
-    private let title: String
-    internal let url: URL
-    internal let cloudAccountID: UUID?
-    internal let cloudFolderID: String?
-    private let isLast: Bool
-    private let hasSiblingMenu: Bool
-    private let leadingSymbol: String?
-    private let leadingSymbolTint: NSColor?
-    private var hovered = false
-    private var isDropHighlighted = false
-    private var springLoadingState = SpringLoadingState<URL>()
-
-    var onClick: ((URL) -> Void)?
-    var onShowSiblings: ((URL, NSView) -> Void)?
-    var onDropFiles: (([URL], URL, Bool) -> Void)?
-    var onMoveFocus: ((Int) -> Void)?
-    var segmentTitle: String { title }
-    var typographyTier: TypographyTier = .standard
-
-    init(
-        title: String,
-        url: URL,
-        isLast: Bool,
-        hasSiblingMenu: Bool = true,
-        cloudAccountID: UUID? = nil,
-        cloudFolderID: String? = nil,
-        leadingSymbol: String? = nil,
-        leadingSymbolTint: NSColor? = nil
-    ) {
-        self.title = title
-        self.url = url
-        self.cloudAccountID = cloudAccountID
-        self.cloudFolderID = cloudFolderID
-        self.isLast = isLast
-        self.hasSiblingMenu = hasSiblingMenu
-        self.leadingSymbol = leadingSymbol
-        self.leadingSymbolTint = leadingSymbolTint
-        super.init(frame: .zero)
-        if url.isFileURL {
-            registerForDraggedTypes([.fileURL])
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var focusRingCornerRadius: CGFloat { 4 }
-
-    override func keyDown(with event: NSEvent) {
-        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if mods.isEmpty && event.keyCode == 123 {  // Left arrow
-            onMoveFocus?(-1)
-            return
-        }
-        if mods.isEmpty && event.keyCode == 124 {  // Right arrow
-            onMoveFocus?(1)
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    override func handleKeyboardPrimaryAction() -> Bool {
-        onClick?(url)
-        return true
-    }
-
-    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
-        guard !isLast && hasSiblingMenu else { return false }
-        onShowSiblings?(url, self)
-        return true
-    }
-
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { title }
-    override func accessibilityPerformPress() -> Bool {
-        onClick?(url)
-        return true
-    }
-
-    var chevronHitRect: NSRect {
-        guard !isLast && hasSiblingMenu else { return .zero }
-        let hitW = DesignTokens.minPointerTarget
-        return NSRect(x: max(0, bounds.width - hitW), y: 0, width: min(hitW, bounds.width), height: bounds.height)
-    }
-
-    var segmentClickRect: NSRect {
-        guard !isLast && hasSiblingMenu else { return bounds }
-        return NSRect(x: 0, y: 0, width: max(0, bounds.width - chevronHitRect.width), height: bounds.height)
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let scale = DesignTokens.typography(for: typographyTier)
-        let font = isLast ? scale.chromeTabMediumFont : scale.chromeTabRegularFont
-        let w = (title as NSString).size(withAttributes: [.font: font]).width
-        let minTarget = DesignTokens.minPointerTarget
-        let leadingW: CGFloat = leadingSymbol != nil ? 17 : 0
-        let labelW = max(minTarget, ceil(w) + 12 + leadingW)
-        let trailingW: CGFloat = isLast ? 0 : (hasSiblingMenu ? minTarget : 14)
-        return NSSize(width: min(192, labelW + trailingW), height: minTarget)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
-
-    override func mouseDown(with event: NSEvent) {
-        clearKeyboardFocusRing()
-        let pt = convert(event.locationInWindow, from: nil)
-        if !isLast && hasSiblingMenu && chevronHitRect.contains(pt) {
-            onShowSiblings?(url, self)
-        } else {
-            onClick?(url)
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let trailingReserve: CGFloat = isLast ? 12 : (hasSiblingMenu ? DesignTokens.minPointerTarget + 6 : 22)
-        let textW = max(10, bounds.width - trailingReserve)
-        if springLoadingState.highlight == .emphasized {
-            theme.accent.withAlphaComponent(0.28).setFill()
-            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-            let p = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
-            p.fill()
-            theme.accent.setStroke()
-            p.lineWidth = 1.8
-            p.stroke()
-        } else if isDropHighlighted || springLoadingState.highlight != .none {
-            theme.accent.withAlphaComponent(0.18).setFill()
-            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-            let p = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
-            p.fill()
-            theme.accent.setStroke()
-            p.lineWidth = 1.2
-            p.stroke()
-        } else if hovered {
-            theme.controlHover.setFill()
-            let pillRect = (isLast || !hasSiblingMenu) ? bounds : segmentClickRect
-            NSBezierPath(
-                roundedRect: NSRect(x: pillRect.minX, y: 0, width: max(12, pillRect.width), height: bounds.height),
-                xRadius: DesignTokens.radiusMicro,
-                yRadius: DesignTokens.radiusMicro
-            ).fill()
-        }
-
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-        let typeScale = DesignTokens.typography(for: typographyTier)
-        let font = isLast ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont
-        let color = isLast ? theme.inkPrimary : theme.inkSecondary
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        let leadingReserve: CGFloat = leadingSymbol != nil ? 17 : 0
-        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
-            title,
-            attributes: attrs,
-            in: NSRect(x: 6 + leadingReserve, y: 0, width: max(10, textW - leadingReserve), height: bounds.height),
-            isFlipped: false,
-            backingScale: scale
-        )
-        if let leadingSymbol {
-            let iconBox = NSRect(x: 6, y: textMidY - bounds.height / 2, width: 13, height: bounds.height)
-            GotooSymbolMetrics.drawCenteredSymbol(
-                leadingSymbol,
-                pointSize: 11,
-                weight: .medium,
-                tint: leadingSymbolTint ?? color,
-                in: iconBox,
-                backingScale: scale,
-                isFlipped: false
-            )
-        }
-
-        if !isLast {
-            let chevronBox =
-                hasSiblingMenu
-                ? NSRect(x: chevronHitRect.minX, y: textMidY - bounds.height / 2, width: chevronHitRect.width, height: bounds.height)
-                : NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
-            GotooSymbolMetrics.drawCenteredSymbol(
-                "chevron.right",
-                pointSize: 8.5,
-                weight: .semibold,
-                tint: theme.inkTertiary,
-                in: chevronBox,
-                backingScale: scale,
-                isFlipped: false
-            )
-        }
-
-        let focusW = (isLast || !hasSiblingMenu) ? bounds.width : max(12, bounds.width - 12)
-        drawKeyboardFocusRingIfNeeded(
-            in: NSRect(x: 1, y: 1, width: max(2, focusW - 2), height: max(2, bounds.height - 2)),
-            cornerRadius: 4
-        )
-    }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        validateSegmentDrop(sender)
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        validateSegmentDrop(sender)
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        springLoadingState.exit()
-        isDropHighlighted = false
-        needsDisplay = true
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        springLoadingState.exit()
-        isDropHighlighted = false
-        needsDisplay = true
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        springLoadingState.exit()
-        isDropHighlighted = false
-        needsDisplay = true
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        springLoadingState.exit()
-        isDropHighlighted = false
-        needsDisplay = true
-        let urls = FileDragDrop.fileURLs(from: sender)
-        guard url.isFileURL, !urls.isEmpty else { return false }
-        let isCopy = FileDragDrop.isCopyForced(info: sender)
-        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: url, forceCopy: isCopy).isEmpty else {
-            return false
-        }
-        onDropFiles?(urls, url, isCopy)
-        return true
-    }
-
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetURL(for: draggingInfo)
-        let options = springLoadingState.enter(target: target)
-        needsDisplay = true
-        return options
-    }
-
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetURL(for: draggingInfo)
-        let (options, targetChanged) = springLoadingState.update(target: target)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            needsDisplay = true
-        }
-        return options
-    }
-
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            needsDisplay = true
-        }
-    }
-
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        let target = springLoadingState.activate(activated)
-        needsDisplay = true
-        if let target {
-            onClick?(target)
-        }
-    }
-
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        springLoadingState.exit()
-        needsDisplay = true
-    }
-
-    private func springLoadingTargetURL(for sender: NSDraggingInfo) -> URL? {
-        guard !isLast, url.isFileURL else { return nil }
-        let urls = FileDragDrop.fileURLs(from: sender)
-        guard !urls.isEmpty else { return nil }
-        let isCopy = FileDragDrop.isCopyForced(info: sender)
-        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: url, forceCopy: isCopy)
-        return op.isEmpty ? nil : url
-    }
-
-    private func validateSegmentDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard url.isFileURL else { return [] }
-        let urls = FileDragDrop.fileURLs(from: sender)
-        let isCopy = FileDragDrop.isCopyForced(info: sender)
-        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: url, forceCopy: isCopy)
-        let nextHighlight = !op.isEmpty
-        if isDropHighlighted != nextHighlight {
-            isDropHighlighted = nextHighlight
-            needsDisplay = true
-        }
-        return op
     }
 }

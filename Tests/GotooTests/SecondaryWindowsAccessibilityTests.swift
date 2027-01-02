@@ -899,7 +899,12 @@ struct SecondaryWindowsAccessibilityTests {
         #expect(harness.poster.posted.count == countAfterNav + 1)
         let filterAnnouncement = try #require(harness.poster.posted.last)
         #expect(filterAnnouncement.priority == .medium)
-        #expect(filterAnnouncement.message == "匹配 1 项")
+        let expectedFilterMessage = GotooL10n.format(
+            "archiveInspector.stats.matchCountFormat",
+            defaultValue: "%lld matches",
+            Int64(1)
+        )
+        #expect(filterAnnouncement.message == expectedFilterMessage)
         #expect((filterAnnouncement.element as AnyObject?) === controller.window)
 
         // Clearing search back to non-search view does not emit an extra filter announcement.
@@ -960,7 +965,11 @@ struct SecondaryWindowsAccessibilityTests {
         #expect(harness.poster.posted.count == countBeforeExtract + 1)
         let extractAnnouncement = try #require(harness.poster.posted.last)
         #expect(extractAnnouncement.priority == .medium)
-        #expect(extractAnnouncement.message == "已将全量解压加入任务队列")
+        let expectedExtractQueued = GotooL10n.text(
+            "archiveInspector.status.queuedExtractAll",
+            defaultValue: "Queued full archive extraction"
+        )
+        #expect(extractAnnouncement.message == expectedExtractQueued)
         #expect((extractAnnouncement.element as AnyObject?) === controller.window)
     }
 
