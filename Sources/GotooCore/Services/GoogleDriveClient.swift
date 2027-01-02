@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import Security
 import UniformTypeIdentifiers
-import os
 
 // MARK: - Google Drive 客户端（主平台）
 
@@ -1564,7 +1563,6 @@ private struct DriveFile: Decodable {
     let parents: [String]?
     let trashed: Bool?
     let md5Checksum: String?
-    let driveId: String?
 }
 
 private struct DriveParentsOnly: Decodable {

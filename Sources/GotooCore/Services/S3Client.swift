@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import os
 
 // MARK: - S3 Provider Presets
 
@@ -168,7 +167,6 @@ public struct S3ErrorResponse: Sendable, Equatable {
 
 public enum S3SigV4Signer: Sendable {
     public static let emptyPayloadSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    public static let unsignedPayload = "UNSIGNED-PAYLOAD"
 
     public struct SignedRequestComponents: Sendable, Equatable {
         public let canonicalRequest: String
@@ -493,7 +491,6 @@ public enum S3XMLCodec: Sendable {
 private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
     var buckets: [S3BucketInfo] = []
     private var inBucket = false
-    private var currentElement = ""
     private var currentText = ""
     private var currentName = ""
     private var currentDate: Date?
@@ -505,7 +502,6 @@ private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String] = [:]
     ) {
-        currentElement = elementName
         currentText = ""
         if elementName == "Bucket" {
             inBucket = true
@@ -537,7 +533,6 @@ private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
                 inBucket = false
             }
         }
-        currentElement = ""
         currentText = ""
     }
 }
@@ -954,32 +949,6 @@ public final class S3Client: Sendable {
         } while continuationToken != nil
 
         return entries
-    }
-
-    public func headObject(
-        config: ServerConnectionConfig,
-        bucket: String,
-        key: String,
-        credentials: S3Credentials,
-        tailscaleRoute: TailscaleDialRoute? = nil
-    ) async throws -> S3ObjectInfo {
-        guard let url = Self.buildEndpointURL(config: config, bucket: bucket, key: key) else {
-            throw FileOpError(message: GotooL10n.text("s3.error.invalidEndpoint", defaultValue: "Invalid S3 endpoint URL"))
-        }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.httpMethod = "HEAD"
-        S3SigV4Signer.signRequest(
-            &request,
-            payloadHash: S3SigV4Signer.emptyPayloadSHA256,
-            credentials: credentials,
-            region: config.effectiveS3Region
-        )
-        let (data, response) = try await send(request, config: config, tailscaleRoute: tailscaleRoute)
-        try validateHTTP(response: response, data: data, action: "HeadObject")
-        let size = Int64(response.value(forHTTPHeaderField: "Content-Length") ?? "") ?? 0
-        let eTag = response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        let contentType = response.value(forHTTPHeaderField: "Content-Type")
-        return S3ObjectInfo(key: key, size: size, lastModified: nil, eTag: eTag, contentType: contentType)
     }
 
     public func getObjectData(

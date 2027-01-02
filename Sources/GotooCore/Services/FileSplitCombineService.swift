@@ -250,8 +250,6 @@ public enum FileSplitCombineService {
         case notRequested
         case noCRCFile
         case verified(crc32Hex: String)
-        case sizeMismatch(expected: Int64, actual: Int64)
-        case crcMismatch(expected: String, actual: String)
     }
 
     public struct CombineResult: Equatable, Sendable {
