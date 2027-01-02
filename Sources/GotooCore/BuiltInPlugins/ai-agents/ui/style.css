@@ -225,6 +225,16 @@ body {
   justify-content: center;
 }
 
+.app-shell.tier-icon-only .meta-badge.has-icon {
+  padding: 2px 4px;
+  gap: 0;
+}
+
+.app-shell.tier-icon-only .config-dirty-indicator {
+  padding: 2px 4px;
+  gap: 0;
+}
+
 .content-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -302,6 +312,10 @@ body {
   border: var(--agent-border-width) solid var(--agent-border);
   background: var(--agent-surface-raised);
   min-width: 0;
+}
+
+.item-card.is-warning {
+  border: 1px solid color-mix(in srgb, var(--agent-danger) 42%, transparent);
 }
 
 .card-top {
@@ -393,6 +407,21 @@ body {
   background: color-mix(in srgb, var(--agent-danger) 20%, transparent);
 }
 
+.mini-btn.is-active {
+  color: var(--agent-accent);
+  background: var(--agent-accent-soft);
+}
+
+.mini-btn.is-primary {
+  color: var(--agent-accent-fg);
+  background: var(--agent-accent);
+  border-color: transparent;
+}
+
+.mini-btn.is-primary:hover {
+  filter: brightness(1.06);
+}
+
 .badge-row {
   display: flex;
   flex-wrap: wrap;
@@ -419,6 +448,19 @@ body {
 .meta-badge.is-scope-workspace {
   color: var(--agent-accent);
   background: var(--agent-accent-soft);
+}
+
+.meta-badge.is-warning {
+  gap: 3px;
+  color: var(--agent-danger);
+  background: var(--agent-danger-soft);
+  border-color: color-mix(in srgb, var(--agent-danger) 35%, transparent);
+  font-weight: 500;
+}
+
+.meta-badge.is-warning .icon-svg {
+  width: 11px;
+  height: 11px;
 }
 
 .mono-detail {
@@ -906,6 +948,101 @@ body {
 }
 
 .share-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* Inline Config Drawer */
+.config-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: var(--agent-surface);
+  border: var(--agent-border-width) solid var(--agent-border);
+  min-width: 0;
+}
+
+.config-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.config-dirty-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--agent-accent-soft);
+  color: var(--agent-accent);
+  font-size: calc(9.5px * var(--agent-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.config-dirty-indicator[hidden] {
+  display: none;
+}
+
+.config-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--agent-accent);
+  flex-shrink: 0;
+}
+
+.config-preview {
+  margin: 0;
+  padding: 6px 7px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 5px;
+  border: var(--agent-border-width) solid var(--agent-border);
+  background: var(--agent-surface-raised);
+  color: var(--agent-ink-primary);
+  font-family: var(--agent-font-mono);
+  font-size: calc(10px * var(--agent-text-scale));
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.config-editor {
+  width: 100%;
+  min-height: 120px;
+  max-height: 240px;
+  resize: vertical;
+  padding: 6px 7px;
+  border-radius: 5px;
+  border: var(--agent-border-width) solid var(--agent-border);
+  background: var(--agent-surface-raised);
+  color: var(--agent-ink-primary);
+  font-family: var(--agent-font-mono);
+  font-size: calc(10px * var(--agent-text-scale));
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.config-editor:focus-visible {
+  outline: 1.5px solid var(--agent-accent);
+  outline-offset: 1px;
+}
+
+.config-editor:disabled {
+  opacity: 0.6;
+}
+
+.config-drawer-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;

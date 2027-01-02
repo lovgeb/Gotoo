@@ -19,6 +19,7 @@ public final class FileColumnsView: NSView {
     public var onCancelOrClearSelection: (() -> Void)?
     public var onInlineRename: ((FileEntry, String, Int) -> Void)?
     public var onInlineRenameFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)?
+    public var onInlineRenameFormatCycle: ((Int) -> Bool)?
     public var onInlineRenameTextChanged: ((String) -> Void)?
     public var onInlineRenameEnded: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
@@ -614,6 +615,9 @@ public final class FileColumnsView: NSView {
             showFormatPicker: showFormatPicker,
             onFormatBarStart: { [weak self] anchor, initialName, applyPreset in
                 self?.onInlineRenameFormatBarStart?(anchor, initialName, applyPreset)
+            },
+            onFormatCycle: { [weak self] delta in
+                self?.onInlineRenameFormatCycle?(delta) ?? false
             },
             onTextChanged: { [weak self] text in
                 self?.onInlineRenameTextChanged?(text)
@@ -1941,6 +1945,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     func startInlineRename(
         showFormatPicker: Bool = false,
         onFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)? = nil,
+        onFormatCycle: ((Int) -> Bool)? = nil,
         onTextChanged: ((String) -> Void)? = nil,
         onEnded: (() -> Void)? = nil,
         onCommit: @escaping (FileEntry, String) -> Void
@@ -1981,6 +1986,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             }
         }
         if showFormatPicker && !entry.isDirectory {
+            field.onFormatCycle = { delta in
+                onFormatCycle?(delta) ?? false
+            }
             onFormatBarStart?(field, entry.name) { [weak field] preset in
                 field?.applyFormatPreset(preset)
             }

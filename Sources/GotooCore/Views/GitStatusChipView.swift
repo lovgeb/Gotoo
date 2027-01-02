@@ -3,9 +3,18 @@ import Foundation
 
 /// Compact, strictly read-only trailing Git status chip rendered in `StatusBarPathView` and `PathBarView`.
 @MainActor
-public final class GitStatusChipButton: GotooFocusableView {
+public final class GitStatusChipButton: GotooFocusableView, TextScaleResponsive {
 
     public var onClick: ((GitStatusChipButton) -> Void)?
+    public var onAccessibilityNotificationPostedForTesting: ((NSAccessibility.Notification) -> Void)?
+    public var isPopoverExpanded: Bool = false {
+        didSet {
+            guard isPopoverExpanded != oldValue else { return }
+            setAccessibilityExpanded(isPopoverExpanded)
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            onAccessibilityNotificationPostedForTesting?(.valueChanged)
+        }
+    }
     public var typographyTier: TypographyTier = .standard {
         didSet {
             guard oldValue != typographyTier else { return }
@@ -26,6 +35,7 @@ public final class GitStatusChipButton: GotooFocusableView {
         super.init(frame: frameRect)
         wantsLayer = true
         isHidden = true
+        setAccessibilityExpanded(false)
     }
 
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -36,6 +46,7 @@ public final class GitStatusChipButton: GotooFocusableView {
         if status == nil {
             isHovered = false
             isPressed = false
+            isPopoverExpanded = false
             GotooTooltipController.shared.hide(for: self)
         }
         let a11y = accessibilitySummary(for: status)
@@ -45,6 +56,11 @@ public final class GitStatusChipButton: GotooFocusableView {
     }
 
     public func applyTheme() {
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
         needsDisplay = true
     }
 
@@ -61,7 +77,8 @@ public final class GitStatusChipButton: GotooFocusableView {
 
     public override var intrinsicContentSize: NSSize {
         guard status != nil else { return .zero }
-        return NSSize(width: idealWidth(maxWidth: 156), height: 20)
+        let height = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+        return NSSize(width: idealWidth(maxWidth: 156), height: height)
     }
 
     public override func handleKeyboardPrimaryAction() -> Bool {
@@ -75,6 +92,7 @@ public final class GitStatusChipButton: GotooFocusableView {
     public override func isAccessibilityElement() -> Bool { !isHidden && status != nil }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func accessibilityLabel() -> String? { accessibilitySummary(for: status) }
+    public override func isAccessibilityExpanded() -> Bool { isPopoverExpanded }
     public override func accessibilityPerformPress() -> Bool {
         handleKeyboardPrimaryAction()
     }
@@ -264,13 +282,29 @@ public final class GitStatusChipButton: GotooFocusableView {
 
 /// Strictly read-only popover displaying categorized Git changes plus Copy Branch Name and Open in Terminal actions.
 @MainActor
-public final class GitStatusPopoverController: NSViewController {
+public final class GitStatusPopoverController: NSViewController, TextScaleResponsive {
+
+    private struct FileListSectionViews {
+        let headerLabel: NSTextField
+        let rows: [GitChangedFileRowView]
+    }
+
+    private struct HeaderMetrics {
+        let topPad: CGFloat
+        let iconSize: CGFloat
+        let branchH: CGFloat
+        let summaryGap: CGFloat
+        let summaryH: CGFloat
+        let totalHeight: CGFloat
+    }
 
     public let status: GitRepositoryStatus
     public var onOpenInTerminal: ((URL) -> Void)?
     public var onCopyBranchName: ((String) -> Void)?
     public var onSelectFile: ((URL) -> Void)?
     public var onRequestClose: (() -> Void)?
+    internal var onPreferredSizeChanged: ((NSSize) -> Void)?
+    internal var screenVisibleFrameOverrideForTesting: NSRect?
 
     private let headerIconView = GotooCenteredSymbolView(
         symbol: "arrow.triangle.branch",
@@ -294,12 +328,20 @@ public final class GitStatusPopoverController: NSViewController {
     private let footerDivider = NSView(frame: .zero)
     private let copyBranchButton: GotooPillButton
     private let openTerminalButton: GotooPillButton
+    private var emptyLabel: NSTextField?
+    private var sectionViews: [FileListSectionViews] = []
+    private var truncatedNoteLabel: NSTextField?
     private var fileRowViews: [GitChangedFileRowView] = []
 
     public var displayedModifiedCountForTesting: Int { status.modifiedFiles.count }
     public var displayedUntrackedCountForTesting: Int { status.untrackedFiles.count }
     public var displayedDeletedCountForTesting: Int { status.deletedFiles.count }
     public var fileRowViewsForTesting: [GotooFocusableView] { fileRowViews }
+    public var copyBranchButtonForTesting: GotooPillButton { copyBranchButton }
+    public var openTerminalButtonForTesting: GotooPillButton { openTerminalButton }
+    public var scrollViewForTesting: NSScrollView { scrollView }
+    public var branchLabelForTesting: NSTextField { branchLabel }
+    public var summaryLabelForTesting: NSTextField { summaryLabel }
 
     public init(status: GitRepositoryStatus) {
         self.status = status
@@ -321,9 +363,7 @@ public final class GitStatusPopoverController: NSViewController {
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func loadView() {
-        let popoverWidth: CGFloat = 328
-        let popoverHeight = computePreferredHeight()
-        let root = FlippedGitListView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: popoverHeight))
+        let root = FlippedGitListView(frame: .zero)
         root.wantsLayer = true
         self.view = root
 
@@ -349,17 +389,9 @@ public final class GitStatusPopoverController: NSViewController {
         scrollView.borderType = .noBorder
         scrollView.documentView = listDocumentView
 
-        copyBranchButton.font = DesignTokens.fontSmall(11)
-        copyBranchButton.horizontalPadding = 8
-        copyBranchButton.verticalPadding = 3
-        copyBranchButton.symbolPointSize = 11
         copyBranchButton.target = self
         copyBranchButton.action = #selector(handleCopyBranchClicked)
 
-        openTerminalButton.font = DesignTokens.fontSmall(11)
-        openTerminalButton.horizontalPadding = 8
-        openTerminalButton.verticalPadding = 3
-        openTerminalButton.symbolPointSize = 11
         openTerminalButton.target = self
         openTerminalButton.action = #selector(handleOpenTerminalClicked)
 
@@ -376,9 +408,72 @@ public final class GitStatusPopoverController: NSViewController {
             root.addSubview(subview)
         }
 
-        layoutContent(width: popoverWidth, height: popoverHeight)
-        populateFileList(width: popoverWidth)
-        preferredContentSize = NSSize(width: popoverWidth, height: popoverHeight)
+        populateFileList()
+        applyTextScale()
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        let width = view.bounds.width
+        let height = view.bounds.height
+        guard width > 0, height > 0 else { return }
+        layoutContent(width: width, height: height)
+        layoutFileList(width: width)
+    }
+
+    @discardableResult
+    public func rebuildKeyViewLoop(assignInitialFocus: Bool = false) -> [NSView] {
+        guard isViewLoaded else { return [] }
+        let preferred: NSView = fileRowViews.first ?? copyBranchButton
+        let loop = GotooKeyViewLoop.rebuild(
+            in: view.window,
+            orderedRoots: [view],
+            preferredInitialFirstResponder: preferred
+        )
+        if assignInitialFocus, let targetWindow = view.window {
+            let focusTarget = targetWindow.initialFirstResponder ?? preferred
+            targetWindow.makeFirstResponder(focusTarget)
+        }
+        return loop
+    }
+
+    public func applyTextScale() {
+        headerIconView.pointSize = DesignTokens.scaledDimension(13)
+        branchLabel.font = DesignTokens.fontMonoDigits(12.5, weight: .semibold)
+        summaryLabel.font = DesignTokens.fontSmall(11)
+
+        let buttonFont = DesignTokens.fontSmall(11)
+        let buttonSymbolSize = DesignTokens.scaledDimension(11)
+        let buttonPadX = DesignTokens.scaledDimension(8)
+        let buttonPadY = DesignTokens.scaledDimension(3)
+        for button in [copyBranchButton, openTerminalButton] {
+            button.font = buttonFont
+            button.symbolPointSize = buttonSymbolSize
+            button.horizontalPadding = buttonPadX
+            button.verticalPadding = buttonPadY
+            button.invalidateIntrinsicContentSize()
+        }
+
+        emptyLabel?.font = DesignTokens.fontSmall(11.5)
+        let sectionHeaderFont = DesignTokens.fontSection(10.5)
+        for section in sectionViews {
+            section.headerLabel.font = sectionHeaderFont
+            for row in section.rows {
+                row.applyTextScale()
+            }
+        }
+        truncatedNoteLabel?.font = DesignTokens.fontMicro(10)
+
+        let targetSize = resolvedPopoverSize()
+        preferredContentSize = targetSize
+        onPreferredSizeChanged?(targetSize)
+        if isViewLoaded {
+            view.frame.size = targetSize
+            layoutContent(width: targetSize.width, height: targetSize.height)
+            layoutFileList(width: targetSize.width)
+            view.needsLayout = true
+            view.needsDisplay = true
+        }
     }
 
     @objc private func handleCopyBranchClicked() {
@@ -418,12 +513,72 @@ public final class GitStatusPopoverController: NSViewController {
         onRequestClose?()
     }
 
-    private func computePreferredHeight() -> CGFloat {
-        let headerH: CGFloat = 54
-        let footerH: CGFloat = 44
+    private static func fontLineHeight(_ font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+
+    private static func resolvedRowHeight() -> CGFloat {
+        let scaledMin = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+        let badgeH = fontLineHeight(DesignTokens.fontMonoDigits(10, weight: .semibold))
+        let pathH = fontLineHeight(DesignTokens.fontMonoDigits(11))
+        return max(scaledMin, max(badgeH, pathH) + 6)
+    }
+
+    private func resolvedHeaderMetrics() -> HeaderMetrics {
+        let topPad = DesignTokens.scaledDimension(10)
+        let iconSize = max(16, DesignTokens.scaledDimension(16))
+        let branchFont = branchLabel.font ?? DesignTokens.fontMonoDigits(12.5, weight: .semibold)
+        let summaryFont = summaryLabel.font ?? DesignTokens.fontSmall(11)
+        let branchH = max(DesignTokens.scaledDimension(20), Self.fontLineHeight(branchFont) + 4)
+        let summaryGap = max(1, DesignTokens.scaledDimension(1))
+        let summaryH = max(DesignTokens.scaledDimension(18), Self.fontLineHeight(summaryFont) + 4)
+        let bottomPad = DesignTokens.scaledDimension(5)
+        return HeaderMetrics(
+            topPad: topPad,
+            iconSize: iconSize,
+            branchH: branchH,
+            summaryGap: summaryGap,
+            summaryH: summaryH,
+            totalHeight: topPad + branchH + summaryGap + summaryH + bottomPad
+        )
+    }
+
+    private func resolvedFooterMetrics() -> (buttonHeight: CGFloat, footerHeight: CGFloat) {
+        let buttonFont = copyBranchButton.font ?? DesignTokens.fontSmall(11)
+        let scaledMin = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(26))
+        let buttonH = max(
+            scaledMin,
+            Self.fontLineHeight(buttonFont) + DesignTokens.scaledDimension(8),
+            ceil(copyBranchButton.intrinsicContentSize.height),
+            ceil(openTerminalButton.intrinsicContentSize.height)
+        )
+        let footerPadY = DesignTokens.scaledDimension(9)
+        return (buttonH, buttonH + footerPadY * 2)
+    }
+
+    private func computeDesiredSize() -> NSSize {
+        let pad = DesignTokens.scaledDimension(12)
+        let btnGap = DesignTokens.scaledDimension(8)
+        let copyW = ceil(copyBranchButton.intrinsicContentSize.width)
+        let termW = ceil(openTerminalButton.intrinsicContentSize.width)
+        let baseW = DesignTokens.scaledDimension(328)
+        let desiredW = max(baseW, pad * 2 + copyW + btnGap + termW)
+
+        let headerH = resolvedHeaderMetrics().totalHeight
+        let footerH = resolvedFooterMetrics().footerHeight
         if !status.isDirty {
-            return headerH + 56 + footerH
+            let emptyH = max(DesignTokens.scaledDimension(22), Self.fontLineHeight(DesignTokens.fontSmall(11.5)) + 4)
+            let bodyH = max(DesignTokens.scaledDimension(56), emptyH + DesignTokens.scaledDimension(32))
+            return NSSize(width: desiredW, height: headerH + bodyH + footerH)
         }
+
+        let sectionHeaderH = max(DesignTokens.scaledDimension(20), Self.fontLineHeight(DesignTokens.fontSection(10.5)) + 4)
+        let sectionHeaderStride = sectionHeaderH + DesignTokens.scaledDimension(2)
+        let rowH = Self.resolvedRowHeight()
+        let sectionGap = DesignTokens.scaledDimension(4)
+        let noteH = max(DesignTokens.scaledDimension(18), Self.fontLineHeight(DesignTokens.fontMicro(10)) + 4)
+        let noteStride = noteH + DesignTokens.scaledDimension(4)
+
         var rows = 0
         var sections = 0
         if !status.modifiedFiles.isEmpty {
@@ -438,42 +593,89 @@ public final class GitStatusPopoverController: NSViewController {
             sections += 1
             rows += status.deletedFiles.count
         }
-        let bodyH = CGFloat(sections) * 24 + CGFloat(rows) * 22 + (status.isTruncated ? 24 : 0) + 16
-        return headerH + min(240, max(68, bodyH)) + footerH
+
+        let bodyH =
+            DesignTokens.scaledDimension(8)
+            + CGFloat(sections) * (sectionHeaderStride + sectionGap)
+            + CGFloat(rows) * rowH
+            + (status.isTruncated ? noteStride : 0)
+            + DesignTokens.scaledDimension(8)
+        let clampedBodyH = min(DesignTokens.scaledDimension(240), max(DesignTokens.scaledDimension(68), bodyH))
+        return NSSize(width: desiredW, height: headerH + clampedBodyH + footerH)
+    }
+
+    internal func resolvedPopoverSize(for anchorView: NSView? = nil) -> NSSize {
+        let desired = computeDesiredSize()
+        let visibleFrame =
+            screenVisibleFrameOverrideForTesting
+            ?? anchorView?.window?.screen?.visibleFrame
+            ?? (isViewLoaded ? view.window?.screen?.visibleFrame : nil)
+            ?? NSScreen.main?.visibleFrame
+        guard let visibleFrame, visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return desired
+        }
+        let margin: CGFloat = 24
+        let maxW = max(240, floor(visibleFrame.width - margin))
+        let maxH = max(200, floor(visibleFrame.height - margin))
+        return NSSize(width: min(desired.width, maxW), height: min(desired.height, maxH))
     }
 
     private func layoutContent(width: CGFloat, height: CGFloat) {
-        let pad: CGFloat = 12
+        let pad = DesignTokens.scaledDimension(12)
         let dividerH: CGFloat = AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let header = resolvedHeaderMetrics()
+        let iconGap = DesignTokens.scaledDimension(4)
 
-        headerIconView.frame = NSRect(x: pad, y: 10, width: 16, height: 20)
-        branchLabel.frame = NSRect(x: pad + 20, y: 10, width: width - pad * 2 - 20, height: 20)
-        summaryLabel.frame = NSRect(x: pad, y: 31, width: width - pad * 2, height: 18)
+        headerIconView.frame = NSRect(x: pad, y: header.topPad, width: header.iconSize, height: header.branchH)
+        let branchX = pad + header.iconSize + iconGap
+        branchLabel.frame = NSRect(x: branchX, y: header.topPad, width: max(40, width - branchX - pad), height: header.branchH)
+        summaryLabel.frame = NSRect(
+            x: pad,
+            y: header.topPad + header.branchH + header.summaryGap,
+            width: max(40, width - pad * 2),
+            height: header.summaryH
+        )
 
-        let headerBottom: CGFloat = 54
+        let headerBottom = header.totalHeight
         headerDivider.frame = NSRect(x: 0, y: headerBottom, width: width, height: dividerH)
 
-        let footerHeight: CGFloat = 44
-        let footerTop = height - footerHeight
+        let footer = resolvedFooterMetrics()
+        let footerTop = max(headerBottom + dividerH, height - footer.footerHeight)
         footerDivider.frame = NSRect(x: 0, y: footerTop, width: width, height: dividerH)
 
         let scrollY = headerBottom + dividerH
         let scrollH = max(44, footerTop - scrollY)
         scrollView.frame = NSRect(x: 0, y: scrollY, width: width, height: scrollH)
 
-        let btnH: CGFloat = 26
-        let btnY = footerTop + floor((footerHeight - btnH) / 2)
-        let halfW = floor((width - pad * 2 - 8) / 2)
-        copyBranchButton.frame = NSRect(x: pad, y: btnY, width: halfW, height: btnH)
-        openTerminalButton.frame = NSRect(x: pad + halfW + 8, y: btnY, width: width - pad * 2 - halfW - 8, height: btnH)
+        let btnGap = DesignTokens.scaledDimension(8)
+        let availableW = max(0, width - pad * 2 - btnGap)
+        let halfW = floor(availableW / 2)
+        let copyIntrinsicW = ceil(copyBranchButton.intrinsicContentSize.width)
+        let termIntrinsicW = ceil(openTerminalButton.intrinsicContentSize.width)
+        let copyW: CGFloat
+        if copyIntrinsicW <= halfW && termIntrinsicW <= (availableW - halfW) {
+            copyW = halfW
+        } else if copyIntrinsicW + termIntrinsicW <= availableW {
+            let extra = floor((availableW - copyIntrinsicW - termIntrinsicW) / 2)
+            copyW = copyIntrinsicW + extra
+        } else if copyIntrinsicW + termIntrinsicW > 0 {
+            copyW = max(DesignTokens.minPointerTarget, floor(availableW * (copyIntrinsicW / (copyIntrinsicW + termIntrinsicW))))
+        } else {
+            copyW = halfW
+        }
+        let termW = max(DesignTokens.minPointerTarget, availableW - copyW)
+        let btnY = footerTop + floor((footer.footerHeight - footer.buttonHeight) / 2)
+        copyBranchButton.frame = NSRect(x: pad, y: btnY, width: copyW, height: footer.buttonHeight)
+        openTerminalButton.frame = NSRect(x: pad + copyW + btnGap, y: btnY, width: termW, height: footer.buttonHeight)
     }
 
-    private func populateFileList(width: CGFloat) {
+    private func populateFileList() {
         listDocumentView.subviews.forEach { $0.removeFromSuperview() }
+        emptyLabel = nil
+        sectionViews.removeAll()
+        truncatedNoteLabel = nil
         fileRowViews.removeAll()
         let theme = AppState.shared.resolvedTheme
-        let pad: CGFloat = 12
-        var y: CGFloat = 8
 
         if !status.isDirty {
             let emptyText: String
@@ -488,16 +690,15 @@ public final class GitStatusPopoverController: NSViewController {
                     defaultValue: "Working tree is clean"
                 )
             }
-            let emptyLabel = NSTextField.gotooOpticallyCenteredLabel(
+            let label = NSTextField.gotooOpticallyCenteredLabel(
                 emptyText,
                 font: DesignTokens.fontSmall(11.5),
                 textColor: theme.inkSecondary,
                 alignment: .center,
                 lineBreakMode: .byTruncatingTail
             )
-            emptyLabel.frame = NSRect(x: pad, y: 16, width: width - pad * 2, height: 22)
-            listDocumentView.addSubview(emptyLabel)
-            listDocumentView.frame = NSRect(x: 0, y: 0, width: width, height: 54)
+            listDocumentView.addSubview(label)
+            emptyLabel = label
             return
         }
 
@@ -528,24 +729,23 @@ public final class GitStatusPopoverController: NSViewController {
                 font: DesignTokens.fontSection(10.5),
                 textColor: theme.inkSecondary
             )
-            header.frame = NSRect(x: pad, y: y, width: width - pad * 2, height: 20)
             listDocumentView.addSubview(header)
-            y += 22
 
+            var rows: [GitChangedFileRowView] = []
             for file in section.files {
                 let row = GitChangedFileRowView(
                     file: file,
                     badgeTint: section.tint,
-                    frame: NSRect(x: 6, y: y, width: max(60, width - 12), height: 22)
+                    frame: .zero
                 )
                 row.onSelect = { [weak self] in
                     self?.selectFile(file)
                 }
                 listDocumentView.addSubview(row)
+                rows.append(row)
                 fileRowViews.append(row)
-                y += 22
             }
-            y += 4
+            sectionViews.append(FileListSectionViews(headerLabel: header, rows: rows))
         }
 
         if status.isTruncated {
@@ -572,12 +772,53 @@ public final class GitStatusPopoverController: NSViewController {
                 font: DesignTokens.fontMicro(10),
                 textColor: theme.inkTertiary
             )
-            noteLabel.frame = NSRect(x: pad, y: y, width: width - pad * 2, height: 18)
             listDocumentView.addSubview(noteLabel)
-            y += 22
+            truncatedNoteLabel = noteLabel
+        }
+    }
+
+    private func layoutFileList(width: CGFloat) {
+        let pad = DesignTokens.scaledDimension(12)
+        if let emptyLabel {
+            let emptyH = max(DesignTokens.scaledDimension(22), Self.fontLineHeight(emptyLabel.font ?? DesignTokens.fontSmall(11.5)) + 4)
+            let docH = max(scrollView.bounds.height, emptyH + DesignTokens.scaledDimension(32))
+            let emptyY = floor((docH - emptyH) / 2)
+            emptyLabel.frame = NSRect(x: pad, y: emptyY, width: max(40, width - pad * 2), height: emptyH)
+            listDocumentView.frame = NSRect(x: 0, y: 0, width: width, height: docH)
+            return
         }
 
-        listDocumentView.frame = NSRect(x: 0, y: 0, width: width, height: max(y + 4, scrollView.bounds.height))
+        var y = DesignTokens.scaledDimension(8)
+        let headerH = max(DesignTokens.scaledDimension(20), Self.fontLineHeight(DesignTokens.fontSection(10.5)) + 4)
+        let headerStride = headerH + DesignTokens.scaledDimension(2)
+        let rowH = Self.resolvedRowHeight()
+        let rowInsetX = DesignTokens.scaledDimension(6)
+        let rowW = max(60, width - rowInsetX * 2)
+        let sectionGap = DesignTokens.scaledDimension(4)
+
+        for section in sectionViews {
+            section.headerLabel.frame = NSRect(x: pad, y: y, width: max(40, width - pad * 2), height: headerH)
+            y += headerStride
+            for row in section.rows {
+                row.frame = NSRect(x: rowInsetX, y: y, width: rowW, height: rowH)
+                row.layoutSubtreeIfNeeded()
+                y += rowH
+            }
+            y += sectionGap
+        }
+
+        if let noteLabel = truncatedNoteLabel {
+            let noteH = max(DesignTokens.scaledDimension(18), Self.fontLineHeight(noteLabel.font ?? DesignTokens.fontMicro(10)) + 4)
+            noteLabel.frame = NSRect(x: pad, y: y, width: max(40, width - pad * 2), height: noteH)
+            y += noteH + DesignTokens.scaledDimension(4)
+        }
+
+        listDocumentView.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: width,
+            height: max(y + DesignTokens.scaledDimension(4), scrollView.bounds.height)
+        )
     }
 
     private func buildSummaryText() -> String {
@@ -614,6 +855,9 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
 
     public private(set) var activePopover: NSPopover?
     public private(set) var activeController: GitStatusPopoverController?
+    private weak var anchorView: NSView?
+    private weak var previousFirstResponder: NSResponder?
+    private weak var previousWindow: NSWindow?
 
     public func toggle(
         status: GitRepositoryStatus,
@@ -645,7 +889,11 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
         onCopyBranchName: @escaping (String) -> Void,
         onSelectFile: ((URL) -> Void)? = nil
     ) {
-        close()
+        close(restoreFocus: false)
+        self.anchorView = anchorView
+        self.previousFirstResponder = anchorView.window?.firstResponder
+        self.previousWindow = anchorView.window
+
         let controller = GitStatusPopoverController(status: status)
         controller.onOpenInTerminal = onOpenInTerminal
         controller.onCopyBranchName = onCopyBranchName
@@ -658,31 +906,96 @@ public final class GitStatusPopoverPresenter: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
+        popover.appearance = AppState.shared.resolvedTheme.appearance
         popover.contentViewController = controller
-        if anchorView.window != nil {
-            popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
-        } else {
-            _ = controller.view
+        controller.onPreferredSizeChanged = { [weak self, weak popover] size in
+            guard let self, let popover, self.activePopover === popover else { return }
+            popover.contentSize = size
         }
 
         activePopover = popover
         activeController = controller
+        (anchorView as? GitStatusChipButton)?.isPopoverExpanded = true
+
+        controller.loadViewIfNeeded()
+        let resolvedSize = controller.resolvedPopoverSize(for: anchorView)
+        controller.preferredContentSize = resolvedSize
+        popover.contentSize = resolvedSize
+        if anchorView.window != nil {
+            popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
+        }
+
+        controller.rebuildKeyViewLoop(assignInitialFocus: true)
     }
 
     public func close() {
-        activePopover?.performClose(nil)
+        close(restoreFocus: true)
+    }
+
+    private func close(restoreFocus: Bool) {
+        let popoverToClose = activePopover
+        let anchorChip = anchorView as? GitStatusChipButton
         activePopover = nil
         activeController = nil
+        anchorChip?.isPopoverExpanded = false
+        if let popoverToClose, popoverToClose.isShown {
+            popoverToClose.performClose(nil)
+        }
+        if restoreFocus {
+            restoreFocusAfterClose()
+        } else {
+            clearFocusTracking()
+        }
     }
 
     public func popoverDidClose(_ notification: Notification) {
+        if let closedPopover = notification.object as? NSPopover,
+            let activePopover,
+            closedPopover !== activePopover
+        {
+            return
+        }
+        (anchorView as? GitStatusChipButton)?.isPopoverExpanded = false
         activePopover = nil
         activeController = nil
+        restoreFocusAfterClose()
+    }
+
+    private func clearFocusTracking() {
+        anchorView = nil
+        previousFirstResponder = nil
+        previousWindow = nil
+    }
+
+    private func restoreFocusAfterClose() {
+        let anchor = anchorView
+        let prevResponder = previousFirstResponder
+        let prevWindow = previousWindow
+        clearFocusTracking()
+
+        if let anchor, let targetWindow = anchor.window {
+            if anchor.acceptsFirstResponder && targetWindow.makeFirstResponder(anchor) {
+                return
+            }
+            if let prevView = prevResponder as? NSView, prevView.window === targetWindow {
+                _ = targetWindow.makeFirstResponder(prevView)
+                return
+            }
+            if let prevResponder, prevWindow === targetWindow {
+                _ = targetWindow.makeFirstResponder(prevResponder)
+                return
+            }
+            return
+        }
+
+        if let prevView = prevResponder as? NSView, let targetWindow = prevView.window {
+            _ = targetWindow.makeFirstResponder(prevView)
+        }
     }
 }
 
 @MainActor
-private final class GitChangedFileRowView: GotooFocusableView {
+private final class GitChangedFileRowView: GotooFocusableView, TextScaleResponsive {
 
     var onSelect: (() -> Void)?
 
@@ -754,10 +1067,21 @@ private final class GitChangedFileRowView: GotooFocusableView {
         return self
     }
 
+    func applyTextScale() {
+        badgeLabel.font = DesignTokens.fontMonoDigits(10, weight: .semibold)
+        pathLabel.font = DesignTokens.fontMonoDigits(11)
+        needsLayout = true
+        needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
-        badgeLabel.frame = NSRect(x: 6, y: 0, width: 22, height: bounds.height)
-        pathLabel.frame = NSRect(x: 32, y: 0, width: max(40, bounds.width - 38), height: bounds.height)
+        let padX = DesignTokens.scaledDimension(6)
+        let gap = DesignTokens.scaledDimension(4)
+        let badgeW = max(DesignTokens.scaledDimension(22), ceil(badgeLabel.intrinsicContentSize.width) + DesignTokens.scaledDimension(6))
+        badgeLabel.frame = NSRect(x: padX, y: 0, width: badgeW, height: bounds.height)
+        let pathX = padX + badgeW + gap
+        pathLabel.frame = NSRect(x: pathX, y: 0, width: max(40, bounds.width - pathX - padX), height: bounds.height)
     }
 
     override func handleKeyboardPrimaryAction() -> Bool {

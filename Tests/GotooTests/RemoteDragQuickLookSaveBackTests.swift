@@ -220,6 +220,7 @@ struct RemoteDragQuickLookSaveBackTests {
         try fm.createDirectory(at: urlC.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 0x43, count: 2500).write(to: urlC)
         cache.commitMaterializedFile(key: keyC, fileURL: urlC, sessionID: sessionID)
+        cache.waitForPendingCleanups()
 
         #expect(cache.cachedFileURL(key: keyA) == urlA.standardizedFileURL)
         #expect(cache.cachedFileURL(key: keyB) == nil)
@@ -240,6 +241,7 @@ struct RemoteDragQuickLookSaveBackTests {
         #expect(fm.fileExists(atPath: urlA.path))
 
         cache.unpinEditSession(fileURL: urlA)
+        cache.waitForPendingCleanups()
         #expect(!cache.isPinned(fileURL: urlA))
         #expect(!fm.fileExists(atPath: urlA.path))
 

@@ -769,31 +769,31 @@ public enum FileService {
 
     private static let globCache = GlobRegexCache()
 
-    /// 通配符匹配（支持 `*` 与 `?`，大小写不敏感）。
-    public static func matchesGlob(_ name: String, pattern: String) -> Bool {
+    /// Wildcard matching supporting `*` and `?`, optionally case-sensitive (defaults to case-insensitive).
+    public static func matchesGlob(_ name: String, pattern: String, caseSensitive: Bool = false) -> Bool {
         let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
         if isFastPathASCII(name), isFastPathASCII(trimmed) {
             let hasWildcard = trimmed.contains("*") || trimmed.contains("?")
             if !hasWildcard {
-                return asciiCaseInsensitiveEquals(name, trimmed)
+                return caseSensitive ? (name == trimmed) : asciiCaseInsensitiveEquals(name, trimmed)
             } else if trimmed == "*" {
                 return true
             } else if trimmed.first == "*" {
                 let suffix = trimmed.dropFirst()
                 if !suffix.contains("*"), !suffix.contains("?") {
-                    return asciiCaseInsensitiveHasSuffix(name, suffix)
+                    return caseSensitive ? name.hasSuffix(suffix) : asciiCaseInsensitiveHasSuffix(name, suffix)
                 }
             } else if trimmed.last == "*" {
                 let prefix = trimmed.dropLast()
                 if !prefix.contains("*"), !prefix.contains("?") {
-                    return asciiCaseInsensitiveHasPrefix(name, prefix)
+                    return caseSensitive ? name.hasPrefix(prefix) : asciiCaseInsensitiveHasPrefix(name, prefix)
                 }
             }
         }
 
-        guard let re = globCache.regex(for: trimmed) else {
+        guard let re = globCache.regex(for: trimmed, caseSensitive: caseSensitive) else {
             return false
         }
         let range = NSRange(name.startIndex..<name.endIndex, in: name)
@@ -1595,6 +1595,22 @@ public enum FileService {
         let tagMeta: (names: [String], colorIndices: [String: Int]) = rawTagNames.isEmpty ? ([], [:]) : readFinderTagMetadata(for: url)
         let resolvedTagNames = tagMeta.names.isEmpty ? rawTagNames : tagMeta.names
 
+        let symlinkTarget: String?
+        let isBrokenSymlink: Bool
+        if isSym {
+            symlinkTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: path)
+            var targetStat = stat()
+            if stat(path, &targetStat) == 0 {
+                isBrokenSymlink = false
+            } else {
+                let errCode = errno
+                isBrokenSymlink = (errCode != EACCES && errCode != EPERM)
+            }
+        } else {
+            symlinkTarget = nil
+            isBrokenSymlink = false
+        }
+
         return FileEntry(
             url: url,
             name: url.lastPathComponent,
@@ -1613,7 +1629,9 @@ public enum FileService {
             isExecutable: values?.isExecutable ?? false,
             isRemote: false,
             cloudSyncState: syncState,
-            sizeOnDisk: sizeOnDisk
+            sizeOnDisk: sizeOnDisk,
+            symlinkTarget: symlinkTarget,
+            isBrokenSymlink: isBrokenSymlink
         )
     }
 
@@ -2062,8 +2080,92 @@ public enum FileService {
 
     // MARK: - 基础文件操作
 
+    public enum RenameGuardrailPrompt: Equatable, Sendable {
+        case leadingDot(itemName: String)
+        case extensionChange(oldExtension: String, newExtension: String)
+        case extensionAddition(newExtension: String)
+        case extensionRemoval(oldExtension: String)
+    }
+
     public static func isValidItemName(_ trimmed: String) -> Bool {
-        !trimmed.isEmpty && trimmed != "." && trimmed != ".." && !trimmed.contains("/") && !trimmed.contains("\0")
+        !trimmed.isEmpty
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains("/")
+            && !trimmed.contains(":")
+            && !trimmed.contains("\0")
+    }
+
+    public static func validateItemName(_ trimmed: String) -> FileOpError? {
+        if trimmed.contains("/") || trimmed.contains(":") {
+            return FileOpError(
+                message: GotooL10n.text(
+                    "fileOp.error.invalidNameCharacters",
+                    defaultValue: "Item names cannot contain \"/\" or \":\""
+                )
+            )
+        }
+        guard isValidItemName(trimmed) else {
+            return FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name"))
+        }
+        return nil
+    }
+
+    public static func renameGuardrailPrompts(
+        for entry: FileEntry,
+        targetName: String,
+        skipExtensionCheck: Bool = false
+    ) -> [RenameGuardrailPrompt] {
+        renameGuardrailPrompts(
+            currentName: entry.name,
+            targetName: targetName,
+            isEffectiveFolder: entry.isEffectiveFolder,
+            skipExtensionCheck: skipExtensionCheck
+        )
+    }
+
+    public static func renameGuardrailPrompts(
+        currentName: String,
+        targetName: String,
+        isEffectiveFolder: Bool,
+        skipExtensionCheck: Bool = false
+    ) -> [RenameGuardrailPrompt] {
+        let trimmed = targetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != currentName else { return [] }
+
+        var prompts: [RenameGuardrailPrompt] = []
+
+        if !currentName.hasPrefix(".") && trimmed.hasPrefix(".") {
+            prompts.append(.leadingDot(itemName: trimmed))
+        }
+
+        if !isEffectiveFolder && !skipExtensionCheck {
+            let oldExtension = fileExtension(for: currentName)
+            let newExtension = fileExtension(for: trimmed)
+            if oldExtension.caseInsensitiveCompare(newExtension) != .orderedSame {
+                switch (oldExtension.isEmpty, newExtension.isEmpty) {
+                case (false, false):
+                    prompts.append(.extensionChange(oldExtension: oldExtension, newExtension: newExtension))
+                case (true, false):
+                    prompts.append(.extensionAddition(newExtension: newExtension))
+                case (false, true):
+                    prompts.append(.extensionRemoval(oldExtension: oldExtension))
+                case (true, true):
+                    break
+                }
+            }
+        }
+
+        return prompts
+    }
+
+    private static func fileExtension(for name: String) -> String {
+        guard let dotIndex = name.lastIndex(of: ".") else { return "" }
+        let stem = name[..<dotIndex]
+        guard !stem.isEmpty, !stem.allSatisfy({ $0 == "." }) else { return "" }
+        let afterDot = name.index(after: dotIndex)
+        guard afterDot < name.endIndex else { return "" }
+        return String(name[afterDot...])
     }
 
     public static func itemExistsAtPath(_ path: String, fm: FileManager = .default) -> Bool {
@@ -2089,38 +2191,119 @@ public enum FileService {
         return dstPath.hasPrefix(prefix)
     }
 
+    public struct LocalTransferResult: Sendable {
+        public let pairs: [(from: URL, to: URL)]
+        public let replacedTrashPairs: [(original: URL, trashed: URL)]
+
+        public init(
+            pairs: [(from: URL, to: URL)],
+            replacedTrashPairs: [(original: URL, trashed: URL)] = []
+        ) {
+            self.pairs = pairs
+            self.replacedTrashPairs = replacedTrashPairs
+        }
+    }
+
     private static func atomicTempURL(nextTo target: URL) -> URL {
         target.deletingLastPathComponent().appendingPathComponent(".gotoo-tmp-\(UUID().uuidString)")
     }
 
-    private static func performAtomicOverwrite(at target: URL, fm: FileManager, writeTemp: (URL) throws -> Void) throws {
-        let tempURL = atomicTempURL(nextTo: target)
+    internal static func isTrashUnsupportedError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        let isFeatureUnsupported =
+            (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.featureUnsupported.rawValue)
+            || (underlying.map { $0.domain == NSCocoaErrorDomain && $0.code == CocoaError.featureUnsupported.rawValue } ?? false)
+        let isNotSupportedPOSIX =
+            isPOSIXError(nsError, code: .ENOTSUP)
+            || isPOSIXError(nsError, code: .EOPNOTSUPP)
+            || (underlying.map { isPOSIXError($0, code: .ENOTSUP) || isPOSIXError($0, code: .EOPNOTSUPP) } ?? false)
+        return isFeatureUnsupported || isNotSupportedPOSIX
+    }
+
+    private static func trashUnsupportedForReplaceError(for target: URL) -> FileOpError {
+        FileOpError(
+            message: String(
+                format: GotooL10n.text(
+                    "fileOp.error.trashUnsupportedForReplace",
+                    defaultValue: "Cannot move \"%@\" to the Trash because this volume does not support Trash."
+                ),
+                target.lastPathComponent
+            ),
+            recoverySuggestion: GotooL10n.text(
+                "fileOp.recovery.trashUnsupportedForReplace",
+                defaultValue: "Choose Keep Both or delete the existing item manually before replacing."
+            )
+        )
+    }
+
+    @discardableResult
+    internal static func placeStagedItemReplacingTargetWithTrash(
+        stagedURL: URL,
+        target: URL,
+        fm: FileManager = .default,
+        trashHandler: ((URL) throws -> URL?)? = nil
+    ) throws -> (original: URL, trashed: URL)? {
+        guard itemExistsAtPath(target.path, fm: fm) else {
+            try fm.moveItem(at: stagedURL, to: target)
+            return nil
+        }
+
+        let trashedURL: URL?
         do {
-            try writeTemp(tempURL)
-            if itemExistsAtPath(target.path, fm: fm) {
-                var st = stat()
-                let targetIsSymlink = (lstat(target.path, &st) == 0) && ((st.st_mode & S_IFMT) == S_IFLNK)
-                var tempSt = stat()
-                let tempIsDir = (lstat(tempURL.path, &tempSt) == 0) && ((tempSt.st_mode & S_IFMT) == S_IFDIR)
-                if targetIsSymlink || tempIsDir {
-                    // replaceItemAt fails across dir/symlink boundaries; move backup aside first
-                    let backup = atomicTempURL(nextTo: target)
-                    try fm.moveItem(at: target, to: backup)
-                    do {
-                        try fm.moveItem(at: tempURL, to: target)
-                        try? fm.removeItem(at: backup)
-                    } catch {
-                        try? fm.moveItem(at: backup, to: target)
-                        throw error
-                    }
-                } else {
-                    _ = try fm.replaceItemAt(target, withItemAt: tempURL)
-                }
+            if let trashHandler {
+                trashedURL = try trashHandler(target)
             } else {
-                try fm.moveItem(at: tempURL, to: target)
+                var resulting: NSURL?
+                try fm.trashItem(at: target, resultingItemURL: &resulting)
+                trashedURL = resulting as URL?
             }
         } catch {
-            try? fm.removeItem(at: tempURL)
+            if isTrashUnsupportedError(error) {
+                throw trashUnsupportedForReplaceError(for: target)
+            }
+            throw error
+        }
+
+        do {
+            try fm.moveItem(at: stagedURL, to: target)
+        } catch {
+            if let trashedURL {
+                try? fm.moveItem(at: trashedURL, to: target)
+            }
+            throw error
+        }
+        return trashedURL.map { (original: target, trashed: $0) }
+    }
+
+    @discardableResult
+    internal static func performTrashBackedOverwrite(
+        at target: URL,
+        fm: FileManager = .default,
+        trashHandler: ((URL) throws -> URL?)? = nil,
+        rollbackStaged: ((URL) -> Void)? = nil,
+        stageItem: (URL) throws -> Void
+    ) throws -> (original: URL, trashed: URL)? {
+        let tempURL = atomicTempURL(nextTo: target)
+        let cleanupStaged: (URL) -> Void = { staged in
+            if let rollbackStaged {
+                rollbackStaged(staged)
+            } else {
+                try? fm.removeItem(at: staged)
+            }
+        }
+        do {
+            try stageItem(tempURL)
+            return try placeStagedItemReplacingTargetWithTrash(
+                stagedURL: tempURL,
+                target: target,
+                fm: fm,
+                trashHandler: trashHandler
+            )
+        } catch {
+            if itemExistsAtPath(tempURL.path, fm: fm) {
+                cleanupStaged(tempURL)
+            }
             throw error
         }
     }
@@ -2309,8 +2492,8 @@ public enum FileService {
     public static func rename(url: URL, to newName: String) -> Result<URL, FileOpError> {
         let fm = FileManager.default
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isValidItemName(trimmed) else {
-            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name")))
+        if let validationError = validateItemName(trimmed) {
+            return .failure(validationError)
         }
         let parent = url.deletingLastPathComponent()
         let target = parent.appendingPathComponent(trimmed)
@@ -2560,6 +2743,14 @@ public enum FileService {
         to destination: URL,
         conflict: ConflictPolicy = .keepBoth
     ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        copyURLsDetailed(urls, to: destination, conflict: conflict).map(\.pairs)
+    }
+
+    public static func copyURLsDetailed(
+        _ urls: [URL],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<LocalTransferResult, FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: destination.path) else {
             return .failure(
@@ -2572,6 +2763,7 @@ public enum FileService {
             )
         }
         var copied: [(from: URL, to: URL)] = []
+        var replacedTrashPairs: [(original: URL, trashed: URL)] = []
         var failures: [String] = []
         for src in urls {
             if isSelfOrDescendant(source: src, destination: destination) {
@@ -2605,16 +2797,21 @@ public enum FileService {
                 }
                 if effectiveConflict == .merge && itemExistsAtPath(target.path, fm: fm) {
                     if isRealDirectory(src) && isRealDirectory(target) {
+                        let mergeReplaced = OSAllocatedUnfairLock<[(original: URL, trashed: URL)]>(initialState: [])
                         if case .failure(let err) = mergeDirectoryStreaming(
                             from: src,
                             to: target,
                             fileConflictPolicy: .keepBoth,
                             isCancelled: { false },
+                            onReplacedTarget: { pair in
+                                mergeReplaced.withLock { $0.append(pair) }
+                            },
                             onBytesCopied: { _ in }
                         ) {
                             failures.append(formatItemFailure(name: src.lastPathComponent, reason: err.message))
                             continue
                         }
+                        replacedTrashPairs.append(contentsOf: mergeReplaced.withLock { $0 })
                         copied.append((src, target))
                         continue
                     }
@@ -2624,8 +2821,10 @@ public enum FileService {
                     continue
                 }
                 if (effectiveConflict == .overwrite || effectiveConflict == .resume) && itemExistsAtPath(target.path, fm: fm) {
-                    try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                    if let trashedPair = try performTrashBackedOverwrite(at: target, fm: fm) { tempURL in
                         try fm.copyItem(at: src, to: tempURL)
+                    } {
+                        replacedTrashPairs.append(trashedPair)
                     }
                 } else {
                     try fm.copyItem(at: src, to: target)
@@ -2636,7 +2835,7 @@ public enum FileService {
             }
         }
         if failures.isEmpty {
-            return .success(copied)
+            return .success(LocalTransferResult(pairs: copied, replacedTrashPairs: replacedTrashPairs))
         }
         return .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
@@ -2654,6 +2853,14 @@ public enum FileService {
         to destination: URL,
         conflict: ConflictPolicy = .keepBoth
     ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        moveURLsDetailed(urls, to: destination, conflict: conflict).map(\.pairs)
+    }
+
+    public static func moveURLsDetailed(
+        _ urls: [URL],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<LocalTransferResult, FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: destination.path) else {
             return .failure(
@@ -2666,6 +2873,7 @@ public enum FileService {
             )
         }
         var moved: [(from: URL, to: URL)] = []
+        var replacedTrashPairs: [(original: URL, trashed: URL)] = []
         var failures: [String] = []
         for src in urls {
             if isSelfOrDescendant(source: src, destination: destination) {
@@ -2705,17 +2913,22 @@ public enum FileService {
                     }
                 } else if effectiveConflict == .merge && itemExistsAtPath(target.path, fm: fm) {
                     if isRealDirectory(src) && isRealDirectory(target) {
+                        let mergeReplaced = OSAllocatedUnfairLock<[(original: URL, trashed: URL)]>(initialState: [])
                         if case .failure(let err) = mergeDirectoryStreaming(
                             from: src,
                             to: target,
                             fileConflictPolicy: .keepBoth,
                             isCancelled: { false },
+                            onReplacedTarget: { pair in
+                                mergeReplaced.withLock { $0.append(pair) }
+                            },
                             onBytesCopied: { _ in }
                         ) {
                             failures.append(formatItemFailure(name: src.lastPathComponent, reason: err.message))
                             continue
                         }
                         try fm.removeItem(at: src)
+                        replacedTrashPairs.append(contentsOf: mergeReplaced.withLock { $0 })
                         moved.append((src, target))
                         continue
                     }
@@ -2724,8 +2937,18 @@ public enum FileService {
                     moved.append((src, fallbackTarget))
                     continue
                 } else if (effectiveConflict == .overwrite || effectiveConflict == .resume) && itemExistsAtPath(target.path, fm: fm) {
-                    try performAtomicOverwrite(at: target, fm: fm) { tempURL in
-                        try fm.moveItem(at: src, to: tempURL)
+                    let trashedPair = try performTrashBackedOverwrite(
+                        at: target,
+                        fm: fm,
+                        rollbackStaged: { staged in
+                            try? fm.moveItem(at: staged, to: src)
+                        },
+                        stageItem: { tempURL in
+                            try fm.moveItem(at: src, to: tempURL)
+                        }
+                    )
+                    if let trashedPair {
+                        replacedTrashPairs.append(trashedPair)
                     }
                 } else {
                     try fm.moveItem(at: src, to: target)
@@ -2736,7 +2959,7 @@ public enum FileService {
             }
         }
         if failures.isEmpty {
-            return .success(moved)
+            return .success(LocalTransferResult(pairs: moved, replacedTrashPairs: replacedTrashPairs))
         }
         return .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
@@ -2768,60 +2991,517 @@ public enum FileService {
 
     // MARK: - 替身 / 链接 / 权限 / 时间戳 / 文件夹合并与扁平化
 
-    public static func makeAlias(_ entry: FileEntry) -> Result<URL, FileOpError> {
-        let fm = FileManager.default
-        let parent = entry.url.deletingLastPathComponent()
-        let aliasName = String(
-            format: GotooL10n.text("fileService.aliasNameFormat", defaultValue: "%@ alias"),
-            entry.name
-        )
-        let aliasURL = uniqueTarget(parent, aliasName, fm)
-        do {
-            let bookmark = try entry.url.bookmarkData(
-                options: [.suitableForBookmarkFile],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            try URL.writeBookmarkData(bookmark, to: aliasURL)
-            return .success(aliasURL)
-        } catch {
-            return .failure(FileOpError.from(error))
+    public struct LinkItemFailure: Sendable, Equatable {
+        public let entryName: String
+        public let sourceURL: URL
+        public let reason: String
+
+        public init(entryName: String, sourceURL: URL, reason: String) {
+            self.entryName = entryName
+            self.sourceURL = sourceURL
+            self.reason = reason
         }
     }
 
-    public static func makeSymbolicLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
-        let fm = FileManager.default
-        let parent = entry.url.deletingLastPathComponent()
-        let symlinkName = String(
-            format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
-            entry.name
-        )
-        let linkURL = uniqueTarget(parent, symlinkName, fm)
-        do {
-            try fm.createSymbolicLink(at: linkURL, withDestinationURL: entry.url)
-            return .success(linkURL)
-        } catch {
-            return .failure(FileOpError.from(error))
+    public struct LinkBatchResult: Sendable, Equatable {
+        public let created: [URL]
+        public let failures: [LinkItemFailure]
+
+        public init(created: [URL], failures: [LinkItemFailure]) {
+            self.created = created
+            self.failures = failures
+        }
+
+        public var isCompleteSuccess: Bool { failures.isEmpty }
+
+        public var failureSummary: String {
+            failures.map { formatItemFailure(name: $0.entryName, reason: $0.reason) }.joined(separator: "\n")
         }
     }
 
-    public static func makeHardLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
-        guard !entry.isDirectory else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("fileOp.error.hardlinkDirectoryUnsupported", defaultValue: "macOS does not support creating hard links to folders")
+    public struct SymlinkRetargetRecord: Sendable, Equatable {
+        public let linkURL: URL
+        public let previousTarget: String
+        public let updatedTarget: String
+
+        public init(linkURL: URL, previousTarget: String, updatedTarget: String) {
+            self.linkURL = linkURL
+            self.previousTarget = previousTarget
+            self.updatedTarget = updatedTarget
+        }
+    }
+
+    private static func existingVolumeDeviceID(for url: URL) -> dev_t? {
+        var current = url.standardizedFileURL
+        while true {
+            var st = stat()
+            if lstat(current.path, &st) == 0 {
+                return st.st_dev
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path {
+                return nil
+            }
+            current = parent
+        }
+    }
+
+    public static func isOnSameVolume(_ lhs: URL, _ rhs: URL) -> Bool {
+        if let lhsVol = (try? lhs.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject,
+            let rhsVol = (try? rhs.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
+        {
+            return lhsVol.isEqual(rhsVol)
+        }
+        if let lhsDev = existingVolumeDeviceID(for: lhs), let rhsDev = existingVolumeDeviceID(for: rhs) {
+            return lhsDev == rhsDev
+        }
+        return true
+    }
+
+    /// Computes a POSIX relative path from `linkParentDirectory` to `targetURL`, falling back to
+    /// an absolute path when the two paths reside on different volumes.
+    public static func relativeSymlinkDestination(from linkParentDirectory: URL, to targetURL: URL) -> String {
+        guard isOnSameVolume(linkParentDirectory, targetURL) else {
+            return targetURL.standardizedFileURL.path
+        }
+
+        let resolvedParent = linkParentDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedTargetParent = targetURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let targetLastComponent = targetURL.lastPathComponent
+        let normalizedTarget: URL
+        if targetLastComponent.isEmpty || targetLastComponent == "/" {
+            normalizedTarget = resolvedTargetParent
+        } else {
+            normalizedTarget = resolvedTargetParent.appendingPathComponent(targetLastComponent, isDirectory: false)
+        }
+
+        let baseComponents = resolvedParent.pathComponents.filter { $0 != "/" }
+        let targetComponents = normalizedTarget.pathComponents.filter { $0 != "/" }
+
+        var commonPrefixCount = 0
+        let minCount = min(baseComponents.count, targetComponents.count)
+        while commonPrefixCount < minCount && baseComponents[commonPrefixCount] == targetComponents[commonPrefixCount] {
+            commonPrefixCount += 1
+        }
+
+        let upCount = baseComponents.count - commonPrefixCount
+        let downComponents = targetComponents[commonPrefixCount...]
+        var relativeParts = Array(repeating: "..", count: upCount)
+        relativeParts.append(contentsOf: downComponents)
+        if relativeParts.isEmpty {
+            return "."
+        }
+        return relativeParts.joined(separator: "/")
+    }
+
+    /// Resolves a user-entered target path into either a relative or absolute POSIX symlink destination string.
+    public static func resolvedSymlinkDestination(
+        targetPath: String,
+        linkParentDirectory: URL,
+        useRelativePath: Bool
+    ) -> String {
+        let expanded = (targetPath as NSString).expandingTildeInPath
+        let targetURL: URL
+        if expanded.hasPrefix("/") {
+            targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        } else {
+            targetURL = linkParentDirectory.appendingPathComponent(expanded).standardizedFileURL
+        }
+        if useRelativePath {
+            return relativeSymlinkDestination(from: linkParentDirectory, to: targetURL)
+        }
+        return targetURL.path
+    }
+
+    private static func isSameDirectory(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.resolvingSymlinksInPath().standardizedFileURL.path == rhs.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func validateDestinationDirectory(_ destinationDirectory: URL, fm: FileManager) -> FileOpError? {
+        guard destinationDirectory.isFileURL else {
+            return FileOpError(
+                message: GotooL10n.text(
+                    "fileOp.error.linkLocalOnly",
+                    defaultValue: "Links can only be created for local folders and files"
                 )
             )
         }
-        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: destinationDirectory.path, isDirectory: &isDir), isDir.boolValue else {
+            return FileOpError(
+                message: GotooL10n.text(
+                    "fileOp.error.linkDestinationInvalid",
+                    defaultValue: "Destination folder does not exist or is not a directory"
+                )
+            )
+        }
+        return nil
+    }
+
+    private static func validatedCustomName(_ customSingleName: String?) -> Result<String?, FileOpError> {
+        guard let raw = customSingleName else { return .success(nil) }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .success(nil) }
+        guard isValidItemName(trimmed) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.invalidLinkName",
+                        defaultValue: "Link name cannot be empty or contain path separators"
+                    )
+                )
+            )
+        }
+        return .success(trimmed)
+    }
+
+    public static func makeAlias(_ entry: FileEntry) -> Result<URL, FileOpError> {
         let parent = entry.url.deletingLastPathComponent()
-        let linkURL = uniqueCopyName(parent, entry.name, fm)
+        let batch = makeAliases([entry], in: parent)
+        if let created = batch.created.first {
+            return .success(created)
+        }
+        return .failure(
+            FileOpError(
+                message: batch.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.aliasCreateFailed", defaultValue: "Failed to create alias")
+            )
+        )
+    }
+
+    public static func makeAliases(
+        _ entries: [FileEntry],
+        in destinationDirectory: URL,
+        customSingleName: String? = nil
+    ) -> LinkBatchResult {
+        let fm = FileManager.default
+        if let destErr = validateDestinationDirectory(destinationDirectory, fm: fm) {
+            let failures = entries.map { LinkItemFailure(entryName: $0.name, sourceURL: $0.url, reason: destErr.message) }
+            return LinkBatchResult(created: [], failures: failures)
+        }
+        let customName: String?
+        if entries.count == 1 {
+            switch validatedCustomName(customSingleName) {
+            case .success(let name):
+                customName = name
+            case .failure(let err):
+                return LinkBatchResult(
+                    created: [],
+                    failures: [LinkItemFailure(entryName: entries[0].name, sourceURL: entries[0].url, reason: err.message)]
+                )
+            }
+        } else {
+            customName = nil
+        }
+
+        var created: [URL] = []
+        var failures: [LinkItemFailure] = []
+        for entry in entries {
+            guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.linkLocalOnly",
+                            defaultValue: "Links can only be created for local folders and files"
+                        )
+                    )
+                )
+                continue
+            }
+            let sameParent = isSameDirectory(entry.url.deletingLastPathComponent(), destinationDirectory)
+            let desiredName: String
+            if let customName {
+                desiredName = customName
+            } else if sameParent {
+                desiredName = String(
+                    format: GotooL10n.text("fileService.aliasNameFormat", defaultValue: "%@ alias"),
+                    entry.name
+                )
+            } else {
+                desiredName = entry.name
+            }
+            let aliasURL = uniqueTarget(destinationDirectory, desiredName, fm)
+            do {
+                let bookmark = try entry.url.bookmarkData(
+                    options: [.suitableForBookmarkFile],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+                try URL.writeBookmarkData(bookmark, to: aliasURL)
+                created.append(aliasURL)
+            } catch {
+                failures.append(
+                    LinkItemFailure(entryName: entry.name, sourceURL: entry.url, reason: FileOpError.from(error).message)
+                )
+            }
+        }
+        return LinkBatchResult(created: created, failures: failures)
+    }
+
+    public static func makeSymbolicLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        let parent = entry.url.deletingLastPathComponent()
+        let batch = makeSymbolicLinks([entry], in: parent, customSingleName: nil, useRelativePath: false)
+        if let created = batch.created.first {
+            return .success(created)
+        }
+        return .failure(
+            FileOpError(
+                message: batch.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.symlinkCreateFailed", defaultValue: "Failed to create symbolic link")
+            )
+        )
+    }
+
+    public static func makeSymbolicLinks(
+        _ entries: [FileEntry],
+        in destinationDirectory: URL,
+        customSingleName: String? = nil,
+        useRelativePath: Bool = false
+    ) -> LinkBatchResult {
+        let fm = FileManager.default
+        if let destErr = validateDestinationDirectory(destinationDirectory, fm: fm) {
+            let failures = entries.map { LinkItemFailure(entryName: $0.name, sourceURL: $0.url, reason: destErr.message) }
+            return LinkBatchResult(created: [], failures: failures)
+        }
+        let customName: String?
+        if entries.count == 1 {
+            switch validatedCustomName(customSingleName) {
+            case .success(let name):
+                customName = name
+            case .failure(let err):
+                return LinkBatchResult(
+                    created: [],
+                    failures: [LinkItemFailure(entryName: entries[0].name, sourceURL: entries[0].url, reason: err.message)]
+                )
+            }
+        } else {
+            customName = nil
+        }
+
+        var created: [URL] = []
+        var failures: [LinkItemFailure] = []
+        for entry in entries {
+            guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.linkLocalOnly",
+                            defaultValue: "Links can only be created for local folders and files"
+                        )
+                    )
+                )
+                continue
+            }
+            let sameParent = isSameDirectory(entry.url.deletingLastPathComponent(), destinationDirectory)
+            let desiredName: String
+            if let customName {
+                desiredName = customName
+            } else if sameParent {
+                desiredName = String(
+                    format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
+                    entry.name
+                )
+            } else {
+                desiredName = entry.name
+            }
+            let linkURL = uniqueTarget(destinationDirectory, desiredName, fm)
+            let destinationPath =
+                useRelativePath
+                ? relativeSymlinkDestination(from: destinationDirectory, to: entry.url)
+                : entry.url.standardizedFileURL.path
+            do {
+                try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: destinationPath)
+                created.append(linkURL)
+            } catch {
+                failures.append(
+                    LinkItemFailure(entryName: entry.name, sourceURL: entry.url, reason: FileOpError.from(error).message)
+                )
+            }
+        }
+        return LinkBatchResult(created: created, failures: failures)
+    }
+
+    public static func makeHardLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        let parent = entry.url.deletingLastPathComponent()
+        let batch = makeHardLinks([entry], in: parent, customSingleName: nil)
+        if let created = batch.created.first {
+            return .success(created)
+        }
+        return .failure(
+            FileOpError(
+                message: batch.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.hardlinkCreateFailed", defaultValue: "Failed to create hard link")
+            )
+        )
+    }
+
+    public static func makeHardLinks(
+        _ entries: [FileEntry],
+        in destinationDirectory: URL,
+        customSingleName: String? = nil
+    ) -> LinkBatchResult {
+        let fm = FileManager.default
+        if let destErr = validateDestinationDirectory(destinationDirectory, fm: fm) {
+            let failures = entries.map { LinkItemFailure(entryName: $0.name, sourceURL: $0.url, reason: destErr.message) }
+            return LinkBatchResult(created: [], failures: failures)
+        }
+        let customName: String?
+        if entries.count == 1 {
+            switch validatedCustomName(customSingleName) {
+            case .success(let name):
+                customName = name
+            case .failure(let err):
+                return LinkBatchResult(
+                    created: [],
+                    failures: [LinkItemFailure(entryName: entries[0].name, sourceURL: entries[0].url, reason: err.message)]
+                )
+            }
+        } else {
+            customName = nil
+        }
+
+        var created: [URL] = []
+        var failures: [LinkItemFailure] = []
+        for entry in entries {
+            guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.linkLocalOnly",
+                            defaultValue: "Links can only be created for local folders and files"
+                        )
+                    )
+                )
+                continue
+            }
+            guard !entry.isDirectory else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.hardlinkDirectoryUnsupported",
+                            defaultValue: "macOS does not support creating hard links to folders"
+                        )
+                    )
+                )
+                continue
+            }
+            guard isOnSameVolume(entry.url, destinationDirectory) else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.hardlinkCrossVolumeUnsupported",
+                            defaultValue: "Hard links cannot span different volumes"
+                        )
+                    )
+                )
+                continue
+            }
+            let sameParent = isSameDirectory(entry.url.deletingLastPathComponent(), destinationDirectory)
+            let linkURL: URL
+            if let customName {
+                linkURL = uniqueTarget(destinationDirectory, customName, fm)
+            } else if sameParent {
+                linkURL = uniqueCopyName(destinationDirectory, entry.name, fm)
+            } else {
+                linkURL = uniqueTarget(destinationDirectory, entry.name, fm)
+            }
+            do {
+                try fm.linkItem(at: entry.url, to: linkURL)
+                created.append(linkURL)
+            } catch let nsError as NSError {
+                let isCrossDevice =
+                    (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EXDEV))
+                    || ((nsError.userInfo[NSUnderlyingErrorKey] as? NSError).map {
+                        $0.domain == NSPOSIXErrorDomain && $0.code == Int(EXDEV)
+                    } ?? false)
+                let reason =
+                    isCrossDevice
+                    ? GotooL10n.text(
+                        "fileOp.error.hardlinkCrossVolumeUnsupported",
+                        defaultValue: "Hard links cannot span different volumes"
+                    )
+                    : FileOpError.from(nsError).message
+                failures.append(LinkItemFailure(entryName: entry.name, sourceURL: entry.url, reason: reason))
+            }
+        }
+        return LinkBatchResult(created: created, failures: failures)
+    }
+
+    /// Atomically retargets an existing symbolic link by creating a temporary symlink in the same
+    /// parent directory and replacing the original link with POSIX `rename(2)`.
+    public static func retargetSymbolicLink(at linkURL: URL, to newTarget: String) -> Result<SymlinkRetargetRecord, FileOpError> {
+        guard linkURL.isFileURL else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.linkLocalOnly",
+                        defaultValue: "Links can only be created for local folders and files"
+                    )
+                )
+            )
+        }
+        guard !newTarget.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.symlinkTargetEmpty",
+                        defaultValue: "Symlink target path cannot be empty"
+                    )
+                )
+            )
+        }
+
+        let linkPath = linkURL.path
+        var st = stat()
+        guard lstat(linkPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.notASymbolicLink",
+                        defaultValue: "Selected item is not a symbolic link"
+                    )
+                )
+            )
+        }
+
+        let fm = FileManager.default
+        let previousTarget: String
         do {
-            try fm.linkItem(at: entry.url, to: linkURL)
-            return .success(linkURL)
+            previousTarget = try fm.destinationOfSymbolicLink(atPath: linkPath)
         } catch {
             return .failure(FileOpError.from(error))
         }
+
+        if previousTarget == newTarget {
+            return .success(SymlinkRetargetRecord(linkURL: linkURL, previousTarget: previousTarget, updatedTarget: newTarget))
+        }
+
+        let parentDir = linkURL.deletingLastPathComponent()
+        let tempURL = parentDir.appendingPathComponent(".gotoo-retarget-\(UUID().uuidString).tmp", isDirectory: false)
+        do {
+            try fm.createSymbolicLink(atPath: tempURL.path, withDestinationPath: newTarget)
+        } catch {
+            return .failure(FileOpError.from(error))
+        }
+
+        if Darwin.rename(tempURL.path, linkPath) != 0 {
+            let errCode = errno
+            try? fm.removeItem(at: tempURL)
+            let posixErr = NSError(domain: NSPOSIXErrorDomain, code: Int(errCode))
+            return .failure(FileOpError.from(posixErr))
+        }
+
+        return .success(SymlinkRetargetRecord(linkURL: linkURL, previousTarget: previousTarget, updatedTarget: newTarget))
     }
 
     public static func toggleExecutable(_ entry: FileEntry) -> Result<Bool, FileOpError> {
@@ -3186,6 +3866,7 @@ public enum FileService {
         chunkSize: Int = 256 * 1024,
         isCancelled: @Sendable () -> Bool,
         waitIfPaused: (@Sendable () -> Bool)? = nil,
+        onReplacedTarget: (@Sendable ((original: URL, trashed: URL)) -> Void)? = nil,
         onChunk: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -3252,23 +3933,12 @@ public enum FileService {
                 try? (tempURL as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
             }
 
-            if itemExistsAtPath(destination.path, fm: fm) {
-                var st = stat()
-                if lstat(destination.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
-                    let backup = atomicTempURL(nextTo: destination)
-                    try fm.moveItem(at: destination, to: backup)
-                    do {
-                        try fm.moveItem(at: tempURL, to: destination)
-                        try? fm.removeItem(at: backup)
-                    } catch {
-                        try? fm.moveItem(at: backup, to: destination)
-                        throw error
-                    }
-                } else {
-                    _ = try fm.replaceItemAt(destination, withItemAt: tempURL)
-                }
-            } else {
-                try fm.moveItem(at: tempURL, to: destination)
+            if let trashedPair = try placeStagedItemReplacingTargetWithTrash(
+                stagedURL: tempURL,
+                target: destination,
+                fm: fm
+            ) {
+                onReplacedTarget?(trashedPair)
             }
             keepTemp = true
             return .success(())
@@ -3285,6 +3955,7 @@ public enum FileService {
         skipRules: [TransferSkipRule] = [],
         relativePathPrefix: String = "",
         onItemSkipped: (@Sendable () -> Void)? = nil,
+        onReplacedTarget: (@Sendable ((original: URL, trashed: URL)) -> Void)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -3299,8 +3970,10 @@ public enum FileService {
             do {
                 if isSameFile(source, destination) { return .success(()) }
                 if itemExistsAtPath(destination.path, fm: fm) {
-                    try performAtomicOverwrite(at: destination, fm: fm) { tempURL in
+                    if let trashedPair = try performTrashBackedOverwrite(at: destination, fm: fm) { tempURL in
                         try fm.copyItem(at: source, to: tempURL)
+                    } {
+                        onReplacedTarget?(trashedPair)
                     }
                 } else {
                     try fm.copyItem(at: source, to: destination)
@@ -3316,13 +3989,18 @@ public enum FileService {
                 to: destination,
                 isCancelled: isCancelled,
                 waitIfPaused: waitIfPaused,
+                onReplacedTarget: onReplacedTarget,
                 onChunk: onBytesCopied
             )
         }
 
-        let createdFreshDest = !itemExistsAtPath(destination.path, fm: fm)
+        let replacingExistingDest = itemExistsAtPath(destination.path, fm: fm)
+        let workingDest = replacingExistingDest ? atomicTempURL(nextTo: destination) : destination
+        let cleanupWorkingDest: () -> Void = {
+            try? fm.removeItem(at: workingDest)
+        }
         do {
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            try fm.createDirectory(at: workingDest, withIntermediateDirectories: true)
             let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
             let basePath = resolvedSource.path
             let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
@@ -3337,15 +4015,24 @@ public enum FileService {
                     options: []
                 )
             else {
+                if replacingExistingDest {
+                    if let trashedPair = try placeStagedItemReplacingTargetWithTrash(
+                        stagedURL: workingDest,
+                        target: destination,
+                        fm: fm
+                    ) {
+                        onReplacedTarget?(trashedPair)
+                    }
+                }
                 return .success(())
             }
             while let item = enumerator.nextObject() as? URL {
                 if let waitIfPaused, !waitIfPaused() {
-                    if createdFreshDest { try? fm.removeItem(at: destination) }
+                    cleanupWorkingDest()
                     return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 if isCancelled() {
-                    if createdFreshDest { try? fm.removeItem(at: destination) }
+                    cleanupWorkingDest()
                     return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 let itemPath = item.resolvingSymlinksInPath().standardizedFileURL.path
@@ -3371,10 +4058,10 @@ public enum FileService {
                         continue
                     }
                 }
-                let target = destination.appendingPathComponent(rel)
+                let target = workingDest.appendingPathComponent(rel)
                 if rv?.isSymbolicLink == true {
                     if itemExistsAtPath(target.path, fm: fm) {
-                        try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                        _ = try performTrashBackedOverwrite(at: target, fm: fm) { tempURL in
                             try fm.copyItem(at: item, to: tempURL)
                         }
                     } else {
@@ -3390,14 +4077,23 @@ public enum FileService {
                         waitIfPaused: waitIfPaused,
                         onChunk: onBytesCopied
                     ) {
-                        if createdFreshDest { try? fm.removeItem(at: destination) }
+                        cleanupWorkingDest()
                         return .failure(err)
                     }
                 }
             }
+            if replacingExistingDest {
+                if let trashedPair = try placeStagedItemReplacingTargetWithTrash(
+                    stagedURL: workingDest,
+                    target: destination,
+                    fm: fm
+                ) {
+                    onReplacedTarget?(trashedPair)
+                }
+            }
             return .success(())
         } catch {
-            if createdFreshDest { try? fm.removeItem(at: destination) }
+            cleanupWorkingDest()
             return .failure(FileOpError.from(error))
         }
     }
@@ -3418,6 +4114,7 @@ public enum FileService {
         skipRules: [TransferSkipRule] = [],
         relativePathPrefix: String = "",
         onItemSkipped: (@Sendable () -> Void)? = nil,
+        onReplacedTarget: (@Sendable ((original: URL, trashed: URL)) -> Void)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -3476,6 +4173,7 @@ public enum FileService {
                             skipRules: skipRules,
                             relativePathPrefix: childRel,
                             onItemSkipped: onItemSkipped,
+                            onReplacedTarget: onReplacedTarget,
                             onBytesCopied: onBytesCopied
                         )
                         if case .failure(let err) = sub { return .failure(err) }
@@ -3488,6 +4186,7 @@ public enum FileService {
                             skipRules: skipRules,
                             relativePathPrefix: childRel,
                             onItemSkipped: onItemSkipped,
+                            onReplacedTarget: onReplacedTarget,
                             onBytesCopied: onBytesCopied
                         )
                         if case .failure(let err) = sub { return .failure(err) }
@@ -3496,7 +4195,6 @@ public enum FileService {
                         case .skip, .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
                             continue
                         case .overwrite, .resume:
-                            try fm.removeItem(at: candidate)
                             let sub = copyItemWithProgress(
                                 from: child,
                                 to: candidate,
@@ -3505,6 +4203,7 @@ public enum FileService {
                                 skipRules: skipRules,
                                 relativePathPrefix: childRel,
                                 onItemSkipped: onItemSkipped,
+                                onReplacedTarget: onReplacedTarget,
                                 onBytesCopied: onBytesCopied
                             )
                             if case .failure(let err) = sub { return .failure(err) }
@@ -3544,8 +4243,10 @@ public enum FileService {
                     let rv = try? child.resourceValues(forKeys: [.isSymbolicLinkKey])
                     if rv?.isSymbolicLink == true {
                         if itemExistsAtPath(target.path, fm: fm) {
-                            try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                            if let trashedPair = try performTrashBackedOverwrite(at: target, fm: fm) { tempURL in
                                 try fm.copyItem(at: child, to: tempURL)
+                            } {
+                                onReplacedTarget?(trashedPair)
                             }
                         } else {
                             try fm.copyItem(at: child, to: target)
@@ -3556,6 +4257,7 @@ public enum FileService {
                             to: target,
                             isCancelled: isCancelled,
                             waitIfPaused: waitIfPaused,
+                            onReplacedTarget: onReplacedTarget,
                             onChunk: onBytesCopied
                         )
                         if case .failure(let err) = fileRes { return .failure(err) }
@@ -5568,14 +6270,28 @@ public enum FileService {
             .replacingOccurrences(of: "\t", with: " ")
     }
 
+    private static func neutralizeSpreadsheetFormula(_ value: String) -> String {
+        let firstSignificant = value.unicodeScalars.first {
+            !$0.properties.isWhitespace && $0.properties.generalCategory != .control
+        }
+        guard let firstSignificant else { return value }
+        switch firstSignificant {
+        case "=", "+", "-", "@":
+            return "'\(value)"
+        default:
+            return value
+        }
+    }
+
     private static func sanitizeTSVCell(_ value: String) -> String {
-        sanitizeSingleLineCell(value)
+        neutralizeSpreadsheetFormula(sanitizeSingleLineCell(value))
     }
 
     private static func escapeCSVCell(_ value: String) -> String {
-        let needsQuoting = value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")
-        guard needsQuoting else { return value }
-        let escaped = value.replacingOccurrences(of: "\"", with: "\"\"")
+        let neutralized = neutralizeSpreadsheetFormula(value)
+        let needsQuoting = neutralized.contains(",") || neutralized.contains("\"") || neutralized.contains("\n") || neutralized.contains("\r")
+        guard needsQuoting else { return neutralized }
+        let escaped = neutralized.replacingOccurrences(of: "\"", with: "\"\"")
         return "\"\(escaped)\""
     }
 
@@ -7001,16 +7717,22 @@ public enum FileService {
 }
 
 private final class GlobRegexCache: Sendable {
+    private struct CacheKey: Hashable, Sendable {
+        let pattern: String
+        let caseSensitive: Bool
+    }
+
     private struct State {
-        var entries: [String: NSRegularExpression] = [:]
-        var order: [String] = []
+        var entries: [CacheKey: NSRegularExpression] = [:]
+        var order: [CacheKey] = []
     }
 
     private let maxEntries = 512
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
-    func regex(for trimmedPattern: String) -> NSRegularExpression? {
-        if let cached = state.withLockUnchecked({ $0.entries[trimmedPattern] }) {
+    func regex(for trimmedPattern: String, caseSensitive: Bool = false) -> NSRegularExpression? {
+        let key = CacheKey(pattern: trimmedPattern, caseSensitive: caseSensitive)
+        if let cached = state.withLockUnchecked({ $0.entries[key] }) {
             return cached
         }
         var regex = "^"
@@ -7022,18 +7744,19 @@ private final class GlobRegexCache: Sendable {
             }
         }
         regex += "$"
-        guard let compiled = try? NSRegularExpression(pattern: regex, options: [.caseInsensitive]) else {
+        let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
+        guard let compiled = try? NSRegularExpression(pattern: regex, options: options) else {
             return nil
         }
         let maxEntries = self.maxEntries
         state.withLockUnchecked { state in
-            if state.entries[trimmedPattern] == nil {
+            if state.entries[key] == nil {
                 if state.order.count >= maxEntries, let oldest = state.order.first {
                     state.order.removeFirst()
                     state.entries.removeValue(forKey: oldest)
                 }
-                state.entries[trimmedPattern] = compiled
-                state.order.append(trimmedPattern)
+                state.entries[key] = compiled
+                state.order.append(key)
             }
         }
         return compiled

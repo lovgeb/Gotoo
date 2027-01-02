@@ -4,6 +4,478 @@ import Foundation
 import GotooAI
 import UniformTypeIdentifiers
 
+/// CoreSpotlight domain identifiers owned by Gotoo.
+public enum SpotlightDomain: String, CaseIterable, Hashable, Sendable {
+    case workspaces = "com.gotoo.workspaces"
+    case projectHubs = "com.gotoo.projectHubs"
+    case bookmarkCollections = "com.gotoo.bookmarkCollections"
+    case savedLinks = "com.gotoo.savedLinks"
+}
+
+/// Deterministic Spotlight unique identifier codec shared between indexing and continuation routing.
+public enum SpotlightItemIdentifier: Equatable, Hashable, Sendable {
+    case workspace(UUID)
+    case projectHub(UUID)
+    case bookmarkCollection(UUID)
+    case savedLink(UUID)
+
+    private static let workspacePrefix = "gotoo-workspace-"
+    private static let projectHubPrefix = "gotoo-project-hub-"
+    private static let bookmarkCollectionPrefix = "gotoo-bookmark-collection-"
+    private static let savedLinkPrefix = "gotoo-saved-link-"
+
+    public var uniqueIdentifier: String {
+        switch self {
+        case .workspace(let id):
+            return "\(Self.workspacePrefix)\(id.uuidString)"
+        case .projectHub(let id):
+            return "\(Self.projectHubPrefix)\(id.uuidString)"
+        case .bookmarkCollection(let id):
+            return "\(Self.bookmarkCollectionPrefix)\(id.uuidString)"
+        case .savedLink(let id):
+            return "\(Self.savedLinkPrefix)\(id.uuidString)"
+        }
+    }
+
+    public var domain: SpotlightDomain {
+        switch self {
+        case .workspace:
+            return .workspaces
+        case .projectHub:
+            return .projectHubs
+        case .bookmarkCollection:
+            return .bookmarkCollections
+        case .savedLink:
+            return .savedLinks
+        }
+    }
+
+    public static func parse(_ raw: String) -> SpotlightItemIdentifier? {
+        if raw.hasPrefix(workspacePrefix),
+            let id = UUID(uuidString: String(raw.dropFirst(workspacePrefix.count)))
+        {
+            return .workspace(id)
+        }
+        if raw.hasPrefix(projectHubPrefix),
+            let id = UUID(uuidString: String(raw.dropFirst(projectHubPrefix.count)))
+        {
+            return .projectHub(id)
+        }
+        if raw.hasPrefix(bookmarkCollectionPrefix),
+            let id = UUID(uuidString: String(raw.dropFirst(bookmarkCollectionPrefix.count)))
+        {
+            return .bookmarkCollection(id)
+        }
+        if raw.hasPrefix(savedLinkPrefix),
+            let id = UUID(uuidString: String(raw.dropFirst(savedLinkPrefix.count)))
+        {
+            return .savedLink(id)
+        }
+        return nil
+    }
+}
+
+/// Abstraction over CoreSpotlight's `CSSearchableIndex` for deterministic unit testing.
+@MainActor
+public protocol SpotlightSearchableIndex: AnyObject {
+    func indexSearchableItems(_ items: [CSSearchableItem])
+    func deleteSearchableItems(withIdentifiers identifiers: [String])
+    func deleteSearchableItems(withDomainIdentifiers domainIdentifiers: [String])
+}
+
+/// Production CoreSpotlight adapter backed by `CSSearchableIndex.default()`.
+@MainActor
+public final class CoreSpotlightSearchableIndex: SpotlightSearchableIndex {
+    public init() {}
+
+    public func indexSearchableItems(_ items: [CSSearchableItem]) {
+        guard !items.isEmpty else { return }
+        CSSearchableIndex.default().indexSearchableItems(items) { _ in }
+    }
+
+    public func deleteSearchableItems(withIdentifiers identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: identifiers) { _ in }
+    }
+
+    public func deleteSearchableItems(withDomainIdentifiers domainIdentifiers: [String]) {
+        guard !domainIdentifiers.isEmpty else { return }
+        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: domainIdentifiers) { _ in }
+    }
+}
+
+/// Coordinates incremental per-domain CoreSpotlight indexing with debounced diffs,
+/// localized metadata, archived-hub exclusion, PrivacyGuard filtering, and category toggles.
+@MainActor
+public final class SpotlightIndexCoordinator {
+
+    private struct IndexedCandidate {
+        let identifier: String
+        let fingerprint: String
+        let item: CSSearchableItem
+    }
+
+    private let searchableIndex: any SpotlightSearchableIndex
+    private let isInjectedMockIndex: Bool
+    private let debounceInterval: Duration
+    private var indexedFingerprints: [SpotlightDomain: [String: String]] = [:]
+    private var pendingDomains: Set<SpotlightDomain> = []
+    private var pendingSettings: UserSettings?
+    private var debounceTask: Task<Void, Never>?
+
+    public init(
+        searchableIndex: (any SpotlightSearchableIndex)? = nil,
+        debounceInterval: Duration = .milliseconds(250)
+    ) {
+        if let searchableIndex {
+            self.searchableIndex = searchableIndex
+            self.isInjectedMockIndex = true
+        } else {
+            self.searchableIndex = CoreSpotlightSearchableIndex()
+            self.isInjectedMockIndex = false
+        }
+        self.debounceInterval = debounceInterval
+    }
+
+    private var canWriteToSpotlight: Bool {
+        if isInjectedMockIndex {
+            return true
+        }
+        return ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil && !SettingsStore.isRunningUnitTests
+    }
+
+    public func trackedIdentifiers(for domain: SpotlightDomain) -> Set<String> {
+        guard let keys = indexedFingerprints[domain]?.keys else { return [] }
+        return Set(keys)
+    }
+
+    /// Synchronizes all four Spotlight domains immediately or via the debounce window.
+    public func syncAll(from settings: UserSettings, immediate: Bool = false) {
+        if immediate {
+            cancelPendingSync()
+            for domain in SpotlightDomain.allCases {
+                applySync(for: domain, settings: settings)
+            }
+        } else {
+            scheduleSync(for: Set(SpotlightDomain.allCases), settings: settings)
+        }
+    }
+
+    /// Synchronizes a single domain immediately (for example, when re-enabling a category toggle).
+    public func syncDomain(_ domain: SpotlightDomain, from settings: UserSettings, immediate: Bool = true) {
+        if immediate {
+            pendingDomains.remove(domain)
+            applySync(for: domain, settings: settings)
+        } else {
+            scheduleSync(for: [domain], settings: settings)
+        }
+    }
+
+    /// Immediately removes all CoreSpotlight items in a single disabled domain without affecting other domains.
+    public func disableDomain(_ domain: SpotlightDomain) {
+        pendingDomains.remove(domain)
+        indexedFingerprints[domain] = nil
+        guard canWriteToSpotlight else { return }
+        searchableIndex.deleteSearchableItems(withDomainIdentifiers: [domain.rawValue])
+    }
+
+    /// Schedules a debounced incremental diff for the given domains.
+    public func scheduleSync(for domains: Set<SpotlightDomain>, settings: UserSettings) {
+        guard !domains.isEmpty else { return }
+        guard canWriteToSpotlight else { return }
+        pendingDomains.formUnion(domains)
+        pendingSettings = settings
+        debounceTask?.cancel()
+        if debounceInterval == .zero {
+            flushPendingSync()
+            return
+        }
+        let delay = debounceInterval
+        debounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            self?.flushPendingSync()
+        }
+    }
+
+    /// Immediately executes any pending debounced Spotlight diff.
+    public func flushPendingSync() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        guard let settings = pendingSettings, !pendingDomains.isEmpty else { return }
+        let domainsToSync = pendingDomains
+        pendingDomains.removeAll()
+        pendingSettings = nil
+        for domain in SpotlightDomain.allCases where domainsToSync.contains(domain) {
+            applySync(for: domain, settings: settings)
+        }
+    }
+
+    public func cancelPendingSync() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        pendingDomains.removeAll()
+        pendingSettings = nil
+    }
+
+    /// Convenience helper for syncing only workspaces immediately.
+    public func syncWorkspaces(_ workspaces: [SavedWorkspace], enabled: Bool = true) {
+        guard canWriteToSpotlight else { return }
+        guard enabled else {
+            disableDomain(.workspaces)
+            return
+        }
+        let candidates = buildWorkspaceCandidates(workspaces)
+        commitIncrementalDiff(domain: .workspaces, candidates: candidates)
+    }
+
+    private func applySync(for domain: SpotlightDomain, settings: UserSettings) {
+        guard canWriteToSpotlight else { return }
+        guard isDomainEnabled(domain, in: settings) else {
+            disableDomain(domain)
+            return
+        }
+        let candidates: [IndexedCandidate]
+        switch domain {
+        case .workspaces:
+            candidates = buildWorkspaceCandidates(settings.workspaces)
+        case .projectHubs:
+            candidates = buildProjectHubCandidates(settings.projectHubs)
+        case .bookmarkCollections:
+            candidates = buildBookmarkCollectionCandidates(
+                settings.bookmarkCollections,
+                bookmarks: settings.bookmarks
+            )
+        case .savedLinks:
+            candidates = buildSavedLinkCandidates(settings.bookmarks)
+        }
+        commitIncrementalDiff(domain: domain, candidates: candidates)
+    }
+
+    private func isDomainEnabled(_ domain: SpotlightDomain, in settings: UserSettings) -> Bool {
+        switch domain {
+        case .workspaces:
+            return settings.spotlightIndexWorkspaces
+        case .projectHubs:
+            return settings.spotlightIndexProjectHubs
+        case .bookmarkCollections:
+            return settings.spotlightIndexBookmarkCollections
+        case .savedLinks:
+            return settings.spotlightIndexSavedLinks
+        }
+    }
+
+    private func commitIncrementalDiff(domain: SpotlightDomain, candidates: [IndexedCandidate]) {
+        let previous = indexedFingerprints[domain] ?? [:]
+        var nextMap: [String: String] = [:]
+        nextMap.reserveCapacity(candidates.count)
+        var itemsToUpsert: [CSSearchableItem] = []
+
+        for candidate in candidates {
+            nextMap[candidate.identifier] = candidate.fingerprint
+            if previous[candidate.identifier] != candidate.fingerprint {
+                itemsToUpsert.append(candidate.item)
+            }
+        }
+
+        let removedIDs = previous.keys.filter { nextMap[$0] == nil }.sorted()
+        if !removedIDs.isEmpty {
+            searchableIndex.deleteSearchableItems(withIdentifiers: removedIDs)
+        }
+        if !itemsToUpsert.isEmpty {
+            searchableIndex.indexSearchableItems(itemsToUpsert)
+        }
+        indexedFingerprints[domain] = nextMap
+    }
+
+    private func buildWorkspaceCandidates(_ workspaces: [SavedWorkspace]) -> [IndexedCandidate] {
+        let titleFormat = GotooL10n.text("spotlight.workspace.titleFormat", defaultValue: "Gotoo Workspace · %@")
+        let descFormat = GotooL10n.text("spotlight.workspace.descriptionFormat", defaultValue: "Gotoo workspace with %lld tab(s)")
+        let keywordLabel = GotooL10n.text("spotlight.workspace.keyword", defaultValue: "Workspace")
+
+        return workspaces.map { ws in
+            let id = SpotlightItemIdentifier.workspace(ws.id).uniqueIdentifier
+            let title = String(format: titleFormat, ws.name)
+            let description = String(format: descFormat, Int64(ws.tabs.count))
+            let safeFolderKeywords = Self.sanitizedFolderKeywords(from: ws.tabs.flatMap(\.panePaths))
+            let keywords = Self.deduplicatedKeywords(["Gotoo", keywordLabel, ws.name] + safeFolderKeywords)
+
+            let attrs = CSSearchableItemAttributeSet(contentType: UTType.folder)
+            attrs.title = title
+            attrs.contentDescription = description
+            attrs.keywords = keywords
+
+            let item = CSSearchableItem(
+                uniqueIdentifier: id,
+                domainIdentifier: SpotlightDomain.workspaces.rawValue,
+                attributeSet: attrs
+            )
+            let fingerprint = Self.makeFingerprint(title: title, description: description, keywords: keywords, urlString: nil)
+            return IndexedCandidate(identifier: id, fingerprint: fingerprint, item: item)
+        }
+    }
+
+    private func buildProjectHubCandidates(_ hubs: [ProjectHub]) -> [IndexedCandidate] {
+        let titleFormat = GotooL10n.text("spotlight.projectHub.titleFormat", defaultValue: "Gotoo Project Hub · %@")
+        let descFormat = GotooL10n.text("spotlight.projectHub.descriptionFormat", defaultValue: "Gotoo project hub with %lld item(s)")
+        let keywordLabel = GotooL10n.text("spotlight.projectHub.keyword", defaultValue: "Project Hub")
+
+        return hubs.compactMap { hub in
+            guard !hub.isArchived else { return nil }
+            let visibleItems = hub.items.filter { !Self.isSensitiveHubItem($0) }
+            let id = SpotlightItemIdentifier.projectHub(hub.id).uniqueIdentifier
+            let title = String(format: titleFormat, hub.name)
+            let description = String(format: descFormat, Int64(visibleItems.count))
+            let itemTitles = visibleItems.map(\.displayTitle)
+            let keywords = Self.deduplicatedKeywords(["Gotoo", keywordLabel, hub.name] + itemTitles)
+
+            let attrs = CSSearchableItemAttributeSet(contentType: UTType.folder)
+            attrs.title = title
+            attrs.contentDescription = description
+            attrs.keywords = keywords
+
+            let item = CSSearchableItem(
+                uniqueIdentifier: id,
+                domainIdentifier: SpotlightDomain.projectHubs.rawValue,
+                attributeSet: attrs
+            )
+            let fingerprint = Self.makeFingerprint(title: title, description: description, keywords: keywords, urlString: nil)
+            return IndexedCandidate(identifier: id, fingerprint: fingerprint, item: item)
+        }
+    }
+
+    private func buildBookmarkCollectionCandidates(
+        _ collections: [BookmarkCollection],
+        bookmarks: [SavedBookmark]
+    ) -> [IndexedCandidate] {
+        let titleFormat = GotooL10n.text("spotlight.bookmarkCollection.titleFormat", defaultValue: "Gotoo Collection · %@")
+        let descFormat = GotooL10n.text("spotlight.bookmarkCollection.descriptionFormat", defaultValue: "Gotoo bookmark collection with %lld item(s)")
+        let keywordLabel = GotooL10n.text("spotlight.bookmarkCollection.keyword", defaultValue: "Collection")
+
+        return collections.map { collection in
+            let memberCount = bookmarks.filter { bookmark in
+                guard bookmark.collectionID == collection.id else { return false }
+                return !Self.isSensitiveLocalBookmark(bookmark)
+            }.count
+            let id = SpotlightItemIdentifier.bookmarkCollection(collection.id).uniqueIdentifier
+            let title = String(format: titleFormat, collection.name)
+            let description = String(format: descFormat, Int64(memberCount))
+            let keywords = Self.deduplicatedKeywords(["Gotoo", keywordLabel, collection.name])
+
+            let attrs = CSSearchableItemAttributeSet(contentType: UTType.content)
+            attrs.title = title
+            attrs.contentDescription = description
+            attrs.keywords = keywords
+
+            let item = CSSearchableItem(
+                uniqueIdentifier: id,
+                domainIdentifier: SpotlightDomain.bookmarkCollections.rawValue,
+                attributeSet: attrs
+            )
+            let fingerprint = Self.makeFingerprint(title: title, description: description, keywords: keywords, urlString: nil)
+            return IndexedCandidate(identifier: id, fingerprint: fingerprint, item: item)
+        }
+    }
+
+    private func buildSavedLinkCandidates(_ bookmarks: [SavedBookmark]) -> [IndexedCandidate] {
+        let descFormat = GotooL10n.text("spotlight.savedLink.descriptionFormat", defaultValue: "Saved link on %@")
+        let keywordLabel = GotooL10n.text("spotlight.savedLink.keyword", defaultValue: "Saved Link")
+
+        return bookmarks.compactMap { bookmark in
+            guard bookmark.isWebLink,
+                let url = bookmark.resolvedWebURL,
+                LinkMetadataService.isSupportedWebURL(url)
+            else {
+                return nil
+            }
+            let id = SpotlightItemIdentifier.savedLink(bookmark.id).uniqueIdentifier
+            let title = bookmark.displayTitle
+            let host = bookmark.linkMetadata?.displayDomain ?? url.host ?? url.absoluteString
+            let description = String(format: descFormat, host)
+            let keywords = Self.deduplicatedKeywords(["Gotoo", keywordLabel, title, host] + bookmark.tags)
+
+            let attrs = CSSearchableItemAttributeSet(contentType: UTType.url)
+            attrs.title = title
+            attrs.contentDescription = description
+            attrs.url = url
+            attrs.keywords = keywords
+
+            let item = CSSearchableItem(
+                uniqueIdentifier: id,
+                domainIdentifier: SpotlightDomain.savedLinks.rawValue,
+                attributeSet: attrs
+            )
+            let fingerprint = Self.makeFingerprint(
+                title: title,
+                description: description,
+                keywords: keywords,
+                urlString: url.absoluteString
+            )
+            return IndexedCandidate(identifier: id, fingerprint: fingerprint, item: item)
+        }
+    }
+
+    private static func isSensitiveLocalPath(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("/") else { return false }
+        let fileURL = URL(fileURLWithPath: trimmed)
+        return PrivacyGuard.isSensitive(url: fileURL)
+    }
+
+    private static func isSensitiveHubItem(_ item: ProjectHubItem) -> Bool {
+        switch item.kind {
+        case .folder, .file, .image, .document:
+            return isSensitiveLocalPath(item.target)
+        case .webLink, .cloudItem, .remoteItem:
+            return false
+        }
+    }
+
+    private static func isSensitiveLocalBookmark(_ bookmark: SavedBookmark) -> Bool {
+        guard !bookmark.isWebLink else { return false }
+        return isSensitiveLocalPath(bookmark.path)
+    }
+
+    private static func sanitizedFolderKeywords(from rawPaths: [String]) -> [String] {
+        var result: [String] = []
+        for path in rawPaths {
+            guard path.hasPrefix("/") else { continue }
+            guard !isSensitiveLocalPath(path) else { continue }
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            if !name.isEmpty, name != "/" {
+                result.append(name)
+            }
+        }
+        return result
+    }
+
+    private static func deduplicatedKeywords(_ raw: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for entry in raw {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lowered = trimmed.lowercased()
+            if seen.insert(lowered).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
+    private static func makeFingerprint(
+        title: String,
+        description: String,
+        keywords: [String],
+        urlString: String?
+    ) -> String {
+        [title, description, keywords.joined(separator: "\u{1F}"), urlString ?? ""].joined(separator: "\u{1E}")
+    }
+}
+
 /// 系统生态集成桥：
 /// 1. 导出 Gotoo 活动工作区上下文供 MCP Agent 只读感知；
 /// 2. 监听外部 MCP Agent 投递的待审计划目录并唤起 Ghost-Diff；
@@ -12,6 +484,8 @@ import UniformTypeIdentifiers
 public final class SystemIntegrationService {
 
     public static let shared = SystemIntegrationService()
+
+    public let spotlightCoordinator = SpotlightIndexCoordinator()
 
     private let plansWatcher = DirectoryWatcher()
     private var publishDebounceWork: DispatchWorkItem?
@@ -96,19 +570,10 @@ public final class SystemIntegrationService {
     }
 
     public func indexWorkspacesInSpotlight(_ workspaces: [SavedWorkspace]) {
-        guard ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil else { return }
-        let items: [CSSearchableItem] = workspaces.map { ws in
-            let attrs = CSSearchableItemAttributeSet(contentType: UTType.folder)
-            attrs.title = "Gotoo 工作区 · \(ws.name)"
-            attrs.contentDescription = "包含 \(ws.tabs.count) 个标签页的 Gotoo 多窗格工作区"
-            attrs.keywords = ["Gotoo", "Workspace", ws.name]
-            return CSSearchableItem(
-                uniqueIdentifier: "gotoo-workspace-\(ws.id.uuidString)",
-                domainIdentifier: "com.gotoo.workspaces",
-                attributeSet: attrs
-            )
-        }
-        CSSearchableIndex.default().indexSearchableItems(items) { _ in }
+        spotlightCoordinator.syncWorkspaces(
+            workspaces,
+            enabled: AppState.shared.settings.spotlightIndexWorkspaces
+        )
     }
 
     public enum MCPConfigFormat: String, Sendable, Equatable {

@@ -30,8 +30,9 @@ struct ArchiveDispatcherAndWritableZipTests {
         }
     }
 
-    @Test("ArchiveKind classifies all supported archive formats and marks only ZIP writable")
+    @Test("ArchiveKind classifies all supported archive formats and gates writability by format and 7zz availability")
     func archiveKindClassification() {
+        let sevenZAvailable = ArchiveBrowseService.availableSevenZZTool() != nil
         let cases: [(String, ArchiveKind, Bool)] = [
             ("bundle.zip", .zip, true),
             ("bundle.ZIP", .zip, true),
@@ -42,7 +43,7 @@ struct ArchiveDispatcherAndWritableZipTests {
             ("bundle.tar.bz2", .tarBz2, false),
             ("bundle.txz", .txz, false),
             ("bundle.tar.xz", .tarXz, false),
-            ("bundle.7z", .sevenZ, false),
+            ("bundle.7z", .sevenZ, sevenZAvailable),
             ("bundle.rar", .rar, false),
         ]
 

@@ -56,6 +56,8 @@
     pendingShareTargetId: null,
     pendingShareConflict: null,
     sharingMCPKey: null,
+    configDrawer: null,
+    configDrawerSeq: 0,
     toastTimer: null,
     toastRafId: null,
     toastActionHandler: null,
@@ -327,6 +329,22 @@
       return "$" + num.toFixed(4);
     }
     return "$" + num.toFixed(2);
+  }
+
+  function formatUptime(seconds) {
+    if (seconds === null || seconds === undefined) return null;
+    const num = Number(seconds);
+    if (!Number.isFinite(num) || num < 0) return null;
+    const whole = Math.floor(num);
+    if (whole < 60) return whole + "s";
+    const mins = Math.floor(whole / 60);
+    if (mins < 60) return mins + "m";
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    if (hours < 24) return remMins > 0 ? hours + "h " + remMins + "m" : hours + "h";
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours > 0 ? days + "d " + remHours + "h" : days + "d";
   }
 
   function renderWorkspaceHeader() {
@@ -894,6 +912,26 @@
       const actions = document.createElement("div");
       actions.className = "card-actions";
 
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "mini-btn has-icon";
+      openBtn.dataset.action = "open-browser";
+      openBtn.title = t("localhost.openBrowserTitle", { url: srv.url });
+      openBtn.setAttribute("aria-label", openBtn.title);
+      openBtn.appendChild(
+        createIconSVG(
+          "M9.5 3h3.5v3.5M13 3L7.5 8.5M11.5 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.7a1.2 1.2 0 0 1 1.2-1.2h2.6"
+        )
+      );
+      const openLbl = document.createElement("span");
+      openLbl.className = "btn-label";
+      openLbl.textContent = t("localhost.openBrowser");
+      openBtn.appendChild(openLbl);
+      openBtn.addEventListener("click", function () {
+        openLocalhostInBrowser(srv);
+      });
+      actions.appendChild(openBtn);
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "mini-btn has-icon";
@@ -949,10 +987,41 @@
       top.appendChild(actions);
       card.appendChild(top);
 
+      const uptimeText = formatUptime(srv.uptimeSeconds);
+      if (srv.projectName || uptimeText) {
+        const metaBadges = document.createElement("div");
+        metaBadges.className = "badge-row localhost-meta-row";
+        if (srv.projectName) {
+          const projectBadge = document.createElement("span");
+          projectBadge.className = "meta-badge is-scope-workspace";
+          projectBadge.textContent = srv.projectName;
+          projectBadge.title = t("localhost.projectTitle", {
+            path: srv.workingDirectory || srv.projectName
+          });
+          metaBadges.appendChild(projectBadge);
+        }
+        if (uptimeText) {
+          const uptimeBadge = document.createElement("span");
+          uptimeBadge.className = "meta-badge";
+          uptimeBadge.textContent = uptimeText;
+          uptimeBadge.title = t("localhost.uptimeTitle", { duration: uptimeText });
+          metaBadges.appendChild(uptimeBadge);
+        }
+        card.appendChild(metaBadges);
+      }
+
       const meta = document.createElement("div");
       meta.className = "mono-detail";
       meta.textContent = srv.url + " · " + t("localhost.pid", { pid: srv.pid });
       card.appendChild(meta);
+
+      if (srv.commandSummary) {
+        const cmdDetail = document.createElement("div");
+        cmdDetail.className = "mono-detail localhost-cmd";
+        cmdDetail.textContent = srv.commandSummary;
+        cmdDetail.title = srv.commandSummary;
+        card.appendChild(cmdDetail);
+      }
 
       if (state.pendingStopKey === key) {
         const isStopping = Boolean(state.stoppingServerKey);
@@ -1049,8 +1118,9 @@
     let focusTarget = null;
     state.mcpServers.forEach(function (srv) {
       const drawerId = safeDomId("share-drawer", srv.id);
+      const isMissingExecutable = srv.executableStatus === "missing";
       const card = document.createElement("article");
-      card.className = "item-card";
+      card.className = "item-card" + (isMissingExecutable ? " is-warning" : "");
       card.setAttribute("role", "listitem");
 
       const top = document.createElement("div");
@@ -1129,6 +1199,22 @@
         envBadge.textContent = t("mcp.envCount", { count: srv.envKeys.length });
         envBadge.title = srv.envKeys.join(", ");
         badges.appendChild(envBadge);
+      }
+
+      if (isMissingExecutable) {
+        const warnBadge = document.createElement("span");
+        warnBadge.className = "meta-badge is-warning has-icon";
+        const warnTooltip = srv.command
+          ? t("mcp.executableMissingTitle", { command: srv.command })
+          : t("mcp.executableMissingEmptyTitle");
+        warnBadge.title = warnTooltip;
+        warnBadge.setAttribute("aria-label", warnTooltip);
+        warnBadge.appendChild(createIconSVG("M8 2.6L13.6 12.6H2.4L8 2.6zM8 6.4v2.8M8 11.1h.01"));
+        const warnLbl = document.createElement("span");
+        warnLbl.className = "btn-label";
+        warnLbl.textContent = t("mcp.executableMissing");
+        warnBadge.appendChild(warnLbl);
+        badges.appendChild(warnBadge);
       }
 
       card.appendChild(badges);
@@ -1333,12 +1419,155 @@
     }
   }
 
-  // MARK: - Project Configs Section
+  // MARK: - Project Configs Section & Inline Config Drawer
 
   function localizedConfigKind(kind) {
     const key = "configs.kind." + String(kind || "settings");
     const val = t(key);
     return val === key ? String(kind || "") : val;
+  }
+
+  async function openConfigDrawer(cfg, mode) {
+    if (!cfg || cfg.isDirectory || !cfg.relativePath) return;
+    const desiredMode = mode === "edit" ? "edit" : "preview";
+    const current = state.configDrawer;
+
+    if (current && current.relativePath === cfg.relativePath) {
+      if (current.saving) return;
+      if (current.mode === desiredMode) {
+        state.configDrawer = null;
+        renderConfigsSection();
+        return;
+      }
+      current.mode = desiredMode;
+      renderConfigsSection();
+      return;
+    }
+
+    const seq = ++state.configDrawerSeq;
+    state.configDrawer = {
+      relativePath: cfg.relativePath,
+      absolutePath: cfg.absolutePath || "",
+      mode: desiredMode,
+      loading: true,
+      saving: false,
+      error: null,
+      original: "",
+      draft: "",
+      loadSeq: seq
+    };
+    renderConfigsSection();
+
+    const bridge = getBridge();
+    if (!bridge || !bridge.agents || typeof bridge.agents.readConfig !== "function") {
+      if (state.configDrawer && state.configDrawer.loadSeq === seq) {
+        state.configDrawer.loading = false;
+        state.configDrawer.error = t("error.unknown");
+        renderConfigsSection();
+      }
+      return;
+    }
+
+    try {
+      const res = await bridge.agents.readConfig({ relativePath: cfg.relativePath });
+      if (!state.configDrawer || state.configDrawer.loadSeq !== seq) {
+        return;
+      }
+      const content = res && typeof res.content === "string" ? res.content : "";
+      state.configDrawer.loading = false;
+      state.configDrawer.error = null;
+      state.configDrawer.original = content;
+      state.configDrawer.draft = content;
+      renderConfigsSection();
+    } catch (err) {
+      if (!state.configDrawer || state.configDrawer.loadSeq !== seq) {
+        return;
+      }
+      state.configDrawer.loading = false;
+      state.configDrawer.error = extractErrorMessage(err);
+      renderConfigsSection();
+    }
+  }
+
+  async function saveConfigDrawer() {
+    const drawer = state.configDrawer;
+    if (!drawer || drawer.loading || drawer.saving || drawer.draft === drawer.original) {
+      return;
+    }
+    const bridge = getBridge();
+    if (!bridge || !bridge.agents || typeof bridge.agents.writeConfig !== "function") {
+      return;
+    }
+
+    const targetPath = drawer.relativePath;
+    const contentToSave = drawer.draft;
+    drawer.saving = true;
+    renderConfigsSection();
+
+    try {
+      const res = await bridge.agents.writeConfig({
+        relativePath: targetPath,
+        content: contentToSave
+      });
+      if (state.configDrawer && state.configDrawer.relativePath === targetPath) {
+        state.configDrawer.original = contentToSave;
+        state.configDrawer.draft = contentToSave;
+        state.configDrawer.error = null;
+      }
+      const msg = t("toast.configSaved", { path: targetPath });
+      const writeId = res && res.writeId;
+      showToast(
+        msg,
+        false,
+        writeId
+          ? {
+              label: t("action.undo"),
+              title: t("configs.undoTitle"),
+              onClick: function () {
+                undoConfigWrite(writeId, targetPath);
+              }
+            }
+          : null
+      );
+      if (bridge.ui && typeof bridge.ui.showStatus === "function") {
+        bridge.ui.showStatus(msg, "success").catch(function () {});
+      }
+    } catch (err) {
+      showToast(t("toast.configSaveFailed", { detail: extractErrorMessage(err) }), true);
+    } finally {
+      if (state.configDrawer && state.configDrawer.relativePath === targetPath) {
+        state.configDrawer.saving = false;
+      }
+      renderConfigsSection();
+    }
+  }
+
+  async function undoConfigWrite(writeId, relativePath) {
+    const bridge = getBridge();
+    if (!bridge || !bridge.agents || typeof bridge.agents.undoConfigWrite !== "function") {
+      return;
+    }
+    try {
+      const res = await bridge.agents.undoConfigWrite({ writeId: writeId });
+      if (
+        state.configDrawer &&
+        state.configDrawer.relativePath === relativePath &&
+        res &&
+        typeof res.content === "string"
+      ) {
+        state.configDrawer.original = res.content;
+        state.configDrawer.draft = res.content;
+        state.configDrawer.error = null;
+        renderConfigsSection();
+      }
+      const msg = t("toast.configUndone", { path: (res && res.relativePath) || relativePath });
+      showToast(msg, false);
+      if (bridge.ui && typeof bridge.ui.showStatus === "function") {
+        bridge.ui.showStatus(msg, "success").catch(function () {});
+      }
+    } catch (err) {
+      showToast(t("toast.configUndoFailed", { detail: extractErrorMessage(err) }), true);
+    }
   }
 
   function renderConfigsSection() {
@@ -1370,6 +1599,12 @@
     setListRole(els.configsList, true);
     const frag = document.createDocumentFragment();
     state.configs.forEach(function (cfg) {
+      const drawer =
+        !cfg.isDirectory && state.configDrawer && state.configDrawer.relativePath === cfg.relativePath
+          ? state.configDrawer
+          : null;
+      const isDirty = Boolean(drawer && !drawer.loading && drawer.draft !== drawer.original);
+
       const card = document.createElement("article");
       card.className = "item-card";
       card.setAttribute("role", "listitem");
@@ -1386,6 +1621,47 @@
         revealInGotoo(cfg.absolutePath);
       });
 
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+
+      if (!cfg.isDirectory) {
+        const previewBtn = document.createElement("button");
+        previewBtn.type = "button";
+        previewBtn.className = "mini-btn has-icon" + (drawer && drawer.mode === "preview" ? " is-active" : "");
+        previewBtn.dataset.action = "preview-config";
+        previewBtn.title = t("configs.previewTitle", { path: cfg.relativePath || "" });
+        previewBtn.setAttribute("aria-label", previewBtn.title);
+        previewBtn.setAttribute("aria-expanded", drawer && drawer.mode === "preview" ? "true" : "false");
+        previewBtn.disabled = Boolean(drawer && drawer.saving);
+        previewBtn.appendChild(createIconSVG("M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4zM8 6.3a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z"));
+        const previewLbl = document.createElement("span");
+        previewLbl.className = "btn-label";
+        previewLbl.textContent = t("configs.preview");
+        previewBtn.appendChild(previewLbl);
+        previewBtn.addEventListener("click", function () {
+          openConfigDrawer(cfg, "preview");
+        });
+        actions.appendChild(previewBtn);
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "mini-btn has-icon" + (drawer && drawer.mode === "edit" ? " is-active" : "");
+        editBtn.dataset.action = "edit-config";
+        editBtn.title = t("configs.editTitle", { path: cfg.relativePath || "" });
+        editBtn.setAttribute("aria-label", editBtn.title);
+        editBtn.setAttribute("aria-expanded", drawer && drawer.mode === "edit" ? "true" : "false");
+        editBtn.disabled = Boolean(drawer && drawer.saving);
+        editBtn.appendChild(createIconSVG("M10.8 2.8l2.4 2.4-7.2 7.2-2.8.6.6-2.8 7-7.4z"));
+        const editLbl = document.createElement("span");
+        editLbl.className = "btn-label";
+        editLbl.textContent = t("configs.edit");
+        editBtn.appendChild(editLbl);
+        editBtn.addEventListener("click", function () {
+          openConfigDrawer(cfg, "edit");
+        });
+        actions.appendChild(editBtn);
+      }
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "mini-btn has-icon";
@@ -1395,9 +1671,10 @@
       copyBtn.addEventListener("click", function () {
         copyText(cfg.absolutePath, t("toast.copiedPath"));
       });
+      actions.appendChild(copyBtn);
 
       top.appendChild(linkBtn);
-      top.appendChild(copyBtn);
+      top.appendChild(actions);
       card.appendChild(top);
 
       const badges = document.createElement("div");
@@ -1414,6 +1691,178 @@
       badges.appendChild(kindBadge);
 
       card.appendChild(badges);
+
+      if (drawer) {
+        const drawerEl = document.createElement("div");
+        drawerEl.className = "config-drawer";
+
+        const drawerHeader = document.createElement("div");
+        drawerHeader.className = "config-drawer-header";
+
+        const modeGroup = document.createElement("div");
+        modeGroup.className = "card-actions";
+
+        const modePreviewBtn = document.createElement("button");
+        modePreviewBtn.type = "button";
+        modePreviewBtn.className = "mini-btn has-icon" + (drawer.mode === "preview" ? " is-active" : "");
+        modePreviewBtn.title = t("configs.previewTitle", { path: cfg.relativePath || "" });
+        modePreviewBtn.setAttribute("aria-label", modePreviewBtn.title);
+        modePreviewBtn.disabled = drawer.saving;
+        modePreviewBtn.appendChild(createIconSVG("M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4zM8 6.3a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z"));
+        const modePreviewLbl = document.createElement("span");
+        modePreviewLbl.className = "btn-label";
+        modePreviewLbl.textContent = t("configs.preview");
+        modePreviewBtn.appendChild(modePreviewLbl);
+        modePreviewBtn.addEventListener("click", function () {
+          if (drawer.saving || drawer.mode === "preview") return;
+          drawer.mode = "preview";
+          renderConfigsSection();
+        });
+        modeGroup.appendChild(modePreviewBtn);
+
+        const modeEditBtn = document.createElement("button");
+        modeEditBtn.type = "button";
+        modeEditBtn.className = "mini-btn has-icon" + (drawer.mode === "edit" ? " is-active" : "");
+        modeEditBtn.title = t("configs.editTitle", { path: cfg.relativePath || "" });
+        modeEditBtn.setAttribute("aria-label", modeEditBtn.title);
+        modeEditBtn.disabled = drawer.saving;
+        modeEditBtn.appendChild(createIconSVG("M10.8 2.8l2.4 2.4-7.2 7.2-2.8.6.6-2.8 7-7.4z"));
+        const modeEditLbl = document.createElement("span");
+        modeEditLbl.className = "btn-label";
+        modeEditLbl.textContent = t("configs.edit");
+        modeEditBtn.appendChild(modeEditLbl);
+        modeEditBtn.addEventListener("click", function () {
+          if (drawer.saving || drawer.mode === "edit") return;
+          drawer.mode = "edit";
+          renderConfigsSection();
+        });
+        modeGroup.appendChild(modeEditBtn);
+
+        const dirtyBadge = document.createElement("span");
+        dirtyBadge.className = "config-dirty-indicator";
+        dirtyBadge.hidden = !isDirty;
+        dirtyBadge.title = t("configs.unsaved");
+        const dirtyDot = document.createElement("span");
+        dirtyDot.className = "config-dirty-dot";
+        dirtyDot.setAttribute("aria-hidden", "true");
+        const dirtyLbl = document.createElement("span");
+        dirtyLbl.className = "btn-label";
+        dirtyLbl.textContent = t("configs.unsaved");
+        dirtyBadge.appendChild(dirtyDot);
+        dirtyBadge.appendChild(dirtyLbl);
+        modeGroup.appendChild(dirtyBadge);
+
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "mini-btn has-icon";
+        closeBtn.dataset.action = "close-config";
+        closeBtn.title = t("configs.closeTitle");
+        closeBtn.setAttribute("aria-label", closeBtn.title);
+        closeBtn.disabled = drawer.saving;
+        closeBtn.appendChild(createIconSVG("M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"));
+        const closeLbl = document.createElement("span");
+        closeLbl.className = "btn-label";
+        closeLbl.textContent = t("configs.close");
+        closeBtn.appendChild(closeLbl);
+        closeBtn.addEventListener("click", function () {
+          if (drawer.saving) return;
+          state.configDrawer = null;
+          renderConfigsSection();
+        });
+
+        drawerHeader.appendChild(modeGroup);
+        drawerHeader.appendChild(closeBtn);
+        drawerEl.appendChild(drawerHeader);
+
+        if (drawer.loading) {
+          const loadingNote = document.createElement("div");
+          loadingNote.className = "mono-detail";
+          loadingNote.textContent = t("configs.loading");
+          drawerEl.appendChild(loadingNote);
+        } else if (drawer.error) {
+          const errMsg = document.createElement("div");
+          errMsg.className = "confirm-text";
+          errMsg.setAttribute("role", "alert");
+          errMsg.textContent = drawer.error;
+          drawerEl.appendChild(errMsg);
+        } else if (drawer.mode === "preview") {
+          const pre = document.createElement("pre");
+          pre.className = "config-preview";
+          pre.textContent = drawer.draft.length > 0 ? drawer.draft : t("configs.emptyFile");
+          drawerEl.appendChild(pre);
+        } else {
+          const editor = document.createElement("textarea");
+          editor.className = "config-editor";
+          editor.value = drawer.draft;
+          editor.disabled = drawer.saving;
+          editor.setAttribute("spellcheck", "false");
+          editor.setAttribute("aria-label", t("configs.editorAriaLabel", { path: cfg.relativePath || "" }));
+
+          const footer = document.createElement("div");
+          footer.className = "config-drawer-actions";
+
+          const revertBtn = document.createElement("button");
+          revertBtn.type = "button";
+          revertBtn.className = "mini-btn has-icon";
+          revertBtn.dataset.action = "revert-config";
+          revertBtn.title = t("configs.revertTitle");
+          revertBtn.setAttribute("aria-label", revertBtn.title);
+          revertBtn.disabled = !isDirty || drawer.saving;
+          revertBtn.appendChild(createIconSVG("M4.2 6.5H10a2.8 2.8 0 1 1 0 5.6H6.5M6.2 4.3L4 6.5l2.2 2.2"));
+          const revertLbl = document.createElement("span");
+          revertLbl.className = "btn-label";
+          revertLbl.textContent = t("configs.revert");
+          revertBtn.appendChild(revertLbl);
+          revertBtn.addEventListener("click", function () {
+            if (drawer.saving) return;
+            drawer.draft = drawer.original;
+            renderConfigsSection();
+          });
+
+          const saveBtn = document.createElement("button");
+          saveBtn.type = "button";
+          saveBtn.className = "mini-btn is-primary has-icon";
+          saveBtn.dataset.action = "save-config";
+          saveBtn.title = t("configs.saveTitle");
+          saveBtn.setAttribute("aria-label", saveBtn.title);
+          saveBtn.disabled = !isDirty || drawer.saving;
+          if (drawer.saving) {
+            saveBtn.setAttribute("aria-busy", "true");
+          }
+          saveBtn.appendChild(createIconSVG("M3.5 8.2l3 3 6-6.4"));
+          const saveLbl = document.createElement("span");
+          saveLbl.className = "btn-label";
+          saveLbl.textContent = t("configs.save");
+          saveBtn.appendChild(saveLbl);
+          saveBtn.addEventListener("click", function () {
+            saveConfigDrawer();
+          });
+
+          editor.addEventListener("input", function () {
+            drawer.draft = editor.value;
+            const nowDirty = drawer.draft !== drawer.original;
+            dirtyBadge.hidden = !nowDirty;
+            revertBtn.disabled = !nowDirty || drawer.saving;
+            saveBtn.disabled = !nowDirty || drawer.saving;
+          });
+          editor.addEventListener("keydown", function (ev) {
+            if ((ev.metaKey || ev.ctrlKey) && String(ev.key || "").toLowerCase() === "s") {
+              if (typeof ev.preventDefault === "function") {
+                ev.preventDefault();
+              }
+              saveConfigDrawer();
+            }
+          });
+
+          footer.appendChild(revertBtn);
+          footer.appendChild(saveBtn);
+          drawerEl.appendChild(editor);
+          drawerEl.appendChild(footer);
+        }
+
+        card.appendChild(drawerEl);
+      }
+
       frag.appendChild(card);
     });
     els.configsList.appendChild(frag);
@@ -1426,6 +1875,19 @@
     renderLocalhostSection();
     renderMCPSection();
     renderConfigsSection();
+  }
+
+  async function openLocalhostInBrowser(srv) {
+    if (!srv || !srv.url) return;
+    const bridge = getBridge();
+    if (!bridge || !bridge.localhost || typeof bridge.localhost.openBrowser !== "function") {
+      return;
+    }
+    try {
+      await bridge.localhost.openBrowser({ url: srv.url });
+    } catch (err) {
+      showToast(t("toast.openBrowserFailed", { detail: extractErrorMessage(err) }), true);
+    }
   }
 
   async function stopServer(srv) {
@@ -1595,6 +2057,15 @@
       }
     }
 
+    if (state.configDrawer) {
+      const matchingConfig = state.configs.find(function (cfg) {
+        return !cfg.isDirectory && cfg.relativePath === state.configDrawer.relativePath;
+      });
+      if (!matchingConfig) {
+        state.configDrawer = null;
+      }
+    }
+
     if (usageOutcome.status === "fulfilled") {
       state.usageError = null;
       if (usageOutcome.value) {
@@ -1647,6 +2118,7 @@
           state.pendingShareTargetId = null;
           state.pendingShareConflict = null;
           state.pendingStopKey = null;
+          state.configDrawer = null;
           refreshAll();
         }
       });
@@ -1783,6 +2255,13 @@
           const prevKey = state.pendingStopKey;
           state.pendingStopKey = null;
           renderLocalhostSection(wasInside ? { restoreStopKey: prevKey } : null);
+        }
+        return;
+      }
+      if (state.configDrawer) {
+        if (!state.configDrawer.saving) {
+          state.configDrawer = null;
+          renderConfigsSection();
         }
         return;
       }

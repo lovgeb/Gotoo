@@ -412,4 +412,138 @@ struct NativeServicesShareAndQuickActionsTests {
         )
         #expect(calls.contains { $0.exec == "/mock/shortcuts" && $0.args == ["run", "Failing Shortcut", "-i", imgURL.path] })
     }
+
+    @Test("QuickActionsService.airDropEligibleURLs excludes remote, archive, cloudOnly, and downloading entries")
+    func airDropEligibilityFiltering() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let localURL = dir.appendingPathComponent("report.pdf")
+        try Data("pdf".utf8).write(to: localURL)
+        let localEntry = FileService.makeEntry(for: localURL)
+        let materializedEntry = FileEntry(
+            url: localURL,
+            name: "materialized.pdf",
+            isDirectory: false,
+            cloudSyncState: .materialized
+        )
+        let downloadingEntry = FileEntry(
+            url: localURL,
+            name: "downloading.pdf",
+            isDirectory: false,
+            cloudSyncState: .downloading(0.45)
+        )
+        let cloudOnlyEntry = FileEntry(
+            url: localURL,
+            name: "cloud.pdf",
+            isDirectory: false,
+            cloudSyncState: .cloudOnly
+        )
+        let remoteEntry = FileEntry(
+            url: URL(string: "sftp://example.com/tmp/remote.pdf")!,
+            name: "remote.pdf",
+            isDirectory: false,
+            isRemote: true
+        )
+        let archiveEntry = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: dir.appendingPathComponent("pack.zip"), internalPath: "inside.pdf"),
+            name: "inside.pdf",
+            isDirectory: false
+        )
+
+        #expect(QuickActionsService.isAirDropEligibleEntry(localEntry) == true)
+        #expect(QuickActionsService.isAirDropEligibleEntry(materializedEntry) == true)
+        #expect(QuickActionsService.isAirDropEligibleEntry(downloadingEntry) == false)
+        #expect(QuickActionsService.isAirDropEligibleEntry(cloudOnlyEntry) == false)
+        #expect(QuickActionsService.isAirDropEligibleEntry(remoteEntry) == false)
+        #expect(QuickActionsService.isAirDropEligibleEntry(archiveEntry) == false)
+
+        let filtered = QuickActionsService.airDropEligibleURLs(from: [
+            localEntry,
+            downloadingEntry,
+            cloudOnlyEntry,
+            remoteEntry,
+            archiveEntry,
+        ])
+        #expect(filtered == [localURL])
+        #expect(QuickActionsService.airDropEligibleURLs(from: [downloadingEntry]).isEmpty)
+        #expect(QuickActionsService.airDropEligibleURLs(from: [cloudOnlyEntry]).isEmpty)
+        #expect(QuickActionsService.airDropEligibleURLs(from: []).isEmpty)
+    }
+
+    @MainActor
+    @Test("ShortcutRegistry registers .airDrop as Shift-Command-R without conflicts and AppDelegate wires File menu")
+    func airDropShortcutAndFileMenuRegistration() throws {
+        let descriptor = ShortcutRegistry.descriptor(for: .airDrop)
+        let expectedBinding = KeyBinding(key: "r", modifiers: [.command, .shift])
+
+        #expect(ShortcutRegistry.allDescriptors.count == ShortcutActionID.allCases.count)
+        #expect(descriptor.defaultBinding == expectedBinding)
+        #expect(ShortcutRegistry.findConflict(for: expectedBinding, excluding: .airDrop, preset: .gotooDefault, custom: [:]) == nil)
+        #expect(ShortcutRegistry.findConflict(for: expectedBinding, excluding: .airDrop, preset: .finderCompatible, custom: [:]) == nil)
+
+        let delegate = AppDelegate()
+        let mainMenu = delegate.buildMainMenuForTesting()
+        let fileTitle = GotooL10n.text("menu.file", defaultValue: "File")
+        let fileMenu = try #require(mainMenu.items.first { $0.submenu?.title == fileTitle }?.submenu)
+        let airDropTitle = GotooL10n.text("menu.file.airDrop", defaultValue: "AirDrop…")
+        let airDropItem = try #require(fileMenu.items.first { $0.title == airDropTitle })
+        #expect(airDropItem.keyEquivalent == "r")
+        #expect(airDropItem.keyEquivalentModifierMask == [.command, .shift])
+    }
+
+    @MainActor
+    @Test("FileContextMenu exposes AirDrop… beside Share… and disables it for cloudOnly and downloading entries")
+    func fileContextMenuAirDropEnablement() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("deck.key")
+        try Data("deck".utf8).write(to: fileURL)
+        let localEntry = FileService.makeEntry(for: fileURL)
+        let downloadingEntry = FileEntry(url: fileURL, name: "deck.key", isDirectory: false, cloudSyncState: .downloading(0.5))
+        let cloudOnlyEntry = FileEntry(url: fileURL, name: "deck.key", isDirectory: false, cloudSyncState: .cloudOnly)
+        let remoteEntry = FileEntry(url: URL(string: "sftp://example.com/tmp/deck.key")!, name: "deck.key", isDirectory: false, isRemote: true)
+        let archiveURL = dir.appendingPathComponent("deck.zip")
+        let archiveMember = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "deck.key"),
+            name: "deck.key",
+            isDirectory: false
+        )
+
+        let airDropTitle = GotooL10n.text("contextMenu.airDrop", defaultValue: "AirDrop…")
+        let menuBuilder = FileContextMenu()
+
+        let localMenu = menuBuilder.buildMenu(for: [localEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let localAirDropItem = try #require(localMenu.items.first { $0.title == airDropTitle })
+        #expect(localAirDropItem.isEnabled == true)
+        #expect(localAirDropItem.keyEquivalent == "r")
+        #expect(localAirDropItem.keyEquivalentModifierMask == [.command, .shift])
+
+        let downloadingMenu = menuBuilder.buildMenu(for: [downloadingEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let downloadingAirDropItem = try #require(downloadingMenu.items.first { $0.title == airDropTitle })
+        #expect(downloadingAirDropItem.isEnabled == false)
+
+        let cloudOnlyMenu = menuBuilder.buildMenu(for: [cloudOnlyEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let cloudOnlyAirDropItem = try #require(cloudOnlyMenu.items.first { $0.title == airDropTitle })
+        #expect(cloudOnlyAirDropItem.isEnabled == false)
+
+        let remoteMenu = menuBuilder.buildMenu(
+            for: [remoteEntry],
+            directory: URL(string: "sftp://example.com/tmp")!,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        #expect(!remoteMenu.items.map(\.title).contains(airDropTitle))
+
+        let archiveMenu = menuBuilder.buildMenu(
+            for: [archiveMember],
+            directory: ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: ""),
+            hasClipboard: false,
+            hasOtherPane: false,
+            isArchiveDirectory: true
+        )
+        #expect(!archiveMenu.items.map(\.title).contains(airDropTitle))
+    }
 }

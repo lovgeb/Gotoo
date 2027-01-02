@@ -95,9 +95,40 @@ public struct UtilityWindowScaledLayout: Sendable {
 public final class FileInfoWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public struct RemotePermissionContext: Sendable {
+        public typealias ApplyPermissionsHandler =
+            @Sendable (
+                _ mode: Int,
+                _ recursive: Bool,
+                _ scope: RemoteRecursiveScope,
+                _ addDirectoryExecuteBit: Bool
+            ) async -> OpResult
+        public typealias ApplyOwnershipHandler =
+            @Sendable (
+                _ owner: String?,
+                _ group: String?,
+                _ recursive: Bool,
+                _ scope: RemoteRecursiveScope
+            ) async -> OpResult
+
         public let serverKind: ServerProtocolKind
         public let supportsRecursiveChmod: Bool
-        public let onApplyPermissions: @Sendable (_ mode: Int, _ recursive: Bool) async -> OpResult
+        public let supportsOwnershipChange: Bool
+        public let onApplyPermissions: ApplyPermissionsHandler
+        public let onApplyOwnership: ApplyOwnershipHandler?
+
+        public init(
+            serverKind: ServerProtocolKind,
+            supportsRecursiveChmod: Bool,
+            supportsOwnershipChange: Bool = false,
+            onApplyPermissions: @escaping ApplyPermissionsHandler,
+            onApplyOwnership: ApplyOwnershipHandler? = nil
+        ) {
+            self.serverKind = serverKind
+            self.supportsRecursiveChmod = supportsRecursiveChmod
+            self.supportsOwnershipChange = supportsOwnershipChange
+            self.onApplyPermissions = onApplyPermissions
+            self.onApplyOwnership = onApplyOwnership
+        }
 
         public init(
             serverKind: ServerProtocolKind,
@@ -106,7 +137,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         ) {
             self.serverKind = serverKind
             self.supportsRecursiveChmod = supportsRecursiveChmod
-            self.onApplyPermissions = onApplyPermissions
+            self.supportsOwnershipChange = false
+            self.onApplyPermissions = { mode, recursive, _, _ in
+                await onApplyPermissions(mode, recursive)
+            }
+            self.onApplyOwnership = nil
         }
     }
 
@@ -238,6 +273,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     public var isChangeAllEnabled: Bool { changeAllBtn.isEnabled }
     public var isApplyEnclosedEnabled: Bool { applyEnclosedBtn.isEnabled }
     public var isPermissionsEditable: Bool { applyPermBtn.isEnabled }
+    public var isRemoteRecursiveOptionsVisibleForTesting: Bool { !remoteRecursiveScopeControl.isHidden }
+    public var isRemoteOwnershipSectionVisibleForTesting: Bool { !remoteOwnerField.isHidden }
+    public var isApplyOwnershipEnabledForTesting: Bool { applyOwnershipBtn.isEnabled }
+    public var isApplyOwnershipEnclosedEnabledForTesting: Bool { applyOwnershipEnclosedBtn.isEnabled }
+    public var selectedRemoteRecursiveScopeForTesting: RemoteRecursiveScope { selectedRemoteRecursiveScope }
+    public var isAddDirectoryExecuteBitCheckedForTesting: Bool { addDirExecuteCheck.isChecked }
+    public var displayedRemoteOwnerText: String { remoteOwnerField.stringValue }
+    public var displayedRemoteGroupText: String { remoteGroupField.stringValue }
     public var isCommentEditable: Bool { commentField.isEnabled }
     public var isTimestampsEditable: Bool { applyTimestampsBtn.isEnabled }
     public var isCreatedDatePickerEnabled: Bool { createdDatePicker.isEnabled }
@@ -369,6 +412,43 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private var permChecks: [[GotooPillButton]] = []
     private let octalLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
     private let permOctalField = GotooCapsuleTextField(frame: .zero)
+    private let remoteRecursiveScopeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileInfo.permissions.recursiveScope", defaultValue: "Scope"),
+        font: DesignTokens.fontSmall(11.5)
+    )
+    private let remoteRecursiveScopeControl = GotooSegmentedPill(
+        titles: [
+            GotooL10n.text("fileInfo.permissions.scopeAll", defaultValue: "All"),
+            GotooL10n.text("fileInfo.permissions.scopeFilesOnly", defaultValue: "Files Only"),
+            GotooL10n.text("fileInfo.permissions.scopeDirectoriesOnly", defaultValue: "Directories Only"),
+        ]
+    )
+    private let addDirExecuteCheck = GotooCheckBox(
+        title: GotooL10n.text("fileInfo.permissions.addDirExecute", defaultValue: "Add X to directories"),
+        isChecked: false
+    )
+    private let remoteOwnerLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileInfo.ownership.owner", defaultValue: "Owner"),
+        font: DesignTokens.fontSmall(11.5)
+    )
+    private let remoteOwnerField = GotooCapsuleTextField(frame: .zero)
+    private let remoteGroupLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileInfo.ownership.group", defaultValue: "Group"),
+        font: DesignTokens.fontSmall(11.5)
+    )
+    private let remoteGroupField = GotooCapsuleTextField(frame: .zero)
+    private let applyOwnershipBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.ownership.apply", defaultValue: "Apply Owner"),
+        style: .neutral
+    )
+    private let applyOwnershipEnclosedBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.ownership.applyEnclosed", defaultValue: "Apply Owner to Enclosed…"),
+        style: .neutral
+    )
+    private var showRemoteRecursiveOptions = false
+    private var showRemoteOwnershipSection = false
+    private var canApplyRemoteOwnershipEnclosed = false
+    private var isWritingOwnership = false
     private var currentSpecialBits: Int = 0
     private var isUpdatingOctalField = false
     private var isMixedPermissionsDisplay = false
@@ -683,6 +763,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         metadataTask = nil
         selectionGeneration &+= 1
         isWritingPermissions = false
+        isWritingOwnership = false
         isWritingComment = false
         isWritingLock = false
         isWritingHideExtension = false
@@ -1063,6 +1144,61 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         GotooAccessibilityHelpers.associateLabel(octalLabel, with: permOctalField)
         metadataContainer.addSubview(permOctalField)
 
+        secondaryLabels.append(remoteRecursiveScopeLabel)
+        remoteRecursiveScopeLabel.isHidden = true
+        metadataContainer.addSubview(remoteRecursiveScopeLabel)
+
+        remoteRecursiveScopeControl.selectedIndex = 0
+        remoteRecursiveScopeControl.isHidden = true
+        remoteRecursiveScopeControl.onSelect = { [weak self] _ in
+            self?.syncAddDirExecuteEnabledState()
+        }
+        GotooAccessibilityHelpers.associateLabel(remoteRecursiveScopeLabel, with: remoteRecursiveScopeControl)
+        metadataContainer.addSubview(remoteRecursiveScopeControl)
+
+        addDirExecuteCheck.isHidden = true
+        metadataContainer.addSubview(addDirExecuteCheck)
+
+        secondaryLabels.append(remoteOwnerLabel)
+        remoteOwnerLabel.isHidden = true
+        metadataContainer.addSubview(remoteOwnerLabel)
+
+        remoteOwnerField.font = DesignTokens.fontSmall(12)
+        remoteOwnerField.placeholderString = GotooL10n.text("fileInfo.ownership.ownerPlaceholder", defaultValue: "Name or UID")
+        remoteOwnerField.setAccessibilityLabel(GotooL10n.text("fileInfo.ownership.owner", defaultValue: "Owner"))
+        remoteOwnerField.onSubmit = { [weak self] _ in
+            self?.applyRemoteOwnership()
+        }
+        remoteOwnerField.isHidden = true
+        GotooAccessibilityHelpers.associateLabel(remoteOwnerLabel, with: remoteOwnerField)
+        metadataContainer.addSubview(remoteOwnerField)
+
+        secondaryLabels.append(remoteGroupLabel)
+        remoteGroupLabel.isHidden = true
+        metadataContainer.addSubview(remoteGroupLabel)
+
+        remoteGroupField.font = DesignTokens.fontSmall(12)
+        remoteGroupField.placeholderString = GotooL10n.text("fileInfo.ownership.groupPlaceholder", defaultValue: "Name or GID")
+        remoteGroupField.setAccessibilityLabel(GotooL10n.text("fileInfo.ownership.group", defaultValue: "Group"))
+        remoteGroupField.onSubmit = { [weak self] _ in
+            self?.applyRemoteOwnership()
+        }
+        remoteGroupField.isHidden = true
+        GotooAccessibilityHelpers.associateLabel(remoteGroupLabel, with: remoteGroupField)
+        metadataContainer.addSubview(remoteGroupField)
+
+        applyOwnershipEnclosedBtn.controlSize = .small
+        applyOwnershipEnclosedBtn.target = self
+        applyOwnershipEnclosedBtn.action = #selector(applyRemoteOwnershipToEnclosedItems)
+        applyOwnershipEnclosedBtn.isHidden = true
+        metadataContainer.addSubview(applyOwnershipEnclosedBtn)
+
+        applyOwnershipBtn.controlSize = .small
+        applyOwnershipBtn.target = self
+        applyOwnershipBtn.action = #selector(applyRemoteOwnership)
+        applyOwnershipBtn.isHidden = true
+        metadataContainer.addSubview(applyOwnershipBtn)
+
         sectionDividers.append(div3)
         metadataContainer.addSubview(div3)
 
@@ -1378,7 +1514,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let tagsBlockH = tagRow1H + innerGap + tagTokenH
         let commentBlockH = labelH + layout.rowSpacing(6) + fieldRowH
         let openWithBlockH = labelH + layout.rowSpacing(6) + popUpRowH
-        let permBlockH = permHeaderH + innerGap + permGridH
+        let recursiveScopeRowH = layout.targetHeight(24)
+        let addDirExecRowH = max(layout.targetHeight(24), ceil(addDirExecuteCheck.intrinsicContentSize.height))
+        let remoteRecursiveOptionsBlockH: CGFloat =
+            showRemoteRecursiveOptions
+            ? (innerGap + recursiveScopeRowH + permRowGap + addDirExecRowH)
+            : 0
+        let ownershipInputRowH = max(layout.targetHeight(26), ceil(remoteOwnerField.intrinsicContentSize.height))
+        let ownershipBtnRowH = layout.targetHeight(24)
+        let remoteOwnershipBlockH: CGFloat =
+            showRemoteOwnershipSection
+            ? (innerGap + ownershipInputRowH + permRowGap + ownershipBtnRowH)
+            : 0
+        let permBlockH = permHeaderH + innerGap + permGridH + remoteRecursiveOptionsBlockH + remoteOwnershipBlockH
 
         let showXattrSection = isXattrSectionApplicable
         let xattrHeaderH = max(layout.targetHeight(24), labelH)
@@ -1746,6 +1894,74 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         permOctalField.frame = NSRect(x: octalX, y: octalFieldY, width: octalW, height: octalFieldH)
         octalLabel.frame = NSRect(x: octalX, y: permOctalField.frame.maxY + layout.rowSpacing(4), width: octalW, height: labelH)
 
+        remoteRecursiveScopeLabel.isHidden = !showRemoteRecursiveOptions
+        remoteRecursiveScopeControl.isHidden = !showRemoteRecursiveOptions
+        addDirExecuteCheck.isHidden = !showRemoteRecursiveOptions
+        if showRemoteRecursiveOptions {
+            y -= innerGap + recursiveScopeRowH
+            let scopeLabelW = layout.labelWidth(56)
+            remoteRecursiveScopeLabel.frame = NSRect(x: leftX, y: y, width: scopeLabelW, height: recursiveScopeRowH)
+            let scopeControlX = remoteRecursiveScopeLabel.frame.maxX + layout.dimension(8)
+            let scopeControlW = max(layout.dimension(180), W - leftX - scopeControlX)
+            remoteRecursiveScopeControl.frame = NSRect(x: scopeControlX, y: y, width: scopeControlW, height: recursiveScopeRowH)
+
+            y -= permRowGap + addDirExecRowH
+            let addDirExecW = min(contentW, max(layout.dimension(180), ceil(addDirExecuteCheck.intrinsicContentSize.width)))
+            addDirExecuteCheck.frame = NSRect(x: leftX, y: y, width: addDirExecW, height: addDirExecRowH)
+        } else {
+            remoteRecursiveScopeLabel.frame = .zero
+            remoteRecursiveScopeControl.frame = .zero
+            addDirExecuteCheck.frame = .zero
+        }
+
+        remoteOwnerLabel.isHidden = !showRemoteOwnershipSection
+        remoteOwnerField.isHidden = !showRemoteOwnershipSection
+        remoteGroupLabel.isHidden = !showRemoteOwnershipSection
+        remoteGroupField.isHidden = !showRemoteOwnershipSection
+        applyOwnershipBtn.isHidden = !showRemoteOwnershipSection
+        applyOwnershipEnclosedBtn.isHidden = !(showRemoteOwnershipSection && canApplyRemoteOwnershipEnclosed)
+        if showRemoteOwnershipSection {
+            y -= innerGap + ownershipInputRowH
+            let ownerLabelW = layout.labelWidth(48)
+            let groupLabelW = layout.labelWidth(48)
+            let colGap = layout.dimension(10)
+            let fieldLabelGap = layout.dimension(6)
+            let totalFieldsW = max(layout.dimension(120), contentW - ownerLabelW - groupLabelW - colGap - fieldLabelGap * 2)
+            let eachFieldW = floor(totalFieldsW / 2)
+
+            remoteOwnerLabel.frame = NSRect(x: leftX, y: y, width: ownerLabelW, height: ownershipInputRowH)
+            let ownerFieldX = remoteOwnerLabel.frame.maxX + fieldLabelGap
+            remoteOwnerField.frame = NSRect(x: ownerFieldX, y: y, width: eachFieldW, height: ownershipInputRowH)
+
+            let groupLabelX = remoteOwnerField.frame.maxX + colGap
+            remoteGroupLabel.frame = NSRect(x: groupLabelX, y: y, width: groupLabelW, height: ownershipInputRowH)
+            let groupFieldX = remoteGroupLabel.frame.maxX + fieldLabelGap
+            let groupFieldW = max(layout.dimension(60), W - leftX - groupFieldX)
+            remoteGroupField.frame = NSRect(x: groupFieldX, y: y, width: groupFieldW, height: ownershipInputRowH)
+
+            y -= permRowGap + ownershipBtnRowH
+            let applyOwnW = max(layout.dimension(96), ceil(applyOwnershipBtn.intrinsicContentSize.width))
+            applyOwnershipBtn.frame = NSRect(x: W - leftX - applyOwnW, y: y, width: applyOwnW, height: ownershipBtnRowH)
+            if !applyOwnershipEnclosedBtn.isHidden {
+                let applyOwnEncW = max(layout.dimension(148), ceil(applyOwnershipEnclosedBtn.intrinsicContentSize.width))
+                applyOwnershipEnclosedBtn.frame = NSRect(
+                    x: applyOwnershipBtn.frame.minX - layout.dimension(6) - applyOwnEncW,
+                    y: y,
+                    width: applyOwnEncW,
+                    height: ownershipBtnRowH
+                )
+            } else {
+                applyOwnershipEnclosedBtn.frame = .zero
+            }
+        } else {
+            remoteOwnerLabel.frame = .zero
+            remoteOwnerField.frame = .zero
+            remoteGroupLabel.frame = .zero
+            remoteGroupField.frame = .zero
+            applyOwnershipBtn.frame = .zero
+            applyOwnershipEnclosedBtn.frame = .zero
+        }
+
         y -= dividerPad + dividerH
         div3.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
         y -= dividerPad + checkRowH
@@ -1926,6 +2142,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             permCodeLabel.stringValue = "—"
             applyPermBtn.isEnabled = false
             applyEnclosedBtn.isEnabled = false
+            showRemoteRecursiveOptions = false
+            showRemoteOwnershipSection = false
+            canApplyRemoteOwnershipEnclosed = false
+            remoteRecursiveScopeControl.isEnabled = false
+            addDirExecuteCheck.isEnabled = false
+            remoteOwnerField.stringValue = ""
+            remoteOwnerField.isEnabled = false
+            remoteOwnerField.isEditable = false
+            remoteGroupField.stringValue = ""
+            remoteGroupField.isEnabled = false
+            remoteGroupField.isEditable = false
+            applyOwnershipBtn.isEnabled = false
+            applyOwnershipEnclosedBtn.isEnabled = false
             setPermissionChipsEnabled(false)
             lockedCheck.isChecked = false
             lockedCheck.isEnabled = false
@@ -2015,26 +2244,38 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private func permissionCapabilities(
         localTargets: [FileEntry],
         remoteTargets: [FileEntry]
-    ) -> (isLocalEditable: Bool, isRemoteEditable: Bool, canEdit: Bool, canApplyEnclosed: Bool) {
+    ) -> (isLocalEditable: Bool, isRemoteEditable: Bool, canEdit: Bool, canApplyEnclosed: Bool, canEditOwnership: Bool) {
         let isLocalPermissionEditable = !localTargets.isEmpty && remoteTargets.isEmpty
         let isRemotePermissionEditable: Bool
         let supportsRemoteRecursive: Bool
+        let supportsOwnership: Bool
         if entries.count == 1, let single = entries.first {
             let remoteScheme = single.url.scheme?.lowercased() ?? ""
             isRemotePermissionEditable =
                 single.isRemote
                 && !single.isArchiveMember
-                && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ftp" || remoteScheme == "ftps")
-            supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod ?? (remoteScheme == "sftp")
+                && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ssh" || remoteScheme == "ftp" || remoteScheme == "ftps")
+            supportsRemoteRecursive =
+                remotePermissionContext?.supportsRecursiveChmod
+                ?? (remoteScheme == "sftp" || remoteScheme == "ssh" || remoteScheme == "ftp" || remoteScheme == "ftps")
+            supportsOwnership =
+                remotePermissionContext?.supportsOwnershipChange == true
+                && remotePermissionContext?.onApplyOwnership != nil
+                && remotePermissionContext?.serverKind != .ftp
         } else {
             isRemotePermissionEditable = !remoteTargets.isEmpty && remoteTargets.count == entries.count && remotePermissionContext != nil
             supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod == true
+            supportsOwnership =
+                isRemotePermissionEditable
+                && remotePermissionContext?.supportsOwnershipChange == true
+                && remotePermissionContext?.onApplyOwnership != nil
+                && remotePermissionContext?.serverKind != .ftp
         }
         let canEditPermissions = isLocalPermissionEditable || isRemotePermissionEditable
         let canApplyEnclosed =
             (isLocalPermissionEditable && localTargets.contains(where: { $0.isEffectiveFolder }))
             || (isRemotePermissionEditable && supportsRemoteRecursive && remoteTargets.contains(where: { $0.isEffectiveFolder && !$0.isSymlink }))
-        return (isLocalPermissionEditable, isRemotePermissionEditable, canEditPermissions, canApplyEnclosed)
+        return (isLocalPermissionEditable, isRemotePermissionEditable, canEditPermissions, canApplyEnclosed, supportsOwnership)
     }
 
     private func updateImmediateMetadataControls() {
@@ -2081,6 +2322,56 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         permOctalField.isEnabled = permCaps.canEdit
         permOctalField.isEditable = permCaps.canEdit
         setPermissionChipsEnabled(permCaps.canEdit)
+
+        showRemoteRecursiveOptions = permCaps.isRemoteEditable && permCaps.canApplyEnclosed
+        remoteRecursiveScopeControl.isEnabled = showRemoteRecursiveOptions
+        syncAddDirExecuteEnabledState()
+
+        showRemoteOwnershipSection = permCaps.canEditOwnership
+        canApplyRemoteOwnershipEnclosed = permCaps.canEditOwnership && permCaps.canApplyEnclosed
+        remoteOwnerField.isEnabled = showRemoteOwnershipSection
+        remoteOwnerField.isEditable = showRemoteOwnershipSection
+        remoteGroupField.isEnabled = showRemoteOwnershipSection
+        remoteGroupField.isEditable = showRemoteOwnershipSection
+        applyOwnershipBtn.isEnabled = showRemoteOwnershipSection
+        applyOwnershipEnclosedBtn.isEnabled = canApplyRemoteOwnershipEnclosed
+
+        if showRemoteOwnershipSection {
+            let owners = remoteTargets.compactMap { entry -> String? in
+                let trimmed = entry.ownerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            let uniqueOwners = Set(owners)
+            if uniqueOwners.count == 1 && owners.count == remoteTargets.count, let uniformOwner = uniqueOwners.first {
+                remoteOwnerField.stringValue = uniformOwner
+                remoteOwnerField.placeholderString = GotooL10n.text("fileInfo.ownership.ownerPlaceholder", defaultValue: "Name or UID")
+            } else {
+                remoteOwnerField.stringValue = ""
+                remoteOwnerField.placeholderString =
+                    uniqueOwners.count > 1
+                    ? GotooL10n.text("fileInfo.ownership.mixedPlaceholder", defaultValue: "Mixed")
+                    : GotooL10n.text("fileInfo.ownership.ownerPlaceholder", defaultValue: "Name or UID")
+            }
+
+            let groups = remoteTargets.compactMap { entry -> String? in
+                let trimmed = entry.groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            let uniqueGroups = Set(groups)
+            if uniqueGroups.count == 1 && groups.count == remoteTargets.count, let uniformGroup = uniqueGroups.first {
+                remoteGroupField.stringValue = uniformGroup
+                remoteGroupField.placeholderString = GotooL10n.text("fileInfo.ownership.groupPlaceholder", defaultValue: "Name or GID")
+            } else {
+                remoteGroupField.stringValue = ""
+                remoteGroupField.placeholderString =
+                    uniqueGroups.count > 1
+                    ? GotooL10n.text("fileInfo.ownership.mixedPlaceholder", defaultValue: "Mixed")
+                    : GotooL10n.text("fileInfo.ownership.groupPlaceholder", defaultValue: "Name or GID")
+            }
+        } else {
+            remoteOwnerField.stringValue = ""
+            remoteGroupField.stringValue = ""
+        }
 
         if permCaps.isRemoteEditable {
             let rawModes = remoteTargets.compactMap(\.posixPermissions)
@@ -3017,6 +3308,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         nameField.applyTheme()
         commentField.applyTheme()
         permOctalField.applyTheme()
+        remoteOwnerField.applyTheme()
+        remoteGroupField.applyTheme()
         openWithPopUp.applyTheme()
         createdDatePicker.textColor = theme.inkPrimary
         createdDatePicker.backgroundColor = theme.controlBg
@@ -3027,11 +3320,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         metaCard.needsDisplay = true
         lockedCheck.needsDisplay = true
         hideExtensionCheck.needsDisplay = true
+        addDirExecuteCheck.needsDisplay = true
+        remoteRecursiveScopeControl.needsDisplay = true
         applyTimestampsBtn.needsDisplay = true
         saveCommentBtn.needsDisplay = true
         changeAllBtn.needsDisplay = true
         applyEnclosedBtn.needsDisplay = true
         applyPermBtn.needsDisplay = true
+        applyOwnershipBtn.needsDisplay = true
+        applyOwnershipEnclosedBtn.needsDisplay = true
         clearTagBtn.needsDisplay = true
         copyPathBtn.needsDisplay = true
         copyAllBtn.needsDisplay = true
@@ -3125,6 +3422,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         octalLabel.font = DesignTokens.fontSmall(11)
         permOctalField.font = DesignTokens.fontMonoDigits(12)
         permOctalField.applyTextScale()
+        remoteRecursiveScopeLabel.font = DesignTokens.fontSmall(11.5)
+        remoteRecursiveScopeControl.applyTextScale()
+        addDirExecuteCheck.applyTextScale()
+        remoteOwnerLabel.font = DesignTokens.fontSmall(11.5)
+        remoteOwnerField.font = DesignTokens.fontSmall(12)
+        remoteOwnerField.applyTextScale()
+        remoteGroupLabel.font = DesignTokens.fontSmall(11.5)
+        remoteGroupField.font = DesignTokens.fontSmall(12)
+        remoteGroupField.applyTextScale()
         lockedCheck.applyTextScale()
         hideExtensionCheck.applyTextScale()
         xattrToggleBtn.font = DesignTokens.fontSmall(11.5)
@@ -3153,6 +3459,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             changeAllBtn,
             applyEnclosedBtn,
             applyPermBtn,
+            applyOwnershipBtn,
+            applyOwnershipEnclosedBtn,
             xattrToggleBtn,
             clearQuarantineBtn,
             xattrCopyValueBtn,
@@ -3297,6 +3605,57 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
     public func triggerApplyPermissionsForTesting() {
         applyPermissions()
+    }
+
+    public func setRemoteRecursiveScopeForTesting(_ scope: RemoteRecursiveScope) {
+        switch scope {
+        case .all:
+            remoteRecursiveScopeControl.selectedIndex = 0
+        case .filesOnly:
+            remoteRecursiveScopeControl.selectedIndex = 1
+        case .directoriesOnly:
+            remoteRecursiveScopeControl.selectedIndex = 2
+        }
+        syncAddDirExecuteEnabledState()
+    }
+
+    public func setAddDirectoryExecuteBitForTesting(_ enabled: Bool) {
+        addDirExecuteCheck.isChecked = enabled
+    }
+
+    public func setRemoteOwnershipForTesting(owner: String, group: String) {
+        remoteOwnerField.stringValue = owner
+        remoteGroupField.stringValue = group
+    }
+
+    public func triggerApplyRemoteOwnershipForTesting() {
+        applyRemoteOwnership()
+    }
+
+    public func applyRemotePermissionsEnclosedForTesting() async -> OpResult? {
+        guard let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsRecursiveChmod,
+            let mode = resolveModeToApply()
+        else {
+            return nil
+        }
+        return await remoteCtx.onApplyPermissions(
+            mode,
+            true,
+            selectedRemoteRecursiveScope,
+            effectiveAddDirectoryExecuteBit
+        )
+    }
+
+    public func applyRemoteOwnershipEnclosedForTesting() async -> OpResult? {
+        guard let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsOwnershipChange,
+            let onApplyOwnership = remoteCtx.onApplyOwnership,
+            let spec = resolveRemoteOwnershipSpec()
+        else {
+            return nil
+        }
+        return await onApplyOwnership(spec.owner, spec.group, true, selectedRemoteRecursiveScope)
     }
 
     public func setCommentForTesting(_ text: String) {
@@ -3453,7 +3812,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             )
 
             trackWriteTask { [weak self] in
-                let result = await remoteCtx.onApplyPermissions(mode, false)
+                let result = await remoteCtx.onApplyPermissions(mode, false, .all, false)
                 guard let self else { return }
                 let isSameSelection = (self.selectionGeneration == generation)
                 if isSameSelection {
@@ -3563,6 +3922,36 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         }
     }
 
+    private var selectedRemoteRecursiveScope: RemoteRecursiveScope {
+        switch remoteRecursiveScopeControl.selectedIndex {
+        case 1:
+            return .filesOnly
+        case 2:
+            return .directoriesOnly
+        default:
+            return .all
+        }
+    }
+
+    private var effectiveAddDirectoryExecuteBit: Bool {
+        selectedRemoteRecursiveScope != .filesOnly && addDirExecuteCheck.isChecked
+    }
+
+    private func syncAddDirExecuteEnabledState() {
+        addDirExecuteCheck.isEnabled = showRemoteRecursiveOptions && selectedRemoteRecursiveScope != .filesOnly
+    }
+
+    private func localizedScopeSummary(_ scope: RemoteRecursiveScope) -> String {
+        switch scope {
+        case .all:
+            return GotooL10n.text("fileInfo.permissions.scopeAll", defaultValue: "All")
+        case .filesOnly:
+            return GotooL10n.text("fileInfo.permissions.scopeFilesOnly", defaultValue: "Files Only")
+        case .directoriesOnly:
+            return GotooL10n.text("fileInfo.permissions.scopeDirectoriesOnly", defaultValue: "Directories Only")
+        }
+    }
+
     @objc private func applyPermissionsToEnclosedItems() {
         guard !entries.isEmpty else { return }
         let localFolders = localEditableEntries.filter(\.isEffectiveFolder)
@@ -3575,18 +3964,30 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         guard isLocalRecursive || isRemoteRecursive else { return }
         guard let mode = resolveModeToApply() else { return }
         let formattedMode = FileService.formatPOSIXPermissions(mode)
+        let scope = selectedRemoteRecursiveScope
+        let addDirExec = effectiveAddDirectoryExecuteBit
+        let scopeTitle = localizedScopeSummary(scope)
         let folderURLs = localFolders.map(\.url)
         let confirmMessage: String
         if isRemoteRecursive {
             if remoteFolders.count == 1, let singleFolder = remoteFolders.first {
-                confirmMessage = "确定要将权限 \(formattedMode) 应用到「\(singleFolder.name)」内的所有项目吗？符号链接将被自动跳过。"
+                confirmMessage = String(
+                    format: GotooL10n.text(
+                        "fileInfo.permissions.confirmRecursiveScopedSingle",
+                        defaultValue: "Apply permissions %@ (%@) to \"%@\"? Symbolic links will be skipped."
+                    ),
+                    formattedMode,
+                    scopeTitle,
+                    singleFolder.name
+                )
             } else {
                 confirmMessage = String(
                     format: GotooL10n.text(
-                        "fileInfo.permissions.confirmRecursiveBatch",
-                        defaultValue: "Apply permissions %@ to all enclosed items in %d folders? Symbolic links will be skipped."
+                        "fileInfo.permissions.confirmRecursiveScopedBatch",
+                        defaultValue: "Apply permissions %@ (%@) to %d folders? Symbolic links will be skipped."
                     ),
                     formattedMode,
+                    scopeTitle,
                     remoteFolders.count
                 )
             }
@@ -3608,24 +4009,30 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             guard let self else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
                 in: self.window,
-                title: "应用权限到包含的项目",
+                title: GotooL10n.text("fileInfo.permissions.confirmRecursiveTitle", defaultValue: "Apply Permissions to Enclosed Items"),
                 message: confirmMessage,
-                confirmTitle: "应用",
-                cancelTitle: "取消",
+                confirmTitle: GotooL10n.text("fileInfo.permissions.confirmApply", defaultValue: "Apply"),
+                cancelTitle: GotooL10n.text("fileInfo.permissions.confirmCancel", defaultValue: "Cancel"),
                 style: .warning
             )
             guard confirmed else { return }
             let wasApplyPermEnabled = self.applyPermBtn.isEnabled
+            let wasScopeEnabled = self.remoteRecursiveScopeControl.isEnabled
             if self.selectionGeneration == generation {
                 self.isWritingPermissions = true
                 self.applyPermBtn.isEnabled = false
                 self.applyEnclosedBtn.isEnabled = false
-                self.setStatusHint("正在递归应用权限…", severity: .info)
+                self.remoteRecursiveScopeControl.isEnabled = false
+                self.addDirExecuteCheck.isEnabled = false
+                self.setStatusHint(
+                    GotooL10n.text("fileInfo.permissions.applyingRecursive", defaultValue: "Applying permissions recursively…"),
+                    severity: .info
+                )
             }
 
             let result: OpResult
             if isRemoteRecursive, let remoteCtx {
-                result = await remoteCtx.onApplyPermissions(mode, true)
+                result = await remoteCtx.onApplyPermissions(mode, true, scope, addDirExec)
             } else {
                 result = await Task.detached(priority: .utility) {
                     if folderURLs.count == 1 {
@@ -3639,9 +4046,187 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 self.isWritingPermissions = false
                 self.applyPermBtn.isEnabled = wasApplyPermEnabled
                 self.applyEnclosedBtn.isEnabled = true
+                self.remoteRecursiveScopeControl.isEnabled = wasScopeEnabled
+                self.syncAddDirExecuteEnabledState()
                 switch result {
                 case .success:
-                    self.setStatusHint("已递归应用权限：\(formattedMode)", severity: .success)
+                    let doneMsg = String(
+                        format: GotooL10n.text("fileInfo.permissions.updatedRecursive", defaultValue: "Applied permissions recursively: %@"),
+                        formattedMode
+                    )
+                    self.setStatusHint(doneMsg, severity: .success)
+                case .failure(let err):
+                    self.setStatusHint(err.inlineSummary, severity: .error)
+                }
+            }
+            self.onMetadataChanged?()
+        }
+    }
+
+    private func resolveRemoteOwnershipSpec() -> NetworkService.RemoteOwnershipSpec? {
+        let ownerText = remoteOwnerField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupText = remoteGroupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch NetworkService.validatedRemoteOwnershipSpec(
+            owner: ownerText.isEmpty ? nil : ownerText,
+            group: groupText.isEmpty ? nil : groupText
+        ) {
+        case .success(let spec):
+            return spec
+        case .failure(let err):
+            setStatusHint(err.inlineSummary, severity: .error)
+            return nil
+        }
+    }
+
+    @objc private func applyRemoteOwnership() {
+        guard !entries.isEmpty,
+            !isWritingOwnership,
+            let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsOwnershipChange,
+            let onApplyOwnership = remoteCtx.onApplyOwnership,
+            let spec = resolveRemoteOwnershipSpec()
+        else {
+            return
+        }
+        let targetCount = remoteEditableCandidateEntries.count
+        let generation = selectionGeneration
+        let wasEnclosedEnabled = applyOwnershipEnclosedBtn.isEnabled
+        isWritingOwnership = true
+        remoteOwnerField.isEnabled = false
+        remoteOwnerField.isEditable = false
+        remoteGroupField.isEnabled = false
+        remoteGroupField.isEditable = false
+        applyOwnershipBtn.isEnabled = false
+        applyOwnershipEnclosedBtn.isEnabled = false
+        setStatusHint(
+            GotooL10n.text("fileInfo.ownership.applying", defaultValue: "Updating remote ownership…"),
+            severity: .info
+        )
+
+        trackWriteTask { [weak self] in
+            let result = await onApplyOwnership(spec.owner, spec.group, false, .all)
+            guard let self else { return }
+            let isSameSelection = (self.selectionGeneration == generation)
+            if isSameSelection {
+                self.isWritingOwnership = false
+                self.remoteOwnerField.isEnabled = true
+                self.remoteOwnerField.isEditable = true
+                self.remoteGroupField.isEnabled = true
+                self.remoteGroupField.isEditable = true
+                self.applyOwnershipBtn.isEnabled = true
+                self.applyOwnershipEnclosedBtn.isEnabled = wasEnclosedEnabled
+            }
+            switch result {
+            case .success:
+                if isSameSelection {
+                    let message: String
+                    if targetCount > 1 {
+                        message = String(
+                            format: GotooL10n.text("fileInfo.ownership.updatedBatch", defaultValue: "Updated ownership for %d items: %@"),
+                            targetCount,
+                            spec.sshOwnershipArgument
+                        )
+                    } else {
+                        message = String(
+                            format: GotooL10n.text("fileInfo.ownership.updated", defaultValue: "Updated ownership: %@"),
+                            spec.sshOwnershipArgument
+                        )
+                    }
+                    self.setStatusHint(message, severity: .success)
+                }
+                self.onMetadataChanged?()
+            case .failure(let err):
+                if isSameSelection {
+                    self.setStatusHint(err.inlineSummary, severity: .error)
+                }
+            }
+        }
+    }
+
+    @objc private func applyRemoteOwnershipToEnclosedItems() {
+        guard !entries.isEmpty,
+            !isWritingOwnership,
+            let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsOwnershipChange,
+            let onApplyOwnership = remoteCtx.onApplyOwnership
+        else {
+            return
+        }
+        let remoteFolders = remoteEditableCandidateEntries.filter { $0.isEffectiveFolder && !$0.isSymlink }
+        guard !remoteFolders.isEmpty else { return }
+        guard let spec = resolveRemoteOwnershipSpec() else { return }
+
+        let scope = selectedRemoteRecursiveScope
+        let scopeTitle = localizedScopeSummary(scope)
+        let confirmMessage: String
+        if remoteFolders.count == 1, let singleFolder = remoteFolders.first {
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "fileInfo.ownership.confirmRecursiveSingle",
+                    defaultValue: "Apply ownership %@ (%@) to \"%@\"? Symbolic links will be skipped."
+                ),
+                spec.sshOwnershipArgument,
+                scopeTitle,
+                singleFolder.name
+            )
+        } else {
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "fileInfo.ownership.confirmRecursiveBatch",
+                    defaultValue: "Apply ownership %@ (%@) to %d folders? Symbolic links will be skipped."
+                ),
+                spec.sshOwnershipArgument,
+                scopeTitle,
+                remoteFolders.count
+            )
+        }
+
+        let generation = selectionGeneration
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: GotooL10n.text("fileInfo.ownership.confirmRecursiveTitle", defaultValue: "Apply Ownership to Enclosed Items"),
+                message: confirmMessage,
+                confirmTitle: GotooL10n.text("fileInfo.permissions.confirmApply", defaultValue: "Apply"),
+                cancelTitle: GotooL10n.text("fileInfo.permissions.confirmCancel", defaultValue: "Cancel"),
+                style: .warning
+            )
+            guard confirmed else { return }
+            let wasApplyEnabled = self.applyOwnershipBtn.isEnabled
+            let wasScopeEnabled = self.remoteRecursiveScopeControl.isEnabled
+            if self.selectionGeneration == generation {
+                self.isWritingOwnership = true
+                self.remoteOwnerField.isEnabled = false
+                self.remoteOwnerField.isEditable = false
+                self.remoteGroupField.isEnabled = false
+                self.remoteGroupField.isEditable = false
+                self.applyOwnershipBtn.isEnabled = false
+                self.applyOwnershipEnclosedBtn.isEnabled = false
+                self.remoteRecursiveScopeControl.isEnabled = false
+                self.setStatusHint(
+                    GotooL10n.text("fileInfo.ownership.applyingRecursive", defaultValue: "Applying remote ownership recursively…"),
+                    severity: .info
+                )
+            }
+
+            let result = await onApplyOwnership(spec.owner, spec.group, true, scope)
+            if self.selectionGeneration == generation {
+                self.isWritingOwnership = false
+                self.remoteOwnerField.isEnabled = true
+                self.remoteOwnerField.isEditable = true
+                self.remoteGroupField.isEnabled = true
+                self.remoteGroupField.isEditable = true
+                self.applyOwnershipBtn.isEnabled = wasApplyEnabled
+                self.applyOwnershipEnclosedBtn.isEnabled = true
+                self.remoteRecursiveScopeControl.isEnabled = wasScopeEnabled
+                switch result {
+                case .success:
+                    let doneMsg = String(
+                        format: GotooL10n.text("fileInfo.ownership.updatedRecursive", defaultValue: "Applied ownership recursively: %@"),
+                        spec.sshOwnershipArgument
+                    )
+                    self.setStatusHint(doneMsg, severity: .success)
                 case .failure(let err):
                     self.setStatusHint(err.inlineSummary, severity: .error)
                 }
@@ -4842,6 +5427,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     private var didFinish = false
     private let hasWideButtonSet: Bool
     private let hasRemainingConflicts: Bool
+    private let movesReplacedToTrash: Bool
     private let conditionalRuleLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("conflict.conditional.label", defaultValue: "Conditional Rule"),
         font: DesignTokens.fontSmall(11.5),
@@ -4852,7 +5438,19 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         title: GotooL10n.text("conflict.conditional.applyButton", defaultValue: "Apply Rule"),
         style: .neutral
     )
-    private let applyAllCheck = GotooCheckBox(title: "应用于其余冲突项目", isChecked: false)
+    private let applyAllCheck = GotooCheckBox(
+        title: GotooL10n.text("conflict.applyAll.default", defaultValue: "Apply to all remaining conflicts"),
+        isChecked: false
+    )
+    private let replaceTrashHintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text(
+            "conflict.replace.trashHint",
+            defaultValue: "Replacing moves the existing item to the Trash so Undo can restore it."
+        ),
+        font: DesignTokens.fontSmall(11),
+        alignment: .left,
+        lineBreakMode: .byTruncatingTail
+    )
     private var headerLabel: NSTextField?
     private var conflictCardViews: [ConflictCardViews] = []
     private var actionButtonSpecs: [ActionButtonSpec] = []
@@ -4860,6 +5458,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     internal var applyAllCheckForTesting: GotooCheckBox { applyAllCheck }
     internal var conflictCardsForTesting: [BackgroundView] { conflictCardViews.map(\.card) }
     internal var actionButtonsForTesting: [GotooPillButton] { actionButtonSpecs.map(\.button) }
+    internal var replaceButtonForTesting: GotooPillButton? { actionButtonSpecs.last?.button }
+    internal var replaceTrashHintLabelForTesting: NSTextField { replaceTrashHintLabel }
     internal var headerLabelForTesting: NSTextField? { headerLabel }
     internal var conditionalRulePopUpForTesting: GotooPopUpButton { conditionalRulePopUp }
     internal var applyConditionalButtonForTesting: GotooPillButton { applyConditionalButton }
@@ -4869,7 +5469,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         in hostWindow: NSWindow?,
         source: URL,
         existing: URL,
-        remainingCount: Int
+        remainingCount: Int,
+        movesReplacedToTrash: Bool = true
     ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let srcEntry = FileService.makeEntry(for: source)
         let dstEntry = FileService.makeEntry(for: existing)
@@ -4878,7 +5479,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             sourceEntry: srcEntry,
             existingEntry: dstEntry,
             remainingCount: remainingCount,
-            allowMerge: srcEntry.isDirectory && dstEntry.isDirectory
+            allowMerge: srcEntry.isDirectory && dstEntry.isDirectory,
+            movesReplacedToTrash: movesReplacedToTrash
         )
     }
 
@@ -4888,7 +5490,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         existingEntry: FileEntry,
         remainingCount: Int,
         allowMerge: Bool? = nil,
-        allowResume: Bool = false
+        allowResume: Bool = false,
+        movesReplacedToTrash: Bool = true
     ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let canMerge = allowMerge ?? (sourceEntry.isDirectory && existingEntry.isDirectory)
         let canResume = allowResume && !sourceEntry.isDirectory && !existingEntry.isDirectory
@@ -4897,7 +5500,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             existingEntry: existingEntry,
             remainingCount: remainingCount,
             allowMerge: canMerge,
-            allowResume: canResume
+            allowResume: canResume,
+            movesReplacedToTrash: movesReplacedToTrash
         )
         if let win = ctrl.window {
             let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
@@ -4913,7 +5517,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         existing: URL,
         remainingCount: Int,
         allowMerge: Bool? = nil,
-        allowResume: Bool = false
+        allowResume: Bool = false,
+        movesReplacedToTrash: Bool = true
     ) {
         let srcEntry = FileService.makeEntry(for: source)
         let dstEntry = FileService.makeEntry(for: existing)
@@ -4922,18 +5527,27 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             existingEntry: dstEntry,
             remainingCount: remainingCount,
             allowMerge: allowMerge ?? (srcEntry.isDirectory && dstEntry.isDirectory),
-            allowResume: allowResume && !srcEntry.isDirectory && !dstEntry.isDirectory
+            allowResume: allowResume && !srcEntry.isDirectory && !dstEntry.isDirectory,
+            movesReplacedToTrash: movesReplacedToTrash
         )
     }
 
-    private init(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool, allowResume: Bool) {
+    private init(
+        sourceEntry: FileEntry,
+        existingEntry: FileEntry,
+        remainingCount: Int,
+        allowMerge: Bool,
+        allowResume: Bool,
+        movesReplacedToTrash: Bool
+    ) {
         let canResume = allowResume && !allowMerge && !sourceEntry.isDirectory && !existingEntry.isDirectory
         self.hasWideButtonSet = allowMerge || canResume
         self.hasRemainingConflicts = remainingCount > 0
+        self.movesReplacedToTrash = movesReplacedToTrash
         let layout = UtilityWindowScaledLayout()
         let baseWidth: CGFloat = hasWideButtonSet ? 560 : 500
         let initialSize = layout.clampedWindowContentSize(
-            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(312)),
+            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(336)),
             visibleFrame: NSScreen.main?.visibleFrame
         ).contentSize
         let win = NSWindow(
@@ -4942,7 +5556,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             backing: .buffered,
             defer: false
         )
-        win.title = "存在同名项目"
+        win.title = GotooL10n.text("conflict.window.title", defaultValue: "Item Already Exists")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI(
@@ -4966,8 +5580,10 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
         headerLabel?.textColor = theme.inkPrimary
+        let highlightBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         for item in conflictCardViews {
             item.card.backgroundColor = theme.surfaceRaised
+            item.card.borderWidth = item.isNewer ? highlightBorderWidth : DesignTokens.strokeHairline
             item.card.borderColor = item.isNewer ? theme.accent : theme.hairline
             item.badgeLabel.textColor = item.isNewer ? theme.accent : theme.inkSecondary
             item.nameLabel.textColor = theme.inkPrimary
@@ -4977,6 +5593,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         conditionalRulePopUp.applyTheme()
         applyConditionalButton.needsDisplay = true
         applyAllCheck.needsDisplay = true
+        replaceTrashHintLabel.textColor = theme.inkSecondary
         for spec in actionButtonSpecs {
             spec.button.needsDisplay = true
         }
@@ -4994,6 +5611,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         applyConditionalButton.font = DesignTokens.fontSmall(12)
         applyConditionalButton.invalidateIntrinsicContentSize()
         applyAllCheck.applyTextScale()
+        replaceTrashHintLabel.font = DesignTokens.fontSmall(11)
         for spec in actionButtonSpecs {
             spec.button.font = DesignTokens.fontSmall(12)
             spec.button.invalidateIntrinsicContentSize()
@@ -5010,26 +5628,46 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let header = NSTextField(labelWithString: "目标目录已存在「\(existingEntry.name)」，请选择处理方式：")
-        header.font = DesignTokens.fontTitle(13.5)
-        header.textColor = theme.inkPrimary
-        header.lineBreakMode = .byTruncatingMiddle
+        let headerText = String(
+            format: GotooL10n.text(
+                "conflict.header.format",
+                defaultValue: "\"%@\" already exists in this location. Choose how to proceed:"
+            ),
+            existingEntry.name
+        )
+        let header = NSTextField.gotooOpticallyCenteredLabel(
+            headerText,
+            font: DesignTokens.fontTitle(13.5),
+            textColor: theme.inkPrimary,
+            alignment: .left,
+            lineBreakMode: .byTruncatingMiddle
+        )
         headerLabel = header
         content.addSubview(header)
 
         let srcNewer = (sourceEntry.modificationDate ?? .distantPast) > (existingEntry.modificationDate ?? .distantPast)
+        let highlightBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
 
         func makeCard(title: String, entry: FileEntry, highlightNewer: Bool) {
             let card = BackgroundView(frame: .zero)
             card.cornerRadius = DesignTokens.radiusPanel
-            card.borderWidth = highlightNewer ? 1.0 : 0.5
+            card.borderWidth = highlightNewer ? highlightBorderWidth : DesignTokens.strokeHairline
             card.backgroundColor = theme.surfaceRaised
             card.borderColor = highlightNewer ? theme.accent : theme.hairline
 
-            let badge = highlightNewer ? "\(title) · 较新" : title
-            let tl = NSTextField(labelWithString: badge)
-            tl.font = DesignTokens.fontMicro(10.5)
-            tl.textColor = highlightNewer ? theme.accent : theme.inkSecondary
+            let badge =
+                highlightNewer
+                ? String(
+                    format: GotooL10n.text("conflict.card.newerBadgeFormat", defaultValue: "%@ · Newer"),
+                    title
+                )
+                : title
+            let tl = NSTextField.gotooOpticallyCenteredLabel(
+                badge,
+                font: DesignTokens.fontMicro(10.5),
+                textColor: highlightNewer ? theme.accent : theme.inkSecondary,
+                alignment: .left
+            )
             card.addSubview(tl)
 
             let icon = NSImageView(frame: .zero)
@@ -5037,13 +5675,21 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             icon.image = ThumbnailService.shared.immediateIcon(for: entry, size: 40)
             card.addSubview(icon)
 
-            let nl = NSTextField(labelWithString: entry.name)
-            nl.font = DesignTokens.fontMedium(12)
-            nl.textColor = theme.inkPrimary
-            nl.lineBreakMode = .byTruncatingMiddle
+            let nl = NSTextField.gotooOpticallyCenteredLabel(
+                entry.name,
+                font: DesignTokens.fontMedium(12),
+                textColor: theme.inkPrimary,
+                alignment: .left,
+                lineBreakMode: .byTruncatingMiddle
+            )
             card.addSubview(nl)
 
-            let ml = NSTextField(labelWithString: "大小：\(entry.formattedSize)\n修改：\(entry.formattedDate)")
+            let metaText = String(
+                format: GotooL10n.text("conflict.card.metaFormat", defaultValue: "Size: %@\nModified: %@"),
+                entry.formattedSize,
+                entry.formattedDate
+            )
+            let ml = NSTextField(labelWithString: metaText)
             ml.font = DesignTokens.fontMonoDigits(10.5)
             ml.textColor = theme.inkSecondary
             ml.maximumNumberOfLines = 2
@@ -5062,8 +5708,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             content.addSubview(card)
         }
 
-        makeCard(title: "源文件", entry: sourceEntry, highlightNewer: srcNewer)
-        makeCard(title: "已有目标", entry: existingEntry, highlightNewer: !srcNewer)
+        makeCard(
+            title: GotooL10n.text("conflict.card.source", defaultValue: "Source"),
+            entry: sourceEntry,
+            highlightNewer: srcNewer
+        )
+        makeCard(
+            title: GotooL10n.text("conflict.card.existing", defaultValue: "Existing"),
+            entry: existingEntry,
+            highlightNewer: !srcNewer
+        )
 
         conditionalRuleLabel.textColor = theme.inkSecondary
         content.addSubview(conditionalRuleLabel)
@@ -5074,33 +5728,44 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         applyConditionalButton.action = #selector(actApplyConditional)
         content.addSubview(applyConditionalButton)
 
-        applyAllCheck.title = remainingCount > 0 ? "对全部 \(remainingCount + 1) 个冲突应用相同操作" : "全部应用相同操作"
+        applyAllCheck.title =
+            remainingCount > 0
+            ? String(
+                format: GotooL10n.text("conflict.applyAll.countFormat", defaultValue: "Apply to all %lld conflicts"),
+                Int64(remainingCount + 1)
+            )
+            : GotooL10n.text("conflict.applyAll.default", defaultValue: "Apply to all remaining conflicts")
         applyAllCheck.isHidden = remainingCount <= 0
         content.addSubview(applyAllCheck)
 
-        let cancelTitle = "取消"
-        let skipTitle = "跳过"
-        let keepBothTitle = "保留两者"
-        let overwriteTitle = "覆盖已有"
+        replaceTrashHintLabel.textColor = theme.inkSecondary
+        replaceTrashHintLabel.isHidden = !movesReplacedToTrash
+        content.addSubview(replaceTrashHintLabel)
+
+        let cancelTitle = GotooL10n.text("conflict.action.cancel", defaultValue: "Cancel")
+        let skipTitle = GotooL10n.text("conflict.action.skip", defaultValue: "Skip")
+        let keepBothTitle = GotooL10n.text("conflict.action.keepBoth", defaultValue: "Keep Both")
+        let replaceTitle = GotooL10n.text("conflict.action.replace", defaultValue: "Replace")
+        let replaceStyle: GotooPillButton.Style = movesReplacedToTrash ? .neutral : .destructive
         let buttons: [(String, Selector, CGFloat, GotooPillButton.Style, String)]
         if allowMerge || allowResume {
             let primaryAction: (String, Selector) =
                 allowMerge
-                ? ("合并", #selector(actMerge))
+                ? (GotooL10n.text("conflict.action.merge", defaultValue: "Merge"), #selector(actMerge))
                 : (GotooL10n.text("conflict.action.resume", defaultValue: "Resume"), #selector(actResume))
             buttons = [
                 (cancelTitle, #selector(actCancel), 74, .neutral, "\u{1b}"),
                 (skipTitle, #selector(actSkip), 76, .neutral, ""),
                 (keepBothTitle, #selector(actKeepBoth), 88, .neutral, ""),
                 (primaryAction.0, primaryAction.1, 88, .accent, "\r"),
-                (overwriteTitle, #selector(actOverwrite), 104, .destructive, ""),
+                (replaceTitle, #selector(actOverwrite), 96, replaceStyle, ""),
             ]
         } else {
             buttons = [
                 (cancelTitle, #selector(actCancel), 88, .neutral, "\u{1b}"),
                 (skipTitle, #selector(actSkip), 88, .neutral, ""),
                 (keepBothTitle, #selector(actKeepBoth), 88, .accent, "\r"),
-                (overwriteTitle, #selector(actOverwrite), 88, .destructive, ""),
+                (replaceTitle, #selector(actOverwrite), 88, replaceStyle, ""),
             ]
         }
         for (title, sel, width, style, keyEq) in buttons {
@@ -5159,11 +5824,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         )
 
         let checkH = max(layout.targetHeight(24), ceil(applyAllCheck.intrinsicContentSize.height))
+        let hintH = layout.labelHeight(16)
         let topPad = layout.dimension(18)
         let bottomPad = layout.dimension(14)
         let sectionGap = layout.rowSpacing(12)
+        let hintGap = layout.rowSpacing(8)
+        let hintSectionH: CGFloat = movesReplacedToTrash ? (hintH + hintGap) : 0
         let checkSectionH: CGFloat = hasRemainingConflicts ? (checkH + sectionGap) : 0
-        let desiredH = ceil(bottomPad + btnH + sectionGap + checkSectionH + condH + sectionGap + cardH + sectionGap + headerH + topPad)
+        let desiredH = ceil(
+            bottomPad + btnH + sectionGap + hintSectionH + checkSectionH + condH + sectionGap + cardH + sectionGap + headerH + topPad
+        )
 
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
         let clamped = layout.clampedWindowContentSize(
@@ -5214,12 +5884,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             item.metaLabel.frame = NSRect(x: cardPad, y: cardPad, width: innerW, height: metaH)
         }
 
+        // Trash/Undo helper note directly above action buttons when local Replace moves targets to Trash
+        let hintY = bottomPad + btnH + sectionGap
+        replaceTrashHintLabel.frame = NSRect(x: outerPad, y: hintY, width: max(120, W - outerPad * 2), height: hintH)
+
         // Apply-to-all checkbox (>= 24pt height)
-        let checkY = bottomPad + btnH + sectionGap
+        let checkY = movesReplacedToTrash ? (hintY + hintH + hintGap) : (bottomPad + btnH + sectionGap)
         applyAllCheck.frame = NSRect(x: outerPad, y: checkY, width: max(120, W - outerPad * 2), height: checkH)
 
         // Compact conditional rule selector row
-        let condY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : (bottomPad + btnH + sectionGap)
+        let condY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : checkY
         let condRowW = max(160, W - outerPad * 2)
         let condPopW = max(120, condRowW - condLabelW - condApplyW - btnGap * 2)
         conditionalRuleLabel.frame = NSRect(x: outerPad, y: condY, width: condLabelW, height: condH)
@@ -6725,4 +7399,597 @@ private final class BatchFinalizer {
 @MainActor
 private final class FlippedConvertFailureListView: NSView {
     override var isFlipped: Bool { true }
+}
+
+// MARK: - 4. 符号链接 / 硬链接创建与修复 Sheet
+
+@MainActor
+public final class LinkCreationWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+
+    public enum LinkKind: String, Sendable, Equatable {
+        case symlink
+        case hardlink
+    }
+
+    public enum Mode: Sendable {
+        case create(kind: LinkKind, sources: [FileEntry], defaultDestination: URL, isOppositePaneDefault: Bool)
+        case retarget(entry: FileEntry, currentTarget: String)
+    }
+
+    public enum Submission: Sendable, Equatable {
+        case create(kind: LinkKind, destinationDirectory: URL, customSingleName: String?, useRelativePath: Bool)
+        case retarget(newTargetPath: String, useRelativePath: Bool)
+    }
+
+    private let mode: Mode
+    private var submission: Submission?
+    private var didFinish = false
+
+    private let headerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontTitle(14), alignment: .left)
+    private let summaryCard = BackgroundView(frame: .zero)
+    private let summaryTitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12), alignment: .left)
+    private let summaryDetailLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+
+    private let primaryPathLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5), alignment: .left)
+    private let primaryPathField = GotooCapsuleTextField(frame: .zero)
+    private let browseButton = GotooPillButton(
+        title: GotooL10n.text("linkSheet.browseButton", defaultValue: "Browse…"),
+        style: .neutral
+    )
+
+    private let linkNameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("linkSheet.linkNameLabel", defaultValue: "Link Name"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
+    private let linkNameField = GotooCapsuleTextField(frame: .zero)
+    private let batchHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+
+    private let relativePathCheck = GotooCheckBox(
+        title: GotooL10n.text("linkSheet.useRelativePath", defaultValue: "Use relative path when possible"),
+        isChecked: false
+    )
+    private let previewLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), alignment: .left)
+
+    private let cancelButton = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    private let confirmButton = GotooPillButton(
+        title: GotooL10n.text("linkSheet.createButton", defaultValue: "Create"),
+        style: .accent
+    )
+
+    private var hasUserEditedLinkName = false
+
+    internal var primaryPathFieldForTesting: GotooCapsuleTextField { primaryPathField }
+    internal var linkNameFieldForTesting: GotooCapsuleTextField { linkNameField }
+    internal var relativePathCheckForTesting: GotooCheckBox { relativePathCheck }
+    internal var confirmButtonForTesting: GotooPillButton { confirmButton }
+    internal var browseButtonForTesting: GotooPillButton { browseButton }
+    internal var summaryTitleLabelForTesting: NSTextField { summaryTitleLabel }
+    internal var summaryDetailLabelForTesting: NSTextField { summaryDetailLabel }
+    internal var previewLabelForTesting: NSTextField { previewLabel }
+    internal var submissionForTesting: Submission? { submission }
+
+    public static func presentSheet(
+        in hostWindow: NSWindow?,
+        mode: Mode
+    ) async -> Submission? {
+        let ctrl = LinkCreationWindowController(mode: mode)
+        if let win = ctrl.window {
+            let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
+            if response == .cancel && !ctrl.didFinish {
+                ctrl.submission = nil
+            }
+        }
+        return ctrl.submission
+    }
+
+    public init(mode: Mode) {
+        self.mode = mode
+        let layout = UtilityWindowScaledLayout()
+        let desiredHeight: CGFloat
+        switch mode {
+        case .create(let kind, _, _, _):
+            desiredHeight = kind == .symlink ? 292 : 254
+        case .retarget:
+            desiredHeight = 258
+        }
+        let initialSize = layout.clampedWindowContentSize(
+            desired: NSSize(width: layout.dimension(520), height: layout.dimension(desiredHeight)),
+            visibleFrame: NSScreen.main?.visibleFrame
+        ).contentSize
+        let win = NSWindow(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = Self.windowTitle(for: mode)
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        buildUI()
+        configureInitialState()
+        registerForThemeUpdates()
+        applyTheme()
+        applyTextScale()
+        rebuildKeyViewLoop()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func windowTitle(for mode: Mode) -> String {
+        switch mode {
+        case .create(let kind, let sources, _, _):
+            let isBatch = sources.count > 1
+            switch kind {
+            case .symlink:
+                return isBatch
+                    ? GotooL10n.text("linkSheet.title.createSymlinksBatch", defaultValue: "Create Symbolic Links")
+                    : GotooL10n.text("linkSheet.title.createSymlink", defaultValue: "Create Symbolic Link")
+            case .hardlink:
+                return isBatch
+                    ? GotooL10n.text("linkSheet.title.createHardlinksBatch", defaultValue: "Create Hard Links")
+                    : GotooL10n.text("linkSheet.title.createHardlink", defaultValue: "Create Hard Link")
+            }
+        case .retarget(let entry, _):
+            return entry.isBrokenSymlink
+                ? GotooL10n.text("linkSheet.title.repairBrokenSymlink", defaultValue: "Repair Broken Symlink")
+                : GotooL10n.text("linkSheet.title.editSymlinkTarget", defaultValue: "Edit Symlink Target")
+        }
+    }
+
+    private func buildUI() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        headerLabel.stringValue = Self.windowTitle(for: mode)
+        headerLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(headerLabel)
+
+        summaryCard.cornerRadius = DesignTokens.radiusPanel
+        summaryTitleLabel.lineBreakMode = .byTruncatingMiddle
+        summaryDetailLabel.lineBreakMode = .byTruncatingMiddle
+        summaryCard.addSubview(summaryTitleLabel)
+        summaryCard.addSubview(summaryDetailLabel)
+        content.addSubview(summaryCard)
+
+        primaryPathLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(primaryPathLabel)
+
+        primaryPathField.lineBreakMode = .byTruncatingHead
+        primaryPathField.onTextChanged = { [weak self] _ in
+            self?.handlePrimaryPathChanged()
+        }
+        primaryPathField.onSubmit = { [weak self] _ in
+            self?.handleConfirm()
+        }
+        content.addSubview(primaryPathField)
+
+        browseButton.target = self
+        browseButton.action = #selector(handleBrowse)
+        content.addSubview(browseButton)
+
+        linkNameLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(linkNameLabel)
+
+        linkNameField.lineBreakMode = .byTruncatingMiddle
+        linkNameField.onTextChanged = { [weak self] _ in
+            guard let self else { return }
+            self.hasUserEditedLinkName = true
+            self.updateValidationAndPreview()
+        }
+        linkNameField.onSubmit = { [weak self] _ in
+            self?.handleConfirm()
+        }
+        content.addSubview(linkNameField)
+
+        batchHintLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(batchHintLabel)
+
+        relativePathCheck.onToggle = { [weak self] _ in
+            self?.updateValidationAndPreview()
+        }
+        content.addSubview(relativePathCheck)
+
+        previewLabel.lineBreakMode = .byTruncatingMiddle
+        content.addSubview(previewLabel)
+
+        cancelButton.keyEquivalent = "\u{1B}"
+        cancelButton.target = self
+        cancelButton.action = #selector(handleCancel)
+        content.addSubview(cancelButton)
+
+        confirmButton.keyEquivalent = "\r"
+        confirmButton.target = self
+        confirmButton.action = #selector(handleConfirm)
+        content.addSubview(confirmButton)
+    }
+
+    private func configureInitialState() {
+        switch mode {
+        case .create(let kind, let sources, let defaultDestination, let isOppositePaneDefault):
+            primaryPathLabel.stringValue = GotooL10n.text("linkSheet.destinationLabel", defaultValue: "Destination Folder")
+            primaryPathField.stringValue = defaultDestination.path
+            primaryPathField.placeholderString = GotooL10n.text("linkSheet.destinationPlaceholder", defaultValue: "Enter or browse destination folder")
+            confirmButton.title = GotooL10n.text("linkSheet.createButton", defaultValue: "Create")
+
+            if sources.count == 1, let single = sources.first {
+                summaryTitleLabel.stringValue = single.name
+                summaryDetailLabel.stringValue =
+                    isOppositePaneDefault
+                    ? GotooL10n.text("linkSheet.summary.oppositePaneDefault", defaultValue: "Pre-filled with opposite pane folder")
+                    : single.url.deletingLastPathComponent().path
+                linkNameLabel.isHidden = false
+                linkNameField.isHidden = false
+                batchHintLabel.isHidden = true
+                linkNameField.stringValue = defaultSingleLinkName(for: single, kind: kind, destination: defaultDestination)
+                linkNameField.placeholderString = single.name
+            } else {
+                summaryTitleLabel.stringValue = String(
+                    format: GotooL10n.text("linkSheet.summary.batchCount", defaultValue: "%d items selected"),
+                    sources.count
+                )
+                let directoryCount = sources.filter(\.isDirectory).count
+                if kind == .hardlink && directoryCount > 0 {
+                    summaryDetailLabel.stringValue = String(
+                        format: GotooL10n.text("linkSheet.summary.hardlinkSkipDirs", defaultValue: "%d folder(s) will be skipped (hard links require files)"),
+                        directoryCount
+                    )
+                } else if isOppositePaneDefault {
+                    summaryDetailLabel.stringValue = GotooL10n.text(
+                        "linkSheet.summary.oppositePaneDefault",
+                        defaultValue: "Pre-filled with opposite pane folder"
+                    )
+                } else {
+                    summaryDetailLabel.stringValue = GotooL10n.text("linkSheet.summary.batchNaming", defaultValue: "Links keep each item's original name")
+                }
+                linkNameLabel.isHidden = true
+                linkNameField.isHidden = true
+                batchHintLabel.isHidden = false
+                batchHintLabel.stringValue = GotooL10n.text(
+                    "linkSheet.batchNameNote",
+                    defaultValue: "Each selected item will be linked individually into the destination folder."
+                )
+            }
+
+            let isSymlink = (kind == .symlink)
+            relativePathCheck.isHidden = !isSymlink
+            previewLabel.isHidden = !isSymlink
+
+        case .retarget(let entry, let currentTarget):
+            primaryPathLabel.stringValue = GotooL10n.text("linkSheet.targetPathLabel", defaultValue: "Target Path")
+            primaryPathField.stringValue = currentTarget
+            primaryPathField.placeholderString = GotooL10n.text("linkSheet.targetPlaceholder", defaultValue: "Enter or browse new symlink target")
+            confirmButton.title =
+                entry.isBrokenSymlink
+                ? GotooL10n.text("linkSheet.repairButton", defaultValue: "Repair")
+                : GotooL10n.text("linkSheet.updateButton", defaultValue: "Update")
+
+            summaryTitleLabel.stringValue = entry.name
+            summaryDetailLabel.stringValue = String(
+                format: GotooL10n.text("linkSheet.currentTargetFormat", defaultValue: "Current target: %@"),
+                currentTarget.isEmpty ? "—" : currentTarget
+            )
+
+            linkNameLabel.isHidden = true
+            linkNameField.isHidden = true
+            batchHintLabel.isHidden = true
+            relativePathCheck.isHidden = false
+            relativePathCheck.isChecked = !currentTarget.isEmpty && !currentTarget.hasPrefix("/")
+            previewLabel.isHidden = false
+        }
+
+        updateValidationAndPreview()
+    }
+
+    private func defaultSingleLinkName(for entry: FileEntry, kind: LinkKind, destination: URL) -> String {
+        let sameParent =
+            entry.url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+            == destination.resolvingSymlinksInPath().standardizedFileURL.path
+        if !sameParent {
+            return entry.name
+        }
+        switch kind {
+        case .symlink:
+            return String(
+                format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
+                entry.name
+            )
+        case .hardlink:
+            return FileService.uniqueCopyName(destination, entry.name).lastPathComponent
+        }
+    }
+
+    private func handlePrimaryPathChanged() {
+        if case .create(let kind, let sources, _, _) = mode,
+            sources.count == 1,
+            let single = sources.first,
+            !hasUserEditedLinkName
+        {
+            let trimmedDest = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDest.isEmpty {
+                let destURL = URL(fileURLWithPath: (trimmedDest as NSString).expandingTildeInPath, isDirectory: true)
+                linkNameField.stringValue = defaultSingleLinkName(for: single, kind: kind, destination: destURL)
+            }
+        }
+        updateValidationAndPreview()
+    }
+
+    private func updateValidationAndPreview() {
+        let trimmedPrimary = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case .create(let kind, let sources, _, _):
+            var isValid = !trimmedPrimary.isEmpty
+            if sources.count == 1 {
+                let trimmedName = linkNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedName.isEmpty && !FileService.isValidItemName(trimmedName) {
+                    isValid = false
+                }
+            }
+            confirmButton.isEnabled = isValid
+
+            if kind == .symlink {
+                if !trimmedPrimary.isEmpty, let first = sources.first {
+                    let destURL = URL(fileURLWithPath: (trimmedPrimary as NSString).expandingTildeInPath, isDirectory: true)
+                    let targetStr =
+                        relativePathCheck.isChecked
+                        ? FileService.relativeSymlinkDestination(from: destURL, to: first.url)
+                        : first.url.standardizedFileURL.path
+                    previewLabel.stringValue = String(
+                        format: GotooL10n.text("linkSheet.targetPreviewFormat", defaultValue: "Target: %@"),
+                        targetStr
+                    )
+                } else {
+                    previewLabel.stringValue = ""
+                }
+            }
+
+        case .retarget(let entry, _):
+            confirmButton.isEnabled = !trimmedPrimary.isEmpty
+            if !trimmedPrimary.isEmpty {
+                let resolved = FileService.resolvedSymlinkDestination(
+                    targetPath: trimmedPrimary,
+                    linkParentDirectory: entry.url.deletingLastPathComponent(),
+                    useRelativePath: relativePathCheck.isChecked
+                )
+                previewLabel.stringValue = String(
+                    format: GotooL10n.text("linkSheet.targetPreviewFormat", defaultValue: "Target: %@"),
+                    resolved
+                )
+            } else {
+                previewLabel.stringValue = ""
+            }
+        }
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        if !linkNameField.isHidden {
+            return linkNameField.textField
+        }
+        return primaryPathField.textField
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        headerLabel.textColor = theme.inkPrimary
+        summaryCard.backgroundColor = theme.surfaceRaised
+        summaryCard.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        if case .retarget(let entry, _) = mode, entry.isBrokenSymlink {
+            summaryCard.borderColor = theme.danger.withAlphaComponent(theme.isIncreasedContrast ? 0.85 : 0.45)
+            summaryDetailLabel.textColor = theme.danger
+        } else {
+            summaryCard.borderColor = theme.hairline
+            summaryDetailLabel.textColor = theme.inkSecondary
+        }
+        summaryTitleLabel.textColor = theme.inkPrimary
+
+        primaryPathLabel.textColor = theme.inkSecondary
+        primaryPathField.applyTheme()
+        browseButton.needsDisplay = true
+
+        linkNameLabel.textColor = theme.inkSecondary
+        linkNameField.applyTheme()
+        batchHintLabel.textColor = theme.inkSecondary
+
+        relativePathCheck.applyTheme()
+        previewLabel.textColor = theme.inkTertiary
+
+        cancelButton.needsDisplay = true
+        confirmButton.needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        headerLabel.font = DesignTokens.fontTitle(14)
+        summaryTitleLabel.font = DesignTokens.fontMedium(12)
+        summaryDetailLabel.font = DesignTokens.fontSmall(11)
+        primaryPathLabel.font = DesignTokens.fontSmall(11.5)
+        primaryPathField.applyTextScale()
+        browseButton.font = DesignTokens.fontSmall(12)
+        browseButton.invalidateIntrinsicContentSize()
+        linkNameLabel.font = DesignTokens.fontSmall(11.5)
+        linkNameField.applyTextScale()
+        batchHintLabel.font = DesignTokens.fontSmall(11)
+        relativePathCheck.applyTextScale()
+        previewLabel.font = DesignTokens.fontMonoDigits(10.5)
+        cancelButton.font = DesignTokens.fontSmall(12)
+        cancelButton.invalidateIntrinsicContentSize()
+        confirmButton.font = DesignTokens.fontSmall(12)
+        confirmButton.invalidateIntrinsicContentSize()
+        layoutViews()
+    }
+
+    private func layoutViews() {
+        guard let win = window, let content = win.contentView else { return }
+        let layout = UtilityWindowScaledLayout()
+        let padX: CGFloat = 20
+        let padTop: CGFloat = 18
+        let padBottom: CGFloat = 16
+        let gap: CGFloat = layout.rowSpacing(10)
+        let width = content.bounds.width
+        let innerW = max(280, width - padX * 2)
+
+        let headerH = layout.labelHeight(20)
+        let cardH = layout.cardHeight(
+            rows: [layout.labelHeight(17), layout.labelHeight(16)],
+            rowGap: 4,
+            topPadding: 10,
+            bottomPadding: 10
+        )
+        let labelH = layout.labelHeight(16)
+        let fieldH = layout.targetHeight(28)
+        let checkH = max(DesignTokens.minPointerTarget, relativePathCheck.intrinsicContentSize.height)
+        let previewH = layout.labelHeight(16)
+        let btnH = layout.targetHeight(28)
+
+        var y = content.bounds.height - padTop
+
+        y -= headerH
+        headerLabel.frame = NSRect(x: padX, y: y, width: innerW, height: headerH)
+
+        y -= (gap + cardH)
+        summaryCard.frame = NSRect(x: padX, y: y, width: innerW, height: cardH)
+        let cardPadX: CGFloat = 12
+        let cardInnerW = max(120, innerW - cardPadX * 2)
+        summaryTitleLabel.frame = NSRect(
+            x: cardPadX,
+            y: cardH - 10 - layout.labelHeight(17),
+            width: cardInnerW,
+            height: layout.labelHeight(17)
+        )
+        summaryDetailLabel.frame = NSRect(
+            x: cardPadX,
+            y: 10,
+            width: cardInnerW,
+            height: layout.labelHeight(16)
+        )
+
+        y -= (gap + labelH)
+        primaryPathLabel.frame = NSRect(x: padX, y: y, width: innerW, height: labelH)
+
+        let browseW = max(78, ceil(browseButton.intrinsicContentSize.width) + 12)
+        y -= (4 + fieldH)
+        primaryPathField.frame = NSRect(x: padX, y: y, width: max(120, innerW - browseW - 8), height: fieldH)
+        browseButton.frame = NSRect(x: padX + innerW - browseW, y: y, width: browseW, height: fieldH)
+
+        if !linkNameField.isHidden {
+            y -= (gap + labelH)
+            linkNameLabel.frame = NSRect(x: padX, y: y, width: innerW, height: labelH)
+            y -= (4 + fieldH)
+            linkNameField.frame = NSRect(x: padX, y: y, width: innerW, height: fieldH)
+        } else if !batchHintLabel.isHidden {
+            y -= (gap + labelH)
+            batchHintLabel.frame = NSRect(x: padX, y: y, width: innerW, height: labelH)
+        }
+
+        if !relativePathCheck.isHidden {
+            y -= (gap + checkH)
+            relativePathCheck.frame = NSRect(x: padX, y: y, width: innerW, height: checkH)
+        }
+
+        if !previewLabel.isHidden {
+            y -= (4 + previewH)
+            previewLabel.frame = NSRect(x: padX, y: y, width: innerW, height: previewH)
+        }
+
+        let confirmW = max(84, ceil(confirmButton.intrinsicContentSize.width) + 16)
+        let cancelW = max(78, ceil(cancelButton.intrinsicContentSize.width) + 16)
+        confirmButton.frame = NSRect(x: padX + innerW - confirmW, y: padBottom, width: confirmW, height: btnH)
+        cancelButton.frame = NSRect(x: confirmButton.frame.minX - 8 - cancelW, y: padBottom, width: cancelW, height: btnH)
+    }
+
+    @objc private func handleBrowse() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        switch mode {
+        case .create:
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = GotooL10n.text("common.choose", defaultValue: "Choose")
+            let currentPath = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !currentPath.isEmpty {
+                panel.directoryURL = URL(fileURLWithPath: (currentPath as NSString).expandingTildeInPath, isDirectory: true)
+            }
+        case .retarget(let entry, _):
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = true
+            panel.canCreateDirectories = false
+            panel.prompt = GotooL10n.text("common.choose", defaultValue: "Choose")
+            panel.directoryURL = entry.url.deletingLastPathComponent()
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let chosen = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) else {
+                return
+            }
+            self.primaryPathField.stringValue = chosen.path
+            self.handlePrimaryPathChanged()
+        }
+    }
+
+    @objc private func handleCancel() {
+        cancelForTesting()
+    }
+
+    @objc private func handleConfirm() {
+        submitForTesting()
+    }
+
+    @discardableResult
+    internal func submitForTesting() -> Submission? {
+        guard confirmButton.isEnabled else { return nil }
+        let trimmedPrimary = primaryPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPrimary.isEmpty else { return nil }
+
+        let result: Submission
+        switch mode {
+        case .create(let kind, let sources, _, _):
+            let destURL = URL(fileURLWithPath: (trimmedPrimary as NSString).expandingTildeInPath, isDirectory: true)
+            let customName: String?
+            if sources.count == 1 {
+                let trimmedName = linkNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                customName = trimmedName.isEmpty ? nil : trimmedName
+            } else {
+                customName = nil
+            }
+            result = .create(
+                kind: kind,
+                destinationDirectory: destURL,
+                customSingleName: customName,
+                useRelativePath: kind == .symlink && relativePathCheck.isChecked
+            )
+        case .retarget:
+            result = .retarget(
+                newTargetPath: trimmedPrimary,
+                useRelativePath: relativePathCheck.isChecked
+            )
+        }
+
+        submission = result
+        didFinish = true
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .OK)
+        }
+        return result
+    }
+
+    internal func cancelForTesting() {
+        submission = nil
+        didFinish = true
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .cancel)
+        }
+    }
 }
