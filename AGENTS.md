@@ -73,8 +73,8 @@ Shared instructions and local verification commands for contributors and coding 
   - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`), `GotooDropletLauncher` (`Sources/GotooDropletLauncher`)
   - Test targets: `GotooAITests` (`Tests/GotooAITests/`), `GotooTests` (`Tests/GotooTests/`)
 - **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.27.4+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
-- **Plugin JS Tests (`Tests/PluginJSTests/`)**: Node.js 22 `node:test` unit tests (zero external npm dependencies) covering the built-in `soulver-calculator` plugin (`Sources/GotooCore/BuiltInPlugins/soulver-calculator/`).
-- **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
+- **Plugin JS Tests (`Tests/PluginJSTests/`)**: Node.js 22 `node:test` unit tests (zero external npm dependencies) covering the built-in plugins (`ai-agents`, `dev-packages`, and `soulver-calculator` under `Sources/GotooCore/BuiltInPlugins/`).
+- **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, validates all bundled built-in plugin manifests in `Gotoo_GotooCore.bundle`, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
 
 ## Local Build & Verification Commands
 
@@ -151,7 +151,7 @@ python3 scripts/check-localization.py
 Prerequisites: Node.js 22 (`node --version`), zero external npm dependencies.
 
 ```bash
-# Run built-in plugin JavaScript tests (e.g., soulver-calculator)
+# Run built-in plugin JavaScript tests (ai-agents, dev-packages, and soulver-calculator)
 node --test Tests/PluginJSTests/*.test.mjs
 ```
 
