@@ -4941,6 +4941,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let conflictPolicyPopUp = GotooPopUpButton(frame: .zero)
+    private let checksumVerifyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.checksumVerifyLabel", defaultValue: "Verify Checksums"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let checksumVerifyPopUp = GotooPopUpButton(frame: .zero)
     private let metadataOverrideModeLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("connectServer.metadataPolicyLabel", defaultValue: "Metadata Policy"),
         font: DesignTokens.fontSmall(11.5),
@@ -5182,6 +5188,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
+        checksumVerifyLabel.textColor = theme.inkSecondary
         metadataOverrideModeLabel.textColor = theme.inkSecondary
         preserveTimestampsLabel.textColor = theme.inkSecondary
         preservePermissionsLabel.textColor = theme.inkSecondary
@@ -5249,6 +5256,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
+        checksumVerifyLabel.font = labelFont
         metadataOverrideModeLabel.font = labelFont
         preserveTimestampsLabel.font = labelFont
         preservePermissionsLabel.font = labelFont
@@ -5289,7 +5297,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         for popUp in [
             savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp,
             ftpTLSModePopUp, ftpDataModePopUp, ftpTransferTypePopUp, ftpCharsetPopUp,
-            skipModePopUp, conflictPolicyPopUp, metadataOverrideModePopUp, proxyModePopUp,
+            skipModePopUp, conflictPolicyPopUp, checksumVerifyPopUp, metadataOverrideModePopUp, proxyModePopUp,
         ] {
             popUp.applyTextScale()
         }
@@ -5338,7 +5346,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + [
                 sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
                 ftpTLSModeLabel, ftpDataModeLabel, ftpTransferTypeLabel, ftpASCIIExtensionsLabel, ftpCharsetLabel,
-                skipModeLabel, skipCustomLabel, conflictPolicyLabel, metadataOverrideModeLabel,
+                skipModeLabel, skipCustomLabel, conflictPolicyLabel, checksumVerifyLabel, metadataOverrideModeLabel,
                 preserveTimestampsLabel, preservePermissionsLabel, uploadFileModeLabel, uploadFolderModeLabel,
                 maxConcurrentLabel, connectTimeoutLabel, keepAliveLabel, controlPersistLabel,
                 proxyModeLabel, proxyHostLabel, proxyUserLabel, proxyPassLabel,
@@ -5452,6 +5460,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // skipMode
             + fieldH + rowGap  // skipCustom
             + fieldH + rowGap  // conflictPolicy
+            + fieldH + rowGap  // checksumVerify
             + fieldH + smallGap  // metadataOverrideMode
             + metadataExtraH
             + advancedExtraH
@@ -5740,7 +5749,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         conflictPolicyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + rowGap
 
-        // 15. Transfer metadata policy override
+        // 15. Checksum verification override
+        checksumVerifyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        checksumVerifyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 16. Transfer metadata policy override
         metadataOverrideModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
         metadataOverrideModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
@@ -5983,6 +5997,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             [GotooL10n.text("connectServer.conflictPolicy.useGlobalDefault", defaultValue: "Use Global Default")]
             + ConflictPolicyOption.allCases.map(\.localizedTitle)
         conflictPolicyPopUp.setItems(conflictTitles, selectedIndex: 0)
+        checksumVerifyPopUp.setCases(ServerChecksumVerificationOverride.allCases, selected: .inherit, title: \.localizedTitle)
         metadataOverrideModePopUp.setCases(ServerTransferMetadataOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
         metadataOverrideModePopUp.onSelect = { [weak self] _, _ in self?.updateMetadataOverrideControls() }
         uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
@@ -6155,6 +6170,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         GotooAccessibilityHelpers.associateLabel(conflictPolicyLabel, with: conflictPolicyPopUp)
         formDocumentView.addSubview(conflictPolicyPopUp)
 
+        checksumVerifyLabel.textColor = theme.inkSecondary
+        formDocumentView.addSubview(checksumVerifyLabel)
+        GotooAccessibilityHelpers.associateLabel(checksumVerifyLabel, with: checksumVerifyPopUp)
+        formDocumentView.addSubview(checksumVerifyPopUp)
+
         metadataOverrideModeLabel.textColor = theme.inkSecondary
         formDocumentView.addSubview(metadataOverrideModeLabel)
         GotooAccessibilityHelpers.associateLabel(metadataOverrideModeLabel, with: metadataOverrideModePopUp)
@@ -6303,6 +6323,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         resetAdvancedFields()
         updateProtocolControls(announce: false)
         refreshLocalityStatusHint(announce: false)
@@ -6349,6 +6370,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
+    internal var currentChecksumVerificationOverrideForTesting: ServerChecksumVerificationOverride {
+        selectedChecksumVerificationOverride
+    }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
     internal var isFTPTLSModeVisibleForTesting: Bool { !ftpTLSModePopUp.isHidden && !ftpTLSModeLabel.isHidden }
@@ -6428,6 +6452,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectCase(mode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = custom
         updateSkipOverrideControls()
+    }
+
+    internal func setChecksumVerificationOverrideForTesting(_ override: ServerChecksumVerificationOverride) {
+        checksumVerifyPopUp.selectCase(override, in: ServerChecksumVerificationOverride.allCases)
+    }
+
+    private var selectedChecksumVerificationOverride: ServerChecksumVerificationOverride {
+        checksumVerifyPopUp.selectedCase(from: ServerChecksumVerificationOverride.allCases) ?? .inherit
     }
 
     internal func setTransferMetadataOverrideForTesting(
@@ -6635,6 +6667,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
         preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
         preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
@@ -7386,6 +7419,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             webURL: validatedWebURL,
             webRootPath: normalizedWebRootPath,
             conflictPolicyOverride: selectedConflictPolicyOverride,
+            checksumVerificationOverride: selectedChecksumVerificationOverride,
             transferMetadataOverrideMode: metadataMode,
             preserveTimestampsOverride: resolvedPreserveTimestampsOverride,
             preservePermissionsOverride: resolvedPreservePermissionsOverride,
@@ -7461,6 +7495,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = ""
         updateSkipOverrideControls()
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
         preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
         preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
@@ -7621,6 +7656,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
         selectConflictPolicyOverride(cfg.conflictPolicyOverride)
+        checksumVerifyPopUp.selectCase(cfg.checksumVerificationOverride, in: ServerChecksumVerificationOverride.allCases)
         metadataOverrideModePopUp.selectCase(cfg.transferMetadataOverrideMode, in: ServerTransferMetadataOverrideMode.allCases)
         preserveTimestampsSwitch.isOn = cfg.preserveTimestampsOverride ?? AppState.shared.settings.preserveTransferTimestamps
         preservePermissionsSwitch.isOn = cfg.preservePermissionsOverride ?? AppState.shared.settings.preserveTransferPermissions
