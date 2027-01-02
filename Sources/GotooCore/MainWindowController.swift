@@ -11271,58 +11271,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     title: copyTitle,
                     destination: FileManager.default.temporaryDirectory
                 ) { [weak self] taskItem, onProgress in
-                    let total = copyTargets.count
-                    var completed = 0
-                    var failures: [String] = []
-                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
-                    var fallbackTargets: [PlannedRemoteCopyTarget] = []
-
-                    for (idx, target) in copyTargets.enumerated() {
-                        let canContinue = await taskItem.pauseGate.waitIfPausedAsync()
-                        if !canContinue || taskItem.isCancelled || Task.isCancelled {
-                            return .failure(
-                                FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
-                            )
-                        }
-
-                        let res = await PasteRoutingService.copyRemoteItem(
-                            config: cfg,
-                            fromPath: target.fromPath,
-                            toPath: target.toPath,
-                            overwrite: target.overwrite,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute,
-                            isCancelled: { taskItem.isCancelled }
+                    let batchTargets = copyTargets.map {
+                        PasteRoutingService.RemoteCopyTarget(
+                            fromPath: $0.fromPath,
+                            toPath: $0.toPath,
+                            overwrite: $0.overwrite,
+                            name: $0.entry.name
                         )
-                        switch res {
-                        case .success:
-                            completed += 1
-                            onProgress(Double(completed) / Double(max(1, total)), Int64(completed), Int64(total))
-                        case .failure(.cancelled):
-                            return .failure(
-                                FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
-                            )
-                        case .failure(.unsupported):
-                            fallbackTargets = Array(copyTargets[idx...])
-                        case .failure(.failed(let err)):
-                            failures.append("\(target.entry.name): \(err.message)")
-                            errorEntries.append(
-                                TaskQueue.TaskErrorEntry(
-                                    itemName: target.entry.name,
-                                    sourcePath: target.fromPath,
-                                    message: err.message
-                                )
-                            )
-                        }
-                        if !fallbackTargets.isEmpty {
-                            break
-                        }
                     }
+                    let batchResult = await PasteRoutingService.copyRemoteItemsBatch(
+                        config: cfg,
+                        targets: batchTargets,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
+                        taskItem: taskItem,
+                        onProgress: onProgress
+                    )
 
-                    if taskItem.isCancelled || Task.isCancelled {
+                    if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
                         return .failure(
                             FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
                         )
+                    }
+
+                    let completed = batchResult.succeededCount
+                    let failures = batchResult.failures.map { "\($0.name): \($0.error.message)" }
+                    let errorEntries = batchResult.failures.map {
+                        TaskQueue.TaskErrorEntry(
+                            itemName: $0.name,
+                            sourcePath: $0.sourcePath,
+                            message: $0.error.message
+                        )
+                    }
+                    let fallbackTargets: [PlannedRemoteCopyTarget] = batchResult.unsupportedIndices.compactMap { idx in
+                        guard copyTargets.indices.contains(idx) else { return nil }
+                        return copyTargets[idx]
                     }
 
                     if !fallbackTargets.isEmpty {
