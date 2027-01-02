@@ -241,6 +241,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var downloadBandwidthLimitField: GotooCapsuleTextField?
     private var downloadBandwidthLimitDebounce: DispatchWorkItem?
     private var isCommittingBandwidthLimits = false
+    private var defaultUploadFileModeField: GotooCapsuleTextField?
+    private var defaultUploadFileModeDebounce: DispatchWorkItem?
+    private var defaultUploadFolderModeField: GotooCapsuleTextField?
+    private var defaultUploadFolderModeDebounce: DispatchWorkItem?
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
@@ -1246,6 +1250,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             downloadBandwidthLimitDebounce = nil
             commitDownloadBandwidthLimit()
         }
+        if let work = defaultUploadFileModeDebounce {
+            work.cancel()
+            defaultUploadFileModeDebounce = nil
+            commitDefaultUploadFileMode(normalizeFieldText: true)
+        }
+        if let work = defaultUploadFolderModeDebounce {
+            work.cancel()
+            defaultUploadFolderModeDebounce = nil
+            commitDefaultUploadFolderMode(normalizeFieldText: true)
+        }
         if let work = sshDefaultUsernameDebounce {
             work.cancel()
             sshDefaultUsernameDebounce = nil
@@ -1338,6 +1352,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         uploadBandwidthLimitDebounce = nil
         downloadBandwidthLimitDebounce?.cancel()
         downloadBandwidthLimitDebounce = nil
+        defaultUploadFileModeDebounce?.cancel()
+        defaultUploadFileModeDebounce = nil
+        defaultUploadFolderModeDebounce?.cancel()
+        defaultUploadFolderModeDebounce = nil
         sshDefaultUsernameDebounce?.cancel()
         sshDefaultUsernameDebounce = nil
         aiIgnoreDebounce?.cancel()
@@ -1347,6 +1365,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         customDiffCommandField = nil
         uploadBandwidthLimitField = nil
         downloadBandwidthLimitField = nil
+        defaultUploadFileModeField = nil
+        defaultUploadFolderModeField = nil
         sshDefaultUsernameField = nil
         ollamaURLField = nil
         ollamaModelField = nil
@@ -2545,6 +2565,100 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 rowView.addSubview(resetSkipRulesBtn)
             })
         y = addSettingGroup(skipRuleRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.transferMetadata", defaultValue: "Transfer Timestamps & Permissions"),
+            to: doc, x: cardX, y: y, width: cardW, theme: theme
+        )
+        let uploadFileModeField = GotooCapsuleTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 26))
+        uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFileModeField.placeholderString = GotooL10n.text(
+            "prefs.general.transferMetadata.fileModePlaceholder",
+            defaultValue: "0644 (Leave blank for default)"
+        )
+        uploadFileModeField.stringValue = settings.defaultUploadFileMode ?? ""
+        uploadFileModeField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitDefaultUploadFileMode()
+        }
+        uploadFileModeField.onEndEditing = { [weak self] _ in
+            self?.defaultUploadFileModeDebounce?.cancel()
+            self?.commitDefaultUploadFileMode(normalizeFieldText: true)
+        }
+        self.defaultUploadFileModeField = uploadFileModeField
+
+        let uploadFolderModeField = GotooCapsuleTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 26))
+        uploadFolderModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFolderModeField.placeholderString = GotooL10n.text(
+            "prefs.general.transferMetadata.folderModePlaceholder",
+            defaultValue: "0755 (Leave blank for default)"
+        )
+        uploadFolderModeField.stringValue = settings.defaultUploadFolderMode ?? ""
+        uploadFolderModeField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitDefaultUploadFolderMode()
+        }
+        uploadFolderModeField.onEndEditing = { [weak self] _ in
+            self?.defaultUploadFolderModeDebounce?.cancel()
+            self?.commitDefaultUploadFolderMode(normalizeFieldText: true)
+        }
+        self.defaultUploadFolderModeField = uploadFolderModeField
+
+        y = addSettingGroup(
+            [
+                .toggle(
+                    title: GotooL10n.text(
+                        "prefs.general.transferMetadata.preserveTimestampsTitle",
+                        defaultValue: "Preserve Modification Timestamps"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.transferMetadata.preserveTimestampsSub",
+                        defaultValue:
+                            "Keep original modification times across SFTP (-p), FTP (-R / MFMT), and WebDAV downloads (Last-Modified)"
+                    ),
+                    isOn: settings.preserveTransferTimestamps
+                ) { on in
+                    AppState.shared.updateSettings { $0.preserveTransferTimestamps = on }
+                },
+                .toggle(
+                    title: GotooL10n.text(
+                        "prefs.general.transferMetadata.preservePermissionsTitle",
+                        defaultValue: "Preserve POSIX Permissions"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.transferMetadata.preservePermissionsSub",
+                        defaultValue:
+                            "Keep POSIX file modes on SFTP (-p) and FTP (SITE CHMOD) transfers when no custom upload mode is set"
+                    ),
+                    isOn: settings.preserveTransferPermissions
+                ) { on in
+                    AppState.shared.updateSettings { $0.preserveTransferPermissions = on }
+                },
+                .textField(
+                    title: GotooL10n.text(
+                        "prefs.general.transferMetadata.fileModeTitle",
+                        defaultValue: "Default Upload File Mode (Octal)"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.transferMetadata.fileModeSub",
+                        defaultValue:
+                            "Optional 3- or 4-digit octal mode (e.g. 0644) applied after SFTP/FTP file uploads; leave blank to keep server default or preserved mode"
+                    ),
+                    field: uploadFileModeField
+                ),
+                .textField(
+                    title: GotooL10n.text(
+                        "prefs.general.transferMetadata.folderModeTitle",
+                        defaultValue: "Default Upload Folder Mode (Octal)"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.transferMetadata.folderModeSub",
+                        defaultValue:
+                            "Optional 3- or 4-digit octal mode (e.g. 0755) applied after SFTP/FTP folder uploads; leave blank to keep server default or preserved mode"
+                    ),
+                    field: uploadFolderModeField
+                ),
+            ],
+            to: doc, x: cardX, y: y, width: cardW, theme: theme
+        )
 
         y = addSectionHeading(
             GotooL10n.text("prefs.section.general.installer", defaultValue: "Auto-Install Packages (DMG / ZIP / App)"), to: doc, x: cardX, y: y, width: cardW,
@@ -8596,6 +8710,68 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func isEditingCapsuleField(_ capsule: GotooCapsuleTextField) -> Bool {
         guard let editor = capsule.window?.firstResponder as? NSTextView else { return false }
         return editor.delegate as AnyObject? === capsule.textField
+    }
+
+    private func scheduleCommitDefaultUploadFileMode() {
+        defaultUploadFileModeDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.defaultUploadFileModeDebounce = nil
+            self?.commitDefaultUploadFileMode(normalizeFieldText: false)
+        }
+        defaultUploadFileModeDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitDefaultUploadFileMode(normalizeFieldText: Bool) {
+        defaultUploadFileModeDebounce = nil
+        guard let field = defaultUploadFileModeField else { return }
+        let raw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty {
+            AppState.shared.updateSettings { $0.defaultUploadFileMode = nil }
+            if normalizeFieldText, !field.stringValue.isEmpty {
+                field.stringValue = ""
+            }
+            return
+        }
+        if let normalized = TransferMetadataPolicy.normalizeOctalMode(raw) {
+            AppState.shared.updateSettings { $0.defaultUploadFileMode = normalized }
+            if normalizeFieldText, field.stringValue != normalized {
+                field.stringValue = normalized
+            }
+        } else if normalizeFieldText {
+            field.stringValue = AppState.shared.settings.defaultUploadFileMode ?? ""
+        }
+    }
+
+    private func scheduleCommitDefaultUploadFolderMode() {
+        defaultUploadFolderModeDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.defaultUploadFolderModeDebounce = nil
+            self?.commitDefaultUploadFolderMode(normalizeFieldText: false)
+        }
+        defaultUploadFolderModeDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitDefaultUploadFolderMode(normalizeFieldText: Bool) {
+        defaultUploadFolderModeDebounce = nil
+        guard let field = defaultUploadFolderModeField else { return }
+        let raw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty {
+            AppState.shared.updateSettings { $0.defaultUploadFolderMode = nil }
+            if normalizeFieldText, !field.stringValue.isEmpty {
+                field.stringValue = ""
+            }
+            return
+        }
+        if let normalized = TransferMetadataPolicy.normalizeOctalMode(raw) {
+            AppState.shared.updateSettings { $0.defaultUploadFolderMode = normalized }
+            if normalizeFieldText, field.stringValue != normalized {
+                field.stringValue = normalized
+            }
+        } else if normalizeFieldText {
+            field.stringValue = AppState.shared.settings.defaultUploadFolderMode ?? ""
+        }
     }
 
     private func commitDownloadBandwidthLimit() {

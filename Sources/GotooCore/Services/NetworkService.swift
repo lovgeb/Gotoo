@@ -286,6 +286,7 @@ public enum NetworkService {
             return .failure(FileOpError(message: "Invalid WebDAV URL"))
         }
         let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        let preserveModificationDate = config.effectiveTransferMetadataPolicy().preserveTimestamps
         let taskBox = LockedURLSessionTaskBox()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -293,6 +294,7 @@ public enum NetworkService {
                 lease.delegate.registerDownloadTask(
                     task.taskIdentifier,
                     destinationURL: localURL,
+                    preserveModificationDate: preserveModificationDate,
                     onProgress: onProgress,
                     onComplete: { res in
                         sessionPool.release(lease)
@@ -2442,6 +2444,107 @@ public enum NetworkService {
         return parsed
     }
 
+    internal static func buildSFTPTransferCommand(
+        verb: String,
+        isDirectory: Bool,
+        preserveMetadata: Bool,
+        escapedSource: String,
+        escapedDestination: String
+    ) -> String {
+        var parts: [String] = [verb]
+        if isDirectory {
+            parts.append("-r")
+        }
+        if preserveMetadata {
+            parts.append("-p")
+        }
+        parts.append(escapedSource)
+        parts.append(escapedDestination)
+        return parts.joined(separator: " ")
+    }
+
+    internal static func buildSFTPPostUploadChmodCommands(
+        localURL: URL,
+        remotePath: String,
+        isDirectory: Bool,
+        metadataPolicy: TransferMetadataPolicy
+    ) -> Result<[String], FileOpError> {
+        let fileOctal: String?
+        if let fileMode = metadataPolicy.parsedUploadFileMode {
+            switch validatedPOSIXMode(fileMode) {
+            case .success(let octal): fileOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            fileOctal = nil
+        }
+
+        let folderOctal: String?
+        if let folderMode = metadataPolicy.parsedUploadFolderMode {
+            switch validatedPOSIXMode(folderMode) {
+            case .success(let octal): folderOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            folderOctal = nil
+        }
+
+        guard fileOctal != nil || folderOctal != nil else {
+            return .success([])
+        }
+
+        if !isDirectory {
+            guard let fileOctal else { return .success([]) }
+            switch validatedSFTPPath(remotePath) {
+            case .success(let escRemote):
+                return .success(["-chmod \(fileOctal) \(escRemote)"])
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        var commands: [String] = []
+        if let folderOctal {
+            switch validatedSFTPPath(remotePath) {
+            case .success(let escRoot):
+                commands.append("-chmod \(folderOctal) \(escRoot)")
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        let fm = FileManager.default
+        let normalizedBase = remotePath.hasSuffix("/") ? String(remotePath.dropLast()) : remotePath
+        let rootComponents = localURL.standardizedFileURL.pathComponents
+        if let enumerator = fm.enumerator(
+            at: localURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: []
+        ) {
+            while let itemURL = enumerator.nextObject() as? URL {
+                let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if values?.isSymbolicLink == true {
+                    continue
+                }
+                let childComponents = itemURL.standardizedFileURL.pathComponents
+                guard childComponents.count > rootComponents.count else { continue }
+                let relative = childComponents.dropFirst(rootComponents.count).joined(separator: "/")
+                guard !relative.isEmpty else { continue }
+                let childRemotePath = normalizedBase.isEmpty ? "/\(relative)" : "\(normalizedBase)/\(relative)"
+                let isChildDir = values?.isDirectory == true
+                guard let modeOctal = isChildDir ? folderOctal : fileOctal else { continue }
+                switch validatedSFTPPath(childRemotePath) {
+                case .success(let escChild):
+                    commands.append("-chmod \(modeOctal) \(escChild)")
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+
+        return .success(commands)
+    }
+
     public static func downloadSFTP(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -2452,6 +2555,7 @@ public enum NetworkService {
         resumeExisting: Bool = false,
         bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
+        metadataPolicy: TransferMetadataPolicy? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
         waitIfPaused: @Sendable () -> Bool = { true },
@@ -2468,9 +2572,23 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
+        let preserveMetadata = effectivePolicy.shouldPassSFTPPreserveFlag
         let initialVerb = resumeExisting ? "reget" : "get"
-        let initialCommand = isDirectory ? "\(initialVerb) -r \(escRemote) \(escLocal)" : "\(initialVerb) \(escRemote) \(escLocal)"
-        let resumeCommand = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
+        let initialCommand = buildSFTPTransferCommand(
+            verb: initialVerb,
+            isDirectory: isDirectory,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escRemote,
+            escapedDestination: escLocal
+        )
+        let resumeCommand = buildSFTPTransferCommand(
+            verb: "reget",
+            isDirectory: isDirectory,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escRemote,
+            escapedDestination: escLocal
+        )
         let res = runSFTPTransferWithPTY(
             config: config,
             initialCommand: initialCommand,
@@ -2517,7 +2635,10 @@ public enum NetworkService {
         let timeoutSeconds: TimeInterval
     }
 
-    internal static func buildSFTPBatchDownloadPlan(items: [SFTPDownloadItem]) -> Result<SFTPBatchDownloadPlan, FileOpError> {
+    internal static func buildSFTPBatchDownloadPlan(
+        items: [SFTPDownloadItem],
+        preserveMetadata: Bool = true
+    ) -> Result<SFTPBatchDownloadPlan, FileOpError> {
         var commands: [String] = []
         commands.reserveCapacity(items.count)
         var totalBytes: Int64 = 0
@@ -2533,7 +2654,15 @@ public enum NetworkService {
             case .success(let escaped): escLocal = escaped
             case .failure(let err): return .failure(err)
             }
-            commands.append("get \(escRemote) \(escLocal)")
+            commands.append(
+                buildSFTPTransferCommand(
+                    verb: "get",
+                    isDirectory: false,
+                    preserveMetadata: preserveMetadata,
+                    escapedSource: escRemote,
+                    escapedDestination: escLocal
+                )
+            )
             totalBytes += max(0, item.byteSize)
         }
 
@@ -2569,8 +2698,9 @@ public enum NetworkService {
             return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
         }
 
+        let preserveMetadata = config.effectiveTransferMetadataPolicy().shouldPassSFTPPreserveFlag
         let plan: SFTPBatchDownloadPlan
-        switch buildSFTPBatchDownloadPlan(items: items) {
+        switch buildSFTPBatchDownloadPlan(items: items, preserveMetadata: preserveMetadata) {
         case .success(let built): plan = built
         case .failure(let err):
             var failed: [Int: FileOpError] = [:]
@@ -2774,6 +2904,7 @@ public enum NetworkService {
         items: [SFTPUploadItem],
         skipRules: [TransferSkipRule] = [],
         precomputedPlan: LocalDirectoryUploadPlanner.UploadPlan? = nil,
+        metadataPolicy: TransferMetadataPolicy = .default,
         onItemSkipped: (() -> Void)? = nil
     ) -> Result<SFTPBatchUploadPlan, FileOpError> {
         var commands: [String] = []
@@ -2783,6 +2914,27 @@ public enum NetworkService {
         var totalBytes: Int64 = 0
         var skippedCount = 0
         let unsafePathError = FileOpError(message: "SFTP 路径不安全或包含非法字符")
+        let preserveMetadata = metadataPolicy.shouldPassSFTPPreserveFlag
+
+        let fileOctal: String?
+        if let fileMode = metadataPolicy.parsedUploadFileMode {
+            switch validatedPOSIXMode(fileMode) {
+            case .success(let octal): fileOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            fileOctal = nil
+        }
+
+        let folderOctal: String?
+        if let folderMode = metadataPolicy.parsedUploadFolderMode {
+            switch validatedPOSIXMode(folderMode) {
+            case .success(let octal): folderOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            folderOctal = nil
+        }
 
         func appendDirectoryPlan(_ dirPlan: LocalDirectoryUploadPlanner.UploadPlan, for item: SFTPUploadItem) -> FileOpError? {
             if dirPlan.skippedCount == 0 {
@@ -2792,7 +2944,32 @@ public enum NetworkService {
                     return unsafePathError
                 }
                 let plannedSize = max(0, dirPlan.totalBytes)
-                commands.append("put -r \(escLocal) \(escRemote)")
+                commands.append(
+                    buildSFTPTransferCommand(
+                        verb: "put",
+                        isDirectory: true,
+                        preserveMetadata: preserveMetadata,
+                        escapedSource: escLocal,
+                        escapedDestination: escRemote
+                    )
+                )
+                if let folderOctal {
+                    let targetDirs = dirPlan.directories.isEmpty ? [item.remotePath] : dirPlan.directories
+                    for dir in targetDirs {
+                        guard case .success(let escDir) = validatedSFTPPath(dir) else {
+                            return unsafePathError
+                        }
+                        commands.append("-chmod \(folderOctal) \(escDir)")
+                    }
+                }
+                if let fileOctal {
+                    for file in dirPlan.files {
+                        guard case .success(let escFileRemote) = validatedSFTPPath(file.remotePath) else {
+                            return unsafePathError
+                        }
+                        commands.append("-chmod \(fileOctal) \(escFileRemote)")
+                    }
+                }
                 plannedItems.append(SFTPUploadItem(localURL: item.localURL, remotePath: item.remotePath, byteSize: plannedSize))
                 totalBytes += plannedSize
                 return nil
@@ -2803,6 +2980,9 @@ public enum NetworkService {
                     return unsafePathError
                 }
                 commands.append("-mkdir \(escDir)")
+                if let folderOctal {
+                    commands.append("-chmod \(folderOctal) \(escDir)")
+                }
             }
             for file in dirPlan.files {
                 guard case .success(let escLocal) = validatedSFTPPath(file.localURL.path),
@@ -2810,7 +2990,18 @@ public enum NetworkService {
                 else {
                     return unsafePathError
                 }
-                commands.append("put \(escLocal) \(escRemote)")
+                commands.append(
+                    buildSFTPTransferCommand(
+                        verb: "put",
+                        isDirectory: false,
+                        preserveMetadata: preserveMetadata,
+                        escapedSource: escLocal,
+                        escapedDestination: escRemote
+                    )
+                )
+                if let fileOctal {
+                    commands.append("-chmod \(fileOctal) \(escRemote)")
+                }
                 plannedItems.append(SFTPUploadItem(localURL: file.localURL, remotePath: file.remotePath, byteSize: file.size))
                 totalBytes += max(0, file.size)
             }
@@ -2858,7 +3049,29 @@ public enum NetworkService {
             else {
                 return .failure(unsafePathError)
             }
-            commands.append("put -r \(escLocal) \(escRemote)")
+            commands.append(
+                buildSFTPTransferCommand(
+                    verb: "put",
+                    isDirectory: true,
+                    preserveMetadata: preserveMetadata,
+                    escapedSource: escLocal,
+                    escapedDestination: escRemote
+                )
+            )
+            if metadataPolicy.hasCustomUploadModes {
+                let isDir = FileService.isRealDirectory(item.localURL)
+                switch buildSFTPPostUploadChmodCommands(
+                    localURL: item.localURL,
+                    remotePath: item.remotePath,
+                    isDirectory: isDir,
+                    metadataPolicy: metadataPolicy
+                ) {
+                case .success(let chmodCommands):
+                    commands.append(contentsOf: chmodCommands)
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
             plannedItems.append(item)
             totalBytes += max(0, item.byteSize)
         }
@@ -2886,6 +3099,7 @@ public enum NetworkService {
         bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         knownTotalBytes: Int64? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
         waitIfPaused: @Sendable () -> Bool = { true },
@@ -2909,9 +3123,23 @@ public enum NetworkService {
         } else {
             total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
         }
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
+        let preserveMetadata = effectivePolicy.shouldPassSFTPPreserveFlag
         let initialVerb = resumeExisting ? "reput" : "put"
-        let initialCommand = isLocalDir.boolValue ? "\(initialVerb) -r \(escLocal) \(escRemote)" : "\(initialVerb) \(escLocal) \(escRemote)"
-        let resumeCommand = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
+        let initialCommand = buildSFTPTransferCommand(
+            verb: initialVerb,
+            isDirectory: isLocalDir.boolValue,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escLocal,
+            escapedDestination: escRemote
+        )
+        let resumeCommand = buildSFTPTransferCommand(
+            verb: "reput",
+            isDirectory: isLocalDir.boolValue,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escLocal,
+            escapedDestination: escRemote
+        )
         let res = runSFTPTransferWithPTY(
             config: config,
             initialCommand: initialCommand,
@@ -2930,6 +3158,39 @@ public enum NetworkService {
             onProcessCreated: onProcessCreated
         )
         if case .success = res {
+            if effectivePolicy.hasCustomUploadModes,
+                case .success(let chmodCommands) = buildSFTPPostUploadChmodCommands(
+                    localURL: localURL,
+                    remotePath: remotePath,
+                    isDirectory: isLocalDir.boolValue,
+                    metadataPolicy: effectivePolicy
+                ),
+                !chmodCommands.isEmpty
+            {
+                let chmodResult = runSFTPBatch(
+                    config: config,
+                    commands: chmodCommands,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                if case .failure(let chmodErr) = chmodResult {
+                    let hostLabel = config.port == 22 ? config.host : "\(config.host):\(config.port)"
+                    let warning = String(
+                        format: GotooL10n.text(
+                            "sftp.transcript.postUploadChmodIgnored",
+                            defaultValue: "Post-upload chmod was ignored by server for %@: %@"
+                        ),
+                        remotePath,
+                        chmodErr.message
+                    )
+                    ProtocolTranscriptStore.shared.record(
+                        protocolKind: .sftp,
+                        direction: .response,
+                        host: hostLabel,
+                        message: warning
+                    )
+                }
+            }
             onProgress?(1.0, total, total)
         }
         return res
@@ -2987,8 +3248,14 @@ public enum NetworkService {
             return .success(())
         }
         let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
+        let effectiveMetadataPolicy = config.effectiveTransferMetadataPolicy()
         let plan: SFTPBatchUploadPlan
-        switch buildSFTPBatchUploadPlan(items: items, skipRules: effectiveSkipRules, precomputedPlan: precomputedPlan) {
+        switch buildSFTPBatchUploadPlan(
+            items: items,
+            skipRules: effectiveSkipRules,
+            precomputedPlan: precomputedPlan,
+            metadataPolicy: effectiveMetadataPolicy
+        ) {
         case .success(let built): plan = built
         case .failure(let err): return .failure(err)
         }
@@ -3051,8 +3318,9 @@ public enum NetworkService {
         if isCancelled?() == true {
             return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
         }
+        let effectiveMetadataPolicy = config.effectiveTransferMetadataPolicy()
         let plan: SFTPBatchUploadPlan
-        switch buildSFTPBatchUploadPlan(items: items) {
+        switch buildSFTPBatchUploadPlan(items: items, metadataPolicy: effectiveMetadataPolicy) {
         case .success(let built): plan = built
         case .failure(let err):
             var failed: [Int: FileOpError] = [:]
@@ -5983,6 +6251,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
 {
     private final class TaskHandler: @unchecked Sendable {
         let destinationURL: URL?
+        let preserveModificationDate: Bool
         let expectedUploadBytes: Int64
         let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
         let onComplete: @Sendable (OpResult) -> Void
@@ -6000,6 +6269,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
 
         init(
             destinationURL: URL?,
+            preserveModificationDate: Bool = false,
             expectedUploadBytes: Int64 = 0,
             uploadStream: ThrottledUploadStream? = nil,
             makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = nil,
@@ -6007,6 +6277,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             onComplete: @escaping @Sendable (OpResult) -> Void
         ) {
             self.destinationURL = destinationURL
+            self.preserveModificationDate = preserveModificationDate
             self.expectedUploadBytes = max(0, expectedUploadBytes)
             self.activeUploadStream = uploadStream
             self.makeUploadStream = makeUploadStream
@@ -6120,12 +6391,14 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     func registerDownloadTask(
         _ taskIdentifier: Int,
         destinationURL: URL?,
+        preserveModificationDate: Bool = false,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
         onComplete: @escaping @Sendable (OpResult) -> Void
     ) {
         handlersByTaskID.withLock {
             $0[taskIdentifier] = TaskHandler(
                 destinationURL: destinationURL,
+                preserveModificationDate: preserveModificationDate,
                 onProgress: onProgress,
                 onComplete: onComplete
             )
@@ -6247,7 +6520,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         }
         switch TransferDelegateHelpers.finalizeDownload(
             from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
-            originalRequest: downloadTask.originalRequest)
+            originalRequest: downloadTask.originalRequest, preserveModificationDate: handler.preserveModificationDate)
         {
         case .success(let size):
             handler.onProgress?(1.0, size, size)
@@ -6291,7 +6564,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             }
             switch TransferDelegateHelpers.finalizeDownload(
                 from: tempURL, to: dest, response: task.response, currentRequest: task.currentRequest,
-                originalRequest: task.originalRequest)
+                originalRequest: task.originalRequest, preserveModificationDate: handler.preserveModificationDate)
             {
             case .success(let size):
                 handler.onProgress?(1.0, size, size)

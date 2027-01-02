@@ -271,6 +271,21 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.transferMetadata", defaultValue: "Transfer Timestamps & Permissions"),
+            itemTitle: GotooL10n.text("prefs.search.general.transferMetadata.title", defaultValue: "Preserve Timestamps, POSIX Permissions & Upload Modes"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.transferMetadata.subtitle",
+                defaultValue: "Control modification time and POSIX permission preservation plus default octal upload modes for SFTP, FTP, and WebDAV"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.transferMetadata.keywords",
+                    defaultValue: "timestamp,mtime,permission,chmod,octal,0644,0755,mfmt,sftp,ftp,webdav,metadata"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
             sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
             itemTitle: GotooL10n.text("prefs.search.general.toolbarCustomizer.title", defaultValue: "Customize Top Toolbar"),
             subtitle: GotooL10n.text(

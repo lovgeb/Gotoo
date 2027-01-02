@@ -789,6 +789,27 @@ public struct UserSettings: Codable, Sendable {
     public var fileColorRules: [FileColorRule] = FileColoringService.defaultPresetRules
     public var transferSkipRulesEnabled: Bool = true
     public var transferSkipRules: [TransferSkipRule] = TransferSkipRuleEngine.defaultPresetRules
+    public var preserveTransferTimestamps: Bool = true
+    public var preserveTransferPermissions: Bool = true
+    public var defaultUploadFileMode: String? = nil
+    public var defaultUploadFolderMode: String? = nil
+
+    public var transferMetadataPolicy: TransferMetadataPolicy {
+        get {
+            TransferMetadataPolicy(
+                preserveTimestamps: preserveTransferTimestamps,
+                preservePermissions: preserveTransferPermissions,
+                defaultUploadFileMode: defaultUploadFileMode,
+                defaultUploadFolderMode: defaultUploadFolderMode
+            )
+        }
+        set {
+            preserveTransferTimestamps = newValue.preserveTimestamps
+            preserveTransferPermissions = newValue.preservePermissions
+            defaultUploadFileMode = TransferMetadataPolicy.normalizeOctalMode(newValue.defaultUploadFileMode)
+            defaultUploadFolderMode = TransferMetadataPolicy.normalizeOctalMode(newValue.defaultUploadFolderMode)
+        }
+    }
 
     public var autoInstallAppPackages: Bool = false
     public var autoEjectAfterAppInstall: Bool = true
@@ -863,6 +884,7 @@ public struct UserSettings: Codable, Sendable {
         case newFileTemplates, customEditorApp, fileTypeEditorRules, diffToolPreset, customDiffToolCommand, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case transferSkipRulesEnabled, transferSkipRules
+        case preserveTransferTimestamps, preserveTransferPermissions, defaultUploadFileMode, defaultUploadFolderMode
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
@@ -1070,6 +1092,14 @@ public struct UserSettings: Codable, Sendable {
         fileColorRules = try c.decodeIfPresent([FileColorRule].self, forKey: .fileColorRules) ?? FileColoringService.defaultPresetRules
         transferSkipRulesEnabled = try c.decodeIfPresent(Bool.self, forKey: .transferSkipRulesEnabled) ?? true
         transferSkipRules = try c.decodeIfPresent([TransferSkipRule].self, forKey: .transferSkipRules) ?? TransferSkipRuleEngine.defaultPresetRules
+        preserveTransferTimestamps = try c.decodeIfPresent(Bool.self, forKey: .preserveTransferTimestamps) ?? true
+        preserveTransferPermissions = try c.decodeIfPresent(Bool.self, forKey: .preserveTransferPermissions) ?? true
+        defaultUploadFileMode = TransferMetadataPolicy.normalizeOctalMode(
+            try c.decodeIfPresent(String.self, forKey: .defaultUploadFileMode)
+        )
+        defaultUploadFolderMode = TransferMetadataPolicy.normalizeOctalMode(
+            try c.decodeIfPresent(String.self, forKey: .defaultUploadFolderMode)
+        )
         autoInstallAppPackages = try c.decodeIfPresent(Bool.self, forKey: .autoInstallAppPackages) ?? false
         autoEjectAfterAppInstall = try c.decodeIfPresent(Bool.self, forKey: .autoEjectAfterAppInstall) ?? true
         autoStashNewItems = try c.decodeIfPresent(Bool.self, forKey: .autoStashNewItems) ?? true
@@ -1828,6 +1858,14 @@ public enum SettingsStore {
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
         sanitized.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         sanitized.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
+        sanitized.defaultUploadFileMode = TransferMetadataPolicy.normalizeOctalMode(sanitized.defaultUploadFileMode)
+        sanitized.defaultUploadFolderMode = TransferMetadataPolicy.normalizeOctalMode(sanitized.defaultUploadFolderMode)
+        sanitized.savedServers = sanitized.savedServers.map { server in
+            var copy = server
+            copy.uploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(copy.uploadFileModeOverride)
+            copy.uploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(copy.uploadFolderModeOverride)
+            return copy
+        }
         sanitized.autoRetryMaxAttempts = max(0, min(10, sanitized.autoRetryMaxAttempts))
         sanitized.autoRetryBaseDelaySeconds = min(
             60.0,
