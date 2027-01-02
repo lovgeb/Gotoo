@@ -348,7 +348,7 @@ struct HexViewerTests {
 
     @Test("InWindowPeekOverlayView toggles Hex mode with Cmd+2 and Cmd+1 without losing stepping list")
     @MainActor
-    func peekHexModeRoutingAndShortcuts() throws {
+    func peekHexModeRoutingAndShortcuts() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir(prefix: "gotoo-peek-hex")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -385,6 +385,7 @@ struct HexViewerTests {
             )
         )
         #expect(overlay.handleKeyEvent(cmd2) == true)
+        await overlay.hexViewerForTesting.waitForPendingLoadForTesting()
         #expect(overlay.currentContentKind == .hex(binURL))
         #expect(overlay.isHexModeActive == true)
         #expect(overlay.hexToggleButtonForTesting.isToggledOn == true)
@@ -526,7 +527,417 @@ struct HexViewerTests {
         #expect(diffRow.differingByteIndices == Set([2]))
     }
 
-    // MARK: - 5. Accessibility: Keyboard Navigation, Focus Rings, VoiceOver, Announcements & 200% Scale
+    // MARK: - 5. BlockingIOExecutor Offload, Deduplication, Edge Cases & Benchmarks
+
+    private final class LockedRecorder<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [T] = []
+
+        func append(_ item: T) {
+            lock.lock()
+            items.append(item)
+            lock.unlock()
+        }
+
+        func snapshot() -> [T] {
+            lock.lock()
+            defer { lock.unlock() }
+            return items
+        }
+    }
+
+    private struct ExecutorObservation: Sendable {
+        let onExecutor: Bool
+        let onMainThread: Bool
+        let offset: Int64
+        let length: Int
+    }
+
+    @Test("Async page open, prefetch, range copy, and binary diff excerpt run on BlockingIOExecutor off main thread")
+    @MainActor
+    func asyncHexAndBinaryDiffReadsRunOnBlockingIOExecutor() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-offload")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("a.bin", isDirectory: false)
+        let fileB = dir.appendingPathComponent("b.bin", isDirectory: false)
+        var dataA = Data((0..<24_576).map { UInt8($0 & 0xFF) })
+        var dataB = dataA
+        dataA[500] = 0xAA
+        dataB[500] = 0xBB
+        try dataA.write(to: fileA)
+        try dataB.write(to: fileB)
+
+        let observations = LockedRecorder<ExecutorObservation>()
+        let recordingReader: @Sendable (URL, Int64, Int) throws -> (data: Data, fileSize: Int64) = { url, offset, length in
+            observations.append(
+                ExecutorObservation(
+                    onExecutor: BlockingIOExecutor.isRunningOnExecutorForTesting,
+                    onMainThread: Thread.isMainThread,
+                    offset: offset,
+                    length: length
+                )
+            )
+            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+        }
+
+        let cache = HexPageCache(pageSize: 4096, maxCachedPages: 4)
+        cache.readRangeProviderForTesting = recordingReader
+
+        let size = try await cache.openAsync(url: fileA)
+        #expect(size == 24_576)
+        #expect(cache.cachedBytes(at: 0, length: 4) == [0, 1, 2, 3])
+        #expect(cache.cachedBytes(at: 4096, length: 4) == nil)
+
+        #expect(cache.prefetchPage(pageIndex: 1) == true)
+        await cache.waitForInFlightPrefetchesForTesting()
+        #expect(cache.cachedBytes(at: 4096, length: 4) == [0, 1, 2, 3])
+
+        let copied = try await cache.bytesAsync(at: 8192, length: 8192)
+        #expect(copied.count == 8192)
+
+        let excerpt = await HexInspectionService.loadBinaryDiffExcerptAsync(
+            leftURL: fileA,
+            rightURL: fileB,
+            around: 500,
+            contextRowsBefore: 1,
+            totalRows: 4,
+            bytesPerRow: 16,
+            readRange: recordingReader
+        )
+        #expect(excerpt != nil)
+
+        let recorded = observations.snapshot()
+        #expect(recorded.count >= 6)
+        let allOnExecutor = recorded.allSatisfy { $0.onExecutor && !$0.onMainThread }
+        #expect(allOnExecutor)
+    }
+
+    @Test("Rapid file switches drop stale openAsync and prefetchPage completions")
+    @MainActor
+    func rapidFileSwitchesDropStaleCompletions() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-rapid-switch")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("first.bin", isDirectory: false)
+        let fileB = dir.appendingPathComponent("second.bin", isDirectory: false)
+        try Data(repeating: 0x11, count: 16_384).write(to: fileA)
+        try Data(repeating: 0x22, count: 8_192).write(to: fileB)
+
+        let fileAEntered = DispatchSemaphore(value: 0)
+        let releaseFileA = DispatchSemaphore(value: 0)
+
+        let cache = HexPageCache(pageSize: 4096, maxCachedPages: 4)
+        cache.readRangeProviderForTesting = { url, offset, length in
+            if url == fileA {
+                fileAEntered.signal()
+                _ = releaseFileA.wait(timeout: .now() + .seconds(5))
+            }
+            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+        }
+
+        let openATask = Task { @MainActor in
+            try? await cache.openAsync(url: fileA)
+        }
+
+        await BlockingIOExecutor.run {
+            _ = fileAEntered.wait(timeout: .now() + .seconds(5))
+        }
+
+        let sizeB = try await cache.openAsync(url: fileB)
+        #expect(sizeB == 8_192)
+        #expect(cache.url == fileB)
+
+        releaseFileA.signal()
+        _ = await openATask.value
+
+        #expect(cache.url == fileB)
+        #expect(cache.fileSize == 8_192)
+        #expect(cache.cachedBytes(at: 0, length: 4) == [0x22, 0x22, 0x22, 0x22])
+
+        // Also verify reset() drops an in-flight prefetchPage completion.
+        let prefetchEntered = DispatchSemaphore(value: 0)
+        let releasePrefetch = DispatchSemaphore(value: 0)
+        cache.readRangeProviderForTesting = { url, offset, length in
+            if offset == 4096 {
+                prefetchEntered.signal()
+                _ = releasePrefetch.wait(timeout: .now() + .seconds(5))
+            }
+            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+        }
+        #expect(cache.prefetchPage(pageIndex: 1) == true)
+        await BlockingIOExecutor.run {
+            _ = prefetchEntered.wait(timeout: .now() + .seconds(5))
+        }
+        cache.reset()
+        releasePrefetch.signal()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(cache.url == nil)
+        #expect(cache.cachedPageCount == 0)
+    }
+
+    @Test("Concurrent page misses deduplicate into a single BlockingIOExecutor read")
+    @MainActor
+    func concurrentPageMissesDeduplicateReads() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-dedup")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("dedup.bin", isDirectory: false)
+        var data = Data(repeating: 0x00, count: 16_384)
+        data.replaceSubrange(4096..<4100, with: [0xDE, 0xAD, 0xBE, 0xEF])
+        try data.write(to: fileURL)
+
+        let page1Entered = DispatchSemaphore(value: 0)
+        let releasePage1 = DispatchSemaphore(value: 0)
+        let page1ReadCount = LockedRecorder<Int64>()
+
+        let cache = HexPageCache(pageSize: 4096, maxCachedPages: 4)
+        cache.readRangeProviderForTesting = { url, offset, length in
+            if offset == 4096 {
+                page1ReadCount.append(offset)
+                page1Entered.signal()
+                _ = releasePage1.wait(timeout: .now() + .seconds(5))
+            }
+            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+        }
+
+        _ = try await cache.openAsync(url: fileURL)
+        #expect(cache.cachedBytes(at: 4096, length: 4) == nil)
+
+        #expect(cache.prefetchPage(pageIndex: 1) == true)
+        #expect(cache.prefetchPage(pageIndex: 1) == false)
+        #expect(cache.prefetchPage(pageIndex: 1) == false)
+        #expect(cache.inFlightPageCountForTesting == 1)
+
+        await BlockingIOExecutor.run {
+            _ = page1Entered.wait(timeout: .now() + .seconds(5))
+        }
+        releasePage1.signal()
+        await cache.waitForInFlightPrefetchesForTesting()
+
+        #expect(page1ReadCount.snapshot().count == 1)
+        #expect(cache.inFlightPageCountForTesting == 0)
+        #expect(cache.cachedBytes(at: 4096, length: 4) == [0xDE, 0xAD, 0xBE, 0xEF])
+    }
+
+    @Test("Binary diff excerpt uses single-pass clamping without redundant length-0 probe past EOF")
+    func binaryDiffExcerptSinglePassClampingPastEOF() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-eof-clamp")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let leftURL = dir.appendingPathComponent("short.bin", isDirectory: false)
+        let rightURL = dir.appendingPathComponent("long.bin", isDirectory: false)
+        try Data(repeating: 0xAA, count: 16).write(to: leftURL)
+        var rightData = Data(repeating: 0xAA, count: 128)
+        rightData[96] = 0x55
+        try rightData.write(to: rightURL)
+
+        let calls = LockedRecorder<ExecutorObservation>()
+        let countingReader: @Sendable (URL, Int64, Int) throws -> (data: Data, fileSize: Int64) = { url, offset, length in
+            calls.append(
+                ExecutorObservation(
+                    onExecutor: BlockingIOExecutor.isRunningOnExecutorForTesting,
+                    onMainThread: Thread.isMainThread,
+                    offset: offset,
+                    length: length
+                )
+            )
+            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+        }
+
+        let excerpt = try #require(
+            await HexInspectionService.loadBinaryDiffExcerptAsync(
+                leftURL: leftURL,
+                rightURL: rightURL,
+                around: 96,
+                contextRowsBefore: 1,
+                totalRows: 4,
+                bytesPerRow: 16,
+                readRange: countingReader
+            )
+        )
+
+        let recordedCalls = calls.snapshot()
+        #expect(recordedCalls.count == 2)
+        let hasZeroLengthProbe = recordedCalls.contains { $0.length == 0 }
+        #expect(!hasZeroLengthProbe)
+        let allOnExecutor = recordedCalls.allSatisfy { $0.onExecutor && !$0.onMainThread }
+        #expect(allOnExecutor)
+
+        let diffRow = try #require(excerpt.rows.first { $0.offset == 96 })
+        #expect(diffRow.leftBytes.isEmpty)
+        #expect(diffRow.rightBytes.first == 0x55)
+        #expect(diffRow.differingByteIndices.contains(0))
+    }
+
+    @Test("HexViewerView renders placeholder on cache miss, populates after prefetch, and handles async copy and truncation")
+    @MainActor
+    func hexViewerPlaceholderRefreshAsyncCopyAndTruncation() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-view-async")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("two-pages.bin", isDirectory: false)
+        var payload = Data(repeating: 0x33, count: 131_072)  // 2 * 64 KiB
+        payload.replaceSubrange(65_536..<65_540, with: [0xCA, 0xFE, 0xBA, 0xBE])
+        try payload.write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 400))
+        viewer.layoutSubtreeIfNeeded()
+        viewer.load(url: fileURL)
+        await viewer.waitForPendingLoadForTesting()
+
+        #expect(viewer.fileSize == 131_072)
+        #expect(viewer.isRowPlaceholderForTesting(0) == false)
+
+        // Row 4096 starts at byte offset 65_536 (page 1), which is not cached yet.
+        #expect(viewer.isRowPlaceholderForTesting(4096) == true)
+        await viewer.waitForPendingPrefetchesForTesting()
+        #expect(viewer.isRowPlaceholderForTesting(4096) == false)
+
+        // Async copy of an uncached selection on page 1 after resetting page 1 via a fresh load.
+        viewer.load(url: fileURL)
+        await viewer.waitForPendingLoadForTesting()
+        viewer.selectByteRange(65_536..<65_540)
+        #expect(viewer.selectedHexString() == nil)
+
+        var copiedText: String?
+        viewer.pasteboardWriterForTesting = { text in
+            copiedText = text
+        }
+        #expect(viewer.copySelectedAsHex() == true)
+        await viewer.waitForPendingCopyForTesting()
+        #expect(copiedText == "CA FE BA BE")
+
+        // File truncation between open and prefetch clamps fileSize cleanly.
+        viewer.load(url: fileURL)
+        await viewer.waitForPendingLoadForTesting()
+        #expect(viewer.fileSize == 131_072)
+        try Data(repeating: 0x44, count: 4096).write(to: fileURL)
+        #expect(viewer.pageCacheForTesting.prefetchPage(pageIndex: 1) == true)
+        await viewer.waitForPendingPrefetchesForTesting()
+        #expect(viewer.fileSize == 4096)
+    }
+
+    @Test("InlineQuickLookSurface falls back from hex mode when async load fails")
+    @MainActor
+    func inlineQuickLookSurfaceFallsBackOnAsyncHexFailure() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-fallback")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missingURL = dir.appendingPathComponent("missing.bin", isDirectory: false)
+        let entry = FileEntry(url: missingURL, isDirectory: false, fileSize: 64)
+
+        let surface = InlineQuickLookSurface(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        surface.disableLiveQuickLookView = true
+        var failureCallbackFired = false
+        let started = surface.displayHex(for: entry) {
+            failureCallbackFired = true
+        }
+        #expect(started == true)
+        await surface.hexViewerForTesting.waitForPendingLoadForTesting()
+
+        #expect(failureCallbackFired == true)
+        #expect(surface.displayMode != .hex)
+    }
+
+    @Test("Benchmark: main-thread blocking duration drops for cold-cache scroll, 1 MiB copy, and binary diff excerpt")
+    @MainActor
+    func benchmarkMainThreadBlockingBeforeAndAfterOffload() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-bench")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 5 MiB file (> 4 MiB default LRU ceiling) + comparison file for binary diff excerpt.
+        let fileSize = 5 * 1024 * 1024
+        let leftURL = dir.appendingPathComponent("bench-left.bin", isDirectory: false)
+        let rightURL = dir.appendingPathComponent("bench-right.bin", isDirectory: false)
+        var leftData = Data(repeating: 0x5A, count: fileSize)
+        var rightData = Data(repeating: 0x5A, count: 128 * 1024)
+        leftData[4096] = 0x10
+        rightData[4096] = 0x20
+        try leftData.write(to: leftURL)
+        try rightData.write(to: rightURL)
+
+        let slowReader: @Sendable (URL, Int64, Int) throws -> (data: Data, fileSize: Int64) = { url, offset, length in
+            Thread.sleep(forTimeInterval: 0.002)
+            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+        }
+
+        let clock = ContinuousClock()
+
+        // 1. Cold-cache scroll past 4 MiB: sync baseline vs non-blocking cache miss + prefetch dispatch.
+        let syncScrollCache = HexPageCache()
+        syncScrollCache.readRangeProviderForTesting = slowReader
+        _ = try syncScrollCache.open(url: leftURL)
+        let syncScrollDuration = clock.measure {
+            for page in 65..<70 {
+                _ = syncScrollCache.bytes(at: Int64(page * HexInspectionService.defaultPageSize), length: 16)
+            }
+        }
+
+        let asyncScrollCache = HexPageCache()
+        asyncScrollCache.readRangeProviderForTesting = slowReader
+        _ = try await asyncScrollCache.openAsync(url: leftURL)
+        let asyncScrollMainThreadDuration = clock.measure {
+            for page in 65..<70 {
+                let offset = Int64(page * HexInspectionService.defaultPageSize)
+                if asyncScrollCache.cachedBytes(at: offset, length: 16) == nil {
+                    asyncScrollCache.prefetchPage(pageIndex: Int64(page))
+                }
+            }
+        }
+        await asyncScrollCache.waitForInFlightPrefetchesForTesting()
+        #expect(asyncScrollMainThreadDuration < syncScrollDuration)
+
+        // 2. 1 MiB selection copy: sync baseline vs async bytesAsync offload.
+        let syncCopyCache = HexPageCache()
+        syncCopyCache.readRangeProviderForTesting = slowReader
+        _ = try syncCopyCache.open(url: leftURL)
+        let syncCopyDuration = clock.measure {
+            _ = syncCopyCache.bytes(at: 4 * 1024 * 1024, length: 1024 * 1024)
+        }
+
+        let asyncCopyCache = HexPageCache()
+        asyncCopyCache.readRangeProviderForTesting = slowReader
+        _ = try await asyncCopyCache.openAsync(url: leftURL)
+        var copyTask: Task<[UInt8], Error>?
+        let asyncCopyMainThreadDuration = clock.measure {
+            copyTask = Task { @MainActor in
+                try await asyncCopyCache.bytesAsync(at: 4 * 1024 * 1024, length: 1024 * 1024)
+            }
+        }
+        let copiedBytes = try await #require(copyTask).value
+        #expect(copiedBytes.count == 1024 * 1024)
+        #expect(asyncCopyMainThreadDuration < syncCopyDuration)
+
+        // 3. Binary diff excerpt loading: sync baseline vs async BlockingIOExecutor offload.
+        let syncDiffDuration = clock.measure {
+            _ = HexInspectionService.loadBinaryDiffExcerpt(
+                leftURL: leftURL,
+                rightURL: rightURL,
+                around: 4096,
+                readRange: slowReader
+            )
+        }
+
+        var diffTask: Task<HexInspectionService.BinaryDiffExcerpt?, Never>?
+        let asyncDiffMainThreadDuration = clock.measure {
+            diffTask = Task { @MainActor in
+                await HexInspectionService.loadBinaryDiffExcerptAsync(
+                    leftURL: leftURL,
+                    rightURL: rightURL,
+                    around: 4096,
+                    readRange: slowReader
+                )
+            }
+        }
+        let asyncExcerpt = try await #require(diffTask).value
+        #expect(asyncExcerpt != nil)
+        #expect(asyncDiffMainThreadDuration < syncDiffDuration)
+    }
+
+    // MARK: - 6. Accessibility: Keyboard Navigation, Focus Rings, VoiceOver, Announcements & 200% Scale
 
     @MainActor
     private final class HexKeyableTestWindow: NSWindow {
@@ -605,7 +1016,7 @@ struct HexViewerTests {
 
     @Test("HexViewerView supports arrow-key byte cursor movement, Home/End/Page navigation, and Shift-arrow range selection")
     @MainActor
-    func keyboardByteNavigationAndRangeSelection() throws {
+    func keyboardByteNavigationAndRangeSelection() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir(prefix: "gotoo-hex-kb")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -616,6 +1027,7 @@ struct HexViewerTests {
         let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 140))
         viewer.layoutMode = .standard16
         #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
         viewer.layoutSubtreeIfNeeded()
 
         viewer.selectByteRange(0..<1)
@@ -668,7 +1080,7 @@ struct HexViewerTests {
 
     @Test("InWindowPeekOverlayView lets focused HexViewerView table consume Left/Right arrows while keeping Esc and stepping outside table")
     @MainActor
-    func peekOverlayYieldsArrowsToFocusedHexTable() throws {
+    func peekOverlayYieldsArrowsToFocusedHexTable() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir(prefix: "gotoo-peek-hex-focus")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -700,6 +1112,7 @@ struct HexViewerTests {
         // Enter Hex mode
         #expect(overlay.handleKeyEvent(try makeKeyEvent(keyCode: 19, characters: "2", modifiers: [.command])))
         #expect(overlay.isHexModeActive == true)
+        await overlay.hexViewerForTesting.waitForPendingLoadForTesting()
 
         // When byte table is NOT first responder, Right arrow still steps Peek
         #expect(window.makeFirstResponder(overlay))
@@ -719,7 +1132,7 @@ struct HexViewerTests {
 
     @Test("HexViewerView uses GotooAccessibleTableView and GotooAccessibleTableRowView with keyboard focus rings")
     @MainActor
-    func accessibleTableFocusRingState() throws {
+    func accessibleTableFocusRingState() async throws {
         _ = NSApplication.shared
         defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
 
@@ -741,6 +1154,7 @@ struct HexViewerTests {
         let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
         window.contentView = viewer
         #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
         viewer.layoutSubtreeIfNeeded()
 
         let table = try #require(viewer.tableViewForTesting as? GotooAccessibleTableView)
@@ -783,7 +1197,7 @@ struct HexViewerTests {
 
     @Test("HexRowCellView exposes VoiceOver semantics and toolbar controls expose labels and toggle state")
     @MainActor
-    func voiceOverRowSemanticsAndToolbarLabels() throws {
+    func voiceOverRowSemanticsAndToolbarLabels() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir(prefix: "gotoo-hex-vo")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -795,6 +1209,7 @@ struct HexViewerTests {
         viewer.showsToolbar = true
         viewer.layoutMode = .standard16
         #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
         viewer.layoutSubtreeIfNeeded()
 
         // Verify row cell VoiceOver metadata
@@ -836,7 +1251,7 @@ struct HexViewerTests {
 
     @Test("HexViewerView routes status updates through AccessibilityAnnouncementService with severity priorities")
     @MainActor
-    func statusAnnouncementsBySeverityAndPeekForwarding() throws {
+    func statusAnnouncementsBySeverityAndPeekForwarding() async throws {
         _ = NSApplication.shared
         #expect(AccessibilityAnnouncementChannel.hexViewer.defaultDebounceInterval == 0.15)
 
@@ -860,6 +1275,7 @@ struct HexViewerTests {
         let viewer = overlay.hexViewerForTesting
         #expect(viewer.announcementService === service)
         #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
 
         // Error (.high) bypasses debounce immediately
         #expect(viewer.jumpToOffset(input: "0xZZZZ") == false)
@@ -888,7 +1304,7 @@ struct HexViewerTests {
 
     @Test("HexViewerView preserves scaled monospace legibility and wraps toolbar cleanly at 200% text scale")
     @MainActor
-    func textScale200PercentLegibilityAndToolbarWrap() throws {
+    func textScale200PercentLegibilityAndToolbarWrap() async throws {
         _ = NSApplication.shared
         let prevScale = DesignTokens.activeTextScale
         defer { DesignTokens.configureTextScale(prevScale) }
@@ -905,6 +1321,7 @@ struct HexViewerTests {
         viewer.showsToolbar = true
         viewer.layoutMode = .standard16
         #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
         viewer.applyTextScale()
         _ = viewer.jumpToOffset(input: "0x10")
         viewer.layoutSubtreeIfNeeded()

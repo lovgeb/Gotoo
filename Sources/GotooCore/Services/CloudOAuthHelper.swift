@@ -1,9 +1,8 @@
-import AppKit
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import Network
 import Security
+import UniformTypeIdentifiers
 import os
 
 // MARK: - Loopback OAuth Callback Listener (127.0.0.1 ephemeral port)
@@ -441,11 +440,17 @@ public final class LoopbackOAuthListener: Sendable {
     }
 }
 
-// MARK: - Shared OAuth2 PKCE + ASWebAuthenticationSession Helper
+// MARK: - Shared OAuth2 PKCE Helper
 
 public enum CloudOAuthHelper {
     public static func generateCodeVerifier() -> String {
         randomBase64URLString(byteCount: 32)
+    }
+
+    internal static func generateCodeVerifier(length: Int) -> String {
+        let clampedLength = min(128, max(43, length))
+        let byteCount = ((clampedLength * 3) + 3) / 4
+        return String(randomBase64URLString(byteCount: byteCount).prefix(clampedLength))
     }
 
     public static func codeChallengeS256(for verifier: String) -> String {
@@ -470,89 +475,11 @@ public enum CloudOAuthHelper {
         if status == errSecSuccess {
             return base64URLEncode(Data(bytes))
         }
-        return base64URLEncode(Data((UUID().uuidString + UUID().uuidString).utf8))
-    }
-
-    @MainActor
-    public static func authenticateWithWebSession(
-        authURL: URL,
-        callbackURLScheme: String,
-        expectedState: String,
-        presentationWindow: NSWindow? = nil
-    ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            let anchorProvider = WebAuthPresentationProvider(window: presentationWindow)
-            let session = ASWebAuthenticationSession(
-                url: authURL,
-                callbackURLScheme: callbackURLScheme
-            ) { callbackURL, error in
-                _ = anchorProvider
-                if let error {
-                    continuation.resume(
-                        throwing: FileOpError.from(
-                            error,
-                            action: GotooL10n.text("cloud.oauth.action.authorize", defaultValue: "OAuth authorization")
-                        )
-                    )
-                    return
-                }
-                guard let callbackURL,
-                    let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)
-                else {
-                    continuation.resume(
-                        throwing: FileOpError(
-                            message: GotooL10n.text(
-                                "cloud.oauth.error.missingCode",
-                                defaultValue: "OAuth callback is missing the authorization code"
-                            )
-                        )
-                    )
-                    return
-                }
-                let items = comps.queryItems ?? []
-                if let oauthError = items.first(where: { $0.name == "error" })?.value {
-                    let desc = items.first(where: { $0.name == "error_description" })?.value ?? oauthError
-                    continuation.resume(throwing: FileOpError(message: desc))
-                    return
-                }
-                let returnedState = items.first(where: { $0.name == "state" })?.value
-                if returnedState != expectedState {
-                    continuation.resume(
-                        throwing: FileOpError(
-                            message: GotooL10n.text(
-                                "cloud.oauth.error.stateMismatch",
-                                defaultValue: "OAuth state verification failed"
-                            )
-                        )
-                    )
-                    return
-                }
-                guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
-                    continuation.resume(
-                        throwing: FileOpError(
-                            message: GotooL10n.text(
-                                "cloud.oauth.error.missingCode",
-                                defaultValue: "OAuth callback is missing the authorization code"
-                            )
-                        )
-                    )
-                    return
-                }
-                continuation.resume(returning: code)
-            }
-            session.presentationContextProvider = anchorProvider
-            session.prefersEphemeralWebBrowserSession = false
-            if !session.start() {
-                continuation.resume(
-                    throwing: FileOpError(
-                        message: GotooL10n.text(
-                            "cloud.oauth.error.sessionStartFailed",
-                            defaultValue: "Unable to start system OAuth authentication session"
-                        )
-                    )
-                )
-            }
+        var fallbackBytes = [UInt8](repeating: 0, count: byteCount)
+        for index in fallbackBytes.indices {
+            fallbackBytes[index] = UInt8.random(in: UInt8.min...UInt8.max)
         }
+        return base64URLEncode(Data(fallbackBytes))
     }
 
     public static func formURLEncodedBody(_ parameters: [(String, String)]) -> Data {
@@ -565,17 +492,238 @@ public enum CloudOAuthHelper {
         }.joined(separator: "&")
         return Data(encoded.utf8)
     }
-}
 
-@MainActor
-private final class WebAuthPresentationProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private weak var window: NSWindow?
+    // MARK: - Shared Secret Storage Helpers
 
-    init(window: NSWindow?) {
-        self.window = window
+    @discardableResult
+    internal static func saveToken(_ token: CloudOAuthToken, secretStore: any CloudSecretStore, key: String) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(token), let json = String(data: data, encoding: .utf8) else { return false }
+        return secretStore.saveSecret(json, key: key)
     }
 
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        window ?? NSApp.keyWindow ?? NSApp.mainWindow ?? ASPresentationAnchor()
+    internal static func loadToken(secretStore: any CloudSecretStore, key: String) -> CloudOAuthToken? {
+        guard let json = secretStore.loadSecret(key: key) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(CloudOAuthToken.self, from: Data(json.utf8))
+    }
+
+    internal static func deleteToken(secretStore: any CloudSecretStore, key: String) {
+        secretStore.deleteSecret(key: key)
+    }
+
+    @discardableResult
+    internal static func saveClientSecret(_ secret: String?, secretStore: any CloudSecretStore, key: String) -> Bool {
+        let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            secretStore.deleteSecret(key: key)
+            return true
+        }
+        return secretStore.saveSecret(trimmed, key: key)
+    }
+
+    internal static func loadClientSecret(secretStore: any CloudSecretStore, key: String) -> String? {
+        guard let value = secretStore.loadSecret(key: key)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    internal static func deleteClientSecret(secretStore: any CloudSecretStore, key: String) {
+        secretStore.deleteSecret(key: key)
+    }
+
+    // MARK: - Shared URL, Token Request & Authorized Request Helpers
+
+    internal static func validatedURL(_ raw: String, allowLoopbackForTesting: Bool, purpose: String) throws -> URL {
+        guard let url = URL(string: raw) else {
+            let fmt = GotooL10n.text("cloud.error.invalidURL", defaultValue: "Invalid URL for %@")
+            throw FileOpError(message: String(format: fmt, purpose))
+        }
+        return try CloudURLValidator.validate(url, allowLoopbackForTesting: allowLoopbackForTesting, purpose: purpose)
+    }
+
+    internal static func resolvedBaseURL(
+        customBaseURL: String?,
+        defaultBaseURL: String,
+        allowLoopbackForTesting: Bool,
+        purpose: String
+    ) throws -> String {
+        guard let custom = customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty else {
+            return defaultBaseURL
+        }
+        let cleaned = custom.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        _ = try validatedURL(cleaned, allowLoopbackForTesting: allowLoopbackForTesting, purpose: purpose)
+        return cleaned
+    }
+
+    internal static func resolvedTokenEndpoint(customBaseURL: String?, tokenPath: String, defaultEndpoint: String) -> String {
+        guard let customBase = customBaseURL?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !customBase.isEmpty else {
+            return defaultEndpoint
+        }
+        return "\(customBase)\(tokenPath)"
+    }
+
+    internal static func buildAuthorizationURL(
+        endpoint: String,
+        queryItems: [URLQueryItem],
+        invalidEndpointMessage: String
+    ) throws -> URL {
+        guard var comps = URLComponents(string: endpoint) else {
+            throw FileOpError(message: invalidEndpointMessage)
+        }
+        comps.queryItems = queryItems
+        guard let url = comps.url else {
+            throw FileOpError(message: invalidEndpointMessage)
+        }
+        return url
+    }
+
+    internal static func decodeTokenResponse(
+        data: Data,
+        fallbackRefreshToken: String? = nil,
+        fallbackTokenType: String = "Bearer"
+    ) throws -> CloudOAuthToken {
+        struct TokenPayload: Decodable {
+            let accessToken: String
+            let refreshToken: String?
+            let expiresIn: Double?
+            let tokenType: String?
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode(TokenPayload.self, from: data)
+        return CloudOAuthToken(
+            accessToken: decoded.accessToken,
+            refreshToken: decoded.refreshToken ?? fallbackRefreshToken,
+            expiresAt: decoded.expiresIn.map { Date().addingTimeInterval($0) },
+            tokenType: decoded.tokenType ?? fallbackTokenType
+        )
+    }
+
+    internal static func performFormTokenRequest(
+        endpoint: String,
+        purpose: String,
+        parameters: [(String, String)],
+        fallbackRefreshToken: String? = nil,
+        transport: any CloudHTTPTransport,
+        retryPolicy: CloudRetryPolicy,
+        allowLoopbackForTesting: Bool,
+        parseError: (Data, Int) -> FileOpError
+    ) async throws -> CloudOAuthToken {
+        let url = try validatedURL(endpoint, allowLoopbackForTesting: allowLoopbackForTesting, purpose: purpose)
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = formURLEncodedBody(parameters)
+        let immutableRequest = req
+        let (data, response) = try await retryPolicy.perform { try await transport.send(immutableRequest) }
+        guard (200..<300).contains(response.statusCode) else {
+            throw parseError(data, response.statusCode)
+        }
+        return try decodeTokenResponse(data: data, fallbackRefreshToken: fallbackRefreshToken)
+    }
+
+    internal static func resolveAccessToken(
+        accountID: UUID,
+        loadToken: @escaping @Sendable () -> CloudOAuthToken?,
+        refreshCoordinator: CloudTokenRefreshCoordinator,
+        notAuthenticatedMessage: String,
+        refreshOperation: @escaping @Sendable (CloudOAuthToken) async throws -> CloudOAuthToken
+    ) async throws -> CloudOAuthToken {
+        guard let token = loadToken() else {
+            throw FileOpError(message: notAuthenticatedMessage)
+        }
+        if token.isExpiringSoon(), token.refreshToken != nil {
+            return try await refreshCoordinator.refresh(
+                accountID: accountID,
+                failedAccessToken: token.accessToken,
+                currentToken: loadToken,
+                isStillValid: { !$0.isExpiringSoon() },
+                operation: { try await refreshOperation(token) }
+            )
+        }
+        return token
+    }
+
+    internal static func performAuthorizedRequest(
+        accountID: UUID,
+        transport: any CloudHTTPTransport,
+        retryPolicy: CloudRetryPolicy,
+        refreshCoordinator: CloudTokenRefreshCoordinator,
+        loadToken: @escaping @Sendable () -> CloudOAuthToken?,
+        notAuthenticatedMessage: String,
+        refreshOperation: @escaping @Sendable (CloudOAuthToken) async throws -> CloudOAuthToken,
+        buildRequest: (String) throws -> URLRequest,
+        parseError: (Data, Int) -> FileOpError
+    ) async throws -> (Data, HTTPURLResponse) {
+        var token = try await resolveAccessToken(
+            accountID: accountID,
+            loadToken: loadToken,
+            refreshCoordinator: refreshCoordinator,
+            notAuthenticatedMessage: notAuthenticatedMessage,
+            refreshOperation: refreshOperation
+        )
+        let initialRequest = try buildRequest(token.accessToken)
+        var (data, response) = try await retryPolicy.perform { try await transport.send(initialRequest) }
+        if response.statusCode == 401, let currentToken = loadToken(), currentToken.refreshToken != nil {
+            token = try await refreshCoordinator.refresh(
+                accountID: accountID,
+                failedAccessToken: token.accessToken,
+                currentToken: loadToken,
+                isStillValid: { !$0.isExpiringSoon() },
+                operation: { try await refreshOperation(currentToken) }
+            )
+            let retryRequest = try buildRequest(token.accessToken)
+            (data, response) = try await retryPolicy.perform { try await transport.send(retryRequest) }
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw parseError(data, response.statusCode)
+        }
+        return (data, response)
+    }
+
+    // MARK: - Shared Remote FileEntry Assembly
+
+    internal static func makeRemoteFileEntry(
+        url: URL,
+        name: String,
+        isDirectory: Bool,
+        fileSize: Int64?,
+        modificationDate: Date?,
+        creationDate: Date?,
+        accountID: UUID,
+        remoteID: String,
+        mimeType: String? = nil,
+        cacheManager: CloudCacheManager?
+    ) -> FileEntry {
+        let isMaterialized =
+            !isDirectory
+            && (cacheManager?.isMaterialized(accountID: accountID, remoteID: remoteID, filename: name) ?? false)
+        let localizedKind: String
+        if isDirectory {
+            localizedKind = GotooL10n.text("common.folder", defaultValue: "Folder")
+        } else {
+            let ext = (name as NSString).pathExtension
+            localizedKind =
+                UTType(filenameExtension: ext)?.localizedDescription
+                ?? GotooL10n.text("common.file", defaultValue: "File")
+        }
+        return FileEntry(
+            url: url,
+            name: name,
+            isDirectory: isDirectory,
+            isHidden: name.hasPrefix("."),
+            fileSize: isDirectory ? nil : fileSize,
+            modificationDate: modificationDate,
+            creationDate: creationDate,
+            localizedKind: localizedKind,
+            isRemote: true,
+            remoteID: remoteID,
+            mimeType: mimeType,
+            cloudSyncState: isMaterialized ? .materialized : .cloudOnly
+        )
     }
 }
