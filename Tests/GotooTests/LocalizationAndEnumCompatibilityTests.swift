@@ -701,7 +701,7 @@ struct LocalizationAndEnumCompatibilityTests {
         for scope in SearchScope.allCases {
             #expect(!scope.shortLabel.isEmpty)
             #expect(scope.shortLabel != scope.rawValue)
-            #expect(scope.rawValue.unicodeScalars.allSatisfy(\.isASCII))
+            #expect(scope.rawValue.unicodeScalars.allSatisfy { $0.isASCII })
         }
         try verifyEnumCompatibility(SearchScope.self, localizedTitle: \.shortLabel)
     }
