@@ -2264,6 +2264,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         paneProxy.onDropURLs = { [weak self] pid, urls, dest, isCopy in self?.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid) }
         paneProxy.onContextMenuRequested = { [weak self] pid, entries in self?.buildContextMenu(for: entries, paneID: pid) ?? NSMenu() }
+        paneProxy.onInspectEntry = { [weak self] pid, entry in self?.inspectEntry(entry, inPane: pid) }
         paneProxy.onQuickActionsBarRequested = { [weak self] pid, anchorRect in
             self?.showQuickActionsBar(anchorRect: anchorRect, paneID: pid)
         }
@@ -6514,6 +6515,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelContainer.setMode(.preview, notify: false)
         }
         setRightPanelVisible(nextVisible)
+    }
+
+    public func inspectEntry(_ entry: FileEntry, inPane paneID: UUID) {
+        if state.activePane?.id != paneID {
+            state.setActivePane(id: paneID)
+        }
+        handleSelectionChanged(paneID: paneID, entries: [entry])
+        rightPanelAutoOpenedFromFileSelection = false
+        if !previewVisible {
+            rightPanelMode = .preview
+            rightPanelContainer.setMode(.preview, notify: false)
+            setRightPanelVisible(true)
+        } else if rightPanelMode != .preview {
+            let wasTerminal = (rightPanelMode == .terminal)
+            rightPanelMode = .preview
+            rightPanelContainer.setMode(.preview, notify: false)
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: wasTerminal)
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+        syncPreviewPanel(
+            entries: [entry],
+            suppressVisualPreviewForGallery: state.activePane?.viewMode == .gallery,
+            force: true
+        )
     }
 
     public func toggleRightPlugin() {

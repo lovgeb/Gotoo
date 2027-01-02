@@ -5745,4 +5745,84 @@ struct ComprehensiveOptimizationTests {
             #expect(abs(textMidY - badgeAnalysis.midTargetY) <= 1.0)
         }
     }
+
+    @MainActor
+    @Test("FileIconTileActionButton info.circle and ellipsis hover pills stay optically centered at Retina 2x")
+    func fileIconTileActionButtonRetina2xOpticalCentering() throws {
+        func renderButton2x(_ button: FileIconTileActionButton) throws -> NSBitmapImageRep {
+            let size = button.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+            rep.size = size
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.current = ctx
+            button.draw(button.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func symbolInkCenter2x(in rep: NSBitmapImageRep) throws -> (midX: Double, midY: Double) {
+            let w = rep.pixelsWide
+            let h = rep.pixelsHigh
+            // Sample pill interior (excluding outer 4px circular border ring)
+            let centerBg = try #require(rep.colorAt(x: w / 2, y: 6)?.usingColorSpace(.deviceRGB))
+            var minX = w
+            var maxX = -1
+            var minY = h
+            var maxY = -1
+            for y in 6..<(h - 6) {
+                for x in 6..<(w - 6) {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    let delta =
+                        abs(c.redComponent - centerBg.redComponent)
+                        + abs(c.greenComponent - centerBg.greenComponent)
+                        + abs(c.blueComponent - centerBg.blueComponent)
+                    if delta > 0.08 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+            #expect(maxX >= minX && maxY >= minY)
+            return (Double(minX + maxX) / 2.0, Double(minY + maxY) / 2.0)
+        }
+
+        let infoBtn = FileIconTileActionButton(
+            symbolName: "info.circle",
+            pointSize: 12,
+            weight: .medium,
+            accessibilityLabel: "Preview folder in Inspector"
+        )
+        let moreBtn = FileIconTileActionButton(
+            symbolName: "ellipsis",
+            pointSize: 11.5,
+            weight: .semibold,
+            accessibilityLabel: "Show actions menu"
+        )
+
+        for btn in [infoBtn, moreBtn] {
+            let rep = try renderButton2x(btn)
+            let center = try symbolInkCenter2x(in: rep)
+            let targetMidX = Double(rep.pixelsWide - 1) / 2.0
+            let targetMidY = Double(rep.pixelsHigh - 1) / 2.0
+            #expect(abs(center.midY - targetMidY) <= 0.5)
+            #expect(abs(center.midX - targetMidX) <= 1.0)
+        }
+    }
 }
