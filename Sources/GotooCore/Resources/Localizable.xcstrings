@@ -9243,22 +9243,6 @@
         }
       }
     },
-    "cloud.oauth.action.authorize": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OAuth authorization"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OAuth 授权"
-          }
-        }
-      }
-    },
     "cloud.oauth.action.startListener": {
       "localizations": {
         "en": {
@@ -9431,22 +9415,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ OAuth 授权失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.oauth.error.sessionStartFailed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unable to start system OAuth authentication session"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法启动系统 OAuth 认证会话"
           }
         }
       }

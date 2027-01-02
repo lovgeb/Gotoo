@@ -1,5 +1,3 @@
-import AppKit
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import Network
@@ -441,7 +439,7 @@ public final class LoopbackOAuthListener: Sendable {
     }
 }
 
-// MARK: - Shared OAuth2 PKCE + ASWebAuthenticationSession Helper
+// MARK: - Shared OAuth2 PKCE Helper
 
 public enum CloudOAuthHelper {
     public static func generateCodeVerifier() -> String {
@@ -473,88 +471,6 @@ public enum CloudOAuthHelper {
         return base64URLEncode(Data((UUID().uuidString + UUID().uuidString).utf8))
     }
 
-    @MainActor
-    public static func authenticateWithWebSession(
-        authURL: URL,
-        callbackURLScheme: String,
-        expectedState: String,
-        presentationWindow: NSWindow? = nil
-    ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            let anchorProvider = WebAuthPresentationProvider(window: presentationWindow)
-            let session = ASWebAuthenticationSession(
-                url: authURL,
-                callbackURLScheme: callbackURLScheme
-            ) { callbackURL, error in
-                _ = anchorProvider
-                if let error {
-                    continuation.resume(
-                        throwing: FileOpError.from(
-                            error,
-                            action: GotooL10n.text("cloud.oauth.action.authorize", defaultValue: "OAuth authorization")
-                        )
-                    )
-                    return
-                }
-                guard let callbackURL,
-                    let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)
-                else {
-                    continuation.resume(
-                        throwing: FileOpError(
-                            message: GotooL10n.text(
-                                "cloud.oauth.error.missingCode",
-                                defaultValue: "OAuth callback is missing the authorization code"
-                            )
-                        )
-                    )
-                    return
-                }
-                let items = comps.queryItems ?? []
-                if let oauthError = items.first(where: { $0.name == "error" })?.value {
-                    let desc = items.first(where: { $0.name == "error_description" })?.value ?? oauthError
-                    continuation.resume(throwing: FileOpError(message: desc))
-                    return
-                }
-                let returnedState = items.first(where: { $0.name == "state" })?.value
-                if returnedState != expectedState {
-                    continuation.resume(
-                        throwing: FileOpError(
-                            message: GotooL10n.text(
-                                "cloud.oauth.error.stateMismatch",
-                                defaultValue: "OAuth state verification failed"
-                            )
-                        )
-                    )
-                    return
-                }
-                guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
-                    continuation.resume(
-                        throwing: FileOpError(
-                            message: GotooL10n.text(
-                                "cloud.oauth.error.missingCode",
-                                defaultValue: "OAuth callback is missing the authorization code"
-                            )
-                        )
-                    )
-                    return
-                }
-                continuation.resume(returning: code)
-            }
-            session.presentationContextProvider = anchorProvider
-            session.prefersEphemeralWebBrowserSession = false
-            if !session.start() {
-                continuation.resume(
-                    throwing: FileOpError(
-                        message: GotooL10n.text(
-                            "cloud.oauth.error.sessionStartFailed",
-                            defaultValue: "Unable to start system OAuth authentication session"
-                        )
-                    )
-                )
-            }
-        }
-    }
-
     public static func formURLEncodedBody(_ parameters: [(String, String)]) -> Data {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
@@ -564,18 +480,5 @@ public enum CloudOAuthHelper {
             return "\(k)=\(v)"
         }.joined(separator: "&")
         return Data(encoded.utf8)
-    }
-}
-
-@MainActor
-private final class WebAuthPresentationProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private weak var window: NSWindow?
-
-    init(window: NSWindow?) {
-        self.window = window
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        window ?? NSApp.keyWindow ?? NSApp.mainWindow ?? ASPresentationAnchor()
     }
 }
