@@ -3181,6 +3181,24 @@ public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// How a saved server connection overrides global post-transfer checksum verification.
+public enum ServerChecksumVerificationOverride: String, CaseIterable, Codable, Hashable, Sendable {
+    case inherit
+    case enabled
+    case disabled
+
+    public var localizedTitle: String {
+        switch self {
+        case .inherit:
+            return GotooL10n.text("enum.serverChecksumOverride.inherit", defaultValue: "Inherit Global")
+        case .enabled:
+            return GotooL10n.text("enum.serverChecksumOverride.enabled", defaultValue: "Enabled")
+        case .disabled:
+            return GotooL10n.text("enum.serverChecksumOverride.disabled", defaultValue: "Disabled")
+        }
+    }
+}
+
 public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -3202,6 +3220,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var webURL: String?
     public var webRootPath: String?
     public var conflictPolicyOverride: ConflictPolicyOption?
+    public var checksumVerificationOverride: ServerChecksumVerificationOverride
     public var s3Region: String?
     public var s3Bucket: String?
     public var s3UsePathStyle: Bool
@@ -3353,6 +3372,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL: String? = nil,
         webRootPath: String? = nil,
         conflictPolicyOverride: ConflictPolicyOption? = nil,
+        checksumVerificationOverride: ServerChecksumVerificationOverride = .inherit,
         s3Region: String? = nil,
         s3Bucket: String? = nil,
         s3UsePathStyle: Bool = false,
@@ -3378,6 +3398,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.webURL = Self.normalizedWebURL(webURL)
         self.webRootPath = Self.normalizedWebRootPath(webRootPath)
         self.conflictPolicyOverride = conflictPolicyOverride
+        self.checksumVerificationOverride = checksumVerificationOverride
         let trimmedRegion = s3Region?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.s3Region = (trimmedRegion?.isEmpty == false) ? trimmedRegion : nil
         let trimmedBucket = s3Bucket?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3399,6 +3420,17 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
 
     public func effectiveConflictPolicy(globalDefault: ConflictPolicyOption) -> ConflictPolicyOption {
         conflictPolicyOverride ?? globalDefault
+    }
+
+    public func effectiveChecksumVerificationEnabled(globalDefault: Bool) -> Bool {
+        switch checksumVerificationOverride {
+        case .inherit:
+            return globalDefault
+        case .enabled:
+            return true
+        case .disabled:
+            return false
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -3424,6 +3456,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
         webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
         conflictPolicyOverride = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .conflictPolicyOverride)
+        checksumVerificationOverride =
+            try c.decodeIfPresent(ServerChecksumVerificationOverride.self, forKey: .checksumVerificationOverride) ?? .inherit
         let decodedRegion = try c.decodeIfPresent(String.self, forKey: .s3Region)?.trimmingCharacters(in: .whitespacesAndNewlines)
         s3Region = (decodedRegion?.isEmpty == false) ? decodedRegion : nil
         let decodedBucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket)?.trimmingCharacters(in: .whitespacesAndNewlines)

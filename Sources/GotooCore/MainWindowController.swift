@@ -17618,6 +17618,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             destination: destination,
             persistedSpec: spec
         ) { taskItem, onProgress in
+            let effectiveResume = resumeExisting && !isDirectory && !taskItem.disableResumeOnNextRetry
             let res: OpResult
             switch config.kind {
             case .s3:
@@ -17649,7 +17650,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         isDirectory: isDirectory,
                         password: password,
                         tailscaleRoute: tailscaleRoute,
-                        resumeExisting: resumeExisting && !isDirectory,
+                        resumeExisting: effectiveResume,
                         isCancelled: { taskItem.isCancelled },
                         isPaused: { taskItem.isPaused },
                         waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -17683,7 +17684,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             to: destination,
                             password: password,
                             tailscaleRoute: tailscaleRoute,
-                            resumeExisting: resumeExisting,
+                            resumeExisting: effectiveResume,
                             isCancelled: { taskItem.isCancelled },
                             isPaused: { taskItem.isPaused },
                             waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -17697,12 +17698,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             default:
                 res = .failure(FileOpError(message: "当前协议请通过访达挂载卷下载"))
             }
+            let finalRes: OpResult
+            if case .success = res, TransferChecksumVerifier.shouldVerify(config: config) {
+                let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    TransferChecksumVerifier.collectVerificationItems(localURL: destination, remotePath: remotePath)
+                }
+                finalRes = await TransferChecksumVerifier.verify(
+                    items: verifyItems,
+                    config: config,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    direction: .download,
+                    taskItem: taskItem,
+                    cancellationMessage: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+                )
+            } else {
+                finalRes = res
+            }
             await MainActor.run {
                 if !taskItem.isCancelled {
-                    onComplete(res)
+                    onComplete(finalRes)
                 }
             }
-            return res
+            return finalRes
         }
     }
 

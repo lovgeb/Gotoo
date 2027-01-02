@@ -193,33 +193,56 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
         let taskItem: TaskQueue.TaskItem
         switch payload.source {
         case .sftp(let config, let remotePath, let password, let tailscaleRoute):
-            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+            taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .download,
                 title: title,
                 destination: destination
             ) { item, onProgress in
-                let res = NetworkService.downloadSFTP(
-                    config: config,
-                    remotePath: remotePath,
-                    to: destination,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        item.bindSubprocess(proc)
-                    }
-                )
+                let res = await BlockingIOExecutor.run {
+                    NetworkService.downloadSFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        to: destination,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        onProgress: onProgress,
+                        onProcessCreated: { proc in
+                            item.bindSubprocess(proc)
+                        }
+                    )
+                }
+                let finalResult: OpResult
+                if case .success = res, TransferChecksumVerifier.shouldVerify(config: config) {
+                    let verifyItems = [
+                        TransferChecksumVerifier.VerificationItem(
+                            localURL: destination,
+                            remotePath: remotePath,
+                            displayName: payload.fileName
+                        )
+                    ]
+                    finalResult = await TransferChecksumVerifier.verify(
+                        items: verifyItems,
+                        config: config,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        direction: .download,
+                        taskItem: item,
+                        cancellationMessage: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+                    )
+                } else {
+                    finalResult = res
+                }
                 Task { @MainActor in
                     listenerHandle.clear()
                     Self.completePromisedDownload(
-                        result: res,
+                        result: finalResult,
                         isCancelled: item.isCancelled,
                         fileName: payload.fileName,
                         destination: destination,
                         completionBox: completionBox
                     )
                 }
-                return res
+                return finalResult
             }
         case .webdav(let config, let remotePath, let password, let tailscaleRoute):
             taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
@@ -238,17 +261,38 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
                         item.bindURLSessionTask(urlTask)
                     }
                 )
+                let finalResult: OpResult
+                if case .success = res, TransferChecksumVerifier.shouldVerify(config: config) {
+                    let verifyItems = [
+                        TransferChecksumVerifier.VerificationItem(
+                            localURL: destination,
+                            remotePath: remotePath,
+                            displayName: payload.fileName
+                        )
+                    ]
+                    finalResult = await TransferChecksumVerifier.verify(
+                        items: verifyItems,
+                        config: config,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        direction: .download,
+                        taskItem: item,
+                        cancellationMessage: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+                    )
+                } else {
+                    finalResult = res
+                }
                 Task { @MainActor in
                     listenerHandle.clear()
                     Self.completePromisedDownload(
-                        result: res,
+                        result: finalResult,
                         isCancelled: item.isCancelled,
                         fileName: payload.fileName,
                         destination: destination,
                         completionBox: completionBox
                     )
                 }
-                return res
+                return finalResult
             }
         case .s3(let config, let remotePath, let password, let tailscaleRoute):
             taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
@@ -277,30 +321,49 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
                 return res
             }
         case .ftp(let config, let remotePath, let password, let tailscaleRoute):
-            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+            taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .download,
                 title: title,
                 destination: destination
             ) { item, onProgress in
-                let res = NetworkService.downloadFTP(
-                    config: config,
-                    remotePath: remotePath,
-                    to: destination,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    isCancelled: { item.isCancelled },
-                    isPaused: { item.isPaused },
-                    waitIfPaused: { item.pauseGate.waitIfPaused() },
-                    onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        item.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
-                let finalResult: OpResult
+                let res = await BlockingIOExecutor.run {
+                    NetworkService.downloadFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        to: destination,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        isCancelled: { item.isCancelled },
+                        isPaused: { item.isPaused },
+                        waitIfPaused: { item.pauseGate.waitIfPaused() },
+                        onProgress: onProgress,
+                        onProcessCreated: { proc in
+                            item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
+                var finalResult: OpResult
                 if case .success = res {
                     let sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
                     if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: destination, sourceURL: sourceURL) {
                         finalResult = .failure(quarantineError)
+                    } else if TransferChecksumVerifier.shouldVerify(config: config) {
+                        let verifyItems = [
+                            TransferChecksumVerifier.VerificationItem(
+                                localURL: destination,
+                                remotePath: remotePath,
+                                displayName: payload.fileName
+                            )
+                        ]
+                        finalResult = await TransferChecksumVerifier.verify(
+                            items: verifyItems,
+                            config: config,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            direction: .download,
+                            taskItem: item,
+                            cancellationMessage: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+                        )
                     } else {
                         finalResult = res
                     }

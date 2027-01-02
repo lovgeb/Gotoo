@@ -1136,10 +1136,11 @@ public enum PasteRoutingService {
         if taskItem.isCancelled || Task.isCancelled {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
+        let downloadResult: OpResult
         switch config.kind {
         case .webdav:
             if isDirectory {
-                return await NetworkService.downloadWebDAVDirectory(
+                downloadResult = await NetworkService.downloadWebDAVDirectory(
                     config: config,
                     remotePath: remotePath,
                     password: password,
@@ -1151,34 +1152,35 @@ public enum PasteRoutingService {
                     isCancelled: { taskItem.isCancelled },
                     onProgress: onProgress
                 )
-            }
-            let taskIDBox = LockedTaskIDBox()
-            let res = await NetworkService.downloadWebDAVStreamingAsync(
-                config: config,
-                remotePath: remotePath,
-                password: password,
-                to: destination,
-                tailscaleRoute: tailscaleRoute,
-                sessionPool: sessionPool,
-                onProgress: onProgress,
-                onTaskCreated: { urlTask in
-                    if let urlTaskRegistry {
-                        let key = urlTask.taskIdentifier
-                        if let prev = taskIDBox.replace(with: key) {
-                            urlTaskRegistry.unregister(key: prev)
+            } else {
+                let taskIDBox = LockedTaskIDBox()
+                let res = await NetworkService.downloadWebDAVStreamingAsync(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: destination,
+                    tailscaleRoute: tailscaleRoute,
+                    sessionPool: sessionPool,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        if let urlTaskRegistry {
+                            let key = urlTask.taskIdentifier
+                            if let prev = taskIDBox.replace(with: key) {
+                                urlTaskRegistry.unregister(key: prev)
+                            }
+                            urlTaskRegistry.register(urlTask, key: key)
+                        } else {
+                            taskItem.bindURLSessionTask(urlTask)
                         }
-                        urlTaskRegistry.register(urlTask, key: key)
-                    } else {
-                        taskItem.bindURLSessionTask(urlTask)
                     }
+                )
+                if let urlTaskRegistry, let key = taskIDBox.value {
+                    urlTaskRegistry.unregister(key: key)
                 }
-            )
-            if let urlTaskRegistry, let key = taskIDBox.value {
-                urlTaskRegistry.unregister(key: key)
+                downloadResult = res
             }
-            return res
         case .sftp:
-            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
+            downloadResult = await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.downloadSFTP(
                     config: config,
                     remotePath: remotePath,
@@ -1194,7 +1196,7 @@ public enum PasteRoutingService {
                 )
             }
         case .ftp:
-            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
+            downloadResult = await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.downloadFTP(
                     config: config,
                     remotePath: remotePath,
@@ -1226,6 +1228,21 @@ public enum PasteRoutingService {
                 )
             )
         }
+        guard case .success = downloadResult, TransferChecksumVerifier.shouldVerify(config: config) else {
+            return downloadResult
+        }
+        let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
+            TransferChecksumVerifier.collectVerificationItems(localURL: destination, remotePath: remotePath)
+        }
+        return await TransferChecksumVerifier.verify(
+            items: verifyItems,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            direction: .download,
+            taskItem: taskItem,
+            cancellationMessage: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")
+        )
     }
 
     public static func uploadLocalItemToRemote(

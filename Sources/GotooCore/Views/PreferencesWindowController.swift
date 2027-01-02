@@ -2888,6 +2888,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.autoRetryBaseDelaySeconds = delay }
                     TaskQueue.shared.autoRetryBaseDelaySeconds = delay
                 },
+                .toggle(
+                    title: GotooL10n.text(
+                        "prefs.general.tasks.verifyChecksumsTitle",
+                        defaultValue: "Verify Transfer Checksums"
+                    ),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.verifyChecksumsSub",
+                        defaultValue:
+                            "Compare server-native digests after SFTP, FTP, and WebDAV transfers (skips unsupported servers without re-downloading)"
+                    ),
+                    isOn: settings.verifyTransferChecksums
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.verifyTransferChecksums = isOn }
+                    TransferChecksumVerifier.isGlobalVerificationEnabled = isOn
+                },
                 .textField(
                     title: GotooL10n.text("prefs.general.tasks.uploadLimitTitle", defaultValue: "Upload Speed Limit (KB/s)"),
                     subtitle: GotooL10n.text(

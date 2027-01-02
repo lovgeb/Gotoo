@@ -661,6 +661,7 @@ public struct UserSettings: Codable, Sendable {
     public var downloadBandwidthLimitKBps: Int = 0
     public var autoRetryMaxAttempts: Int = 3
     public var autoRetryBaseDelaySeconds: Double = 2.0
+    public var verifyTransferChecksums: Bool = false
     public var customHiddenPatterns: [String] = []
     public static let defaultCustomTerminalApp = "/System/Applications/Utilities/Terminal.app"
     public var customTerminalApp: String = UserSettings.defaultCustomTerminalApp
@@ -841,6 +842,7 @@ public struct UserSettings: Codable, Sendable {
         case downloadBandwidthLimitKBps
         case autoRetryMaxAttempts
         case autoRetryBaseDelaySeconds
+        case verifyTransferChecksums
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshPromptOnUnknownHostKey, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
@@ -967,6 +969,7 @@ public struct UserSettings: Codable, Sendable {
         autoRetryMaxAttempts = max(0, min(10, try c.decodeIfPresent(Int.self, forKey: .autoRetryMaxAttempts) ?? 3))
         let decodedRetryBaseDelay = try c.decodeIfPresent(Double.self, forKey: .autoRetryBaseDelaySeconds) ?? 2.0
         autoRetryBaseDelaySeconds = min(60.0, max(0.5, decodedRetryBaseDelay.isFinite ? decodedRetryBaseDelay : 2.0))
+        verifyTransferChecksums = try c.decodeIfPresent(Bool.self, forKey: .verifyTransferChecksums) ?? false
         customHiddenPatterns = try c.decodeIfPresent([String].self, forKey: .customHiddenPatterns) ?? []
         customTerminalApp = try c.decodeIfPresent(String.self, forKey: .customTerminalApp) ?? Self.defaultCustomTerminalApp
         terminalLaunchMode = try c.decodeIfPresent(TerminalLaunchMode.self, forKey: .terminalLaunchMode) ?? .embedded

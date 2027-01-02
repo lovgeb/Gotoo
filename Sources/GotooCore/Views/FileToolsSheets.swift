@@ -4764,6 +4764,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let conflictPolicyPopUp = GotooPopUpButton(frame: .zero)
+    private let checksumVerifyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.checksumVerifyLabel", defaultValue: "Verify Checksums"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let checksumVerifyPopUp = GotooPopUpButton(frame: .zero)
     internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
@@ -4893,6 +4899,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
+        checksumVerifyLabel.textColor = theme.inkSecondary
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
@@ -4939,6 +4946,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
+        checksumVerifyLabel.font = labelFont
         sshPermLabel.font = permFont
         statusLabel.font = statusFont
 
@@ -4959,7 +4967,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         ] {
             field.applyTextScale()
         }
-        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp, skipModePopUp, conflictPolicyPopUp] {
+        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp, skipModePopUp, conflictPolicyPopUp, checksumVerifyPopUp] {
             popUp.applyTextScale()
         }
         for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, s3PathStyleCheck, saveServerCheck] {
@@ -5006,7 +5014,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             primaryRowLabels
             + [
                 sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
-                skipModeLabel, skipCustomLabel, conflictPolicyLabel,
+                skipModeLabel, skipCustomLabel, conflictPolicyLabel, checksumVerifyLabel,
             ]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
         let docPadL: CGFloat = 12
@@ -5086,7 +5094,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // proxyJump
             + fieldH + rowGap  // skipMode
             + fieldH + rowGap  // skipCustom
-            + fieldH + smallGap  // conflictPolicy
+            + fieldH + rowGap  // conflictPolicy
+            + fieldH + smallGap  // checksumVerify
             + checkH + smallGap  // saveServer
             + statusRowH  // status + transcriptBtn
             + docPadV
@@ -5346,6 +5355,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         // 14. Conflict policy override
         conflictPolicyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
         conflictPolicyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 15. Checksum verification override
+        checksumVerifyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        checksumVerifyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
 
         // 14. Save to Saved Servers
@@ -5477,6 +5491,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             [GotooL10n.text("connectServer.conflictPolicy.useGlobalDefault", defaultValue: "Use Global Default")]
             + ConflictPolicyOption.allCases.map(\.localizedTitle)
         conflictPolicyPopUp.setItems(conflictTitles, selectedIndex: 0)
+        checksumVerifyPopUp.setCases(ServerChecksumVerificationOverride.allCases, selected: .inherit, title: \.localizedTitle)
 
         hostField.onTextChanged = { [weak self] text in
             guard let self else { return }
@@ -5580,6 +5595,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         GotooAccessibilityHelpers.associateLabel(conflictPolicyLabel, with: conflictPolicyPopUp)
         formDocumentView.addSubview(conflictPolicyPopUp)
 
+        checksumVerifyLabel.textColor = theme.inkSecondary
+        formDocumentView.addSubview(checksumVerifyLabel)
+        GotooAccessibilityHelpers.associateLabel(checksumVerifyLabel, with: checksumVerifyPopUp)
+        formDocumentView.addSubview(checksumVerifyPopUp)
+
         formDocumentView.addSubview(saveServerCheck)
 
         statusLabel.textColor = theme.inkSecondary
@@ -5680,6 +5700,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         updateProtocolControls(announce: false)
         refreshLocalityStatusHint(announce: false)
     }
@@ -5726,6 +5747,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
     internal var currentConflictPolicyOverrideForTesting: ConflictPolicyOption? { selectedConflictPolicyOverride }
+    internal var currentChecksumVerificationOverrideForTesting: ServerChecksumVerificationOverride {
+        selectedChecksumVerificationOverride
+    }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
 
@@ -5761,6 +5785,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     internal func setConflictPolicyOverrideForTesting(_ override: ConflictPolicyOption?) {
         selectConflictPolicyOverride(override)
+    }
+
+    internal func setChecksumVerificationOverrideForTesting(_ override: ServerChecksumVerificationOverride) {
+        checksumVerifyPopUp.selectCase(override, in: ServerChecksumVerificationOverride.allCases)
+    }
+
+    private var selectedChecksumVerificationOverride: ServerChecksumVerificationOverride {
+        checksumVerifyPopUp.selectedCase(from: ServerChecksumVerificationOverride.allCases) ?? .inherit
     }
 
     private var selectedConflictPolicyOverride: ConflictPolicyOption? {
@@ -5832,6 +5864,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
         updateProtocolControls()
         refreshLocalityStatusHint()
@@ -6257,6 +6290,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             webURL: validatedWebURL,
             webRootPath: normalizedWebRootPath,
             conflictPolicyOverride: selectedConflictPolicyOverride,
+            checksumVerificationOverride: selectedChecksumVerificationOverride,
             s3Region: kind == .s3 ? (rawS3Region.isEmpty ? "us-east-1" : rawS3Region) : nil,
             s3Bucket: kind == .s3 && !rawS3Bucket.isEmpty ? rawS3Bucket : nil,
             s3UsePathStyle: kind == .s3 && s3PathStyleCheck.isChecked,
@@ -6310,6 +6344,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = ""
         updateSkipOverrideControls()
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         lastValidationError = nil
         statusLabel.stringValue = ""
         statusLabel.toolTip = nil
@@ -6431,6 +6466,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
         selectConflictPolicyOverride(cfg.conflictPolicyOverride)
+        checksumVerifyPopUp.selectCase(cfg.checksumVerificationOverride, in: ServerChecksumVerificationOverride.allCases)
         tlsCheck.isChecked = cfg.useTLS
         allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
         tsSSHCheck.isChecked = cfg.useTailscaleSSH
