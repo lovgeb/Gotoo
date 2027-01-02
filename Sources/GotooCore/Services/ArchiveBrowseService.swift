@@ -59,7 +59,7 @@ public enum ArchiveKind: String, CaseIterable, Equatable, Hashable, Sendable {
     case sevenZ
     case rar
 
-    public var isWritable: Bool { self == .zip }
+    public var isWritable: Bool { self == .zip || self == .sevenZ }
 }
 
 /// 仅驻留内存的会话级归档密码缓存（按窗口/窗格会话隔离，绝不落盘或写入日志）。
@@ -138,7 +138,19 @@ public enum ArchiveBrowseService {
     }
 
     public static func isWritableArchive(_ url: URL) -> Bool {
-        archiveKind(for: url)?.isWritable == true
+        isWritableArchive(url, sevenZZPath: availableSevenZZTool())
+    }
+
+    internal static func isWritableArchive(_ url: URL, sevenZZPath: String?) -> Bool {
+        guard let kind = archiveKind(for: url) else { return false }
+        switch kind {
+        case .zip:
+            return true
+        case .sevenZ:
+            return sevenZZPath != nil
+        default:
+            return false
+        }
     }
 
     public static func isRarArchive(_ url: URL) -> Bool {
@@ -2466,18 +2478,137 @@ public enum ArchiveBrowseService {
         }
     }
 
-    // MARK: - 可写 ZIP 原子编辑（仅支持 .zip，同卷临时副本替换）
+    // MARK: - 可写 ZIP / 7z 原子编辑（同卷临时副本替换）
 
-    /// 向 `.zip` 归档原子添加本地文件或目录（可选目标内部子目录）。非 `.zip` 格式拒绝修改。
+    internal static func resolveWritableArchiveTarget(
+        _ archiveURL: URL,
+        sevenZZPathOverride: String? = nil,
+        useDefaultSevenZZLookup: Bool = true
+    ) -> Result<(kind: ArchiveKind, sevenZZPath: String?), FileOpError> {
+        let resolvedSevenZZ = sevenZZPathOverride ?? (useDefaultSevenZZLookup ? availableSevenZZTool() : nil)
+        guard let kind = archiveKind(for: archiveURL) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.readOnlyFormat",
+                        defaultValue: "This archive format is read-only and cannot be modified"
+                    )
+                )
+            )
+        }
+        switch kind {
+        case .zip:
+            return .success((.zip, resolvedSevenZZ))
+        case .sevenZ:
+            guard let sevenZZ = resolvedSevenZZ, !sevenZZ.isEmpty else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "archive.write.error.sevenZZMissing",
+                            defaultValue: "Modifying .7z archives requires 7zz (install with: brew install 7zip)"
+                        )
+                    )
+                )
+            }
+            return .success((.sevenZ, sevenZZ))
+        default:
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.readOnlyFormat",
+                        defaultValue: "This archive format is read-only and cannot be modified"
+                    )
+                )
+            )
+        }
+    }
+
+    internal static func validateArchiveEntryComponentName(_ rawName: String) -> Result<String, FileOpError> {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.emptyEntryName",
+                        defaultValue: "Entry name cannot be empty"
+                    )
+                )
+            )
+        }
+        guard
+            trimmed != ".",
+            trimmed != "..",
+            !trimmed.contains("/"),
+            !trimmed.contains("\\"),
+            !trimmed.contains("\0"),
+            !trimmed.hasPrefix("~")
+        else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.invalidEntryName",
+                        defaultValue: "Entry name contains invalid path characters"
+                    )
+                )
+            )
+        }
+        guard !trimmed.hasPrefix("-") else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.leadingDashName",
+                        defaultValue: "Archive entry names starting with '-' are not supported"
+                    )
+                )
+            )
+        }
+        return .success(trimmed)
+    }
+
+    /// 向 `.zip` 或 `.7z` 归档原子添加本地文件或目录（可选目标内部子目录）。
     public static func addEntries(
         _ localURLs: [URL],
         toZipArchive archiveURL: URL,
         inInternalDirectory internalDir: String = "",
         password: String? = nil
     ) -> OpResult {
+        addEntries(localURLs, toArchive: archiveURL, inInternalDirectory: internalDir, password: password)
+    }
+
+    /// 向可写归档（`.zip` 或可用 `7zz` 的 `.7z`）原子添加本地文件或目录。
+    public static func addEntries(
+        _ localURLs: [URL],
+        toArchive archiveURL: URL,
+        inInternalDirectory internalDir: String = "",
+        password: String? = nil
+    ) -> OpResult {
+        addEntriesInternal(
+            localURLs,
+            toArchive: archiveURL,
+            inInternalDirectory: internalDir,
+            password: password
+        )
+    }
+
+    internal static func addEntriesInternal(
+        _ localURLs: [URL],
+        toArchive archiveURL: URL,
+        inInternalDirectory internalDir: String = "",
+        password: String? = nil,
+        sevenZZPathOverride: String? = nil,
+        useDefaultSevenZZLookup: Bool = true
+    ) -> OpResult {
         let stdArchive = archiveURL.standardizedFileURL
-        guard isWritableArchive(stdArchive) else {
-            return .failure(FileOpError(message: "仅支持向 .zip 归档添加文件，当前格式为只读归档"))
+        let target: (kind: ArchiveKind, sevenZZPath: String?)
+        switch resolveWritableArchiveTarget(
+            stdArchive,
+            sevenZZPathOverride: sevenZZPathOverride,
+            useDefaultSevenZZLookup: useDefaultSevenZZLookup
+        ) {
+        case .success(let resolved):
+            target = resolved
+        case .failure(let err):
+            return .failure(err)
         }
         let fm = FileManager.default
         guard fm.fileExists(atPath: stdArchive.path) else {
@@ -2495,6 +2626,9 @@ public enum ArchiveBrowseService {
         if trimmedDir.isEmpty {
             cleanInternalDir = ""
         } else if let safe = sanitizeRelativePath(trimmedDir) {
+            if case .failure(let dashErr) = validateLeadingDashPaths([safe], kind: target.kind) {
+                return .failure(dashErr)
+            }
             cleanInternalDir = safe
         } else {
             return .failure(FileOpError(message: "拒绝修改：无效的归档内部目标路径"))
@@ -2521,13 +2655,13 @@ public enum ArchiveBrowseService {
         }
         defer { try? fm.removeItem(at: workDir) }
 
-        let tempZipURL = workDir.appendingPathComponent(stdArchive.lastPathComponent)
+        let tempArchiveURL = workDir.appendingPathComponent(stdArchive.lastPathComponent)
         let payloadRoot = workDir.appendingPathComponent("payload", isDirectory: true)
         let targetParent = cleanInternalDir.isEmpty ? payloadRoot : payloadRoot.appendingPathComponent(cleanInternalDir, isDirectory: true)
 
         var relativeTargets: [String] = []
         do {
-            try fm.copyItem(at: stdArchive, to: tempZipURL)
+            try fm.copyItem(at: stdArchive, to: tempArchiveURL)
             try fm.createDirectory(at: targetParent, withIntermediateDirectories: true)
             var usedLowercaseNames: Set<String> = []
             for srcURL in fileURLs {
@@ -2535,38 +2669,97 @@ public enum ArchiveBrowseService {
                     for: srcURL.lastPathComponent,
                     usedLowercaseNames: &usedLowercaseNames
                 )
+                let relPath = cleanInternalDir.isEmpty ? stagedName : "\(cleanInternalDir)/\(stagedName)"
+                guard let safeRel = sanitizeRelativePath(relPath) else {
+                    return .failure(FileOpError(message: "拒绝修改：无效的归档内部目标路径"))
+                }
+                if case .failure(let dashErr) = validateLeadingDashPaths([safeRel], kind: target.kind) {
+                    return .failure(dashErr)
+                }
                 let dstURL = targetParent.appendingPathComponent(stagedName)
                 try fm.copyItem(at: srcURL, to: dstURL)
-                let relPath = cleanInternalDir.isEmpty ? stagedName : "\(cleanInternalDir)/\(stagedName)"
-                relativeTargets.append(relPath)
+                relativeTargets.append(safeRel)
             }
         } catch {
-            return .failure(FileOpError.from(error, action: "准备 ZIP 临时更新副本"))
+            return .failure(FileOpError.from(error, action: "准备归档临时更新副本"))
         }
 
-        let spec = buildAddEntriesCommandSpec(
-            tempZipURL: tempZipURL,
-            payloadRoot: payloadRoot,
-            relativeTargets: relativeTargets,
-            password: validPassword
-        )
+        let spec: ArchiveCommandSpec
+        switch target.kind {
+        case .zip:
+            spec = buildAddEntriesCommandSpec(
+                tempZipURL: tempArchiveURL,
+                payloadRoot: payloadRoot,
+                relativeTargets: relativeTargets,
+                password: validPassword
+            )
+        case .sevenZ:
+            guard let sevenZZPath = target.sevenZZPath else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "archive.write.error.sevenZZMissing",
+                            defaultValue: "Modifying .7z archives requires 7zz (install with: brew install 7zip)"
+                        )
+                    )
+                )
+            }
+            spec = buildSevenZZAddEntriesCommandSpec(
+                sevenZZPath: sevenZZPath,
+                tempArchiveURL: tempArchiveURL,
+                payloadRoot: payloadRoot,
+                relativeTargets: relativeTargets,
+                password: validPassword
+            )
+        default:
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.readOnlyFormat",
+                        defaultValue: "This archive format is read-only and cannot be modified"
+                    )
+                )
+            )
+        }
+
         let output = executeSync(spec)
         if output.terminationStatus != 0 {
             let rawErr = trimmedUTF8(output.stderr)
+            let rawOut = trimmedUTF8(output.stdout)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: rawErr,
+                stdout: rawOut,
+                kind: target.kind,
+                archiveName: stdArchive.lastPathComponent,
+                passwordProvided: validPassword != nil
+            ) {
+                return .failure(pwdErr)
+            }
             let errText = validPassword != nil ? FileService.sanitizeZipPTYErrorOutput(rawErr) : rawErr
-            return .failure(FileOpError(message: errText.isEmpty ? "向 ZIP 归档添加条目失败（退出码 \(output.terminationStatus)）" : errText))
+            return .failure(
+                FileOpError(
+                    message: errText.isEmpty
+                        ? GotooL10n.format(
+                            "archive.write.error.addFailedFormat",
+                            defaultValue: "Failed to add entries to archive (exit code %lld)",
+                            Int64(output.terminationStatus)
+                        )
+                        : errText
+                )
+            )
         }
 
         let verifyDir = workDir.appendingPathComponent("verify", isDirectory: true)
-        if case .failure(let safetyErr) = validateSafeExtraction(of: tempZipURL, to: verifyDir, password: validPassword) {
+        if case .failure(let safetyErr) = validateSafeExtraction(of: tempArchiveURL, to: verifyDir, password: validPassword) {
             return .failure(safetyErr)
         }
 
         do {
-            _ = try fm.replaceItemAt(stdArchive, withItemAt: tempZipURL, backupItemName: nil, options: [.usingNewMetadataOnly])
+            _ = try fm.replaceItemAt(stdArchive, withItemAt: tempArchiveURL, backupItemName: nil, options: [.usingNewMetadataOnly])
             return .success(())
         } catch {
-            return .failure(FileOpError.from(error, action: "原子替换 ZIP 归档"))
+            return .failure(FileOpError.from(error, action: "原子替换归档"))
         }
     }
 
@@ -2576,23 +2769,59 @@ public enum ArchiveBrowseService {
         inInternalDirectory internalDir: String = "",
         password: String? = nil
     ) async -> OpResult {
+        await addEntriesAsync(localURLs, toArchive: archiveURL, inInternalDirectory: internalDir, password: password)
+    }
+
+    public static func addEntriesAsync(
+        _ localURLs: [URL],
+        toArchive archiveURL: URL,
+        inInternalDirectory internalDir: String = "",
+        password: String? = nil
+    ) async -> OpResult {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
         return await BlockingIOExecutor.run(qos: .userInitiated) {
-            addEntries(localURLs, toZipArchive: archiveURL, inInternalDirectory: internalDir, password: password)
+            addEntries(localURLs, toArchive: archiveURL, inInternalDirectory: internalDir, password: password)
         }
     }
 
-    /// 从 `.zip` 归档原子删除指定内部条目（支持文件与目录递归删除）。非 `.zip` 格式拒绝修改。
+    /// 从 `.zip` 或 `.7z` 归档原子删除指定内部条目（支持文件与目录递归删除）。
     public static func deleteEntries(
         _ internalPaths: [String],
         fromZipArchive archiveURL: URL,
         password: String? = nil
     ) -> OpResult {
+        deleteEntries(internalPaths, fromArchive: archiveURL, password: password)
+    }
+
+    /// 从可写归档（`.zip` 或可用 `7zz` 的 `.7z`）原子删除指定内部条目。
+    public static func deleteEntries(
+        _ internalPaths: [String],
+        fromArchive archiveURL: URL,
+        password: String? = nil
+    ) -> OpResult {
+        deleteEntriesInternal(internalPaths, fromArchive: archiveURL, password: password)
+    }
+
+    internal static func deleteEntriesInternal(
+        _ internalPaths: [String],
+        fromArchive archiveURL: URL,
+        password: String? = nil,
+        sevenZZPathOverride: String? = nil,
+        useDefaultSevenZZLookup: Bool = true
+    ) -> OpResult {
         let stdArchive = archiveURL.standardizedFileURL
-        guard isWritableArchive(stdArchive) else {
-            return .failure(FileOpError(message: "仅支持从 .zip 归档删除条目，当前格式为只读归档"))
+        let target: (kind: ArchiveKind, sevenZZPath: String?)
+        switch resolveWritableArchiveTarget(
+            stdArchive,
+            sevenZZPathOverride: sevenZZPathOverride,
+            useDefaultSevenZZLookup: useDefaultSevenZZLookup
+        ) {
+        case .success(let resolved):
+            target = resolved
+        case .failure(let err):
+            return .failure(err)
         }
         let fm = FileManager.default
         guard fm.fileExists(atPath: stdArchive.path) else {
@@ -2609,13 +2838,11 @@ public enum ArchiveBrowseService {
         guard !safePaths.isEmpty else {
             return .failure(FileOpError(message: "未选中有效的待删除归档条目"))
         }
-        if safePaths.contains(where: { $0.hasPrefix("-") }) {
-            return .failure(FileOpError(message: "不支持删除以 '-' 开头的 ZIP 条目路径"))
+        if case .failure(let dashErr) = validateLeadingDashPaths(safePaths, kind: target.kind) {
+            return .failure(dashErr)
         }
 
         // 结合归档列表展开目录条目，避免仅删目录占位项而遗留子文件
-        var deleteSpecs: [String] = []
-        var seenSpecs: Set<String> = []
         let existingEntries: [ArchiveEntry]
         switch listEntries(in: stdArchive, password: validPassword) {
         case .success(let listed):
@@ -2624,29 +2851,7 @@ public enum ArchiveBrowseService {
             return .failure(err)
         }
 
-        let entryByPath = Dictionary(existingEntries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        for path in safePaths {
-            let prefix = path + "/"
-            let descendants = existingEntries.filter { $0.path.hasPrefix(prefix) }
-            if entryByPath[path]?.isDirectory == true || !descendants.isEmpty {
-                for child in descendants {
-                    let raw = child.isDirectory ? "\(child.path)/" : child.path
-                    let escaped = escapeArchiveMemberPattern(raw)
-                    if seenSpecs.insert(escaped).inserted {
-                        deleteSpecs.append(escaped)
-                    }
-                }
-                let dirSpec = escapeArchiveMemberPattern("\(path)/")
-                if seenSpecs.insert(dirSpec).inserted {
-                    deleteSpecs.append(dirSpec)
-                }
-            } else {
-                let fileSpec = escapeArchiveMemberPattern(path)
-                if seenSpecs.insert(fileSpec).inserted {
-                    deleteSpecs.append(fileSpec)
-                }
-            }
-        }
+        let deleteSpecs = expandedDeleteSpecs(for: safePaths, in: existingEntries, kind: target.kind)
         guard !deleteSpecs.isEmpty else {
             return .failure(FileOpError(message: "未找到可删除的归档条目"))
         }
@@ -2659,29 +2864,121 @@ public enum ArchiveBrowseService {
         }
         defer { try? fm.removeItem(at: workDir) }
 
-        let tempZipURL = workDir.appendingPathComponent(stdArchive.lastPathComponent)
+        let tempArchiveURL = workDir.appendingPathComponent(stdArchive.lastPathComponent)
         do {
-            try fm.copyItem(at: stdArchive, to: tempZipURL)
+            try fm.copyItem(at: stdArchive, to: tempArchiveURL)
         } catch {
-            return .failure(FileOpError.from(error, action: "创建 ZIP 临时删除副本"))
+            return .failure(FileOpError.from(error, action: "创建归档临时删除副本"))
         }
 
-        let spec = ArchiveCommandSpec(
-            executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
-            arguments: ["-d", "-q", tempZipURL.path, "--"] + deleteSpecs
-        )
+        let spec: ArchiveCommandSpec
+        switch target.kind {
+        case .zip:
+            spec = ArchiveCommandSpec(
+                executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
+                arguments: ["-d", "-q", tempArchiveURL.path, "--"] + deleteSpecs
+            )
+        case .sevenZ:
+            guard let sevenZZPath = target.sevenZZPath else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "archive.write.error.sevenZZMissing",
+                            defaultValue: "Modifying .7z archives requires 7zz (install with: brew install 7zip)"
+                        )
+                    )
+                )
+            }
+            spec = buildSevenZZDeleteEntriesCommandSpec(
+                sevenZZPath: sevenZZPath,
+                tempArchiveURL: tempArchiveURL,
+                memberPaths: deleteSpecs,
+                password: validPassword
+            )
+        default:
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.readOnlyFormat",
+                        defaultValue: "This archive format is read-only and cannot be modified"
+                    )
+                )
+            )
+        }
+
         let output = executeSync(spec)
         if output.terminationStatus != 0 {
-            let errText = trimmedUTF8(output.stderr)
-            return .failure(FileOpError(message: errText.isEmpty ? "从 ZIP 归档删除条目失败（退出码 \(output.terminationStatus)）" : errText))
+            let rawErr = trimmedUTF8(output.stderr)
+            let rawOut = trimmedUTF8(output.stdout)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: rawErr,
+                stdout: rawOut,
+                kind: target.kind,
+                archiveName: stdArchive.lastPathComponent,
+                passwordProvided: validPassword != nil
+            ) {
+                return .failure(pwdErr)
+            }
+            let errText = validPassword != nil ? FileService.sanitizeZipPTYErrorOutput(rawErr) : rawErr
+            return .failure(
+                FileOpError(
+                    message: errText.isEmpty
+                        ? GotooL10n.format(
+                            "archive.write.error.deleteFailedFormat",
+                            defaultValue: "Failed to delete entries from archive (exit code %lld)",
+                            Int64(output.terminationStatus)
+                        )
+                        : errText
+                )
+            )
+        }
+
+        let verifyDir = workDir.appendingPathComponent("verify", isDirectory: true)
+        if case .failure(let safetyErr) = validateSafeExtraction(of: tempArchiveURL, to: verifyDir, password: validPassword) {
+            return .failure(safetyErr)
         }
 
         do {
-            _ = try fm.replaceItemAt(stdArchive, withItemAt: tempZipURL, backupItemName: nil, options: [.usingNewMetadataOnly])
+            _ = try fm.replaceItemAt(stdArchive, withItemAt: tempArchiveURL, backupItemName: nil, options: [.usingNewMetadataOnly])
             return .success(())
         } catch {
-            return .failure(FileOpError.from(error, action: "原子替换 ZIP 归档"))
+            return .failure(FileOpError.from(error, action: "原子替换归档"))
         }
+    }
+
+    private static func expandedDeleteSpecs(
+        for safePaths: [String],
+        in existingEntries: [ArchiveEntry],
+        kind: ArchiveKind
+    ) -> [String] {
+        var deleteSpecs: [String] = []
+        var seenSpecs: Set<String> = []
+        let entryByPath = Dictionary(existingEntries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        for path in safePaths {
+            let prefix = path + "/"
+            let descendants = existingEntries.filter { $0.path.hasPrefix(prefix) }
+            if entryByPath[path]?.isDirectory == true || !descendants.isEmpty {
+                for child in descendants {
+                    let raw = kind == .zip ? (child.isDirectory ? "\(child.path)/" : child.path) : child.path
+                    let formatted = kind == .zip ? escapeArchiveMemberPattern(raw) : raw
+                    if seenSpecs.insert(formatted).inserted {
+                        deleteSpecs.append(formatted)
+                    }
+                }
+                let dirRaw = kind == .zip ? "\(path)/" : path
+                let dirSpec = kind == .zip ? escapeArchiveMemberPattern(dirRaw) : dirRaw
+                if seenSpecs.insert(dirSpec).inserted {
+                    deleteSpecs.append(dirSpec)
+                }
+            } else {
+                let fileSpec = kind == .zip ? escapeArchiveMemberPattern(path) : path
+                if seenSpecs.insert(fileSpec).inserted {
+                    deleteSpecs.append(fileSpec)
+                }
+            }
+        }
+        return deleteSpecs
     }
 
     public static func deleteEntriesAsync(
@@ -2689,11 +2986,657 @@ public enum ArchiveBrowseService {
         fromZipArchive archiveURL: URL,
         password: String? = nil
     ) async -> OpResult {
+        await deleteEntriesAsync(internalPaths, fromArchive: archiveURL, password: password)
+    }
+
+    public static func deleteEntriesAsync(
+        _ internalPaths: [String],
+        fromArchive archiveURL: URL,
+        password: String? = nil
+    ) async -> OpResult {
         if Task.isCancelled {
             return .failure(FileOpError(message: "任务已取消"))
         }
         return await BlockingIOExecutor.run(qos: .userInitiated) {
-            deleteEntries(internalPaths, fromZipArchive: archiveURL, password: password)
+            deleteEntries(internalPaths, fromArchive: archiveURL, password: password)
+        }
+    }
+
+    /// 在可写归档（`.zip` 或 `.7z`）内原子创建新文件夹，返回创建后的归档内部路径。
+    public static func createDirectory(
+        named folderName: String,
+        inArchive archiveURL: URL,
+        inInternalDirectory internalDir: String = "",
+        password: String? = nil
+    ) -> Result<String, FileOpError> {
+        createDirectoryInternal(
+            named: folderName,
+            inArchive: archiveURL,
+            inInternalDirectory: internalDir,
+            password: password
+        )
+    }
+
+    internal static func createDirectoryInternal(
+        named folderName: String,
+        inArchive archiveURL: URL,
+        inInternalDirectory internalDir: String = "",
+        password: String? = nil,
+        sevenZZPathOverride: String? = nil,
+        useDefaultSevenZZLookup: Bool = true
+    ) -> Result<String, FileOpError> {
+        let stdArchive = archiveURL.standardizedFileURL
+        let target: (kind: ArchiveKind, sevenZZPath: String?)
+        switch resolveWritableArchiveTarget(
+            stdArchive,
+            sevenZZPathOverride: sevenZZPathOverride,
+            useDefaultSevenZZLookup: useDefaultSevenZZLookup
+        ) {
+        case .success(let resolved):
+            target = resolved
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: stdArchive.path) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.format(
+                        "archive.load.error.notFoundFormat",
+                        defaultValue: "Archive not found: %@",
+                        stdArchive.lastPathComponent
+                    )
+                )
+            )
+        }
+
+        let validPassword: String?
+        switch normalizedPassword(password) {
+        case .success(let pwd): validPassword = pwd
+        case .failure(let err): return .failure(err)
+        }
+
+        let cleanFolderName: String
+        switch validateArchiveEntryComponentName(folderName) {
+        case .success(let name): cleanFolderName = name
+        case .failure(let err): return .failure(err)
+        }
+
+        let cleanInternalDir: String
+        let trimmedDir = internalDir.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmedDir.isEmpty {
+            cleanInternalDir = ""
+        } else if let safe = sanitizeRelativePath(trimmedDir) {
+            if case .failure(let dashErr) = validateLeadingDashPaths([safe], kind: target.kind) {
+                return .failure(dashErr)
+            }
+            cleanInternalDir = safe
+        } else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.invalidInternalPath",
+                        defaultValue: "Modification rejected: invalid internal archive path"
+                    )
+                )
+            )
+        }
+
+        let rawRelPath = cleanInternalDir.isEmpty ? cleanFolderName : "\(cleanInternalDir)/\(cleanFolderName)"
+        guard let fullRelPath = sanitizeRelativePath(rawRelPath) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.invalidInternalPath",
+                        defaultValue: "Modification rejected: invalid internal archive path"
+                    )
+                )
+            )
+        }
+        if case .failure(let dashErr) = validateLeadingDashPaths([fullRelPath], kind: target.kind) {
+            return .failure(dashErr)
+        }
+
+        let existingEntries: [ArchiveEntry]
+        switch listEntries(in: stdArchive, password: validPassword) {
+        case .success(let listed):
+            existingEntries = listed
+        case .failure(let err):
+            return .failure(err)
+        }
+        let targetPrefix = fullRelPath + "/"
+        if existingEntries.contains(where: { $0.path == fullRelPath || $0.path.hasPrefix(targetPrefix) }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.format(
+                        "archive.write.error.entryAlreadyExists",
+                        defaultValue: "An entry named \"%@\" already exists in the archive",
+                        cleanFolderName
+                    )
+                )
+            )
+        }
+
+        let workDir: URL
+        do {
+            workDir = try makeStagingDirectory(appropriateFor: stdArchive)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.createStaging", defaultValue: "Create staging directory")
+                )
+            )
+        }
+        defer { try? fm.removeItem(at: workDir) }
+
+        let tempArchiveURL = workDir.appendingPathComponent(stdArchive.lastPathComponent)
+        let payloadRoot = workDir.appendingPathComponent("payload", isDirectory: true)
+        let stagedDirURL = payloadRoot.appendingPathComponent(fullRelPath, isDirectory: true)
+
+        do {
+            try fm.copyItem(at: stdArchive, to: tempArchiveURL)
+            try fm.createDirectory(at: stagedDirURL, withIntermediateDirectories: true)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.prepareStagingCopy", defaultValue: "Prepare staging archive copy")
+                )
+            )
+        }
+
+        let spec: ArchiveCommandSpec
+        switch target.kind {
+        case .zip:
+            spec = buildAddEntriesCommandSpec(
+                tempZipURL: tempArchiveURL,
+                payloadRoot: payloadRoot,
+                relativeTargets: [fullRelPath],
+                password: validPassword
+            )
+        case .sevenZ:
+            guard let sevenZZPath = target.sevenZZPath else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "archive.write.error.sevenZZMissing",
+                            defaultValue: "Modifying .7z archives requires 7zz (install with: brew install 7zip)"
+                        )
+                    )
+                )
+            }
+            spec = buildSevenZZAddEntriesCommandSpec(
+                sevenZZPath: sevenZZPath,
+                tempArchiveURL: tempArchiveURL,
+                payloadRoot: payloadRoot,
+                relativeTargets: [fullRelPath],
+                password: validPassword
+            )
+        default:
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.readOnlyFormat",
+                        defaultValue: "This archive format is read-only and cannot be modified"
+                    )
+                )
+            )
+        }
+
+        let output = executeSync(spec)
+        if output.terminationStatus != 0 {
+            let rawErr = trimmedUTF8(output.stderr)
+            let rawOut = trimmedUTF8(output.stdout)
+            if let pwdErr = classifyArchivePasswordError(
+                status: output.terminationStatus,
+                stderr: rawErr,
+                stdout: rawOut,
+                kind: target.kind,
+                archiveName: stdArchive.lastPathComponent,
+                passwordProvided: validPassword != nil
+            ) {
+                return .failure(pwdErr)
+            }
+            let errText = validPassword != nil ? FileService.sanitizeZipPTYErrorOutput(rawErr) : rawErr
+            return .failure(
+                FileOpError(
+                    message: errText.isEmpty
+                        ? GotooL10n.format(
+                            "archive.write.error.createFolderFailedFormat",
+                            defaultValue: "Failed to create folder in archive (exit code %lld)",
+                            Int64(output.terminationStatus)
+                        )
+                        : errText
+                )
+            )
+        }
+
+        let verifyDir = workDir.appendingPathComponent("verify", isDirectory: true)
+        if case .failure(let safetyErr) = validateSafeExtraction(of: tempArchiveURL, to: verifyDir, password: validPassword) {
+            return .failure(safetyErr)
+        }
+
+        do {
+            _ = try fm.replaceItemAt(stdArchive, withItemAt: tempArchiveURL, backupItemName: nil, options: [.usingNewMetadataOnly])
+            return .success(fullRelPath)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.replaceArchive", defaultValue: "Replace archive atomically")
+                )
+            )
+        }
+    }
+
+    public static func createDirectoryAsync(
+        named folderName: String,
+        inArchive archiveURL: URL,
+        inInternalDirectory internalDir: String = "",
+        password: String? = nil
+    ) async -> Result<String, FileOpError> {
+        if Task.isCancelled {
+            return .failure(taskCancelledError)
+        }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            createDirectory(named: folderName, inArchive: archiveURL, inInternalDirectory: internalDir, password: password)
+        }
+    }
+
+    /// 在可写归档（`.zip` 或 `.7z`）内原子重命名指定条目（支持文件与目录），返回重命名后的归档内部路径。
+    public static func renameEntry(
+        at oldInternalPath: String,
+        to newName: String,
+        inArchive archiveURL: URL,
+        password: String? = nil
+    ) -> Result<String, FileOpError> {
+        renameEntryInternal(at: oldInternalPath, to: newName, inArchive: archiveURL, password: password)
+    }
+
+    internal static func renameEntryInternal(
+        at oldInternalPath: String,
+        to newName: String,
+        inArchive archiveURL: URL,
+        password: String? = nil,
+        sevenZZPathOverride: String? = nil,
+        useDefaultSevenZZLookup: Bool = true
+    ) -> Result<String, FileOpError> {
+        let stdArchive = archiveURL.standardizedFileURL
+        let target: (kind: ArchiveKind, sevenZZPath: String?)
+        switch resolveWritableArchiveTarget(
+            stdArchive,
+            sevenZZPathOverride: sevenZZPathOverride,
+            useDefaultSevenZZLookup: useDefaultSevenZZLookup
+        ) {
+        case .success(let resolved):
+            target = resolved
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: stdArchive.path) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.format(
+                        "archive.load.error.notFoundFormat",
+                        defaultValue: "Archive not found: %@",
+                        stdArchive.lastPathComponent
+                    )
+                )
+            )
+        }
+
+        let validPassword: String?
+        switch normalizedPassword(password) {
+        case .success(let pwd): validPassword = pwd
+        case .failure(let err): return .failure(err)
+        }
+
+        guard let safeOldPath = sanitizeRelativePath(oldInternalPath) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.invalidInternalPath",
+                        defaultValue: "Modification rejected: invalid internal archive path"
+                    )
+                )
+            )
+        }
+        if case .failure(let dashErr) = validateLeadingDashPaths([safeOldPath], kind: target.kind) {
+            return .failure(dashErr)
+        }
+
+        let cleanNewName: String
+        switch validateArchiveEntryComponentName(newName) {
+        case .success(let name): cleanNewName = name
+        case .failure(let err): return .failure(err)
+        }
+
+        let rawParent = (safeOldPath as NSString).deletingLastPathComponent
+        let parentDir = rawParent == "." ? "" : rawParent
+        let rawNewPath = parentDir.isEmpty ? cleanNewName : "\(parentDir)/\(cleanNewName)"
+        guard let safeNewPath = sanitizeRelativePath(rawNewPath) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.invalidInternalPath",
+                        defaultValue: "Modification rejected: invalid internal archive path"
+                    )
+                )
+            )
+        }
+        if case .failure(let dashErr) = validateLeadingDashPaths([safeNewPath], kind: target.kind) {
+            return .failure(dashErr)
+        }
+        if safeNewPath == safeOldPath {
+            return .success(safeNewPath)
+        }
+
+        let existingEntries: [ArchiveEntry]
+        switch listEntries(in: stdArchive, password: validPassword) {
+        case .success(let listed):
+            existingEntries = listed
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let oldPrefix = safeOldPath + "/"
+        let matchingExact = existingEntries.first(where: { $0.path == safeOldPath })
+        let descendants = existingEntries.filter { $0.path.hasPrefix(oldPrefix) }
+        guard matchingExact != nil || !descendants.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.format(
+                        "archive.write.error.entryNotFound",
+                        defaultValue: "Archive entry not found: %@",
+                        safeOldPath
+                    )
+                )
+            )
+        }
+
+        let newPrefix = safeNewPath + "/"
+        if existingEntries.contains(where: { $0.path == safeNewPath || $0.path.hasPrefix(newPrefix) }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.format(
+                        "archive.write.error.entryAlreadyExists",
+                        defaultValue: "An entry named \"%@\" already exists in the archive",
+                        cleanNewName
+                    )
+                )
+            )
+        }
+
+        let workDir: URL
+        do {
+            workDir = try makeStagingDirectory(appropriateFor: stdArchive)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.createStaging", defaultValue: "Create staging directory")
+                )
+            )
+        }
+        defer { try? fm.removeItem(at: workDir) }
+
+        let tempArchiveURL = workDir.appendingPathComponent(stdArchive.lastPathComponent)
+        do {
+            try fm.copyItem(at: stdArchive, to: tempArchiveURL)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.prepareStagingCopy", defaultValue: "Prepare staging archive copy")
+                )
+            )
+        }
+
+        if let sevenZZPath = target.sevenZZPath, !sevenZZPath.isEmpty {
+            let renamePairs = buildRenamePairs(
+                safeOldPath: safeOldPath,
+                safeNewPath: safeNewPath,
+                matchingExact: matchingExact,
+                descendants: descendants
+            )
+            let spec = buildSevenZZRenameCommandSpec(
+                sevenZZPath: sevenZZPath,
+                tempArchiveURL: tempArchiveURL,
+                renamePairs: renamePairs,
+                password: validPassword
+            )
+            let output = executeSync(spec)
+            if output.terminationStatus != 0 {
+                let rawErr = trimmedUTF8(output.stderr)
+                let rawOut = trimmedUTF8(output.stdout)
+                if let pwdErr = classifyArchivePasswordError(
+                    status: output.terminationStatus,
+                    stderr: rawErr,
+                    stdout: rawOut,
+                    kind: target.kind,
+                    archiveName: stdArchive.lastPathComponent,
+                    passwordProvided: validPassword != nil
+                ) {
+                    return .failure(pwdErr)
+                }
+                let errText = validPassword != nil ? FileService.sanitizeZipPTYErrorOutput(rawErr) : rawErr
+                return .failure(
+                    FileOpError(
+                        message: errText.isEmpty
+                            ? GotooL10n.format(
+                                "archive.write.error.renameFailedFormat",
+                                defaultValue: "Failed to rename archive entry (exit code %lld)",
+                                Int64(output.terminationStatus)
+                            )
+                            : errText
+                    )
+                )
+            }
+        } else if target.kind == .zip {
+            if case .failure(let fallbackErr) = renameZipEntryViaExtractAddDelete(
+                tempZipURL: tempArchiveURL,
+                workDir: workDir,
+                safeOldPath: safeOldPath,
+                safeNewPath: safeNewPath,
+                matchingExact: matchingExact,
+                descendants: descendants,
+                existingEntries: existingEntries,
+                password: validPassword
+            ) {
+                return .failure(fallbackErr)
+            }
+        } else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "archive.write.error.sevenZZMissing",
+                        defaultValue: "Modifying .7z archives requires 7zz (install with: brew install 7zip)"
+                    )
+                )
+            )
+        }
+
+        let verifyDir = workDir.appendingPathComponent("verify", isDirectory: true)
+        if case .failure(let safetyErr) = validateSafeExtraction(of: tempArchiveURL, to: verifyDir, password: validPassword) {
+            return .failure(safetyErr)
+        }
+
+        do {
+            _ = try fm.replaceItemAt(stdArchive, withItemAt: tempArchiveURL, backupItemName: nil, options: [.usingNewMetadataOnly])
+            return .success(safeNewPath)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.replaceArchive", defaultValue: "Replace archive atomically")
+                )
+            )
+        }
+    }
+
+    private static func buildRenamePairs(
+        safeOldPath: String,
+        safeNewPath: String,
+        matchingExact: ArchiveEntry?,
+        descendants: [ArchiveEntry]
+    ) -> [(oldPath: String, newPath: String)] {
+        let oldPrefix = safeOldPath + "/"
+        var pairs: [(oldPath: String, newPath: String)] = []
+        // Order deepest descendants first so both exact-match and prefix-match 7zz rn work cleanly.
+        let sortedDescendants = descendants.sorted { lhs, rhs in
+            let lhsDepth = lhs.path.split(separator: "/").count
+            let rhsDepth = rhs.path.split(separator: "/").count
+            if lhsDepth != rhsDepth { return lhsDepth > rhsDepth }
+            if lhs.isDirectory != rhs.isDirectory { return !lhs.isDirectory }
+            return lhs.path > rhs.path
+        }
+        for child in sortedDescendants {
+            let suffix = String(child.path.dropFirst(oldPrefix.count))
+            pairs.append((oldPath: child.path, newPath: "\(safeNewPath)/\(suffix)"))
+        }
+        if matchingExact != nil {
+            pairs.append((oldPath: safeOldPath, newPath: safeNewPath))
+        }
+        return pairs
+    }
+
+    private static func renameZipEntryViaExtractAddDelete(
+        tempZipURL: URL,
+        workDir: URL,
+        safeOldPath: String,
+        safeNewPath: String,
+        matchingExact: ArchiveEntry?,
+        descendants: [ArchiveEntry],
+        existingEntries: [ArchiveEntry],
+        password: String?
+    ) -> OpResult {
+        let fm = FileManager.default
+        let extractDir = workDir.appendingPathComponent("rename-extract", isDirectory: true)
+        let payloadRoot = workDir.appendingPathComponent("rename-payload", isDirectory: true)
+        let targetDstURL = payloadRoot.appendingPathComponent(safeNewPath)
+
+        do {
+            try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: targetDstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("archive.write.action.prepareStagingCopy", defaultValue: "Prepare staging archive copy")
+                )
+            )
+        }
+
+        let isDirectory = (matchingExact?.isDirectory == true) || !descendants.isEmpty
+        let fileDescendants = descendants.filter { !$0.isDirectory }.map(\.path)
+        let extractPaths: [String]
+        if isDirectory {
+            extractPaths = fileDescendants
+        } else {
+            extractPaths = [safeOldPath]
+        }
+
+        if !extractPaths.isEmpty {
+            if case .failure(let extractErr) = extractSelected(extractPaths, from: tempZipURL, to: extractDir, password: password) {
+                return .failure(extractErr)
+            }
+            let extractedSrcURL = extractDir.appendingPathComponent(safeOldPath)
+            guard fm.fileExists(atPath: extractedSrcURL.path) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.format(
+                            "archive.write.error.entryNotFound",
+                            defaultValue: "Archive entry not found: %@",
+                            safeOldPath
+                        )
+                    )
+                )
+            }
+            do {
+                try fm.moveItem(at: extractedSrcURL, to: targetDstURL)
+            } catch {
+                return .failure(
+                    FileOpError.from(
+                        error,
+                        action: GotooL10n.text("archive.write.action.prepareStagingCopy", defaultValue: "Prepare staging archive copy")
+                    )
+                )
+            }
+        } else if isDirectory {
+            do {
+                try fm.createDirectory(at: targetDstURL, withIntermediateDirectories: true)
+            } catch {
+                return .failure(
+                    FileOpError.from(
+                        error,
+                        action: GotooL10n.text("archive.write.action.prepareStagingCopy", defaultValue: "Prepare staging archive copy")
+                    )
+                )
+            }
+        }
+
+        let addSpec = buildAddEntriesCommandSpec(
+            tempZipURL: tempZipURL,
+            payloadRoot: payloadRoot,
+            relativeTargets: [safeNewPath],
+            password: password
+        )
+        let addOutput = executeSync(addSpec)
+        if addOutput.terminationStatus != 0 {
+            let rawErr = trimmedUTF8(addOutput.stderr)
+            let errText = password != nil ? FileService.sanitizeZipPTYErrorOutput(rawErr) : rawErr
+            return .failure(
+                FileOpError(
+                    message: errText.isEmpty
+                        ? GotooL10n.format(
+                            "archive.write.error.renameFailedFormat",
+                            defaultValue: "Failed to rename archive entry (exit code %lld)",
+                            Int64(addOutput.terminationStatus)
+                        )
+                        : errText
+                )
+            )
+        }
+
+        let deleteSpecs = expandedDeleteSpecs(for: [safeOldPath], in: existingEntries, kind: .zip)
+        let delSpec = ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: "/usr/bin/zip"),
+            arguments: ["-d", "-q", tempZipURL.path, "--"] + deleteSpecs
+        )
+        let delOutput = executeSync(delSpec)
+        if delOutput.terminationStatus != 0 {
+            let errText = trimmedUTF8(delOutput.stderr)
+            return .failure(
+                FileOpError(
+                    message: errText.isEmpty
+                        ? GotooL10n.format(
+                            "archive.write.error.renameFailedFormat",
+                            defaultValue: "Failed to rename archive entry (exit code %lld)",
+                            Int64(delOutput.terminationStatus)
+                        )
+                        : errText
+                )
+            )
+        }
+
+        return .success(())
+    }
+
+    public static func renameEntryAsync(
+        at oldInternalPath: String,
+        to newName: String,
+        inArchive archiveURL: URL,
+        password: String? = nil
+    ) async -> Result<String, FileOpError> {
+        if Task.isCancelled {
+            return .failure(taskCancelledError)
+        }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            renameEntry(at: oldInternalPath, to: newName, inArchive: archiveURL, password: password)
         }
     }
 
@@ -2738,6 +3681,79 @@ public enum ArchiveBrowseService {
             currentDirectoryURL: payloadRoot,
             captureStdout: nonEmptyPassword == nil,
             ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.confirmPrompt)
+        )
+    }
+
+    internal static func buildSevenZZAddEntriesCommandSpec(
+        sevenZZPath: String,
+        tempArchiveURL: URL,
+        payloadRoot: URL,
+        relativeTargets: [String],
+        password: String?
+    ) -> ArchiveCommandSpec {
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
+        var args = ["a", "-t7z", "-y"]
+        if nonEmptyPassword != nil {
+            args.append("-p")
+        } else {
+            args.append("-p-")
+        }
+        args.append("--")
+        args.append(tempArchiveURL.path)
+        args.append(contentsOf: relativeTargets)
+        return ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: sevenZZPath),
+            arguments: args,
+            currentDirectoryURL: payloadRoot,
+            captureStdout: false,
+            ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.confirmPrompt)
+        )
+    }
+
+    internal static func buildSevenZZDeleteEntriesCommandSpec(
+        sevenZZPath: String,
+        tempArchiveURL: URL,
+        memberPaths: [String],
+        password: String?
+    ) -> ArchiveCommandSpec {
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
+        var args = ["d", "-y"]
+        if nonEmptyPassword == nil {
+            args.append("-p-")
+        }
+        args.append("--")
+        args.append(tempArchiveURL.path)
+        args.append(contentsOf: memberPaths)
+        return ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: sevenZZPath),
+            arguments: args,
+            captureStdout: false,
+            ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
+        )
+    }
+
+    internal static func buildSevenZZRenameCommandSpec(
+        sevenZZPath: String,
+        tempArchiveURL: URL,
+        renamePairs: [(oldPath: String, newPath: String)],
+        password: String?
+    ) -> ArchiveCommandSpec {
+        let nonEmptyPassword = password?.isEmpty == false ? password : nil
+        var args = ["rn", "-y"]
+        if nonEmptyPassword == nil {
+            args.append("-p-")
+        }
+        args.append("--")
+        args.append(tempArchiveURL.path)
+        for pair in renamePairs {
+            args.append(pair.oldPath)
+            args.append(pair.newPath)
+        }
+        return ArchiveCommandSpec(
+            executableURL: URL(fileURLWithPath: sevenZZPath),
+            arguments: args,
+            captureStdout: false,
+            ptyPassword: nonEmptyPassword.map(ArchivePTYPassword.singlePrompt)
         )
     }
 
