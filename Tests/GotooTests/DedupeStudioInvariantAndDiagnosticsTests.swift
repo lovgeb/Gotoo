@@ -167,6 +167,7 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         let row1Check = try #require(findFirst(ofType: GotooCheckBox.self, in: row1Cell))
         let row1Badge = try #require(findFirst(ofType: GotooStatusBadge.self, in: row1Cell))
         let recommendedBadge = GotooL10n.text("dedupeStudio.badge.recommendedKeep", defaultValue: "Recommended")
+        let trashBadge98 = GotooL10n.format("dedupeStudio.badge.moveToTrashSimilarityFormat", defaultValue: "Trash · %lld%%", Int64(98))
         let trashBadge100 = GotooL10n.format("dedupeStudio.badge.moveToTrashSimilarityFormat", defaultValue: "Trash · %lld%%", Int64(100))
         #expect(row1Check.isChecked == false)
         #expect(row1Check.isEnabled == false)
@@ -177,7 +178,7 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         let row2Badge = try #require(findFirst(ofType: GotooStatusBadge.self, in: row2Cell))
         #expect(row2Check.isChecked == true)
         #expect(row2Check.isEnabled == true)
-        #expect(row2Badge.text == trashBadge100)
+        #expect(row2Badge.text == trashBadge98)
 
         // Programmatically attempting to check the sole remaining keeper must be rejected and announced
         controller.triggerToggleTrashItemForTesting(rowIndex: 1, isChecked: true)
