@@ -1,10 +1,13 @@
+import Darwin
 import Foundation
+import os
 
 /// Shared hex inspection formatting, offset parsing, cancellable chunked byte search,
 /// binary diff excerpt loading, and bounded page caching backed by safe POSIX range reads.
 public enum HexInspectionService {
 
     public static let defaultPageSize: Int = 64 * 1024
+    public static let defaultSearchChunkSize: Int = 256 * 1024
     public static let defaultMaxCachedPages: Int = 64  // 4 MiB ceiling (< 16 MiB peak RAM budget)
 
     public enum SearchMode: String, Equatable, Sendable {
@@ -285,59 +288,129 @@ public enum HexInspectionService {
 
     // MARK: - Cancellable Chunked Byte Search
 
-    /// Streams chunks of a local regular file using `POSIXRegularFileIO.readRangeNoFollow`
-    /// and returns the first byte offset >= `startingAt` matching `pattern`, or `nil` if not found.
+    /// Streams chunks of a local regular file on `BlockingIOExecutor` using a single opened
+    /// file descriptor (`POSIXRegularFileIO.withOpenedRegularFileNoFollow`) and returns the
+    /// first byte offset >= `startingAt` matching `pattern`, or `nil` if not found.
     public static func searchBytes(
         in url: URL,
         pattern: [UInt8],
         startingAt startOffset: Int64 = 0,
-        chunkSize: Int = defaultPageSize
+        chunkSize: Int = defaultSearchChunkSize
+    ) async throws -> Int64? {
+        try await searchBytes(
+            in: url,
+            pattern: pattern,
+            startingAt: startOffset,
+            chunkSize: chunkSize,
+            onChunkReadForTesting: nil
+        )
+    }
+
+    internal static func searchBytes(
+        in url: URL,
+        pattern: [UInt8],
+        startingAt startOffset: Int64 = 0,
+        chunkSize: Int = defaultSearchChunkSize,
+        onChunkReadForTesting: (@Sendable () -> Void)?
     ) async throws -> Int64? {
         guard !pattern.isEmpty, startOffset >= 0 else { return nil }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+
         let effectiveChunkSize = max(pattern.count * 2, max(4096, chunkSize))
+        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+
+        return try await withTaskCancellationHandler {
+            try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+                try searchBytesSync(
+                    in: url,
+                    pattern: pattern,
+                    startingAt: startOffset,
+                    effectiveChunkSize: effectiveChunkSize,
+                    isCancelled: { taskCancelled.withLock { $0 } },
+                    onChunkReadForTesting: onChunkReadForTesting
+                )
+            }
+        } onCancel: {
+            taskCancelled.withLock { $0 = true }
+        }
+    }
+
+    private static func searchBytesSync(
+        in url: URL,
+        pattern: [UInt8],
+        startingAt startOffset: Int64,
+        effectiveChunkSize: Int,
+        isCancelled: () -> Bool,
+        onChunkReadForTesting: (() -> Void)?
+    ) throws -> Int64? {
+        if isCancelled() {
+            throw CancellationError()
+        }
+
         let overlap = pattern.count - 1
-
-        var currentOffset = startOffset
-        var tail: [UInt8] = []
-
-        while true {
-            try Task.checkCancellation()
-            let (chunkData, fileSize) = try POSIXRegularFileIO.readRangeNoFollow(
-                at: url,
-                offset: currentOffset,
-                length: effectiveChunkSize
-            )
-            if chunkData.isEmpty {
+        return try POSIXRegularFileIO.withOpenedRegularFileNoFollow(at: url) { file in
+            let fileSize = file.fileSize
+            guard startOffset <= fileSize else {
+                throw POSIXRegularFileIO.ReadError.invalidRange
+            }
+            if startOffset == fileSize {
                 return nil
             }
 
-            let chunkStartOffset = currentOffset - Int64(tail.count)
-            var window: [UInt8]
-            if tail.isEmpty {
-                window = Array(chunkData)
-            } else {
-                window = tail
-                window.append(contentsOf: chunkData)
-            }
+            var buffer = [UInt8](repeating: 0, count: overlap + effectiveChunkSize)
+            var currentOffset = startOffset
+            var validPrefixCount = 0
 
-            if let matchIndex = indexOfSubsequence(pattern, in: window) {
-                return chunkStartOffset + Int64(matchIndex)
-            }
-
-            currentOffset += Int64(chunkData.count)
-            if currentOffset >= fileSize {
-                return nil
-            }
-
-            if overlap > 0 {
-                if window.count >= overlap {
-                    tail = Array(window.suffix(overlap))
-                } else {
-                    tail = window
+            while currentOffset < fileSize {
+                if isCancelled() {
+                    throw CancellationError()
                 }
-            } else {
-                tail = []
+                onChunkReadForTesting?()
+
+                let bytesRead = try buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                    guard let base = rawBuffer.baseAddress else { return 0 }
+                    let slice = UnsafeMutableRawBufferPointer(
+                        start: base.advanced(by: validPrefixCount),
+                        count: effectiveChunkSize
+                    )
+                    return try file.pread(at: currentOffset, into: slice)
+                }
+
+                if bytesRead == 0 {
+                    return nil
+                }
+
+                let windowCount = validPrefixCount + bytesRead
+                let windowStartOffset = currentOffset - Int64(validPrefixCount)
+
+                if let matchIndex = indexOfSubsequence(pattern, in: buffer[0..<windowCount]) {
+                    return windowStartOffset + Int64(matchIndex)
+                }
+
+                currentOffset += Int64(bytesRead)
+                if currentOffset >= fileSize {
+                    return nil
+                }
+
+                if overlap > 0 {
+                    let nextPrefixCount = min(windowCount, overlap)
+                    if nextPrefixCount > 0 {
+                        let sourceOffset = windowCount - nextPrefixCount
+                        if sourceOffset > 0 {
+                            buffer.withUnsafeMutableBytes { rawBuffer in
+                                guard let base = rawBuffer.baseAddress else { return }
+                                _ = Darwin.memmove(base, base.advanced(by: sourceOffset), nextPrefixCount)
+                            }
+                        }
+                    }
+                    validPrefixCount = nextPrefixCount
+                } else {
+                    validPrefixCount = 0
+                }
             }
+            return nil
         }
     }
 
@@ -347,23 +420,24 @@ public enum HexInspectionService {
         query: String,
         mode: SearchMode,
         startingAt startOffset: Int64 = 0,
-        chunkSize: Int = defaultPageSize
+        chunkSize: Int = defaultSearchChunkSize
     ) async throws -> Int64? {
         guard let pattern = targetBytes(for: query, mode: mode) else { return nil }
         return try await searchBytes(in: url, pattern: pattern, startingAt: startOffset, chunkSize: chunkSize)
     }
 
-    private static func indexOfSubsequence(_ needle: [UInt8], in haystack: [UInt8]) -> Int? {
+    private static func indexOfSubsequence(_ needle: [UInt8], in haystack: ArraySlice<UInt8>) -> Int? {
         let needleCount = needle.count
         guard needleCount > 0, haystack.count >= needleCount else { return nil }
         let firstByte = needle[0]
+        let start = haystack.startIndex
         let limit = haystack.count - needleCount
 
         var i = 0
         while i <= limit {
-            if haystack[i] == firstByte {
+            if haystack[start + i] == firstByte {
                 var matched = true
-                for j in 1..<needleCount where haystack[i + j] != needle[j] {
+                for j in 1..<needleCount where haystack[start + i + j] != needle[j] {
                     matched = false
                     break
                 }

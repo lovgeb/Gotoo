@@ -19,6 +19,7 @@ internal enum ResumablePTYTransferRunner {
         let environment: [String: String]?
         let streamConfiguration: StreamConfiguration
         let cleanup: (@Sendable () -> Void)?
+        let onSuccessOutput: (@Sendable (String) -> Void)?
         let evaluateFailure: @Sendable (Int32, String) -> FailureDecision
 
         init(
@@ -27,6 +28,7 @@ internal enum ResumablePTYTransferRunner {
             environment: [String: String]? = nil,
             streamConfiguration: StreamConfiguration,
             cleanup: (@Sendable () -> Void)? = nil,
+            onSuccessOutput: (@Sendable (String) -> Void)? = nil,
             evaluateFailure: @escaping @Sendable (Int32, String) -> FailureDecision
         ) {
             self.executableURL = executableURL
@@ -34,6 +36,7 @@ internal enum ResumablePTYTransferRunner {
             self.environment = environment
             self.streamConfiguration = streamConfiguration
             self.cleanup = cleanup
+            self.onSuccessOutput = onSuccessOutput
             self.evaluateFailure = evaluateFailure
         }
     }
@@ -333,6 +336,10 @@ internal enum ResumablePTYTransferRunner {
             return .finished(.failure(FileOpError(message: configuration.timeoutMessage)))
         }
         if process.terminationStatus == 0 {
+            if let onSuccessOutput = attempt.onSuccessOutput {
+                let output = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+                onSuccessOutput(output)
+            }
             return .finished(.success(()))
         }
 

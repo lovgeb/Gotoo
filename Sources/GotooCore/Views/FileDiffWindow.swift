@@ -3,40 +3,74 @@ import Foundation
 
 @MainActor
 private final class FileDiffWindow: NSWindow {
+    var isInlineEditing: (() -> Bool)?
     var onPreviousChangeShortcut: (() -> Void)?
     var onNextChangeShortcut: (() -> Void)?
     var onSelectSideBySideShortcut: (() -> Void)?
     var onSelectUnifiedShortcut: (() -> Void)?
     var onToggleIgnoreWhitespaceShortcut: (() -> Void)?
+    var onToggleIgnoreCaseShortcut: (() -> Void)?
+    var onCopyLeftToRightShortcut: (() -> Void)?
+    var onCopyRightToLeftShortcut: (() -> Void)?
+    var onUndoShortcut: (() -> Void)?
+    var onRedoShortcut: (() -> Void)?
+    var onSaveAllShortcut: (() -> Void)?
+    var onSaveLeftShortcut: (() -> Void)?
+    var onSaveRightShortcut: (() -> Void)?
+    var onCancelInlineEditShortcut: (() -> Void)?
+    var onBeginInlineEditFromKeyboard: (() -> Bool)?
     var onCloseShortcut: (() -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let editing = isInlineEditing?() ?? false
 
         if flags == [.command] {
             switch key {
-            case "[":
-                onPreviousChangeShortcut?()
-                return true
-            case "]":
-                onNextChangeShortcut?()
-                return true
-            case "1":
-                onSelectSideBySideShortcut?()
-                return true
-            case "2":
-                onSelectUnifiedShortcut?()
+            case "s":
+                onSaveAllShortcut?()
                 return true
             case "w":
                 onCloseShortcut?()
+                return true
+            case "z" where !editing:
+                onUndoShortcut?()
+                return true
+            case "[" where !editing:
+                onPreviousChangeShortcut?()
+                return true
+            case "]" where !editing:
+                onNextChangeShortcut?()
+                return true
+            case "1" where !editing:
+                onSelectSideBySideShortcut?()
+                return true
+            case "2" where !editing:
+                onSelectUnifiedShortcut?()
                 return true
             default:
                 break
             }
         }
 
-        if flags == [.option] {
+        if flags == [.command, .shift] {
+            if key == "z", !editing {
+                onRedoShortcut?()
+                return true
+            }
+            if key == "s" {
+                onSaveRightShortcut?()
+                return true
+            }
+        }
+
+        if flags == [.command, .option], key == "s" {
+            onSaveLeftShortcut?()
+            return true
+        }
+
+        if flags == [.option], !editing {
             switch event.keyCode {
             case 126:  // Up arrow
                 onPreviousChangeShortcut?()
@@ -44,25 +78,47 @@ private final class FileDiffWindow: NSWindow {
             case 125:  // Down arrow
                 onNextChangeShortcut?()
                 return true
+            case 124:  // Right arrow
+                onCopyLeftToRightShortcut?()
+                return true
+            case 123:  // Left arrow
+                onCopyRightToLeftShortcut?()
+                return true
             default:
                 if key == "w" {
                     onToggleIgnoreWhitespaceShortcut?()
                     return true
                 }
+                if key == "c" {
+                    onToggleIgnoreCaseShortcut?()
+                    return true
+                }
             }
         }
 
-        if flags.isEmpty, event.keyCode == 53, attachedSheet == nil {  // Escape
-            onCloseShortcut?()
-            return true
+        if flags.isEmpty, attachedSheet == nil {
+            if event.keyCode == 53 {  // Escape
+                if editing {
+                    onCancelInlineEditShortcut?()
+                    return true
+                }
+                onCloseShortcut?()
+                return true
+            }
+            if !editing, (event.keyCode == 36 || event.keyCode == 76) {  // Return / Enter
+                if onBeginInlineEditFromKeyboard?() == true {
+                    return true
+                }
+            }
         }
 
         return super.performKeyEquivalent(with: event)
     }
 }
 
-/// Native AppKit read-only file diff viewer window with Side-by-Side and Unified modes,
-/// virtualized NSTableView rendering, hunk navigation, and binary/oversized file comparison summaries.
+/// Native AppKit file diff and merge window with Side-by-Side and Unified modes,
+/// virtualized NSTableView rendering, hunk navigation, bidirectional hunk merging,
+/// inline single-line editing, undo/redo, atomic saving, and binary comparison summaries.
 @MainActor
 public final class FileDiffWindowController:
     GotooAccessibleWindowController,
@@ -70,11 +126,43 @@ public final class FileDiffWindowController:
     GotooThemeable,
     TextScaleResponsive,
     NSTableViewDataSource,
-    NSTableViewDelegate
+    NSTableViewDelegate,
+    NSTextFieldDelegate
 {
     public enum ViewMode: Int, CaseIterable, Sendable {
         case sideBySide = 0
         case unified = 1
+    }
+
+    public enum EditSide: Equatable, Sendable {
+        case left
+        case right
+    }
+
+    public enum UnsavedChangesDecision: Equatable, Sendable {
+        case save
+        case discard
+        case cancel
+    }
+
+    public enum ExternalConflictDecision: Equatable, Sendable {
+        case overwrite
+        case reloadFromDisk
+        case cancel
+    }
+
+    private struct EditSnapshot: Equatable, Sendable {
+        let leftLines: [String]
+        let rightLines: [String]
+        let actionDescription: String
+    }
+
+    private struct InlineEditSession {
+        let row: Int
+        let side: EditSide
+        let lineIndex: Int
+        let originalText: String
+        let field: NSTextField
     }
 
     public typealias ExternalToolLauncher = @MainActor (DiffToolInvocation) -> Result<String, DiffToolError>
@@ -86,13 +174,29 @@ public final class FileDiffWindowController:
     public var onWindowWillClose: (() -> Void)?
     public var onExternalToolLaunched: ((String) -> Void)?
     public var onOpenInHexViewer: ((URL) -> Void)?
+    public var onDidSaveFile: ((URL) -> Void)?
     public var announcementService: AccessibilityAnnouncementService
+
+    public var unsavedChangesDecisionForTesting: (() -> UnsavedChangesDecision)?
+    public var externalConflictDecisionForTesting: ((EditSide) -> ExternalConflictDecision)?
+    public var saveErrorHandlerForTesting: ((String) -> Void)?
 
     public private(set) var viewMode: ViewMode = .sideBySide
     public private(set) var ignoreWhitespace: Bool = false
+    public private(set) var ignoreCase: Bool = false
     public private(set) var diffResult: FileDiffService.DiffResult?
     public private(set) var currentHunkIndex: Int = 0
     public private(set) var loadErrorMessage: String?
+    public private(set) var lastSaveErrorMessage: String?
+    public private(set) var isLeftReadOnly: Bool = false
+    public private(set) var isRightReadOnly: Bool = false
+
+    public var isLeftDirty: Bool { hasEditableBuffers && leftLines != savedLeftLines }
+    public var isRightDirty: Bool { hasEditableBuffers && rightLines != savedRightLines }
+    public var hasUnsavedChanges: Bool { isLeftDirty || isRightDirty }
+    public var canUndo: Bool { !undoStack.isEmpty }
+    public var canRedo: Bool { !redoStack.isEmpty }
+    public var isInlineEditing: Bool { inlineEditSession != nil }
 
     private let diffOptions: FileDiffService.Options
     private let externalInvocation: DiffToolInvocation?
@@ -102,6 +206,25 @@ public final class FileDiffWindowController:
     private var binaryExcerptToken: UInt64 = 0
     private var didFireCloseCallback = false
     private var intraLineSpanCache: [Int: (left: [FileDiffService.IntraLineSpan], right: [FileDiffService.IntraLineSpan])] = [:]
+
+    private var hasEditableBuffers = false
+    private var leftLines: [String] = []
+    private var rightLines: [String] = []
+    private var savedLeftLines: [String] = []
+    private var savedRightLines: [String] = []
+    private var leftFormat = FileDiffService.TextFileFormat()
+    private var rightFormat = FileDiffService.TextFileFormat()
+    private var leftPermissions: UInt16?
+    private var rightPermissions: UInt16?
+    private var leftModificationDate: Date?
+    private var rightModificationDate: Date?
+    private var undoStack: [EditSnapshot] = []
+    private var redoStack: [EditSnapshot] = []
+    private var inlineEditSession: InlineEditSession?
+    private var isEndingInlineEdit = false
+    private var allowCloseWithoutPrompt = false
+    private var isConfirmingClose = false
+    internal var pendingCloseConfirmationTaskForTesting: Task<Void, Never>?
 
     private let mainCard = GotooCardView(frame: .zero)
     private let headerBar = NSView(frame: .zero)
@@ -122,6 +245,47 @@ public final class FileDiffWindowController:
         style: .neutral,
         tooltip: GotooL10n.text("fileDiff.tooltip.ignoreWhitespace", defaultValue: "Ignore Whitespace (⌥W)"),
         isToggleable: true
+    )
+    private let ignoreCaseBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.action.ignoreCase", defaultValue: "Ignore Case"),
+        symbol: "textformat",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.tooltip.ignoreCase", defaultValue: "Ignore Case (⌥C)"),
+        isToggleable: true
+    )
+    private let copyLeftToRightBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.right",
+        style: .neutral,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("fileDiff.tooltip.copyLeftToRight", defaultValue: "Copy Left to Right (⌥→)")
+    )
+    private let copyRightToLeftBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.left",
+        style: .neutral,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("fileDiff.tooltip.copyRightToLeft", defaultValue: "Copy Right to Left (⌥←)")
+    )
+    private let undoBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.uturn.backward",
+        style: .neutral,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("fileDiff.tooltip.undo", defaultValue: "Undo (⌘Z)")
+    )
+    private let redoBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.uturn.forward",
+        style: .neutral,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("fileDiff.tooltip.redo", defaultValue: "Redo (⇧⌘Z)")
+    )
+    private let saveAllBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.action.saveAll", defaultValue: "Save All"),
+        symbol: "square.and.arrow.down",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.tooltip.saveAll", defaultValue: "Save All Modified Files (⌘S)")
     )
     private let prevHunkBtn = GotooPillButton(
         title: "",
@@ -170,11 +334,23 @@ public final class FileDiffWindowController:
         font: DesignTokens.fontSmall(11.0),
         lineBreakMode: .byTruncatingMiddle
     )
+    private let saveLeftBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.action.saveLeft", defaultValue: "Save Left"),
+        symbol: "square.and.arrow.down",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.tooltip.saveLeft", defaultValue: "Save Left File (⌥⌘S)")
+    )
     private let pathCenterDivider = HairlineView(frame: .zero)
     private let rightPathLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
         font: DesignTokens.fontSmall(11.0),
         lineBreakMode: .byTruncatingMiddle
+    )
+    private let saveRightBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.action.saveRight", defaultValue: "Save Right"),
+        symbol: "square.and.arrow.down",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.tooltip.saveRight", defaultValue: "Save Right File (⇧⌘S)")
     )
     private let unifiedPathLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
@@ -273,6 +449,14 @@ public final class FileDiffWindowController:
     private var pathHeaderHeightConstraint: NSLayoutConstraint?
     private var modeSegmentedHeightConstraint: NSLayoutConstraint?
     private var ignoreWhitespaceHeightConstraint: NSLayoutConstraint?
+    private var ignoreCaseHeightConstraint: NSLayoutConstraint?
+    private var copyLeftToRightHeightConstraint: NSLayoutConstraint?
+    private var copyRightToLeftHeightConstraint: NSLayoutConstraint?
+    private var undoHeightConstraint: NSLayoutConstraint?
+    private var redoHeightConstraint: NSLayoutConstraint?
+    private var saveAllHeightConstraint: NSLayoutConstraint?
+    private var saveLeftHeightConstraint: NSLayoutConstraint?
+    private var saveRightHeightConstraint: NSLayoutConstraint?
     private var prevHunkHeightConstraint: NSLayoutConstraint?
     private var nextHunkHeightConstraint: NSLayoutConstraint?
     private var externalToolHeightConstraint: NSLayoutConstraint?
@@ -296,10 +480,23 @@ public final class FileDiffWindowController:
     public var hunkIndexTextForTesting: String { hunkIndexLabel.stringValue }
     public var hunkIndexAccessibilityLabelForTesting: String? { hunkIndexLabel.accessibilityLabel() }
     public var binaryOffsetTextForTesting: String { binaryOffsetLabel.stringValue }
+    public var leftBufferLinesForTesting: [String] { leftLines }
+    public var rightBufferLinesForTesting: [String] { rightLines }
 
     internal var diffTableViewForTesting: GotooAccessibleTableView { diffTableView }
     internal var diffScrollForTesting: GotooScrollView { diffScroll }
     internal var ignoreWhitespaceButtonForTesting: GotooPillButton { ignoreWhitespaceBtn }
+    internal var ignoreCaseButtonForTesting: GotooPillButton { ignoreCaseBtn }
+    internal var copyLeftToRightButtonForTesting: GotooPillButton { copyLeftToRightBtn }
+    internal var copyRightToLeftButtonForTesting: GotooPillButton { copyRightToLeftBtn }
+    internal var undoButtonForTesting: GotooPillButton { undoBtn }
+    internal var redoButtonForTesting: GotooPillButton { redoBtn }
+    internal var saveAllButtonForTesting: GotooPillButton { saveAllBtn }
+    internal var saveLeftButtonForTesting: GotooPillButton { saveLeftBtn }
+    internal var saveRightButtonForTesting: GotooPillButton { saveRightBtn }
+    internal var leftPathLabelForTesting: NSTextField { leftPathLabel }
+    internal var rightPathLabelForTesting: NSTextField { rightPathLabel }
+    internal var inlineEditorFieldForTesting: NSTextField? { inlineEditSession?.field }
     internal var prevHunkButtonForTesting: GotooPillButton { prevHunkBtn }
     internal var nextHunkButtonForTesting: GotooPillButton { nextHunkBtn }
     internal var errorRetryButtonForTesting: GotooPillButton { errorRetryBtn }
@@ -332,13 +529,14 @@ public final class FileDiffWindowController:
         self.rightDisplayName = rightDisplayName ?? rightURL.lastPathComponent
         self.viewMode = initialMode
         self.ignoreWhitespace = options.ignoreWhitespace
+        self.ignoreCase = options.ignoreCase
         self.diffOptions = options
         self.externalInvocation = externalInvocation
         self.externalToolLauncher = externalToolLauncher
         self.announcementService = announcementService
 
         let window = FileDiffWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -353,6 +551,9 @@ public final class FileDiffWindowController:
         super.init(window: window)
 
         window.delegate = self
+        window.isInlineEditing = { [weak self] in
+            self?.isInlineEditing ?? false
+        }
         window.onPreviousChangeShortcut = { [weak self] in
             self?.jumpToPreviousHunk()
         }
@@ -368,6 +569,36 @@ public final class FileDiffWindowController:
         window.onToggleIgnoreWhitespaceShortcut = { [weak self] in
             self?.toggleIgnoreWhitespace()
         }
+        window.onToggleIgnoreCaseShortcut = { [weak self] in
+            self?.toggleIgnoreCase()
+        }
+        window.onCopyLeftToRightShortcut = { [weak self] in
+            self?.copyActiveHunk(direction: .leftToRight)
+        }
+        window.onCopyRightToLeftShortcut = { [weak self] in
+            self?.copyActiveHunk(direction: .rightToLeft)
+        }
+        window.onUndoShortcut = { [weak self] in
+            self?.undoEdit()
+        }
+        window.onRedoShortcut = { [weak self] in
+            self?.redoEdit()
+        }
+        window.onSaveAllShortcut = { [weak self] in
+            self?.triggerSaveAll()
+        }
+        window.onSaveLeftShortcut = { [weak self] in
+            self?.triggerSave(side: .left)
+        }
+        window.onSaveRightShortcut = { [weak self] in
+            self?.triggerSave(side: .right)
+        }
+        window.onCancelInlineEditShortcut = { [weak self] in
+            self?.cancelInlineEdit()
+        }
+        window.onBeginInlineEditFromKeyboard = { [weak self] in
+            self?.beginInlineEditForSelectedRow() ?? false
+        }
         window.onCloseShortcut = { [weak self] in
             self?.window?.performClose(nil)
         }
@@ -376,16 +607,26 @@ public final class FileDiffWindowController:
         registerForThemeUpdates()
         applyTheme()
         updatePathHeaderVisibility()
+        updateEditingControlsState()
         rebuildKeyViewLoop()
 
         if autoLoad {
-            reloadDiff()
+            reloadDiff(discardUnsavedChanges: true)
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func close() {
+        cancelInlineEdit()
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSView.boundsDidChangeNotification,
+            object: diffScroll.contentView
+        )
+        pendingCloseConfirmationTaskForTesting?.cancel()
+        pendingCloseConfirmationTaskForTesting = nil
+        isConfirmingClose = false
         diffTask?.cancel()
         diffTask = nil
         cancelBinaryExcerptTask()
@@ -395,6 +636,15 @@ public final class FileDiffWindowController:
     }
 
     public func windowWillClose(_ notification: Notification) {
+        cancelInlineEdit()
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSView.boundsDidChangeNotification,
+            object: diffScroll.contentView
+        )
+        pendingCloseConfirmationTaskForTesting?.cancel()
+        pendingCloseConfirmationTaskForTesting = nil
+        isConfirmingClose = false
         diffTask?.cancel()
         diffTask = nil
         cancelBinaryExcerptTask()
@@ -402,12 +652,73 @@ public final class FileDiffWindowController:
         fireCloseCallbackIfNeeded()
     }
 
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        _ = commitInlineEdit()
+        if allowCloseWithoutPrompt || !hasUnsavedChanges {
+            return true
+        }
+        if let hook = unsavedChangesDecisionForTesting {
+            switch hook() {
+            case .save:
+                return saveAllChangesSynchronouslyForTesting()
+            case .discard:
+                discardUnsavedChangesState()
+                return true
+            case .cancel:
+                return false
+            }
+        }
+        requestConfirmedClose()
+        return false
+    }
+
+    private func requestConfirmedClose() {
+        guard !isConfirmingClose else { return }
+        isConfirmingClose = true
+        pendingCloseConfirmationTaskForTesting = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isConfirmingClose = false
+                self.pendingCloseConfirmationTaskForTesting = nil
+            }
+            let decision = await self.resolveUnsavedChangesDecision(forReload: false)
+            guard !Task.isCancelled else { return }
+            switch decision {
+            case .save:
+                let saved = await self.saveAllChanges()
+                guard !Task.isCancelled && saved else { return }
+                self.performConfirmedClose()
+            case .discard:
+                self.discardUnsavedChangesState()
+                self.performConfirmedClose()
+            case .cancel:
+                return
+            }
+        }
+    }
+
+    private func performConfirmedClose() {
+        allowCloseWithoutPrompt = true
+        window?.close()
+    }
+
+    private func discardUnsavedChangesState() {
+        leftLines = savedLeftLines
+        rightLines = savedRightLines
+        undoStack.removeAll()
+        redoStack.removeAll()
+        lastSaveErrorMessage = nil
+        window?.isDocumentEdited = false
+        updatePathHeaderLabels()
+        updateEditingControlsState()
+    }
+
     public func windowDidResize(_ notification: Notification) {
         updateDiffColumnWidth()
     }
 
     public override func keyViewLoopRoots() -> [NSView] {
-        [headerBar, externalToolErrorBanner, contentContainer]
+        [headerBar, externalToolErrorBanner, pathHeaderBar, contentContainer]
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
@@ -490,7 +801,7 @@ public final class FileDiffWindowController:
         )
 
         ignoreWhitespaceBtn.isToggledOn = ignoreWhitespace
-        ignoreWhitespaceBtn.horizontalPadding = 8
+        ignoreWhitespaceBtn.horizontalPadding = 7
         ignoreWhitespaceBtn.verticalPadding = 4
         ignoreWhitespaceBtn.target = self
         ignoreWhitespaceBtn.action = #selector(actToggleIgnoreWhitespace)
@@ -498,6 +809,63 @@ public final class FileDiffWindowController:
         ignoreWhitespaceBtn.setAccessibilityLabel(ignoreWhitespaceBtn.title)
         ignoreWhitespaceBtn.setAccessibilityHelp(
             GotooL10n.text("fileDiff.tooltip.ignoreWhitespace", defaultValue: "Ignore Whitespace (⌥W)")
+        )
+
+        ignoreCaseBtn.isToggledOn = ignoreCase
+        ignoreCaseBtn.horizontalPadding = 7
+        ignoreCaseBtn.verticalPadding = 4
+        ignoreCaseBtn.target = self
+        ignoreCaseBtn.action = #selector(actToggleIgnoreCase)
+        ignoreCaseBtn.translatesAutoresizingMaskIntoConstraints = false
+        ignoreCaseBtn.setAccessibilityLabel(ignoreCaseBtn.title)
+        ignoreCaseBtn.setAccessibilityHelp(
+            GotooL10n.text("fileDiff.tooltip.ignoreCase", defaultValue: "Ignore Case (⌥C)")
+        )
+
+        copyLeftToRightBtn.horizontalPadding = 6
+        copyLeftToRightBtn.verticalPadding = 4
+        copyLeftToRightBtn.target = self
+        copyLeftToRightBtn.action = #selector(actCopyLeftToRight)
+        copyLeftToRightBtn.translatesAutoresizingMaskIntoConstraints = false
+        copyLeftToRightBtn.setAccessibilityLabel(
+            GotooL10n.text("fileDiff.tooltip.copyLeftToRight", defaultValue: "Copy Left to Right (⌥→)")
+        )
+
+        copyRightToLeftBtn.horizontalPadding = 6
+        copyRightToLeftBtn.verticalPadding = 4
+        copyRightToLeftBtn.target = self
+        copyRightToLeftBtn.action = #selector(actCopyRightToLeft)
+        copyRightToLeftBtn.translatesAutoresizingMaskIntoConstraints = false
+        copyRightToLeftBtn.setAccessibilityLabel(
+            GotooL10n.text("fileDiff.tooltip.copyRightToLeft", defaultValue: "Copy Right to Left (⌥←)")
+        )
+
+        undoBtn.horizontalPadding = 6
+        undoBtn.verticalPadding = 4
+        undoBtn.target = self
+        undoBtn.action = #selector(actUndo)
+        undoBtn.translatesAutoresizingMaskIntoConstraints = false
+        undoBtn.setAccessibilityLabel(
+            GotooL10n.text("fileDiff.tooltip.undo", defaultValue: "Undo (⌘Z)")
+        )
+
+        redoBtn.horizontalPadding = 6
+        redoBtn.verticalPadding = 4
+        redoBtn.target = self
+        redoBtn.action = #selector(actRedo)
+        redoBtn.translatesAutoresizingMaskIntoConstraints = false
+        redoBtn.setAccessibilityLabel(
+            GotooL10n.text("fileDiff.tooltip.redo", defaultValue: "Redo (⇧⌘Z)")
+        )
+
+        saveAllBtn.horizontalPadding = 8
+        saveAllBtn.verticalPadding = 4
+        saveAllBtn.target = self
+        saveAllBtn.action = #selector(actSaveAll)
+        saveAllBtn.translatesAutoresizingMaskIntoConstraints = false
+        saveAllBtn.setAccessibilityLabel(saveAllBtn.title)
+        saveAllBtn.setAccessibilityHelp(
+            GotooL10n.text("fileDiff.tooltip.saveAll", defaultValue: "Save All Modified Files (⌘S)")
         )
 
         prevHunkBtn.horizontalPadding = 6
@@ -542,14 +910,20 @@ public final class FileDiffWindowController:
 
         let rightControls = NSStackView(views: [
             ignoreWhitespaceBtn,
+            ignoreCaseBtn,
+            copyRightToLeftBtn,
+            copyLeftToRightBtn,
+            undoBtn,
+            redoBtn,
             prevHunkBtn,
             hunkIndexLabel,
             nextHunkBtn,
+            saveAllBtn,
             externalToolBtn,
         ])
         rightControls.orientation = .horizontal
         rightControls.alignment = .centerY
-        rightControls.spacing = 6
+        rightControls.spacing = 5
         rightControls.translatesAutoresizingMaskIntoConstraints = false
 
         headerBar.addSubview(titleLabel)
@@ -584,17 +958,45 @@ public final class FileDiffWindowController:
         leftPathLabel.stringValue = leftURL.path
         leftPathLabel.toolTip = leftURL.path
         leftPathLabel.translatesAutoresizingMaskIntoConstraints = false
+        leftPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        saveLeftBtn.font = DesignTokens.fontMicro(10.5)
+        saveLeftBtn.symbolPointSize = 10.5
+        saveLeftBtn.horizontalPadding = 7
+        saveLeftBtn.verticalPadding = 2
+        saveLeftBtn.target = self
+        saveLeftBtn.action = #selector(actSaveLeft)
+        saveLeftBtn.translatesAutoresizingMaskIntoConstraints = false
+        saveLeftBtn.setAccessibilityLabel(saveLeftBtn.title)
+        saveLeftBtn.setAccessibilityHelp(
+            GotooL10n.text("fileDiff.tooltip.saveLeft", defaultValue: "Save Left File (⌥⌘S)")
+        )
+
         pathCenterDivider.translatesAutoresizingMaskIntoConstraints = false
         rightPathLabel.stringValue = rightURL.path
         rightPathLabel.toolTip = rightURL.path
         rightPathLabel.translatesAutoresizingMaskIntoConstraints = false
+        rightPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        saveRightBtn.font = DesignTokens.fontMicro(10.5)
+        saveRightBtn.symbolPointSize = 10.5
+        saveRightBtn.horizontalPadding = 7
+        saveRightBtn.verticalPadding = 2
+        saveRightBtn.target = self
+        saveRightBtn.action = #selector(actSaveRight)
+        saveRightBtn.translatesAutoresizingMaskIntoConstraints = false
+        saveRightBtn.setAccessibilityLabel(saveRightBtn.title)
+        saveRightBtn.setAccessibilityHelp(
+            GotooL10n.text("fileDiff.tooltip.saveRight", defaultValue: "Save Right File (⇧⌘S)")
+        )
+
         unifiedPathLabel.stringValue = "\(leftDisplayName)  →  \(rightDisplayName)"
         unifiedPathLabel.toolTip = "\(leftURL.path) → \(rightURL.path)"
         unifiedPathLabel.translatesAutoresizingMaskIntoConstraints = false
 
         pathHeaderBar.addSubview(leftPathLabel)
+        pathHeaderBar.addSubview(saveLeftBtn)
         pathHeaderBar.addSubview(pathCenterDivider)
         pathHeaderBar.addSubview(rightPathLabel)
+        pathHeaderBar.addSubview(saveRightBtn)
         pathHeaderBar.addSubview(unifiedPathLabel)
 
         // Virtualized diff table
@@ -627,6 +1029,13 @@ public final class FileDiffWindowController:
         diffScroll.drawsBackground = true
         diffScroll.borderType = .noBorder
         diffScroll.translatesAutoresizingMaskIntoConstraints = false
+        diffScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDiffScrollBoundsChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: diffScroll.contentView
+        )
 
         // Loading container
         loadingContainer.isHidden = true
@@ -811,12 +1220,28 @@ public final class FileDiffWindowController:
 
         let headerH = headerBar.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(44))
         headerBarHeightConstraint = headerH
-        let pathH = pathHeaderBar.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.textHeight(26))
+        let pathH = pathHeaderBar.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(28))
         pathHeaderHeightConstraint = pathH
         let modeH = modeSegmented.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(28))
         modeSegmentedHeightConstraint = modeH
         let ignoreH = ignoreWhitespaceBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
         ignoreWhitespaceHeightConstraint = ignoreH
+        let ignoreCaseH = ignoreCaseBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
+        ignoreCaseHeightConstraint = ignoreCaseH
+        let copyLRH = copyLeftToRightBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
+        copyLeftToRightHeightConstraint = copyLRH
+        let copyRLH = copyRightToLeftBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
+        copyRightToLeftHeightConstraint = copyRLH
+        let undoH = undoBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
+        undoHeightConstraint = undoH
+        let redoH = redoBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
+        redoHeightConstraint = redoH
+        let saveAllH = saveAllBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
+        saveAllHeightConstraint = saveAllH
+        let saveLeftH = saveLeftBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(22))
+        saveLeftHeightConstraint = saveLeftH
+        let saveRightH = saveRightBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(22))
+        saveRightHeightConstraint = saveRightH
         let prevH = prevHunkBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
         prevHunkHeightConstraint = prevH
         let nextH = nextHunkBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
@@ -876,6 +1301,12 @@ public final class FileDiffWindowController:
             rightControls.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
 
             ignoreH,
+            ignoreCaseH,
+            copyLRH,
+            copyRLH,
+            undoH,
+            redoH,
+            saveAllH,
             prevH,
             nextH,
             extH,
@@ -915,14 +1346,22 @@ public final class FileDiffWindowController:
             pathCenterDivider.widthAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
 
             leftPathLabel.leadingAnchor.constraint(equalTo: pathHeaderBar.leadingAnchor, constant: 12),
-            leftPathLabel.trailingAnchor.constraint(equalTo: pathCenterDivider.leadingAnchor, constant: -10),
+            leftPathLabel.trailingAnchor.constraint(lessThanOrEqualTo: saveLeftBtn.leadingAnchor, constant: -8),
             leftPathLabel.topAnchor.constraint(equalTo: pathHeaderBar.topAnchor),
             leftPathLabel.bottomAnchor.constraint(equalTo: pathHeaderBar.bottomAnchor),
 
+            saveLeftBtn.trailingAnchor.constraint(equalTo: pathCenterDivider.leadingAnchor, constant: -8),
+            saveLeftBtn.centerYAnchor.constraint(equalTo: pathHeaderBar.centerYAnchor),
+            saveLeftH,
+
             rightPathLabel.leadingAnchor.constraint(equalTo: pathCenterDivider.trailingAnchor, constant: 10),
-            rightPathLabel.trailingAnchor.constraint(equalTo: pathHeaderBar.trailingAnchor, constant: -12),
+            rightPathLabel.trailingAnchor.constraint(lessThanOrEqualTo: saveRightBtn.leadingAnchor, constant: -8),
             rightPathLabel.topAnchor.constraint(equalTo: pathHeaderBar.topAnchor),
             rightPathLabel.bottomAnchor.constraint(equalTo: pathHeaderBar.bottomAnchor),
+
+            saveRightBtn.trailingAnchor.constraint(equalTo: pathHeaderBar.trailingAnchor, constant: -10),
+            saveRightBtn.centerYAnchor.constraint(equalTo: pathHeaderBar.centerYAnchor),
+            saveRightH,
 
             unifiedPathLabel.leadingAnchor.constraint(equalTo: pathHeaderBar.leadingAnchor, constant: 12),
             unifiedPathLabel.trailingAnchor.constraint(equalTo: pathHeaderBar.trailingAnchor, constant: -12),
@@ -1030,15 +1469,22 @@ public final class FileDiffWindowController:
 
     // MARK: - Loading & State
 
-    public func reloadDiff() {
+    public func reloadDiff(discardUnsavedChanges: Bool = false) {
+        _ = commitInlineEdit()
+        if !discardUnsavedChanges, hasUnsavedChanges {
+            requestReloadFromDisk()
+            return
+        }
         diffTask?.cancel()
         cancelBinaryExcerptTask()
         intraLineSpanCache.removeAll()
         loadErrorMessage = nil
+        lastSaveErrorMessage = nil
         showLoadingState()
 
         var opts = diffOptions
         opts.ignoreWhitespace = ignoreWhitespace
+        opts.ignoreCase = ignoreCase
         opts.includeIntraLineHighlights = false
         let left = leftURL
         let right = rightURL
@@ -1057,11 +1503,51 @@ public final class FileDiffWindowController:
         }
     }
 
+    public func requestReloadFromDisk() {
+        _ = commitInlineEdit()
+        guard hasUnsavedChanges else {
+            reloadDiff(discardUnsavedChanges: true)
+            return
+        }
+        if let hook = unsavedChangesDecisionForTesting {
+            switch hook() {
+            case .save:
+                if saveAllChangesSynchronouslyForTesting() {
+                    reloadDiff(discardUnsavedChanges: true)
+                }
+            case .discard:
+                discardUnsavedChangesState()
+                reloadDiff(discardUnsavedChanges: true)
+            case .cancel:
+                return
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let decision = await self.resolveUnsavedChangesDecision(forReload: true)
+            switch decision {
+            case .save:
+                let saved = await self.saveAllChanges()
+                if saved {
+                    self.reloadDiff(discardUnsavedChanges: true)
+                }
+            case .discard:
+                self.discardUnsavedChangesState()
+                self.reloadDiff(discardUnsavedChanges: true)
+            case .cancel:
+                return
+            }
+        }
+    }
+
     public func applyDiffResult(_ result: FileDiffService.DiffResult, announce: Bool = false) {
         cancelBinaryExcerptTask()
+        cancelInlineEdit()
         intraLineSpanCache.removeAll()
         diffResult = result
         loadErrorMessage = nil
+        lastSaveErrorMessage = nil
         currentHunkIndex = 0
         loadingIndicator.stopAnimation(nil)
         loadingContainer.isHidden = true
@@ -1069,14 +1555,35 @@ public final class FileDiffWindowController:
 
         switch result {
         case .text(let document):
+            let extracted = FileDiffService.extractLines(from: document)
+            leftLines = extracted.leftLines
+            rightLines = extracted.rightLines
+            savedLeftLines = extracted.leftLines
+            savedRightLines = extracted.rightLines
+            leftFormat = document.left.textFormat
+            rightFormat = document.right.textFormat
+            leftPermissions = document.left.posixPermissions
+            rightPermissions = document.right.posixPermissions
+            leftModificationDate = document.left.modificationDate
+            rightModificationDate = document.right.modificationDate
+            isLeftReadOnly = document.left.isReadOnly
+            isRightReadOnly = document.right.isReadOnly
+            hasEditableBuffers = true
+            undoStack.removeAll()
+            redoStack.removeAll()
+            window?.isDocumentEdited = false
+
             binarySummaryContainer.isHidden = true
             diffScroll.isHidden = false
             modeSegmented.isEnabled = true
             ignoreWhitespaceBtn.isEnabled = true
+            ignoreCaseBtn.isEnabled = true
             updateDiffColumnWidth()
             diffTableView.reloadData()
             updateHunkNavigationControls()
             updateStatsHeader(for: document)
+            updatePathHeaderLabels()
+            updateEditingControlsState()
             if !document.hunks.isEmpty {
                 scrollToHunk(at: 0, announce: false)
             }
@@ -1085,11 +1592,25 @@ public final class FileDiffWindowController:
             }
 
         case .binary(let summary):
+            hasEditableBuffers = false
+            leftLines.removeAll()
+            rightLines.removeAll()
+            savedLeftLines.removeAll()
+            savedRightLines.removeAll()
+            undoStack.removeAll()
+            redoStack.removeAll()
+            isLeftReadOnly = true
+            isRightReadOnly = true
+            window?.isDocumentEdited = false
+
             diffScroll.isHidden = true
             binarySummaryContainer.isHidden = false
             modeSegmented.isEnabled = false
             ignoreWhitespaceBtn.isEnabled = false
+            ignoreCaseBtn.isEnabled = false
             updateHunkNavigationControls()
+            updatePathHeaderLabels()
+            updateEditingControlsState()
             populateBinarySummary(summary)
             if announce {
                 announceBinaryDiffSummary(summary)
@@ -1100,11 +1621,21 @@ public final class FileDiffWindowController:
     }
 
     internal func showLoadingState() {
+        cancelInlineEdit()
         diffScroll.isHidden = true
         binarySummaryContainer.isHidden = true
         errorContainer.isHidden = true
         loadingContainer.isHidden = false
         loadingIndicator.startAnimation(nil)
+        ignoreWhitespaceBtn.isEnabled = false
+        ignoreCaseBtn.isEnabled = false
+        copyLeftToRightBtn.isEnabled = false
+        copyRightToLeftBtn.isEnabled = false
+        undoBtn.isEnabled = false
+        redoBtn.isEnabled = false
+        saveAllBtn.isEnabled = false
+        saveLeftBtn.isEnabled = false
+        saveRightBtn.isEnabled = false
         prevHunkBtn.isEnabled = false
         nextHunkBtn.isEnabled = false
         hunkIndexLabel.stringValue = "0 / 0"
@@ -1116,8 +1647,17 @@ public final class FileDiffWindowController:
     }
 
     internal func showErrorState(_ message: String) {
+        cancelInlineEdit()
         intraLineSpanCache.removeAll()
         diffResult = nil
+        hasEditableBuffers = false
+        leftLines.removeAll()
+        rightLines.removeAll()
+        savedLeftLines.removeAll()
+        savedRightLines.removeAll()
+        undoStack.removeAll()
+        redoStack.removeAll()
+        window?.isDocumentEdited = false
         loadErrorMessage = message
         loadingIndicator.stopAnimation(nil)
         loadingContainer.isHidden = true
@@ -1126,7 +1666,11 @@ public final class FileDiffWindowController:
         errorContainer.isHidden = false
         errorDetailLabel.stringValue = message
         statsLabel.stringValue = GotooL10n.text("fileDiff.status.error", defaultValue: "Comparison failed")
+        ignoreWhitespaceBtn.isEnabled = false
+        ignoreCaseBtn.isEnabled = false
         updateHunkNavigationControls()
+        updatePathHeaderLabels()
+        updateEditingControlsState()
         announcementService.announce(
             message,
             priority: .high,
@@ -1140,6 +1684,7 @@ public final class FileDiffWindowController:
 
     public func setViewMode(_ mode: ViewMode) {
         guard mode != viewMode else { return }
+        _ = commitInlineEdit()
         viewMode = mode
         modeSegmented.selectedIndex = mode.rawValue
         updatePathHeaderVisibility()
@@ -1165,6 +1710,7 @@ public final class FileDiffWindowController:
     }
 
     public func toggleIgnoreWhitespace() {
+        _ = commitInlineEdit()
         ignoreWhitespace.toggle()
         ignoreWhitespaceBtn.isToggledOn = ignoreWhitespace
         let statusMessage =
@@ -1177,7 +1723,619 @@ public final class FileDiffWindowController:
             channel: .fileDiff,
             element: window
         )
-        reloadDiff()
+        if hasEditableBuffers {
+            recomputeDiffFromBuffers(preserveHunkIndex: currentHunkIndex)
+        } else {
+            reloadDiff(discardUnsavedChanges: true)
+        }
+    }
+
+    public func toggleIgnoreCase() {
+        _ = commitInlineEdit()
+        ignoreCase.toggle()
+        ignoreCaseBtn.isToggledOn = ignoreCase
+        let statusMessage =
+            ignoreCase
+            ? GotooL10n.text("fileDiff.a11y.ignoreCaseOn", defaultValue: "Ignore case enabled")
+            : GotooL10n.text("fileDiff.a11y.ignoreCaseOff", defaultValue: "Ignore case disabled")
+        announcementService.announce(
+            statusMessage,
+            priority: .low,
+            channel: .fileDiff,
+            element: window
+        )
+        if hasEditableBuffers {
+            recomputeDiffFromBuffers(preserveHunkIndex: currentHunkIndex)
+        } else {
+            reloadDiff(discardUnsavedChanges: true)
+        }
+    }
+
+    @discardableResult
+    public func copyActiveHunk(direction: FileDiffService.MergeDirection) -> Bool {
+        copyHunk(at: currentHunkIndex, direction: direction)
+    }
+
+    @discardableResult
+    public func copyHunk(at hunkIndex: Int, direction: FileDiffService.MergeDirection) -> Bool {
+        _ = commitInlineEdit()
+        guard hasEditableBuffers,
+            case .text(let document) = diffResult,
+            let hunk = document.hunks[safe: hunkIndex]
+        else {
+            return false
+        }
+        switch direction {
+        case .leftToRight:
+            guard !isRightReadOnly else { return false }
+        case .rightToLeft:
+            guard !isLeftReadOnly else { return false }
+        }
+
+        let actionDescription =
+            direction == .leftToRight
+            ? GotooL10n.text("fileDiff.a11y.mergedLeftToRight", defaultValue: "Copied change from left to right")
+            : GotooL10n.text("fileDiff.a11y.mergedRightToLeft", defaultValue: "Copied change from right to left")
+
+        pushUndoSnapshot(actionDescription: actionDescription)
+        let merged = FileDiffService.applyHunk(
+            hunk,
+            direction: direction,
+            leftLines: leftLines,
+            rightLines: rightLines
+        )
+        leftLines = merged.leftLines
+        rightLines = merged.rightLines
+        recomputeDiffFromBuffers(preserveHunkIndex: hunkIndex)
+        announcementService.announce(
+            actionDescription,
+            priority: .medium,
+            channel: .fileDiff,
+            element: window
+        )
+        return true
+    }
+
+    @discardableResult
+    public func undoEdit() -> Bool {
+        _ = commitInlineEdit()
+        guard hasEditableBuffers, let snapshot = undoStack.popLast() else { return false }
+        redoStack.append(
+            EditSnapshot(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                actionDescription: snapshot.actionDescription
+            )
+        )
+        leftLines = snapshot.leftLines
+        rightLines = snapshot.rightLines
+        recomputeDiffFromBuffers(preserveHunkIndex: currentHunkIndex)
+        announcementService.announce(
+            GotooL10n.text("fileDiff.a11y.undone", defaultValue: "Undid last edit"),
+            priority: .medium,
+            channel: .fileDiff,
+            element: window
+        )
+        return true
+    }
+
+    @discardableResult
+    public func redoEdit() -> Bool {
+        _ = commitInlineEdit()
+        guard hasEditableBuffers, let snapshot = redoStack.popLast() else { return false }
+        undoStack.append(
+            EditSnapshot(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                actionDescription: snapshot.actionDescription
+            )
+        )
+        leftLines = snapshot.leftLines
+        rightLines = snapshot.rightLines
+        recomputeDiffFromBuffers(preserveHunkIndex: currentHunkIndex)
+        announcementService.announce(
+            GotooL10n.text("fileDiff.a11y.redone", defaultValue: "Redid edit"),
+            priority: .medium,
+            channel: .fileDiff,
+            element: window
+        )
+        return true
+    }
+
+    private func pushUndoSnapshot(actionDescription: String) {
+        undoStack.append(
+            EditSnapshot(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                actionDescription: actionDescription
+            )
+        )
+        redoStack.removeAll()
+    }
+
+    private func recomputeDiffFromBuffers(preserveHunkIndex: Int?) {
+        guard hasEditableBuffers else { return }
+        intraLineSpanCache.removeAll()
+
+        let leftSize = Int64(FileDiffService.joinLines(leftLines, format: leftFormat).utf8.count)
+        let rightSize = Int64(FileDiffService.joinLines(rightLines, format: rightFormat).utf8.count)
+        let leftMeta = FileDiffService.FileMetadata(
+            url: leftURL,
+            fileName: leftDisplayName,
+            fileSizeBytes: leftSize,
+            modificationDate: leftModificationDate,
+            isReadOnly: isLeftReadOnly,
+            posixPermissions: leftPermissions,
+            textFormat: leftFormat
+        )
+        let rightMeta = FileDiffService.FileMetadata(
+            url: rightURL,
+            fileName: rightDisplayName,
+            fileSizeBytes: rightSize,
+            modificationDate: rightModificationDate,
+            isReadOnly: isRightReadOnly,
+            posixPermissions: rightPermissions,
+            textFormat: rightFormat
+        )
+
+        var opts = diffOptions
+        opts.ignoreWhitespace = ignoreWhitespace
+        opts.ignoreCase = ignoreCase
+        opts.includeIntraLineHighlights = false
+
+        guard
+            let document = try? FileDiffService.computeTextDiff(
+                leftLines: leftLines,
+                rightLines: rightLines,
+                leftMetadata: leftMeta,
+                rightMetadata: rightMeta,
+                options: opts
+            )
+        else {
+            return
+        }
+
+        diffResult = .text(document)
+        if document.hunks.isEmpty {
+            currentHunkIndex = 0
+        } else {
+            currentHunkIndex = min(max(0, preserveHunkIndex ?? currentHunkIndex), document.hunks.count - 1)
+        }
+        window?.isDocumentEdited = hasUnsavedChanges
+        updateDiffColumnWidth()
+        diffTableView.reloadData()
+        updateHunkNavigationControls()
+        updateStatsHeader(for: document)
+        updatePathHeaderLabels()
+        updateEditingControlsState()
+        rebuildKeyViewLoop()
+    }
+
+    // MARK: - Inline Single-Line Editing
+
+    @discardableResult
+    public func beginInlineEditForSelectedRow() -> Bool {
+        guard viewMode == .sideBySide,
+            hasEditableBuffers,
+            !isInlineEditing,
+            case .text(let document) = diffResult
+        else {
+            return false
+        }
+        let selectedRow = diffTableView.selectedRow
+        guard selectedRow >= 0, let row = document.sideBySideRows[safe: selectedRow] else {
+            return false
+        }
+        if !isRightReadOnly, row.rightLineNumber != nil {
+            return beginInlineEdit(row: selectedRow, side: .right)
+        }
+        if !isLeftReadOnly, row.leftLineNumber != nil {
+            return beginInlineEdit(row: selectedRow, side: .left)
+        }
+        return false
+    }
+
+    @discardableResult
+    public func beginInlineEdit(row: Int, side: EditSide) -> Bool {
+        _ = commitInlineEdit()
+        guard viewMode == .sideBySide,
+            hasEditableBuffers,
+            case .text(let document) = diffResult,
+            let item = document.sideBySideRows[safe: row]
+        else {
+            return false
+        }
+        if side == .left && isLeftReadOnly { return false }
+        if side == .right && isRightReadOnly { return false }
+
+        let lineNumber = (side == .left) ? item.leftLineNumber : item.rightLineNumber
+        guard let lineNumber, lineNumber >= 1 else { return false }
+        let lineIndex = lineNumber - 1
+        let sourceLines = (side == .left) ? leftLines : rightLines
+        guard sourceLines.indices.contains(lineIndex) else { return false }
+
+        let originalText = sourceLines[lineIndex]
+        let rowRect = diffTableView.rect(ofRow: row)
+        let rowWidth = max(rowRect.width, diffTableView.bounds.width, 400)
+        let rowHeight = max(rowRect.height, diffTableView.rowHeight)
+        let halfW = floor(rowWidth / 2)
+        let dividerW = DesignTokens.strokeHairline
+        let rightStart = halfW + dividerW
+        let gutterW = SideBySideDiffRowCell.scaledGutterWidth()
+        let markerW = SideBySideDiffRowCell.scaledMarkerWidth()
+
+        let editorFrame: NSRect
+        if side == .left {
+            let x = gutterW + markerW + 4
+            editorFrame = NSRect(
+                x: x,
+                y: rowRect.origin.y,
+                width: max(40, halfW - x - 8),
+                height: rowHeight
+            )
+        } else {
+            let x = rightStart + gutterW + markerW + 4
+            editorFrame = NSRect(
+                x: x,
+                y: rowRect.origin.y,
+                width: max(40, rowWidth - x - 8),
+                height: rowHeight
+            )
+        }
+
+        let theme = AppState.shared.resolvedTheme
+        let textField = NSTextField(frame: editorFrame)
+        textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        textField.isEditable = true
+        textField.isSelectable = true
+        textField.isBordered = false
+        textField.drawsBackground = true
+        textField.backgroundColor = theme.inputBackground
+        textField.focusRingType = .none
+        textField.font = DesignTokens.fontMonospace(11.5)
+        textField.textColor = theme.inkPrimary
+        textField.stringValue = originalText
+        textField.delegate = self
+        textField.wantsLayer = true
+        textField.layer?.cornerRadius = 3
+        textField.layer?.borderWidth = DesignTokens.strokeRegular
+        textField.layer?.borderColor = theme.accent.cgColor
+        textField.setAccessibilityLabel(
+            String(
+                format: GotooL10n.text("fileDiff.a11y.inlineEditor", defaultValue: "Edit line %d"),
+                lineNumber
+            )
+        )
+
+        diffTableView.addSubview(textField)
+        inlineEditSession = InlineEditSession(
+            row: row,
+            side: side,
+            lineIndex: lineIndex,
+            originalText: originalText,
+            field: textField
+        )
+        window?.makeFirstResponder(textField)
+        textField.currentEditor()?.selectAll(nil)
+        return true
+    }
+
+    @discardableResult
+    public func commitInlineEdit() -> Bool {
+        endInlineEdit(commit: true)
+    }
+
+    public func cancelInlineEdit() {
+        _ = endInlineEdit(commit: false)
+    }
+
+    @discardableResult
+    private func endInlineEdit(commit: Bool) -> Bool {
+        guard !isEndingInlineEdit, let session = inlineEditSession else { return false }
+        isEndingInlineEdit = true
+        defer { isEndingInlineEdit = false }
+
+        let submittedText = session.field.stringValue
+        inlineEditSession = nil
+        session.field.delegate = nil
+        session.field.removeFromSuperview()
+        if window?.firstResponder === session.field || window?.firstResponder === session.field.currentEditor() {
+            window?.makeFirstResponder(diffTableView)
+        }
+
+        guard commit else { return false }
+        let updatedLines: [String]
+        switch session.side {
+        case .left:
+            guard !isLeftReadOnly else { return false }
+            updatedLines = FileDiffService.replaceLine(at: session.lineIndex, with: submittedText, in: leftLines)
+            guard updatedLines != leftLines else { return false }
+            pushUndoSnapshot(
+                actionDescription: GotooL10n.text("fileDiff.a11y.inlineEditedLeft", defaultValue: "Edited line in left file")
+            )
+            leftLines = updatedLines
+        case .right:
+            guard !isRightReadOnly else { return false }
+            updatedLines = FileDiffService.replaceLine(at: session.lineIndex, with: submittedText, in: rightLines)
+            guard updatedLines != rightLines else { return false }
+            pushUndoSnapshot(
+                actionDescription: GotooL10n.text("fileDiff.a11y.inlineEditedRight", defaultValue: "Edited line in right file")
+            )
+            rightLines = updatedLines
+        }
+
+        recomputeDiffFromBuffers(preserveHunkIndex: currentHunkIndex)
+        let message =
+            session.side == .left
+            ? GotooL10n.text("fileDiff.a11y.inlineEditedLeft", defaultValue: "Edited line in left file")
+            : GotooL10n.text("fileDiff.a11y.inlineEditedRight", defaultValue: "Edited line in right file")
+        announcementService.announce(message, priority: .low, channel: .fileDiff, element: window)
+        return true
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            _ = commitInlineEdit()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            cancelInlineEdit()
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        _ = commitInlineEdit()
+    }
+
+    @objc
+    private func handleDiffScrollBoundsChanged() {
+        if inlineEditSession != nil {
+            _ = commitInlineEdit()
+        }
+    }
+
+    // MARK: - Saving & Conflict Resolution
+
+    public func triggerSaveAll() {
+        Task { @MainActor [weak self] in
+            _ = await self?.saveAllChanges()
+        }
+    }
+
+    public func triggerSave(side: EditSide) {
+        Task { @MainActor [weak self] in
+            _ = await self?.saveChanges(side: side)
+        }
+    }
+
+    @discardableResult
+    public func saveAllChanges(forceOverwrite: Bool = false) async -> Bool {
+        _ = commitInlineEdit()
+        var allSucceeded = true
+        if isLeftDirty {
+            let leftSaved = await saveChanges(side: .left, forceOverwrite: forceOverwrite)
+            allSucceeded = allSucceeded && leftSaved
+        }
+        if isRightDirty {
+            let rightSaved = await saveChanges(side: .right, forceOverwrite: forceOverwrite)
+            allSucceeded = allSucceeded && rightSaved
+        }
+        return allSucceeded
+    }
+
+    @discardableResult
+    public func saveChanges(side: EditSide, forceOverwrite: Bool = false) async -> Bool {
+        _ = commitInlineEdit()
+        guard hasEditableBuffers else { return false }
+        let isReadOnly = (side == .left) ? isLeftReadOnly : isRightReadOnly
+        guard !isReadOnly else {
+            let message = FileDiffService.SaveError.readOnlyFile.localizedDescription
+            lastSaveErrorMessage = message
+            announcementService.announce(message, priority: .high, channel: .fileDiff, element: window)
+            return false
+        }
+
+        let targetURL = (side == .left) ? leftURL : rightURL
+        let linesToSave = (side == .left) ? leftLines : rightLines
+        let format = (side == .left) ? leftFormat : rightFormat
+        let expectedDate = (side == .left) ? leftModificationDate : rightModificationDate
+        let perms = (side == .left) ? leftPermissions : rightPermissions
+
+        do {
+            let savedInfo = try FileDiffService.saveLines(
+                linesToSave,
+                format: format,
+                to: targetURL,
+                expectedModificationDate: expectedDate,
+                permissions: perms,
+                forceOverwrite: forceOverwrite
+            )
+            completeSuccessfulSave(side: side, lines: linesToSave, savedInfo: savedInfo)
+            return true
+        } catch FileDiffService.SaveError.externalModificationDetected {
+            let decision = await resolveExternalConflictDecision(for: side)
+            switch decision {
+            case .overwrite:
+                return await saveChanges(side: side, forceOverwrite: true)
+            case .reloadFromDisk:
+                reloadDiff(discardUnsavedChanges: true)
+                return false
+            case .cancel:
+                return false
+            }
+        } catch {
+            let message = error.localizedDescription
+            lastSaveErrorMessage = message
+            announcementService.announce(message, priority: .high, channel: .fileDiff, element: window)
+            if let handler = saveErrorHandlerForTesting {
+                handler(message)
+            } else {
+                await presentSaveErrorAlert(message: message)
+            }
+            return false
+        }
+    }
+
+    private func saveAllChangesSynchronouslyForTesting() -> Bool {
+        var allSucceeded = true
+        if isLeftDirty {
+            allSucceeded = saveChangesSynchronouslyForTesting(side: .left) && allSucceeded
+        }
+        if isRightDirty {
+            allSucceeded = saveChangesSynchronouslyForTesting(side: .right) && allSucceeded
+        }
+        return allSucceeded
+    }
+
+    private func saveChangesSynchronouslyForTesting(side: EditSide, forceOverwrite: Bool = false) -> Bool {
+        guard hasEditableBuffers else { return false }
+        let isReadOnly = (side == .left) ? isLeftReadOnly : isRightReadOnly
+        guard !isReadOnly else { return false }
+
+        let targetURL = (side == .left) ? leftURL : rightURL
+        let linesToSave = (side == .left) ? leftLines : rightLines
+        let format = (side == .left) ? leftFormat : rightFormat
+        let expectedDate = (side == .left) ? leftModificationDate : rightModificationDate
+        let perms = (side == .left) ? leftPermissions : rightPermissions
+
+        do {
+            let savedInfo = try FileDiffService.saveLines(
+                linesToSave,
+                format: format,
+                to: targetURL,
+                expectedModificationDate: expectedDate,
+                permissions: perms,
+                forceOverwrite: forceOverwrite
+            )
+            completeSuccessfulSave(side: side, lines: linesToSave, savedInfo: savedInfo)
+            return true
+        } catch FileDiffService.SaveError.externalModificationDetected {
+            if let hook = externalConflictDecisionForTesting {
+                switch hook(side) {
+                case .overwrite:
+                    return saveChangesSynchronouslyForTesting(side: side, forceOverwrite: true)
+                case .reloadFromDisk:
+                    reloadDiff(discardUnsavedChanges: true)
+                    return false
+                case .cancel:
+                    return false
+                }
+            }
+            return false
+        } catch {
+            let message = error.localizedDescription
+            lastSaveErrorMessage = message
+            saveErrorHandlerForTesting?(message)
+            return false
+        }
+    }
+
+    private func completeSuccessfulSave(
+        side: EditSide,
+        lines: [String],
+        savedInfo: FileDiffService.SavedFileInfo
+    ) {
+        lastSaveErrorMessage = nil
+        switch side {
+        case .left:
+            savedLeftLines = lines
+            leftModificationDate = savedInfo.modificationDate
+            leftPermissions = savedInfo.posixPermissions
+            onDidSaveFile?(leftURL)
+        case .right:
+            savedRightLines = lines
+            rightModificationDate = savedInfo.modificationDate
+            rightPermissions = savedInfo.posixPermissions
+            onDidSaveFile?(rightURL)
+        }
+        window?.isDocumentEdited = hasUnsavedChanges
+        updatePathHeaderLabels()
+        updateEditingControlsState()
+        let fileName = (side == .left) ? leftDisplayName : rightDisplayName
+        let savedMessage = String(
+            format: GotooL10n.text("fileDiff.a11y.savedFile", defaultValue: "Saved %@"),
+            fileName
+        )
+        announcementService.announce(savedMessage, priority: .medium, channel: .fileDiff, element: window)
+        rebuildKeyViewLoop()
+    }
+
+    private func resolveUnsavedChangesDecision(forReload: Bool) async -> UnsavedChangesDecision {
+        if let hook = unsavedChangesDecisionForTesting {
+            return hook()
+        }
+        let title =
+            forReload
+            ? GotooL10n.text("fileDiff.alert.reloadUnsavedTitle", defaultValue: "Save changes before reloading?")
+            : GotooL10n.text("fileDiff.alert.closeUnsavedTitle", defaultValue: "Do you want to save your changes?")
+        let message = GotooL10n.text(
+            "fileDiff.alert.unsavedMessage",
+            defaultValue: "Your unsaved diff edits will be lost if you don't save them."
+        )
+        let buttons = [
+            GotooL10n.text("fileDiff.action.save", defaultValue: "Save"),
+            GotooL10n.text("fileDiff.action.discard", defaultValue: "Discard"),
+            GotooL10n.text("fileDiff.action.cancel", defaultValue: "Cancel"),
+        ]
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: title,
+            message: message,
+            buttons: buttons,
+            style: .warning
+        )
+        switch response {
+        case .alertFirstButtonReturn: return .save
+        case .alertSecondButtonReturn: return .discard
+        default: return .cancel
+        }
+    }
+
+    private func resolveExternalConflictDecision(for side: EditSide) async -> ExternalConflictDecision {
+        if let hook = externalConflictDecisionForTesting {
+            return hook(side)
+        }
+        let fileName = (side == .left) ? leftDisplayName : rightDisplayName
+        let title = String(
+            format: GotooL10n.text(
+                "fileDiff.alert.conflictTitle",
+                defaultValue: "\"%@\" was modified on disk."
+            ),
+            fileName
+        )
+        let message = GotooL10n.text(
+            "fileDiff.alert.conflictMessage",
+            defaultValue: "Another app updated this file after you opened it. Choose whether to overwrite it or reload the latest version from disk."
+        )
+        let buttons = [
+            GotooL10n.text("fileDiff.action.overwrite", defaultValue: "Overwrite"),
+            GotooL10n.text("fileDiff.action.reload", defaultValue: "Reload from Disk"),
+            GotooL10n.text("fileDiff.action.cancel", defaultValue: "Cancel"),
+        ]
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: title,
+            message: message,
+            buttons: buttons,
+            style: .warning
+        )
+        switch response {
+        case .alertFirstButtonReturn: return .overwrite
+        case .alertSecondButtonReturn: return .reloadFromDisk
+        default: return .cancel
+        }
+    }
+
+    private func presentSaveErrorAlert(message: String) async {
+        _ = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: GotooL10n.text("fileDiff.alert.saveErrorTitle", defaultValue: "Unable to Save File"),
+            message: message,
+            buttons: [GotooL10n.text("fileDiff.action.ok", defaultValue: "OK")],
+            style: .critical
+        )
     }
 
     public func jumpToNextHunk() {
@@ -1222,6 +2380,46 @@ public final class FileDiffWindowController:
     }
 
     @objc
+    private func actToggleIgnoreCase() {
+        toggleIgnoreCase()
+    }
+
+    @objc
+    private func actCopyLeftToRight() {
+        _ = copyActiveHunk(direction: .leftToRight)
+    }
+
+    @objc
+    private func actCopyRightToLeft() {
+        _ = copyActiveHunk(direction: .rightToLeft)
+    }
+
+    @objc
+    private func actUndo() {
+        _ = undoEdit()
+    }
+
+    @objc
+    private func actRedo() {
+        _ = redoEdit()
+    }
+
+    @objc
+    private func actSaveAll() {
+        triggerSaveAll()
+    }
+
+    @objc
+    private func actSaveLeft() {
+        triggerSave(side: .left)
+    }
+
+    @objc
+    private func actSaveRight() {
+        triggerSave(side: .right)
+    }
+
+    @objc
     private func actPreviousHunk() {
         jumpToPreviousHunk()
     }
@@ -1233,7 +2431,7 @@ public final class FileDiffWindowController:
 
     @objc
     private func actRetry() {
-        reloadDiff()
+        reloadDiff(discardUnsavedChanges: true)
     }
 
     @objc
@@ -1329,9 +2527,52 @@ public final class FileDiffWindowController:
     private func updatePathHeaderVisibility() {
         let isSideBySide = (viewMode == .sideBySide)
         leftPathLabel.isHidden = !isSideBySide
+        saveLeftBtn.isHidden = !isSideBySide
         pathCenterDivider.isHidden = !isSideBySide
         rightPathLabel.isHidden = !isSideBySide
+        saveRightBtn.isHidden = !isSideBySide
         unifiedPathLabel.isHidden = isSideBySide
+    }
+
+    private func updatePathHeaderLabels() {
+        let editedTag = GotooL10n.text("fileDiff.status.edited", defaultValue: "Edited")
+        let readOnlyTag = GotooL10n.text("fileDiff.status.readOnly", defaultValue: "Read-Only")
+
+        let leftPrefix = isLeftDirty ? "• " : ""
+        let leftSuffix = isLeftReadOnly ? " (\(readOnlyTag))" : (isLeftDirty ? " — \(editedTag)" : "")
+        leftPathLabel.stringValue = "\(leftPrefix)\(leftURL.path)\(leftSuffix)"
+
+        let rightPrefix = isRightDirty ? "• " : ""
+        let rightSuffix = isRightReadOnly ? " (\(readOnlyTag))" : (isRightDirty ? " — \(editedTag)" : "")
+        rightPathLabel.stringValue = "\(rightPrefix)\(rightURL.path)\(rightSuffix)"
+
+        let leftUni = isLeftDirty ? "• \(leftDisplayName)" : leftDisplayName
+        let rightUni = isRightDirty ? "• \(rightDisplayName)" : rightDisplayName
+        unifiedPathLabel.stringValue = "\(leftUni)  →  \(rightUni)"
+    }
+
+    private func updateEditingControlsState() {
+        let hasTextHunks: Bool
+        if case .text(let doc) = diffResult, !doc.hunks.isEmpty {
+            hasTextHunks = true
+        } else {
+            hasTextHunks = false
+        }
+
+        copyLeftToRightBtn.isEnabled = hasEditableBuffers && hasTextHunks && !isRightReadOnly
+        copyRightToLeftBtn.isEnabled = hasEditableBuffers && hasTextHunks && !isLeftReadOnly
+        undoBtn.isEnabled = hasEditableBuffers && canUndo
+        redoBtn.isEnabled = hasEditableBuffers && canRedo
+
+        saveLeftBtn.isEnabled = hasEditableBuffers && isLeftDirty && !isLeftReadOnly
+        saveLeftBtn.style = saveLeftBtn.isEnabled ? .accent : .neutral
+
+        saveRightBtn.isEnabled = hasEditableBuffers && isRightDirty && !isRightReadOnly
+        saveRightBtn.style = saveRightBtn.isEnabled ? .accent : .neutral
+
+        let canSaveAny = hasEditableBuffers && ((isLeftDirty && !isLeftReadOnly) || (isRightDirty && !isRightReadOnly))
+        saveAllBtn.isEnabled = canSaveAny
+        saveAllBtn.style = canSaveAny ? .accent : .neutral
     }
 
     private func updateHunkNavigationControls() {
@@ -1700,6 +2941,14 @@ public final class FileDiffWindowController:
         errorDetailLabel.textColor = theme.inkSecondary
 
         ignoreWhitespaceBtn.applyTheme()
+        ignoreCaseBtn.applyTheme()
+        copyLeftToRightBtn.applyTheme()
+        copyRightToLeftBtn.applyTheme()
+        undoBtn.applyTheme()
+        redoBtn.applyTheme()
+        saveAllBtn.applyTheme()
+        saveLeftBtn.applyTheme()
+        saveRightBtn.applyTheme()
         prevHunkBtn.applyTheme()
         nextHunkBtn.applyTheme()
         externalToolBtn.applyTheme()
@@ -1717,6 +2966,8 @@ public final class FileDiffWindowController:
         leftPathLabel.font = DesignTokens.fontSmall(11.0)
         rightPathLabel.font = DesignTokens.fontSmall(11.0)
         unifiedPathLabel.font = DesignTokens.fontSmall(11.0)
+        saveLeftBtn.font = DesignTokens.fontMicro(10.5)
+        saveRightBtn.font = DesignTokens.fontMicro(10.5)
         loadingLabel.font = DesignTokens.fontSmall(12.0)
         binaryTitleLabel.font = DesignTokens.fontTitle(14.0)
         binaryReasonLabel.font = DesignTokens.fontSmall(12.0)
@@ -1735,9 +2986,17 @@ public final class FileDiffWindowController:
         errorDetailLabel.font = DesignTokens.fontSmall(12.0)
 
         headerBarHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(44)
-        pathHeaderHeightConstraint?.constant = GotooScaledSheetLayout.textHeight(26)
+        pathHeaderHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(28)
         modeSegmentedHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(28)
         ignoreWhitespaceHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        ignoreCaseHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        copyLeftToRightHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        copyRightToLeftHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        undoHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        redoHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        saveAllHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        saveLeftHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(22)
+        saveRightHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(22)
         prevHunkHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
         nextHunkHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
         externalToolHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
@@ -1766,7 +3025,8 @@ public final class FileDiffWindowController:
         let computed = FileDiffService.computeIntraLineSpans(
             left: leftText,
             right: rightText,
-            maxLength: diffOptions.maxIntraLineLength
+            maxLength: diffOptions.maxIntraLineLength,
+            ignoreCase: ignoreCase
         )
         intraLineSpanCache[item.id] = computed
         return computed
@@ -1831,14 +3091,35 @@ public final class FileDiffWindowController:
             guard let item = document.sideBySideRows[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, SideBySideDiffRowCell.self)
             let isActiveHunk = (item.hunkIndex == currentHunkIndex && !document.hunks.isEmpty)
+            let isFirstRowOfHunk: Bool
+            if let hunkIndex = item.hunkIndex, let hunk = document.hunks[safe: hunkIndex] {
+                isFirstRowOfHunk = (hunk.sideBySideRowRange.lowerBound == row)
+            } else {
+                isFirstRowOfHunk = false
+            }
             let spans = resolvedSideBySideHighlights(for: item)
             cell.configure(
                 row: item,
                 leftHighlights: spans.left,
                 rightHighlights: spans.right,
                 isActiveHunk: isActiveHunk,
+                isFirstRowOfHunk: isFirstRowOfHunk,
+                canMergeLeftToRight: hasEditableBuffers && !isRightReadOnly,
+                canMergeRightToLeft: hasEditableBuffers && !isLeftReadOnly,
                 theme: theme
             )
+            let capturedHunkIndex = item.hunkIndex
+            cell.onCopyLeftToRight = { [weak self] in
+                guard let capturedHunkIndex else { return }
+                _ = self?.copyHunk(at: capturedHunkIndex, direction: .leftToRight)
+            }
+            cell.onCopyRightToLeft = { [weak self] in
+                guard let capturedHunkIndex else { return }
+                _ = self?.copyHunk(at: capturedHunkIndex, direction: .rightToLeft)
+            }
+            cell.onDoubleClickSide = { [weak self] side in
+                _ = self?.beginInlineEdit(row: row, side: side)
+            }
             return cell
         } else {
             guard let item = document.unifiedRows[safe: row] else { return nil }
@@ -1920,12 +3201,45 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
     private let rightMarkerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byTruncatingTail)
     private let rightCodeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.5), lineBreakMode: .byTruncatingTail)
 
+    private let copyRightToLeftBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.left",
+        style: .neutral,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("fileDiff.tooltip.copyRightToLeft", defaultValue: "Copy Right to Left (⌥←)")
+    )
+    private let copyLeftToRightBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.right",
+        style: .neutral,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("fileDiff.tooltip.copyLeftToRight", defaultValue: "Copy Left to Right (⌥→)")
+    )
+    private var showsInlineMergeButtons = false
+
+    var onCopyLeftToRight: (() -> Void)?
+    var onCopyRightToLeft: (() -> Void)?
+    var onDoubleClickSide: ((FileDiffWindowController.EditSide) -> Void)?
+
+    internal var copyLeftToRightButtonForTesting: GotooPillButton { copyLeftToRightBtn }
+    internal var copyRightToLeftButtonForTesting: GotooPillButton { copyRightToLeftBtn }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         leftLineLabel.alignment = .right
         rightLineLabel.alignment = .right
         leftMarkerLabel.alignment = .center
         rightMarkerLabel.alignment = .center
+
+        for btn in [copyRightToLeftBtn, copyLeftToRightBtn] {
+            btn.horizontalPadding = 2
+            btn.verticalPadding = 1
+            btn.symbolPointSize = 9.5
+            btn.isHidden = true
+            btn.target = self
+        }
+        copyRightToLeftBtn.action = #selector(actCopyRightToLeft)
+        copyLeftToRightBtn.action = #selector(actCopyLeftToRight)
 
         let subviewsToAdd: [NSView] = [
             leftBg,
@@ -1935,6 +3249,8 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
             leftLineLabel,
             leftMarkerLabel,
             leftCodeLabel,
+            copyRightToLeftBtn,
+            copyLeftToRightBtn,
             rightLineLabel,
             rightMarkerLabel,
             rightCodeLabel,
@@ -1946,6 +3262,27 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc
+    private func actCopyLeftToRight() {
+        onCopyLeftToRight?()
+    }
+
+    @objc
+    private func actCopyRightToLeft() {
+        onCopyRightToLeft?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            let point = convert(event.locationInWindow, from: nil)
+            let halfW = floor(bounds.width / 2)
+            let side: FileDiffWindowController.EditSide = point.x < halfW ? .left : .right
+            onDoubleClickSide?(side)
+            return
+        }
+        super.mouseDown(with: event)
+    }
 
     override func isAccessibilityElement() -> Bool { true }
 
@@ -1969,7 +3306,14 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
         leftLineLabel.frame = NSRect(x: 4, y: 0, width: gutterW - 4, height: h)
         leftMarkerLabel.frame = NSRect(x: gutterW + 2, y: 0, width: markerW, height: h)
         let leftCodeX = gutterW + markerW + 4
-        leftCodeLabel.frame = NSRect(x: leftCodeX, y: 0, width: max(10, halfW - leftCodeX - 8), height: h)
+        let mergeReservedW: CGFloat = showsInlineMergeButtons ? 44 : 8
+        leftCodeLabel.frame = NSRect(x: leftCodeX, y: 0, width: max(10, halfW - leftCodeX - mergeReservedW), height: h)
+
+        let btnH = max(16, h - 2)
+        let btnW: CGFloat = 18
+        let btnY = floor((h - btnH) / 2)
+        copyLeftToRightBtn.frame = NSRect(x: max(leftCodeX, halfW - btnW - 2), y: btnY, width: btnW, height: btnH)
+        copyRightToLeftBtn.frame = NSRect(x: max(leftCodeX, halfW - btnW * 2 - 4), y: btnY, width: btnW, height: btnH)
 
         rightLineLabel.frame = NSRect(x: rightStart + 4, y: 0, width: gutterW - 4, height: h)
         rightMarkerLabel.frame = NSRect(x: rightStart + gutterW + 2, y: 0, width: markerW, height: h)
@@ -1985,12 +3329,23 @@ internal final class SideBySideDiffRowCell: NSTableCellView {
         leftHighlights: [FileDiffService.IntraLineSpan]? = nil,
         rightHighlights: [FileDiffService.IntraLineSpan]? = nil,
         isActiveHunk: Bool,
+        isFirstRowOfHunk: Bool = false,
+        canMergeLeftToRight: Bool = false,
+        canMergeRightToLeft: Bool = false,
         theme: ResolvedTheme
     ) {
         let diffPalette = theme.diffColors
         centerDivider.lineColor = theme.hairline
         activeHunkBar.backgroundColor = isActiveHunk ? theme.accent : .clear
         activeHunkBar.isHidden = !isActiveHunk
+
+        showsInlineMergeButtons = isFirstRowOfHunk && (canMergeLeftToRight || canMergeRightToLeft)
+        copyLeftToRightBtn.isHidden = !showsInlineMergeButtons
+        copyRightToLeftBtn.isHidden = !showsInlineMergeButtons
+        copyLeftToRightBtn.isEnabled = canMergeLeftToRight
+        copyRightToLeftBtn.isEnabled = canMergeRightToLeft
+        copyLeftToRightBtn.applyTheme()
+        copyRightToLeftBtn.applyTheme()
 
         leftLineLabel.font = DesignTokens.fontMonoDigits(10.5)
         rightLineLabel.font = DesignTokens.fontMonoDigits(10.5)

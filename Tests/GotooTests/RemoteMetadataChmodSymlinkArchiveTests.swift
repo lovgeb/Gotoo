@@ -462,4 +462,427 @@ struct RemoteMetadataChmodSymlinkArchiveTests {
         #expect(unsupportedMultiInfo.isPermissionsEditable == false)
         #expect(unsupportedMultiInfo.isApplyEnclosedEnabled == false)
     }
+
+    @Test("effectiveDirectoryMode adds execute bits only where matching read bits are set and preserves special bits")
+    func effectiveDirectoryModeCalculation() {
+        #expect(NetworkService.effectiveDirectoryMode(from: 0o644, addDirectoryExecuteBit: true) == 0o755)
+        #expect(NetworkService.effectiveDirectoryMode(from: 0o640, addDirectoryExecuteBit: true) == 0o750)
+        #expect(NetworkService.effectiveDirectoryMode(from: 0o600, addDirectoryExecuteBit: true) == 0o700)
+        #expect(NetworkService.effectiveDirectoryMode(from: 0o200, addDirectoryExecuteBit: true) == 0o200)
+        #expect(NetworkService.effectiveDirectoryMode(from: 0o4644, addDirectoryExecuteBit: true) == 0o4755)
+        #expect(NetworkService.effectiveDirectoryMode(from: 0o644, addDirectoryExecuteBit: false) == 0o644)
+    }
+
+    @Test("buildSFTPRecursiveChmodCommands respects RemoteRecursiveScope and addDirectoryExecuteBit while skipping symlinks")
+    func sftpRecursiveChmodScopesAndAddDirectoryExecuteBit() throws {
+        let cfg = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "example.com", port: 22, username: "dev")
+        let subURL = try #require(NetworkService.buildSFTPURL(config: cfg, remotePath: "/srv/web/sub"))
+        let fileURL = try #require(NetworkService.buildSFTPURL(config: cfg, remotePath: "/srv/web/index.html"))
+        let linkURL = try #require(NetworkService.buildSFTPURL(config: cfg, remotePath: "/srv/web/current"))
+        let nestedFileURL = try #require(NetworkService.buildSFTPURL(config: cfg, remotePath: "/srv/web/sub/app.js"))
+
+        let tree: [String: [FileEntry]] = [
+            "/srv/web": [
+                FileEntry(url: subURL, name: "sub", isDirectory: true, isRemote: true),
+                FileEntry(url: fileURL, name: "index.html", isDirectory: false, isRemote: true),
+                FileEntry(url: linkURL, name: "current", isDirectory: true, isSymlink: true, isRemote: true, symlinkTarget: "/srv/other"),
+            ],
+            "/srv/web/sub": [
+                FileEntry(url: nestedFileURL, name: "app.js", isDirectory: false, isRemote: true)
+            ],
+        ]
+
+        let allWithX = try NetworkService.buildSFTPRecursiveChmodCommands(
+            rootPath: "/srv/web",
+            mode: 0o644,
+            scope: .all,
+            addDirectoryExecuteBit: true,
+            childrenProvider: { dir in .success(tree[dir] ?? []) }
+        ).get()
+        #expect(allWithX.contains("chmod 755 \"/srv/web\""))
+        #expect(allWithX.contains("chmod 755 \"/srv/web/sub\""))
+        #expect(allWithX.contains("chmod 644 \"/srv/web/index.html\""))
+        #expect(allWithX.contains("chmod 644 \"/srv/web/sub/app.js\""))
+        #expect(!allWithX.contains { $0.contains("current") })
+
+        let filesOnly = try NetworkService.buildSFTPRecursiveChmodCommands(
+            rootPath: "/srv/web",
+            mode: 0o644,
+            scope: .filesOnly,
+            addDirectoryExecuteBit: true,
+            childrenProvider: { dir in .success(tree[dir] ?? []) }
+        ).get()
+        #expect(
+            filesOnly == ["chmod 644 \"/srv/web/sub/app.js\"", "chmod 644 \"/srv/web/index.html\""]
+                || Set(filesOnly) == Set(["chmod 644 \"/srv/web/index.html\"", "chmod 644 \"/srv/web/sub/app.js\""]))
+        #expect(!filesOnly.contains { $0.contains("\"/srv/web\"") || $0.contains("\"/srv/web/sub\"") })
+
+        let dirsOnly = try NetworkService.buildSFTPRecursiveChmodCommands(
+            rootPath: "/srv/web",
+            mode: 0o644,
+            scope: .directoriesOnly,
+            addDirectoryExecuteBit: true,
+            childrenProvider: { dir in .success(tree[dir] ?? []) }
+        ).get()
+        #expect(Set(dirsOnly) == Set(["chmod 755 \"/srv/web\"", "chmod 755 \"/srv/web/sub\""]))
+        #expect(!dirsOnly.contains { $0.contains("index.html") || $0.contains("app.js") })
+    }
+
+    @Test("FTPService recursive chmod supports scopes, Add X to directories, symlink skipping, root refusal, and fail-fast chunks")
+    func ftpRecursiveChmodScopesAddXAndFailFast() throws {
+        let subURL = URL(string: "ftp://ftp.example.com/pub/sub")!
+        let fileURL = URL(string: "ftp://ftp.example.com/pub/index.html")!
+        let linkURL = URL(string: "ftp://ftp.example.com/pub/latest")!
+        let nestedURL = URL(string: "ftp://ftp.example.com/pub/sub/style.css")!
+
+        let tree: [String: [FileEntry]] = [
+            "/pub": [
+                FileEntry(url: subURL, name: "sub", isDirectory: true, isRemote: true),
+                FileEntry(url: fileURL, name: "index.html", isDirectory: false, isRemote: true),
+                FileEntry(url: linkURL, name: "latest", isDirectory: false, isSymlink: true, isRemote: true, symlinkTarget: "index.html"),
+            ],
+            "/pub/sub": [
+                FileEntry(url: nestedURL, name: "style.css", isDirectory: false, isRemote: true)
+            ],
+        ]
+
+        let allWithX = try FTPService.buildFTPRecursiveChmodCommands(
+            rootPath: "/pub",
+            mode: 0o644,
+            scope: .all,
+            addDirectoryExecuteBit: true,
+            childrenProvider: { dir in .success(tree[dir] ?? []) }
+        ).get()
+        #expect(allWithX.contains("SITE CHMOD 755 /pub"))
+        #expect(allWithX.contains("SITE CHMOD 755 /pub/sub"))
+        #expect(allWithX.contains("SITE CHMOD 644 /pub/index.html"))
+        #expect(allWithX.contains("SITE CHMOD 644 /pub/sub/style.css"))
+        #expect(!allWithX.contains { $0.contains("latest") })
+
+        let filesOnly = try FTPService.buildFTPRecursiveChmodCommands(
+            rootPath: "/pub",
+            mode: 0o644,
+            scope: .filesOnly,
+            addDirectoryExecuteBit: true,
+            childrenProvider: { dir in .success(tree[dir] ?? []) }
+        ).get()
+        #expect(Set(filesOnly) == Set(["SITE CHMOD 644 /pub/index.html", "SITE CHMOD 644 /pub/sub/style.css"]))
+
+        let dirsOnly = try FTPService.buildFTPRecursiveChmodCommands(
+            rootPath: "/pub",
+            mode: 0o644,
+            scope: .directoriesOnly,
+            addDirectoryExecuteBit: true,
+            childrenProvider: { dir in .success(tree[dir] ?? []) }
+        ).get()
+        #expect(Set(dirsOnly) == Set(["SITE CHMOD 755 /pub", "SITE CHMOD 755 /pub/sub"]))
+
+        if case .success = FTPService.buildFTPRecursiveChmodCommands(
+            rootPath: "/",
+            mode: 0o644,
+            childrenProvider: { _ in .success([]) }
+        ) {
+            Issue.record("Expected FTP recursive chmod on '/' to be rejected")
+        }
+
+        var invokedChunks = 0
+        let failFastResult = FTPService.executeFTPChmodQuoteChunks(
+            commands: ["SITE CHMOD 644 /pub/a", "SITE CHMOD 644 /pub/b", "SITE CHMOD 644 /pub/c"],
+            chunkSize: 1
+        ) { _, _ in
+            invokedChunks += 1
+            return .failure(FileOpError(message: "curl: (21) QUOT command failed with 500 SITE CHMOD not understood"))
+        }
+        #expect(invokedChunks == 1)
+        if case .failure(let err) = failFastResult {
+            #expect(err.message.localizedCaseInsensitiveContains("SITE CHMOD"))
+        } else {
+            Issue.record("Expected SITE CHMOD rejection to fail fast")
+        }
+    }
+
+    @Test("Remote ownership validation rejects injection tokens and builds quoted scoped SSH chown commands")
+    func remoteOwnershipValidationAndSSHCommandGeneration() throws {
+        let validBoth = try NetworkService.validatedRemoteOwnershipSpec(owner: "www-data", group: "www-data").get()
+        #expect(validBoth.sshOwnershipArgument == "www-data:www-data")
+        #expect(validBoth.isNumericOnly == false)
+
+        let validNumeric = try NetworkService.validatedRemoteOwnershipSpec(owner: "1000", group: "33").get()
+        #expect(validNumeric.numericUID == 1000)
+        #expect(validNumeric.numericGID == 33)
+        #expect(validNumeric.isNumericOnly == true)
+
+        let validGroupOnly = try NetworkService.validatedRemoteOwnershipSpec(owner: nil, group: "staff").get()
+        #expect(validGroupOnly.sshOwnershipArgument == ":staff")
+
+        let invalidInputs: [(String?, String?)] = [
+            (nil, nil),
+            ("", ""),
+            ("www data", "www-data"),
+            (" www-data", nil),
+            ("root\nid", nil),
+            ("root;rm -rf /", nil),
+            ("$(whoami)", nil),
+            ("`id`", nil),
+            ("-R", nil),
+            ("--reference=/etc/passwd", nil),
+            (".hidden", nil),
+            (":", nil),
+            ("root:wheel", nil),
+            ("root", ":wheel"),
+            ("root", "a|b"),
+        ]
+        for (owner, group) in invalidInputs {
+            if case .success = NetworkService.validatedRemoteOwnershipSpec(owner: owner, group: group) {
+                Issue.record("Expected invalid ownership spec (\(owner ?? "nil"), \(group ?? "nil")) to be rejected")
+            }
+        }
+
+        let singleCmd = try NetworkService.buildSSHChownCommand(
+            remotePath: "/srv/my app",
+            owner: "www-data",
+            group: "www-data",
+            recursive: false
+        ).get()
+        #expect(singleCmd == "chown -h -- 'www-data:www-data' '/srv/my app'")
+
+        let recursiveAllCmd = try NetworkService.buildSSHChownCommand(
+            remotePath: "/srv/app",
+            owner: "www-data",
+            group: "www-data",
+            recursive: true,
+            scope: .all
+        ).get()
+        #expect(recursiveAllCmd == "find '/srv/app' ! -type l -exec chown -- 'www-data:www-data' {} +")
+
+        let recursiveFilesCmd = try NetworkService.buildSSHChownCommand(
+            remotePath: "/srv/app",
+            owner: "www-data",
+            group: nil,
+            recursive: true,
+            scope: .filesOnly
+        ).get()
+        #expect(recursiveFilesCmd == "find '/srv/app' -type f -exec chown -- 'www-data' {} +")
+
+        let recursiveDirsCmd = try NetworkService.buildSSHChownCommand(
+            remotePath: "/srv/app",
+            owner: nil,
+            group: "www-data",
+            recursive: true,
+            scope: .directoriesOnly
+        ).get()
+        #expect(recursiveDirsCmd == "find '/srv/app' -type d -exec chown -- ':www-data' {} +")
+
+        if case .success = NetworkService.buildSSHChownCommand(
+            remotePath: "/",
+            owner: "www-data",
+            group: "www-data",
+            recursive: true,
+            scope: .all
+        ) {
+            Issue.record("Expected recursive SSH chown on '/' to be rejected")
+        }
+    }
+
+    @Test("chownSFTP uses SSH first, falls back to SFTP numeric chown/chgrp when shell is disabled, and rejects non-numeric fallback")
+    func hybridSSHAndSFTPChownFallback() async throws {
+        let cfg = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "example.com", port: 22, username: "dev")
+        let fileURL = try #require(NetworkService.buildSFTPURL(config: cfg, remotePath: "/srv/app/index.html"))
+        let linkURL = try #require(NetworkService.buildSFTPURL(config: cfg, remotePath: "/srv/app/current"))
+        let tree: [String: [FileEntry]] = [
+            "/srv/app": [
+                FileEntry(url: fileURL, name: "index.html", isDirectory: false, isRemote: true),
+                FileEntry(url: linkURL, name: "current", isDirectory: false, isSymlink: true, isRemote: true, symlinkTarget: "/srv/other"),
+            ]
+        ]
+
+        final class Recorder: @unchecked Sendable {
+            var sshCommands: [String] = []
+            var sftpBatches: [[String]] = []
+        }
+
+        // 1. SSH succeeds directly
+        let sshRecorder = Recorder()
+        let sshRes = await NetworkService.chownSFTPWithExecutors(
+            remotePath: "/srv/app",
+            owner: "www-data",
+            group: "www-data",
+            recursive: true,
+            scope: .all,
+            runSSH: { cmd in
+                sshRecorder.sshCommands.append(cmd)
+                return .success("")
+            },
+            listDirectory: { dir in .success(tree[dir] ?? []) },
+            runSFTPBatchCommands: { cmds in
+                sshRecorder.sftpBatches.append(cmds)
+                return .success(())
+            }
+        )
+        if case .failure(let err) = sshRes {
+            Issue.record("Expected SSH chown to succeed, got: \(err.message)")
+        }
+        #expect(sshRecorder.sshCommands.count == 1)
+        #expect(sshRecorder.sftpBatches.isEmpty)
+
+        // 2. SSH shell disabled + numeric UID/GID falls back to SFTP batch commands, skipping symlinks
+        let fallbackRecorder = Recorder()
+        let fallbackRes = await NetworkService.chownSFTPWithExecutors(
+            remotePath: "/srv/app",
+            owner: "1000",
+            group: "33",
+            recursive: true,
+            scope: .all,
+            runSSH: { cmd in
+                fallbackRecorder.sshCommands.append(cmd)
+                return .failure(FileOpError(message: "This service allows sftp connections only."))
+            },
+            listDirectory: { dir in .success(tree[dir] ?? []) },
+            runSFTPBatchCommands: { cmds in
+                fallbackRecorder.sftpBatches.append(cmds)
+                return .success(())
+            }
+        )
+        if case .failure(let err) = fallbackRes {
+            Issue.record("Expected numeric SFTP fallback to succeed, got: \(err.message)")
+        }
+        #expect(fallbackRecorder.sftpBatches.count == 1)
+        let batch = try #require(fallbackRecorder.sftpBatches.first)
+        #expect(batch.contains("chown 1000 \"/srv/app\""))
+        #expect(batch.contains("chgrp 33 \"/srv/app\""))
+        #expect(batch.contains("chown 1000 \"/srv/app/index.html\""))
+        #expect(batch.contains("chgrp 33 \"/srv/app/index.html\""))
+        #expect(!batch.contains { $0.contains("current") })
+
+        // 3. SSH shell disabled + non-numeric names fails cleanly without calling SFTP batch
+        let nonNumericRecorder = Recorder()
+        let nonNumericRes = await NetworkService.chownSFTPWithExecutors(
+            remotePath: "/srv/app",
+            owner: "www-data",
+            group: "www-data",
+            recursive: false,
+            scope: .all,
+            runSSH: { _ in
+                .failure(FileOpError(message: "This service allows sftp connections only."))
+            },
+            listDirectory: { _ in .success([]) },
+            runSFTPBatchCommands: { cmds in
+                nonNumericRecorder.sftpBatches.append(cmds)
+                return .success(())
+            }
+        )
+        if case .success = nonNumericRes {
+            Issue.record("Expected non-numeric ownership change on SFTP-only server to fail")
+        }
+        #expect(nonNumericRecorder.sftpBatches.isEmpty)
+
+        // 4. SFTP recursive chown refuses root '/'
+        if case .success = NetworkService.buildSFTPRecursiveChownCommands(
+            rootPath: "/",
+            owner: "1000",
+            group: "33",
+            recursive: true,
+            childrenProvider: { _ in .success([]) }
+        ) {
+            Issue.record("Expected recursive SFTP chown on '/' to be rejected")
+        }
+    }
+
+    @MainActor
+    @Test("FileInfoWindowController enables scoped recursive FTP chmod, omits FTP chown UI, and wires SFTP ownership controls")
+    func fileInfoScopedRecursiveFTPAndSFTPOwnershipUI() async throws {
+        _ = NSApplication.shared
+
+        final class Box: @unchecked Sendable {
+            var permCall: (mode: Int, recursive: Bool, scope: RemoteRecursiveScope, addDirX: Bool)?
+            var ownerCall: (owner: String?, group: String?, recursive: Bool, scope: RemoteRecursiveScope)?
+        }
+
+        // 1. FTP directory: recursive chmod & scope visible, ownership UI hidden
+        let ftpBox = Box()
+        let ftpDir = FileEntry(
+            url: URL(string: "ftp://ftp.example.com/pub/site")!,
+            name: "site",
+            isDirectory: true,
+            isRemote: true,
+            posixPermissions: 0o755,
+            ownerName: "alice",
+            groupName: "staff"
+        )
+        let ftpCtx = FileInfoWindowController.RemotePermissionContext(
+            serverKind: .ftp,
+            supportsRecursiveChmod: true,
+            supportsOwnershipChange: false,
+            onApplyPermissions: { mode, recursive, scope, addDirX in
+                ftpBox.permCall = (mode, recursive, scope, addDirX)
+                return .success(())
+            },
+            onApplyOwnership: nil
+        )
+        let ftpInfo = FileInfoWindowController(entry: ftpDir, remotePermissionContext: ftpCtx)
+        defer { ftpInfo.close() }
+
+        #expect(ftpInfo.isApplyEnclosedEnabled == true)
+        #expect(ftpInfo.isRemoteRecursiveOptionsVisibleForTesting == true)
+        #expect(ftpInfo.isRemoteOwnershipSectionVisibleForTesting == false)
+
+        ftpInfo.setOctalPermissionsForTesting("0644")
+        ftpInfo.setRemoteRecursiveScopeForTesting(.all)
+        ftpInfo.setAddDirectoryExecuteBitForTesting(true)
+        _ = await ftpInfo.applyRemotePermissionsEnclosedForTesting()
+        #expect(ftpBox.permCall?.mode == 0o644)
+        #expect(ftpBox.permCall?.recursive == true)
+        #expect(ftpBox.permCall?.scope == .all)
+        #expect(ftpBox.permCall?.addDirX == true)
+
+        ftpInfo.setRemoteRecursiveScopeForTesting(.filesOnly)
+        _ = await ftpInfo.applyRemotePermissionsEnclosedForTesting()
+        #expect(ftpBox.permCall?.scope == .filesOnly)
+        #expect(ftpBox.permCall?.addDirX == false)
+
+        // 2. SFTP directory: pre-fills ownerName/groupName and invokes ownership callback
+        let sftpBox = Box()
+        let sftpDir = FileEntry(
+            url: URL(string: "sftp://prod.example.com:22/srv/web")!,
+            name: "web",
+            isDirectory: true,
+            isRemote: true,
+            posixPermissions: 0o755,
+            ownerName: "deploy",
+            groupName: "www-data"
+        )
+        let sftpCtx = FileInfoWindowController.RemotePermissionContext(
+            serverKind: .sftp,
+            supportsRecursiveChmod: true,
+            supportsOwnershipChange: true,
+            onApplyPermissions: { mode, recursive, scope, addDirX in
+                sftpBox.permCall = (mode, recursive, scope, addDirX)
+                return .success(())
+            },
+            onApplyOwnership: { owner, group, recursive, scope in
+                sftpBox.ownerCall = (owner, group, recursive, scope)
+                return .success(())
+            }
+        )
+        let sftpInfo = FileInfoWindowController(entry: sftpDir, remotePermissionContext: sftpCtx)
+        defer { sftpInfo.close() }
+
+        #expect(sftpInfo.isRemoteOwnershipSectionVisibleForTesting == true)
+        #expect(sftpInfo.displayedRemoteOwnerText == "deploy")
+        #expect(sftpInfo.displayedRemoteGroupText == "www-data")
+
+        sftpInfo.setRemoteOwnershipForTesting(owner: "www-data", group: "www-data")
+        sftpInfo.triggerApplyRemoteOwnershipForTesting()
+        for _ in 0..<40 where sftpBox.ownerCall == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(sftpBox.ownerCall?.owner == "www-data")
+        #expect(sftpBox.ownerCall?.group == "www-data")
+        #expect(sftpBox.ownerCall?.recursive == false)
+
+        sftpInfo.setRemoteRecursiveScopeForTesting(.directoriesOnly)
+        _ = await sftpInfo.applyRemoteOwnershipEnclosedForTesting()
+        #expect(sftpBox.ownerCall?.recursive == true)
+        #expect(sftpBox.ownerCall?.scope == .directoriesOnly)
+    }
 }

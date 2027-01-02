@@ -38,11 +38,13 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     public var onNavigationKeyDown: ((NSEvent) -> Bool)?
     public var onSelectionChanged: ((Range<Int64>?) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public private(set) var currentURL: URL?
     public private(set) var fileSize: Int64 = 0
     public private(set) var activeBytesPerRow: Int = 16
     public private(set) var selectedByteRange: Range<Int64>?
+    public private(set) var focusedByteOffset: Int64?
     public private(set) var highlightedMatchRange: Range<Int64>?
     public private(set) var searchMode: HexInspectionService.SearchMode = .hex
     public private(set) var lastStatusMessage: String = ""
@@ -55,6 +57,21 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     public var hasHorizontalScrollerForTesting: Bool { scrollView.hasHorizontalScroller }
     internal var pageCacheForTesting: HexPageCache { pageCache }
     internal var pasteboardWriterForTesting: ((String) -> Void)?
+    internal var accessibleTableViewForTesting: GotooAccessibleTableView { tableView }
+    internal var offsetFieldForTesting: GotooCapsuleTextField { offsetField }
+    internal var searchFieldForTesting: GotooCapsuleTextField { searchField }
+    internal var searchModeButtonForTesting: GotooPillButton { searchModeBtn }
+    internal var copyHexButtonForTesting: GotooPillButton { copyHexBtn }
+    internal var copyASCIIButtonForTesting: GotooPillButton { copyASCIIBtn }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var toolbarContainerForTesting: NSView { toolbarContainer }
+    internal var effectiveMonoFontSizeForTesting: CGFloat {
+        currentRowMetrics(forWidth: max(120, scrollView.contentSize.width)).font.pointSize
+    }
+
+    public var isByteTableFirstResponder: Bool {
+        window?.firstResponder === tableView
+    }
 
     public var isEditingTextInput: Bool {
         guard let responder = window?.firstResponder else { return false }
@@ -164,6 +181,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         searchTask?.cancel()
         loadTask?.cancel()
         copyTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
     }
 
     // MARK: - Setup
@@ -183,6 +201,12 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
         offsetField.placeholderString = GotooL10n.text("hex.placeholder.offset", defaultValue: "Offset (0x0)")
         offsetField.font = DesignTokens.fontMonospace(11.0)
+        offsetField.setAccessibilityLabel(
+            GotooL10n.text("hex.a11y.offsetField", defaultValue: "Byte offset")
+        )
+        offsetField.setAccessibilityHelp(
+            GotooL10n.text("hex.tooltip.jumpOffset", defaultValue: "Jump to byte offset (0x... or decimal)")
+        )
         offsetField.onSubmit = { [weak self] _ in
             self?.actJumpToOffset()
         }
@@ -193,12 +217,18 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
         searchField.placeholderString = GotooL10n.text("hex.placeholder.searchHex", defaultValue: "Hex bytes (e.g. 4D 5A)")
         searchField.font = DesignTokens.fontMonospace(11.0)
+        searchField.setAccessibilityLabel(
+            GotooL10n.text("hex.a11y.searchField", defaultValue: "Search bytes")
+        )
         searchField.onSubmit = { [weak self] _ in
             self?.actFindNext()
         }
         toolbarContainer.addSubview(searchField)
 
         configureToolbarButton(searchModeBtn, action: #selector(actToggleSearchMode))
+        searchModeBtn.isToggleable = true
+        searchModeBtn.isToggledOn = (searchMode == .utf8)
+        updateSearchModeAccessibility()
         toolbarContainer.addSubview(searchModeBtn)
 
         configureToolbarButton(findNextBtn, action: #selector(actFindNext))
@@ -221,6 +251,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         // Column header bar
         headerBar.cornerRadius = 0
         headerBar.borderWidth = 0
+        headerBar.clipsToBounds = true
         headerBar.addSubview(offsetHeaderLabel)
         headerBar.addSubview(hexHeaderLabel)
         headerBar.addSubview(asciiHeaderLabel)
@@ -244,13 +275,22 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         tableView.onCopyAction = { [weak self] in
             self?.copySelectedAsHex()
         }
+        tableView.onByteKeyboardKeyDown = { [weak self] event in
+            self?.handleKeyboardKeyDown(event) ?? false
+        }
+        tableView.onKeyboardFocusAcquired = { [weak self] in
+            self?.handleTableKeyboardFocusAcquired()
+        }
         tableView.onNavigationKeyDown = { [weak self] event in
             self?.onNavigationKeyDown?(event) ?? false
         }
         GotooAccessibilityHelpers.labelTable(
             tableView,
             label: GotooL10n.text("hex.a11y.table", defaultValue: "Hexadecimal byte table"),
-            help: GotooL10n.text("hex.a11y.tableHelp", defaultValue: "Click or drag bytes to select and copy as hex or ASCII")
+            help: GotooL10n.text(
+                "hex.a11y.tableHelp",
+                defaultValue: "Use arrow keys to move across bytes, Shift with arrow keys to select a range, or click and drag bytes to copy as hex or ASCII"
+            )
         )
 
         scrollView.documentView = tableView
@@ -259,6 +299,13 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollViewBoundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
         addSubview(scrollView)
 
         emptyStateLabel.alignment = .center
@@ -300,6 +347,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         fileSize = 0
         totalRowCount = 0
         selectedByteRange = nil
+        focusedByteOffset = nil
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
@@ -354,6 +402,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         fileSize = 0
         totalRowCount = 0
         selectedByteRange = nil
+        focusedByteOffset = nil
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
@@ -397,13 +446,23 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             let lower = max(0, min(fileSize - 1, range.lowerBound))
             let upper = max(lower + 1, min(fileSize, range.upperBound))
             selectedByteRange = lower..<upper
+            if let focused = focusedByteOffset {
+                if focused < lower || focused >= upper {
+                    focusedByteOffset = lower
+                }
+            } else {
+                focusedByteOffset = lower
+            }
         } else {
             selectedByteRange = nil
+            focusedByteOffset = nil
         }
         let hasSelection = selectedByteRange != nil
         copyHexBtn.isEnabled = hasSelection
         copyASCIIBtn.isEnabled = hasSelection
+        syncTableSelectionWithFocusedByte()
         refreshVisibleRows()
+        postSelectionAccessibilityNotifications()
         onSelectionChanged?(selectedByteRange)
     }
 
@@ -411,12 +470,15 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     @discardableResult
     public func jumpToOffset(input: String) -> Bool {
         guard currentURL != nil, let offset = HexInspectionService.parseOffset(input, fileSize: fileSize) else {
-            setStatusMessage(GotooL10n.text("hex.status.invalidOffset", defaultValue: "Invalid offset"))
+            setStatusMessage(
+                GotooL10n.text("hex.status.invalidOffset", defaultValue: "Invalid offset"),
+                severity: .error
+            )
             return false
         }
         scrollToByteOffset(offset, highlightLength: 1)
         let format = GotooL10n.text("hex.status.jumpedToOffset", defaultValue: "Offset 0x%llX")
-        setStatusMessage(String(format: format, offset))
+        setStatusMessage(String(format: format, offset), severity: .success)
         return true
     }
 
@@ -426,6 +488,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         if row >= 0 && row < totalRowCount {
             tableView.scrollRowToVisible(row)
         }
+        selectionAnchorByte = offset
+        focusedByteOffset = offset
         let end = min(fileSize, offset + Int64(max(1, highlightLength)))
         selectByteRange(offset..<end)
     }
@@ -496,7 +560,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             setStatusMessage(
                 asASCII
                     ? GotooL10n.text("hex.status.copiedASCII", defaultValue: "Copied ASCII")
-                    : GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex")
+                    : GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex"),
+                severity: .success
             )
             return true
         }
@@ -520,7 +585,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                 self.setStatusMessage(
                     asASCII
                         ? GotooL10n.text("hex.status.copiedASCII", defaultValue: "Copied ASCII")
-                        : GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex")
+                        : GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex"),
+                    severity: .success
                 )
             } catch is CancellationError {
                 return
@@ -564,8 +630,42 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             searchModeBtn.title = GotooL10n.text("hex.searchMode.utf8", defaultValue: "UTF-8")
             searchField.placeholderString = GotooL10n.text("hex.placeholder.searchUTF8", defaultValue: "UTF-8 text")
         }
+        searchModeBtn.isToggledOn = (searchMode == .utf8)
+        updateSearchModeAccessibility()
         searchModeBtn.invalidateIntrinsicContentSize()
         needsLayout = true
+    }
+
+    internal func toggleSearchModeForTesting() {
+        actToggleSearchMode()
+    }
+
+    internal func findNextForTesting() {
+        actFindNext()
+    }
+
+    private func updateSearchModeAccessibility() {
+        if searchMode == .hex {
+            searchModeBtn.setAccessibilityLabel(
+                GotooL10n.text("hex.a11y.searchModeHex", defaultValue: "Search mode: Hex")
+            )
+            searchField.setAccessibilityHelp(
+                GotooL10n.text(
+                    "hex.a11y.searchFieldHelpHex",
+                    defaultValue: "Enter hexadecimal byte pairs to search, such as 4D 5A"
+                )
+            )
+        } else {
+            searchModeBtn.setAccessibilityLabel(
+                GotooL10n.text("hex.a11y.searchModeUTF8", defaultValue: "Search mode: UTF-8")
+            )
+            searchField.setAccessibilityHelp(
+                GotooL10n.text(
+                    "hex.a11y.searchFieldHelpUTF8",
+                    defaultValue: "Enter UTF-8 text to search"
+                )
+            )
+        }
     }
 
     @objc private func actFindNext() {
@@ -573,31 +673,33 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         let query = searchField.stringValue
         let mode = searchMode
         guard let pattern = HexInspectionService.targetBytes(for: query, mode: mode) else {
-            setStatusMessage(GotooL10n.text("hex.status.invalidPattern", defaultValue: "Invalid pattern"))
+            setStatusMessage(
+                GotooL10n.text("hex.status.invalidPattern", defaultValue: "Invalid pattern"),
+                severity: .error
+            )
             return
         }
 
         cancelSearch()
         let startAt = lastSearchOffset < fileSize ? lastSearchOffset : 0
-        setStatusMessage(GotooL10n.text("hex.status.searching", defaultValue: "Searching…"))
+        setStatusMessage(
+            GotooL10n.text("hex.status.searching", defaultValue: "Searching…"),
+            severity: .info
+        )
 
         searchTask = Task { @MainActor [weak self] in
-            let detached = Task.detached(priority: .userInitiated) { () -> Result<Int64?, Error> in
-                do {
-                    let found = try await HexInspectionService.searchBytes(
-                        in: url,
-                        pattern: pattern,
-                        startingAt: startAt
-                    )
-                    return .success(found)
-                } catch {
-                    return .failure(error)
-                }
-            }
-            let result = await withTaskCancellationHandler {
-                await detached.value
-            } onCancel: {
-                detached.cancel()
+            let result: Result<Int64?, Error>
+            do {
+                let found = try await HexInspectionService.searchBytes(
+                    in: url,
+                    pattern: pattern,
+                    startingAt: startAt
+                )
+                result = .success(found)
+            } catch is CancellationError {
+                return
+            } catch {
+                result = .failure(error)
             }
             guard let self, !Task.isCancelled, self.currentURL == url else { return }
             self.searchTask = nil
@@ -609,15 +711,21 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                     self.lastSearchOffset = min(self.fileSize, matchOffset + 1)
                     self.scrollToByteOffset(matchOffset, highlightLength: pattern.count)
                     let format = GotooL10n.text("hex.status.foundAtOffset", defaultValue: "Match at 0x%llX")
-                    self.setStatusMessage(String(format: format, matchOffset))
+                    self.setStatusMessage(String(format: format, matchOffset), severity: .success)
                 } else {
                     self.highlightedMatchRange = nil
                     self.lastSearchOffset = 0
                     self.refreshVisibleRows()
-                    self.setStatusMessage(GotooL10n.text("hex.status.notFound", defaultValue: "Not found"))
+                    self.setStatusMessage(
+                        GotooL10n.text("hex.status.notFound", defaultValue: "Not found"),
+                        severity: .success
+                    )
                 }
             case .failure:
-                self.setStatusMessage(GotooL10n.text("hex.status.searchFailed", defaultValue: "Search failed"))
+                self.setStatusMessage(
+                    GotooL10n.text("hex.status.searchFailed", defaultValue: "Search failed"),
+                    severity: .error
+                )
             }
         }
     }
@@ -632,6 +740,21 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     // MARK: - Layout, Theme & Text Scale
 
+    private struct ToolbarLayout {
+        let isWrapped: Bool
+        let totalHeight: CGFloat
+        let offsetFrame: NSRect
+        let jumpFrame: NSRect
+        let searchFrame: NSRect
+        let modeFrame: NSRect
+        let findFrame: NSRect
+        let copyHexFrame: NSRect
+        let copyASCIIFrame: NSRect
+        let statusFrame: NSRect
+        let statusAlignment: NSTextAlignment
+        let statusHidden: Bool
+    }
+
     public override func layout() {
         super.layout()
         updateEffectiveBytesPerRow(forceReload: true)
@@ -640,10 +763,11 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         var topY = b.height
 
         if showsToolbar {
-            let barH = DesignTokens.scaledDimension(34)
+            let tbLayout = computeToolbarLayout(width: b.width)
+            let barH = tbLayout.totalHeight
             topY = max(0, topY - barH)
             toolbarContainer.frame = NSRect(x: 0, y: topY, width: b.width, height: barH)
-            layoutToolbarControls()
+            layoutToolbarControls(using: tbLayout)
             let divH = DesignTokens.strokeHairline
             topY = max(0, topY - divH)
             toolbarDivider.frame = NSRect(x: 0, y: topY, width: b.width, height: divH)
@@ -652,10 +776,15 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             toolbarDivider.frame = .zero
         }
 
-        let headerH = DesignTokens.scaledDimension(22)
+        let headerH = max(
+            DesignTokens.scaledDimension(22),
+            GotooScaledSheetLayout.singleLineHeight(
+                for: offsetHeaderLabel.font ?? DesignTokens.fontMicro(10.0),
+                minimum: 22
+            )
+        )
         topY = max(0, topY - headerH)
         headerBar.frame = NSRect(x: 0, y: topY, width: b.width, height: headerH)
-        layoutHeaderLabels()
 
         let hDivH = DesignTokens.strokeHairline
         topY = max(0, topY - hDivH)
@@ -663,10 +792,23 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
         let contentRect = NSRect(x: 0, y: 0, width: b.width, height: max(0, topY))
         scrollView.frame = contentRect
-        if let col = rowColumn {
-            let targetWidth = max(120, scrollView.contentSize.width)
-            col.width = targetWidth
+
+        let availableWidth = max(120, scrollView.contentSize.width)
+        let metrics = currentRowMetrics(forWidth: availableWidth)
+        let needsHorizontalScroll = !allowsCompactFontShrink && metrics.requiredWidth > availableWidth + 1
+        if scrollView.hasHorizontalScroller != needsHorizontalScroll {
+            scrollView.hasHorizontalScroller = needsHorizontalScroll
         }
+        if let col = rowColumn {
+            let targetWidth =
+                needsHorizontalScroll
+                ? max(availableWidth, metrics.requiredWidth)
+                : max(120, scrollView.contentSize.width)
+            if abs(col.width - targetWidth) > 0.5 {
+                col.width = targetWidth
+            }
+        }
+        layoutHeaderLabels(metrics: metrics)
 
         let labelH = DesignTokens.scaledDimension(22)
         emptyStateLabel.frame = NSRect(
@@ -677,64 +819,183 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         )
     }
 
-    private func layoutToolbarControls() {
-        let tb = toolbarContainer.bounds
+    private func computeToolbarLayout(width: CGFloat) -> ToolbarLayout {
         let padX: CGFloat = 10
+        let padY: CGFloat = 5
         let gap: CGFloat = 6
-        let controlH = min(DesignTokens.scaledDimension(24), max(20, tb.height - 8))
-        let y = floor((tb.height - controlH) / 2)
-
-        var x = padX
-        let offsetW = min(116, max(74, floor(tb.width * 0.16)))
-        offsetField.frame = NSRect(x: x, y: y, width: offsetW, height: controlH)
-        x += offsetW + gap
+        let rowGap: CGFloat = 6
+        let controlH = GotooScaledSheetLayout.controlHeight(24)
 
         let jumpW = ceil(jumpBtn.intrinsicContentSize.width)
-        jumpBtn.frame = NSRect(x: x, y: y, width: jumpW, height: controlH)
+        let modeW = ceil(searchModeBtn.intrinsicContentSize.width)
+        let findW = ceil(findNextBtn.intrinsicContentSize.width)
+        let copyHexW = ceil(copyHexBtn.intrinsicContentSize.width)
+        let copyASCIIW = ceil(copyASCIIBtn.intrinsicContentSize.width)
+        let rightClusterW = copyHexW + gap + copyASCIIW
+
+        let desiredOffsetW = min(
+            DesignTokens.scaledDimension(116),
+            max(DesignTokens.scaledDimension(74), floor(width * 0.16))
+        )
+        let minSearchW = DesignTokens.scaledDimension(80)
+        let hasStatus = !statusLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let minStatusW: CGFloat = hasStatus ? max(48, ceil(statusLabel.fittingSize.width)) : 0
+
+        let singleRowMinWidth =
+            padX * 2
+            + desiredOffsetW + gap
+            + jumpW + gap * 1.5
+            + minSearchW + gap
+            + modeW + gap
+            + findW + gap
+            + (hasStatus ? (minStatusW + gap) : 0)
+            + rightClusterW
+
+        let needsWrap = width < singleRowMinWidth
+
+        if !needsWrap {
+            let totalH = controlH + padY * 2
+            let y = floor((totalH - controlH) / 2)
+            var x = padX
+
+            let offsetFrame = NSRect(x: x, y: y, width: desiredOffsetW, height: controlH)
+            x += desiredOffsetW + gap
+
+            let jumpFrame = NSRect(x: x, y: y, width: jumpW, height: controlH)
+            x += jumpW + gap * 1.5
+
+            let availableForSearch = max(
+                minSearchW,
+                width - padX - rightClusterW - gap - x - modeW - findW - gap * 3 - (hasStatus ? (minStatusW + gap) : 0)
+            )
+            let searchW = min(DesignTokens.scaledDimension(210), availableForSearch)
+            let searchFrame = NSRect(x: x, y: y, width: searchW, height: controlH)
+            x += searchW + gap
+
+            let modeFrame = NSRect(x: x, y: y, width: modeW, height: controlH)
+            x += modeW + gap
+
+            let findFrame = NSRect(x: x, y: y, width: findW, height: controlH)
+            x += findW + gap
+
+            let rightStart = max(x, width - padX - rightClusterW)
+            let copyHexFrame = NSRect(x: rightStart, y: y, width: copyHexW, height: controlH)
+            let copyASCIIFrame = NSRect(x: rightStart + copyHexW + gap, y: y, width: copyASCIIW, height: controlH)
+
+            let statusW = max(0, rightStart - x - gap)
+            let statusHidden = statusW <= 36
+            let statusFrame = statusHidden ? .zero : NSRect(x: x, y: y, width: statusW, height: controlH)
+
+            return ToolbarLayout(
+                isWrapped: false,
+                totalHeight: totalH,
+                offsetFrame: offsetFrame,
+                jumpFrame: jumpFrame,
+                searchFrame: searchFrame,
+                modeFrame: modeFrame,
+                findFrame: findFrame,
+                copyHexFrame: copyHexFrame,
+                copyASCIIFrame: copyASCIIFrame,
+                statusFrame: statusFrame,
+                statusAlignment: .right,
+                statusHidden: statusHidden
+            )
+        }
+
+        // Two-row wrapped layout so scaled controls never clip copy buttons or hide status text
+        let totalH = padY * 2 + controlH * 2 + rowGap
+        let topRowY = padY + controlH + rowGap
+        let bottomRowY = padY
+
+        let fixedRow1W = jumpW + modeW + findW + gap * 4.5 + padX * 2
+        let flexRow1 = max(96, width - fixedRow1W)
+        let offsetW: CGFloat
+        let searchW: CGFloat
+        if desiredOffsetW + minSearchW <= flexRow1 {
+            offsetW = desiredOffsetW
+            searchW = min(DesignTokens.scaledDimension(260), flexRow1 - offsetW)
+        } else {
+            offsetW = max(48, floor(flexRow1 * 0.42))
+            searchW = max(48, flexRow1 - offsetW)
+        }
+
+        var x = padX
+        let offsetFrame = NSRect(x: x, y: topRowY, width: offsetW, height: controlH)
+        x += offsetW + gap
+
+        let jumpFrame = NSRect(x: x, y: topRowY, width: jumpW, height: controlH)
         x += jumpW + gap * 1.5
 
-        let copyASCIIW = ceil(copyASCIIBtn.intrinsicContentSize.width)
-        let copyHexW = ceil(copyHexBtn.intrinsicContentSize.width)
-        let findW = ceil(findNextBtn.intrinsicContentSize.width)
-        let modeW = ceil(searchModeBtn.intrinsicContentSize.width)
-        let rightClusterW = copyHexW + gap + copyASCIIW
-        let availableForSearch = max(80, tb.width - padX - rightClusterW - gap - x - modeW - findW - gap * 3)
-        let searchW = min(210, availableForSearch)
-
-        searchField.frame = NSRect(x: x, y: y, width: searchW, height: controlH)
+        let searchFrame = NSRect(x: x, y: topRowY, width: searchW, height: controlH)
         x += searchW + gap
 
-        searchModeBtn.frame = NSRect(x: x, y: y, width: modeW, height: controlH)
+        let modeFrame = NSRect(x: x, y: topRowY, width: modeW, height: controlH)
         x += modeW + gap
 
-        findNextBtn.frame = NSRect(x: x, y: y, width: findW, height: controlH)
-        x += findW + gap
+        let findFrame = NSRect(x: x, y: topRowY, width: findW, height: controlH)
 
-        let rightStart = max(x, tb.width - padX - rightClusterW)
-        copyHexBtn.frame = NSRect(x: rightStart, y: y, width: copyHexW, height: controlH)
-        copyASCIIBtn.frame = NSRect(x: rightStart + copyHexW + gap, y: y, width: copyASCIIW, height: controlH)
+        let rightStart = max(padX, width - padX - rightClusterW)
+        let copyHexFrame = NSRect(x: rightStart, y: bottomRowY, width: copyHexW, height: controlH)
+        let copyASCIIFrame = NSRect(x: rightStart + copyHexW + gap, y: bottomRowY, width: copyASCIIW, height: controlH)
 
-        let statusW = max(0, rightStart - x - gap)
-        if statusW > 36 {
-            statusLabel.isHidden = false
-            statusLabel.frame = NSRect(x: x, y: y, width: statusW, height: controlH)
-        } else {
-            statusLabel.isHidden = true
-            statusLabel.frame = .zero
-        }
+        let statusW = max(0, rightStart - padX - gap)
+        let statusFrame = NSRect(x: padX, y: bottomRowY, width: statusW, height: controlH)
+
+        return ToolbarLayout(
+            isWrapped: true,
+            totalHeight: totalH,
+            offsetFrame: offsetFrame,
+            jumpFrame: jumpFrame,
+            searchFrame: searchFrame,
+            modeFrame: modeFrame,
+            findFrame: findFrame,
+            copyHexFrame: copyHexFrame,
+            copyASCIIFrame: copyASCIIFrame,
+            statusFrame: statusFrame,
+            statusAlignment: .left,
+            statusHidden: false
+        )
     }
 
-    private func layoutHeaderLabels() {
+    private func layoutToolbarControls(using layout: ToolbarLayout) {
+        offsetField.frame = layout.offsetFrame
+        jumpBtn.frame = layout.jumpFrame
+        searchField.frame = layout.searchFrame
+        searchModeBtn.frame = layout.modeFrame
+        findNextBtn.frame = layout.findFrame
+        copyHexBtn.frame = layout.copyHexFrame
+        copyASCIIBtn.frame = layout.copyASCIIFrame
+        statusLabel.alignment = layout.statusAlignment
+        statusLabel.isHidden = layout.statusHidden
+        statusLabel.frame = layout.statusFrame
+    }
+
+    private func layoutHeaderLabels(metrics: HexRowMetrics? = nil) {
         let hb = headerBar.bounds
-        let metrics = HexRowMetrics.compute(
-            width: max(120, hb.width),
-            bytesPerRow: activeBytesPerRow,
-            offsetHexDigits: effectiveOffsetDigits(),
-            baseFontSize: baseMonoFontSize
+        let resolvedMetrics = metrics ?? currentRowMetrics(forWidth: max(120, scrollView.contentSize.width))
+        let scrollOriginX = scrollView.contentView.bounds.origin.x
+        offsetHeaderLabel.frame = NSRect(
+            x: resolvedMetrics.offsetX - scrollOriginX,
+            y: 0,
+            width: resolvedMetrics.offsetWidth,
+            height: hb.height
         )
-        offsetHeaderLabel.frame = NSRect(x: metrics.offsetX, y: 0, width: metrics.offsetWidth, height: hb.height)
-        hexHeaderLabel.frame = NSRect(x: metrics.hexX, y: 0, width: metrics.hexWidth, height: hb.height)
-        asciiHeaderLabel.frame = NSRect(x: metrics.asciiX, y: 0, width: metrics.asciiWidth, height: hb.height)
+        hexHeaderLabel.frame = NSRect(
+            x: resolvedMetrics.hexX - scrollOriginX,
+            y: 0,
+            width: resolvedMetrics.hexWidth,
+            height: hb.height
+        )
+        asciiHeaderLabel.frame = NSRect(
+            x: resolvedMetrics.asciiX - scrollOriginX,
+            y: 0,
+            width: resolvedMetrics.asciiWidth,
+            height: hb.height
+        )
+    }
+
+    @objc private func handleScrollViewBoundsDidChange(_ notification: Notification) {
+        layoutHeaderLabels()
     }
 
     public func applyTheme() {
@@ -775,6 +1036,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         searchField.applyTextScale()
         for btn in [jumpBtn, searchModeBtn, findNextBtn, copyHexBtn, copyASCIIBtn] {
             btn.font = DesignTokens.fontSmall(11.0)
+            btn.symbolPointSize = DesignTokens.scaledDimension(11.0)
             btn.invalidateIntrinsicContentSize()
         }
         needsLayout = true
@@ -782,6 +1044,9 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     }
 
     public override func keyDown(with event: NSEvent) {
+        if handleKeyboardKeyDown(event) {
+            return
+        }
         if !isEditingTextInput, onNavigationKeyDown?(event) == true {
             return
         }
@@ -802,6 +1067,12 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         totalRowCount
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rowView = GotooAccessibleTableRowView(frame: .zero)
+        rowView.drawsSelectionBackground = false
+        return rowView
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -829,7 +1100,9 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                 row: formatted,
                 offsetHexDigits: digits,
                 baseFontSize: baseMonoFontSize,
+                allowCompactFit: allowsCompactFontShrink,
                 selectedByteRange: selectedByteRange,
+                focusedByteOffset: focusedByteOffset,
                 highlightedMatchRange: highlightedMatchRange,
                 isPlaceholder: false,
                 placeholderByteCount: 0
@@ -849,7 +1122,9 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                 row: placeholder,
                 offsetHexDigits: digits,
                 baseFontSize: baseMonoFontSize,
+                allowCompactFit: allowsCompactFontShrink,
                 selectedByteRange: selectedByteRange,
+                focusedByteOffset: focusedByteOffset,
                 highlightedMatchRange: highlightedMatchRange,
                 isPlaceholder: true,
                 placeholderByteCount: expectedBytes
@@ -885,6 +1160,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         fileSize = 0
         totalRowCount = 0
         selectedByteRange = nil
+        focusedByteOffset = nil
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
@@ -940,8 +1216,113 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         tableView.reloadData(forRowIndexes: affectedRows, columnIndexes: IndexSet(integer: 0))
     }
 
+    private var allowsCompactFontShrink: Bool {
+        DesignTokens.activeTextScale <= 1.0 && !showsToolbar && activeBytesPerRow == 8
+    }
+
+    private func currentRowMetrics(forWidth width: CGFloat) -> HexRowMetrics {
+        HexRowMetrics.compute(
+            width: width,
+            bytesPerRow: activeBytesPerRow,
+            offsetHexDigits: effectiveOffsetDigits(),
+            baseFontSize: baseMonoFontSize,
+            allowCompactFit: allowsCompactFontShrink
+        )
+    }
+
+    private func handleTableKeyboardFocusAcquired() {
+        guard fileSize > 0 else { return }
+        if focusedByteOffset == nil {
+            let selectedRow = max(0, tableView.selectedRow)
+            let initialByte = min(fileSize - 1, Int64(selectedRow) * Int64(activeBytesPerRow))
+            focusedByteOffset = initialByte
+            selectionAnchorByte = initialByte
+            refreshVisibleRows()
+        }
+        tableView.invalidateVisibleRowFocusRings()
+    }
+
+    @discardableResult
+    internal func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
+        guard fileSize > 0, !isEditingTextInput else { return false }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard mods.isEmpty || mods == .shift else { return false }
+
+        let extendSelection = mods.contains(.shift)
+        let current = focusedByteOffset ?? selectedByteRange?.lowerBound ?? 0
+        let stride = Int64(max(1, activeBytesPerRow))
+        let rowH = max(1, tableView.rowHeight)
+        let pageRows = max(1, Int(floor(scrollView.contentView.bounds.height / rowH)))
+        let pageStride = Int64(pageRows) * stride
+
+        let target: Int64
+        switch event.keyCode {
+        case 123:  // Left arrow
+            target = max(0, current - 1)
+        case 124:  // Right arrow
+            target = min(fileSize - 1, current + 1)
+        case 126:  // Up arrow
+            target = max(0, current - stride)
+        case 125:  // Down arrow
+            target = min(fileSize - 1, current + stride)
+        case 115:  // Home
+            target = 0
+        case 119:  // End
+            target = fileSize - 1
+        case 116:  // Page Up
+            target = max(0, current - pageStride)
+        case 121:  // Page Down
+            target = min(fileSize - 1, current + pageStride)
+        default:
+            return false
+        }
+
+        if totalRowCount > 0 {
+            let targetRow = max(0, min(totalRowCount - 1, Int(target / stride)))
+            tableView.scrollRowToVisible(targetRow)
+        }
+
+        if extendSelection {
+            let anchor = selectionAnchorByte ?? current
+            selectionAnchorByte = anchor
+            focusedByteOffset = target
+            let low = min(anchor, target)
+            let high = max(anchor, target) + 1
+            selectByteRange(low..<high)
+        } else {
+            selectionAnchorByte = target
+            focusedByteOffset = target
+            selectByteRange(target..<(target + 1))
+        }
+        return true
+    }
+
+    private func syncTableSelectionWithFocusedByte() {
+        guard totalRowCount > 0, activeBytesPerRow > 0 else { return }
+        if let targetByte = focusedByteOffset ?? selectedByteRange?.lowerBound {
+            let targetRow = max(0, min(totalRowCount - 1, Int(targetByte / Int64(activeBytesPerRow))))
+            if tableView.selectedRow != targetRow {
+                tableView.selectRowIndexes(IndexSet(integer: targetRow), byExtendingSelection: false)
+            }
+        } else if tableView.selectedRow >= 0 {
+            tableView.deselectAll(nil)
+        }
+    }
+
+    private func postSelectionAccessibilityNotifications() {
+        NSAccessibility.post(element: tableView, notification: .selectedRowsChanged)
+        guard totalRowCount > 0, activeBytesPerRow > 0,
+            let targetByte = focusedByteOffset ?? selectedByteRange?.lowerBound
+        else { return }
+        let targetRow = max(0, min(totalRowCount - 1, Int(targetByte / Int64(activeBytesPerRow))))
+        if let cell = tableView.view(atColumn: 0, row: targetRow, makeIfNecessary: false) {
+            NSAccessibility.post(element: cell, notification: .valueChanged)
+        }
+    }
+
     private func handleBytePointerDown(at byteOffset: Int64, extend: Bool) {
         window?.makeFirstResponder(tableView)
+        focusedByteOffset = byteOffset
         if extend, let anchor = selectionAnchorByte {
             let low = min(anchor, byteOffset)
             let high = max(anchor, byteOffset) + 1
@@ -954,6 +1335,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     private func handleBytePointerDragged(to byteOffset: Int64) {
         let anchor = selectionAnchorByte ?? byteOffset
+        focusedByteOffset = byteOffset
         let low = min(anchor, byteOffset)
         let high = max(anchor, byteOffset) + 1
         selectByteRange(low..<high)
@@ -1024,28 +1406,64 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         tableView.reloadData(forRowIndexes: rowIndexes, columnIndexes: IndexSet(integer: 0))
     }
 
-    private func setStatusMessage(_ message: String) {
+    private func setStatusMessage(_ message: String, severity: StatusSeverity = .info) {
         lastStatusMessage = message
         statusLabel.stringValue = message
+        if showsToolbar {
+            needsLayout = true
+        }
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            announcementService.cancelPending(for: .hexViewer)
+            return
+        }
+        announcementService.announce(
+            trimmed,
+            priority: AccessibilityAnnouncementService.priority(for: severity),
+            channel: .hexViewer,
+            element: window ?? self
+        )
     }
 }
 
 // MARK: - Supporting Table & Cell Views
 
 @MainActor
-private final class HexNSTableView: NSTableView {
+private final class HexNSTableView: GotooAccessibleTableView {
     var onCopyAction: (() -> Void)?
+    var onByteKeyboardKeyDown: ((NSEvent) -> Bool)?
     var onNavigationKeyDown: ((NSEvent) -> Bool)?
+    var onKeyboardFocusAcquired: (() -> Void)?
 
     @objc func copy(_ sender: Any?) {
         onCopyAction?()
     }
 
-    override func keyDown(with event: NSEvent) {
-        if onNavigationKeyDown?(event) == true {
-            return
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted && showsKeyboardFocusRing {
+            onKeyboardFocusAcquired?()
         }
-        super.keyDown(with: event)
+        return accepted
+    }
+
+    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
+        if onByteKeyboardKeyDown?(event) == true {
+            return true
+        }
+        if onNavigationKeyDown?(event) == true {
+            return true
+        }
+        return false
+    }
+
+    override func invalidateVisibleRowFocusRings() {
+        super.invalidateVisibleRowFocusRings()
+        enumerateAvailableRowViews { rowView, _ in
+            if let cellView = rowView.view(atColumn: 0) as? NSView {
+                cellView.needsDisplay = true
+            }
+        }
     }
 }
 
@@ -1058,6 +1476,7 @@ private struct HexRowMetrics {
     let hexWidth: CGFloat
     let asciiX: CGFloat
     let asciiWidth: CGFloat
+    let requiredWidth: CGFloat
     let bytesPerRow: Int
 
     @MainActor
@@ -1065,7 +1484,8 @@ private struct HexRowMetrics {
         width: CGFloat,
         bytesPerRow: Int,
         offsetHexDigits: Int,
-        baseFontSize: CGFloat
+        baseFontSize: CGFloat,
+        allowCompactFit: Bool = false
     ) -> HexRowMetrics {
         let padX: CGFloat = bytesPerRow == 8 ? 6 : 10
         let colGap: CGFloat = bytesPerRow == 8 ? 8 : 14
@@ -1075,7 +1495,7 @@ private struct HexRowMetrics {
 
         var font = DesignTokens.fontMonospace(baseFontSize)
         var advance = max(4.0, ("0" as NSString).size(withAttributes: [.font: font]).width)
-        if totalChars * advance > usableWidth {
+        if allowCompactFit && totalChars * advance > usableWidth {
             let ratio = usableWidth / max(1, totalChars * advance)
             let fittedSize = max(7.5, floor(font.pointSize * ratio * 2) / 2)
             font = NSFont.monospacedSystemFont(ofSize: fittedSize, weight: .regular)
@@ -1089,6 +1509,7 @@ private struct HexRowMetrics {
         let offsetX = padX
         let hexX = offsetX + offsetWidth + colGap
         let asciiX = hexX + hexWidth + colGap
+        let requiredWidth = ceil(asciiX + asciiWidth + padX)
 
         return HexRowMetrics(
             font: font,
@@ -1099,6 +1520,7 @@ private struct HexRowMetrics {
             hexWidth: hexWidth,
             asciiX: asciiX,
             asciiWidth: asciiWidth,
+            requiredWidth: requiredWidth,
             bytesPerRow: bytesPerRow
         )
     }
@@ -1144,7 +1566,9 @@ private final class HexRowCellView: NSTableCellView {
     private var rowData: HexInspectionService.FormattedRow?
     private var offsetHexDigits: Int = 8
     private var baseFontSize: CGFloat = 11.5
+    private var allowCompactFit: Bool = false
     private var selectedByteRange: Range<Int64>?
+    private var focusedByteOffset: Int64?
     private var highlightedMatchRange: Range<Int64>?
     private(set) var isPlaceholder: Bool = false
     private var placeholderByteCount: Int = 0
@@ -1155,7 +1579,9 @@ private final class HexRowCellView: NSTableCellView {
         row: HexInspectionService.FormattedRow,
         offsetHexDigits: Int,
         baseFontSize: CGFloat,
+        allowCompactFit: Bool,
         selectedByteRange: Range<Int64>?,
+        focusedByteOffset: Int64?,
         highlightedMatchRange: Range<Int64>?,
         isPlaceholder: Bool = false,
         placeholderByteCount: Int = 0
@@ -1163,11 +1589,53 @@ private final class HexRowCellView: NSTableCellView {
         self.rowData = row
         self.offsetHexDigits = offsetHexDigits
         self.baseFontSize = baseFontSize
+        self.allowCompactFit = allowCompactFit
         self.selectedByteRange = selectedByteRange
+        self.focusedByteOffset = focusedByteOffset
         self.highlightedMatchRange = highlightedMatchRange
         self.isPlaceholder = isPlaceholder
         self.placeholderByteCount = placeholderByteCount
+        updateAccessibilityMetadata(row: row, selectedByteRange: selectedByteRange)
         needsDisplay = true
+    }
+
+    private func updateAccessibilityMetadata(
+        row: HexInspectionService.FormattedRow,
+        selectedByteRange: Range<Int64>?
+    ) {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        let labelFormat = GotooL10n.text(
+            "hex.a11y.rowLabel",
+            defaultValue: "Offset 0x%@, Hex %@, ASCII %@"
+        )
+        setAccessibilityLabel(String(format: labelFormat, row.offsetText, row.hexText, row.asciiText))
+
+        let rowStart = row.offset
+        let rowEnd = row.offset + Int64(row.bytes.count)
+        if let sel = selectedByteRange, !row.bytes.isEmpty {
+            let selLow = max(rowStart, sel.lowerBound)
+            let selHigh = min(rowEnd, sel.upperBound)
+            if selLow < selHigh {
+                if selHigh - selLow == 1 {
+                    let singleFmt = GotooL10n.text(
+                        "hex.a11y.rowSelectionSingle",
+                        defaultValue: "Selected byte 0x%llX"
+                    )
+                    setAccessibilityValue(String(format: singleFmt, selLow))
+                } else {
+                    let rangeFmt = GotooL10n.text(
+                        "hex.a11y.rowSelectionRange",
+                        defaultValue: "Selected bytes 0x%llX to 0x%llX"
+                    )
+                    setAccessibilityValue(String(format: rangeFmt, selLow, selHigh - 1))
+                }
+            } else {
+                setAccessibilityValue(nil)
+            }
+        } else {
+            setAccessibilityValue(nil)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1180,7 +1648,8 @@ private final class HexRowCellView: NSTableCellView {
             width: bounds.width,
             bytesPerRow: rowData.bytesPerRow,
             offsetHexDigits: offsetHexDigits,
-            baseFontSize: baseFontSize
+            baseFontSize: baseFontSize,
+            allowCompactFit: allowCompactFit
         )
         if let idx = metrics.byteIndex(at: point.x, byteCount: rowData.bytes.count) {
             let extend = event.modifierFlags.contains(.shift)
@@ -1198,7 +1667,8 @@ private final class HexRowCellView: NSTableCellView {
             width: bounds.width,
             bytesPerRow: rowData.bytesPerRow,
             offsetHexDigits: offsetHexDigits,
-            baseFontSize: baseFontSize
+            baseFontSize: baseFontSize,
+            allowCompactFit: allowCompactFit
         )
         if let idx = metrics.byteIndex(at: point.x, byteCount: rowData.bytes.count) {
             onBytePointerDragged?(rowData.offset + Int64(idx))
@@ -1214,7 +1684,8 @@ private final class HexRowCellView: NSTableCellView {
             width: bounds.width,
             bytesPerRow: rowData.bytesPerRow,
             offsetHexDigits: offsetHexDigits,
-            baseFontSize: baseFontSize
+            baseFontSize: baseFontSize,
+            allowCompactFit: allowCompactFit
         )
 
         let lineHeight = ceil(metrics.font.ascender - metrics.font.descender)
@@ -1233,6 +1704,21 @@ private final class HexRowCellView: NSTableCellView {
             NSBezierPath(roundedRect: hexRect, xRadius: 2.5, yRadius: 2.5).fill()
             let asciiRect = metrics.asciiCharRect(index: idx, rowHeight: bounds.height)
             NSBezierPath(roundedRect: asciiRect, xRadius: 2.0, yRadius: 2.0).fill()
+        }
+
+        // Draw visible focus border around the active byte in both Hex and ASCII columns during keyboard focus
+        if let tableView = superview?.superview as? GotooAccessibleTableView,
+            tableView.isKeyboardFocused,
+            let focusedByteOffset,
+            focusedByteOffset >= rowData.offset
+        {
+            let focusIdx = Int(focusedByteOffset - rowData.offset)
+            if focusIdx >= 0 && focusIdx < rowData.bytes.count {
+                let hexRect = metrics.hexByteRect(index: focusIdx, rowHeight: bounds.height)
+                GotooFocusableView.drawFocusRing(in: hexRect, cornerRadius: 2.5, lineWidth: 1.5)
+                let asciiRect = metrics.asciiCharRect(index: focusIdx, rowHeight: bounds.height)
+                GotooFocusableView.drawFocusRing(in: asciiRect, cornerRadius: 2.0, lineWidth: 1.5)
+            }
         }
 
         // Offset column
