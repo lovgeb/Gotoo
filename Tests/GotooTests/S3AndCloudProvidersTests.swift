@@ -816,6 +816,205 @@ struct CloudProvidersUnitTests {
         #expect(uploaded.fileSize == 9)
     }
 
+    @Test("DropboxClient uploadChunkedFile streams multi-chunk uploads and handles EOF cleanly")
+    func dropboxClientChunkedUploadMultiChunkAndEOF() async throws {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let client = DropboxClient(transport: transport, secretStore: secrets)
+        let account = CloudDriveAccount(
+            provider: .dropbox,
+            displayName: "Chunked Dropbox",
+            customClientID: "dbx-chunk-key"
+        )
+        let token = CloudOAuthToken(
+            accessToken: "valid-dbx-token",
+            refreshToken: "valid-dbx-refresh",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        #expect(client.saveToken(token, accountID: account.id))
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbx-chunked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("0123456789".utf8)
+        let uploadSrc = tempDir.appendingPathComponent("large.bin")
+        try payload.write(to: uploadSrc)
+
+        transport.uploadHandler = { request, _, _, _ in
+            let url = request.url!
+            switch url.path {
+            case "/2/files/upload_session/start":
+                let json = #"{"session_id":"sess-1"}"#
+                return .success((Data(json.utf8), makeHTTPResponse(url: url)))
+            case "/2/files/upload_session/append_v2":
+                return .success((Data("null".utf8), makeHTTPResponse(url: url)))
+            case "/2/files/upload_session/finish":
+                let json = #"{"id":"id:chunked1","name":"large.bin","path_display":"/large.bin","size":10}"#
+                return .success((Data(json.utf8), makeHTTPResponse(url: url)))
+            default:
+                return .success((Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404)))
+            }
+        }
+
+        let chunkedRes = try await client.uploadChunkedFile(
+            account: account,
+            localURL: uploadSrc,
+            fileSize: Int64(payload.count),
+            targetPath: "/large.bin",
+            targetName: "large.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let uploaded = try chunkedRes.get()
+        #expect(uploaded.name == "large.bin")
+        #expect(uploaded.fileSize == 10)
+
+        let captured = transport.requests
+        #expect(captured.count == 3)
+        #expect(captured[0].request.url?.path == "/2/files/upload_session/start")
+        #expect(captured[1].request.url?.path == "/2/files/upload_session/append_v2")
+        #expect(captured[2].request.url?.path == "/2/files/upload_session/finish")
+
+        let reassembled = captured.reduce(into: Data()) { acc, item in
+            if let body = item.bodyData {
+                acc.append(body)
+            }
+        }
+        #expect(reassembled == payload)
+        #expect(captured[0].bodyData == Data("0123".utf8))
+        #expect(captured[1].bodyData == Data("4567".utf8))
+        #expect(captured[2].bodyData == Data("89".utf8))
+
+        // Immediate EOF on an empty file should coalesce nil from FileHandle.read(upToCount:) to empty Data()
+        // and break cleanly out of the append loop when declared fileSize exceeds available bytes.
+        let emptyTransport = StubCloudTransport()
+        let emptyClient = DropboxClient(transport: emptyTransport, secretStore: secrets)
+        emptyTransport.uploadHandler = { request, _, _, _ in
+            let url = request.url!
+            if url.path == "/2/files/upload_session/start" {
+                return .success((Data(#"{"session_id":"sess-eof"}"#.utf8), makeHTTPResponse(url: url)))
+            }
+            return .success((Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404)))
+        }
+        let emptySrc = tempDir.appendingPathComponent("empty.bin")
+        try Data().write(to: emptySrc)
+        let eofRes = try await emptyClient.uploadChunkedFile(
+            account: account,
+            localURL: emptySrc,
+            fileSize: 8,
+            targetPath: "/empty.bin",
+            targetName: "empty.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let eofEntry = try eofRes.get()
+        #expect(eofEntry.name == "empty.bin")
+        #expect(emptyTransport.requests.count == 1)
+        #expect(emptyTransport.requests[0].bodyData == Data())
+    }
+
+    @Test("OneDriveClient uploadResumableSession streams multi-chunk uploads and handles EOF cleanly")
+    func oneDriveClientResumableUploadMultiChunkAndEOF() async throws {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let client = OneDriveClient(transport: transport, secretStore: secrets)
+        let account = CloudDriveAccount(
+            provider: .oneDrive,
+            displayName: "Chunked OneDrive",
+            customClientID: "entra-chunk-id"
+        )
+        let token = CloudOAuthToken(
+            accessToken: "valid-od-token",
+            refreshToken: "valid-od-refresh",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        #expect(client.saveToken(token, accountID: account.id))
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("od-chunked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("abcdefghij".utf8)
+        let uploadSrc = tempDir.appendingPathComponent("large.bin")
+        try payload.write(to: uploadSrc)
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            if request.httpMethod == "POST" && url.path.hasSuffix(":/createUploadSession") {
+                let json = #"{"uploadUrl":"https://api.onedrive.com/upload/session-1"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            return (Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404))
+        }
+        transport.uploadHandler = { request, _, _, _ in
+            let url = request.url!
+            if request.value(forHTTPHeaderField: "Content-Range") == "bytes 8-9/10" {
+                let json = #"{"id":"file-chunked","name":"large.bin","size":10,"file":{"mimeType":"application/octet-stream"}}"#
+                return .success((Data(json.utf8), makeHTTPResponse(url: url, statusCode: 201)))
+            }
+            return .success((Data(#"{"nextExpectedRanges":["4-"]}"#.utf8), makeHTTPResponse(url: url, statusCode: 202)))
+        }
+
+        let chunkedRes = try await client.uploadResumableSession(
+            account: account,
+            localURL: uploadSrc,
+            fileSize: Int64(payload.count),
+            parentFolderID: "root",
+            targetName: "large.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let uploaded = try chunkedRes.get()
+        #expect(uploaded.name == "large.bin")
+        #expect(uploaded.fileSize == 10)
+
+        let putRequests = transport.requests.filter { $0.request.httpMethod == "PUT" }
+        #expect(putRequests.count == 3)
+        #expect(putRequests[0].request.value(forHTTPHeaderField: "Content-Range") == "bytes 0-3/10")
+        #expect(putRequests[1].request.value(forHTTPHeaderField: "Content-Range") == "bytes 4-7/10")
+        #expect(putRequests[2].request.value(forHTTPHeaderField: "Content-Range") == "bytes 8-9/10")
+
+        let reassembled = putRequests.reduce(into: Data()) { acc, item in
+            if let body = item.bodyData {
+                acc.append(body)
+            }
+        }
+        #expect(reassembled == payload)
+
+        // Early EOF when the file on disk is shorter than declared fileSize should break cleanly out of the loop.
+        let eofTransport = StubCloudTransport()
+        let eofClient = OneDriveClient(transport: eofTransport, secretStore: secrets)
+        eofTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let json = #"{"uploadUrl":"https://api.onedrive.com/upload/session-eof"}"#
+            return (Data(json.utf8), makeHTTPResponse(url: url))
+        }
+        eofTransport.uploadHandler = { request, _, _, _ in
+            return .success((Data("{}".utf8), makeHTTPResponse(url: request.url!, statusCode: 202)))
+        }
+        let shortSrc = tempDir.appendingPathComponent("short.bin")
+        try Data("abcd".utf8).write(to: shortSrc)
+        let eofRes = try await eofClient.uploadResumableSession(
+            account: account,
+            localURL: shortSrc,
+            fileSize: 12,
+            parentFolderID: "root",
+            targetName: "short.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let eofEntry = try eofRes.get()
+        #expect(eofEntry.name == "short.bin")
+        let eofPuts = eofTransport.requests.filter { $0.request.httpMethod == "PUT" }
+        #expect(eofPuts.count == 1)
+        #expect(eofPuts[0].bodyData == Data("abcd".utf8))
+    }
+
     @MainActor
     @Test("CloudDriveService dispatches polymorphically for Dropbox and OneDrive backends")
     func cloudDriveServicePolymorphicRouting() async throws {

@@ -785,12 +785,13 @@ public final class DropboxClient: Sendable {
         }
     }
 
-    private func uploadChunkedFile(
+    func uploadChunkedFile(
         account: CloudDriveAccount,
         localURL: URL,
         fileSize: Int64,
         targetPath: String,
         targetName: String,
+        chunkSize: Int = DropboxClient.defaultChunkSize,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async throws -> Result<FileEntry, FileOpError> {
@@ -799,7 +800,7 @@ public final class DropboxClient: Sendable {
         let handle = try FileHandle(forReadingFrom: localURL)
         defer { try? handle.close() }
 
-        let firstChunk = handle.readData(ofLength: Self.defaultChunkSize)
+        let firstChunk = try handle.read(upToCount: chunkSize) ?? Data()
         let startURL = try validatedURL("\(contentBase)/2/files/upload_session/start", purpose: "Dropbox Upload Session Start")
         var startReq = URLRequest(url: startURL)
         startReq.httpMethod = "POST"
@@ -831,8 +832,7 @@ public final class DropboxClient: Sendable {
         let appendURL = try validatedURL("\(contentBase)/2/files/upload_session/append_v2", purpose: "Dropbox Upload Session Append")
         while offset < fileSize {
             try Task.checkCancellation()
-            let chunk = handle.readData(ofLength: Self.defaultChunkSize)
-            if chunk.isEmpty { break }
+            guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
             let isLast = (offset + Int64(chunk.count) >= fileSize)
             if isLast {
                 let finishURL = try validatedURL("\(contentBase)/2/files/upload_session/finish", purpose: "Dropbox Upload Session Finish")
