@@ -172,10 +172,26 @@ for res_bundle in Gotoo_GotooCore.bundle Gotoo_GotooAI.bundle; do
   fi
 done
 
-BUILTIN_CALC_MANIFEST_DIRECT="$APP/Contents/Resources/Gotoo_GotooCore.bundle/BuiltInPlugins/soulver-calculator/manifest.json"
-BUILTIN_CALC_MANIFEST_NESTED="$APP/Contents/Resources/Gotoo_GotooCore.bundle/Contents/Resources/BuiltInPlugins/soulver-calculator/manifest.json"
-if [ ! -f "$BUILTIN_CALC_MANIFEST_DIRECT" ] && [ ! -f "$BUILTIN_CALC_MANIFEST_NESTED" ]; then
-  echo "错误: 缺少内置插件清单 BuiltInPlugins/soulver-calculator/manifest.json（位于 Gotoo_GotooCore.bundle）" >&2
+BUILTIN_PLUGINS_SRC="$ROOT/Sources/GotooCore/BuiltInPlugins"
+if [ ! -d "$BUILTIN_PLUGINS_SRC" ]; then
+  echo "错误: 缺少内置插件源目录: $BUILTIN_PLUGINS_SRC" >&2
+  exit 1
+fi
+
+BUILTIN_MANIFEST_COUNT=0
+while IFS= read -r -d '' manifest_path; do
+  BUILTIN_MANIFEST_COUNT=$((BUILTIN_MANIFEST_COUNT + 1))
+  manifest_rel="${manifest_path#"$BUILTIN_PLUGINS_SRC/"}"
+  manifest_direct="$APP/Contents/Resources/Gotoo_GotooCore.bundle/BuiltInPlugins/$manifest_rel"
+  manifest_nested="$APP/Contents/Resources/Gotoo_GotooCore.bundle/Contents/Resources/BuiltInPlugins/$manifest_rel"
+  if [ ! -f "$manifest_direct" ] && [ ! -f "$manifest_nested" ]; then
+    echo "错误: 缺少内置插件清单 BuiltInPlugins/$manifest_rel（位于 Gotoo_GotooCore.bundle）" >&2
+    exit 1
+  fi
+done < <(find "$BUILTIN_PLUGINS_SRC" -type f -name 'manifest.json' -print0)
+
+if [ "$BUILTIN_MANIFEST_COUNT" -eq 0 ]; then
+  echo "错误: 未在 $BUILTIN_PLUGINS_SRC 中找到任何内置插件清单 manifest.json" >&2
   exit 1
 fi
 

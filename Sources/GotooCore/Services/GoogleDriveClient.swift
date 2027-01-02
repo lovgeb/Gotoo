@@ -1,8 +1,5 @@
-import CryptoKit
 import Foundation
-import Security
 import UniformTypeIdentifiers
-import os
 
 // MARK: - Google Drive 客户端（主平台）
 
@@ -129,76 +126,38 @@ public final class GoogleDriveClient: Sendable {
 
     @discardableResult
     public func saveToken(_ token: CloudOAuthToken, accountID: UUID) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(token),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            return false
-        }
-        return secretStore.saveSecret(json, key: Self.tokenSecretKey(accountID: accountID))
+        CloudOAuthHelper.saveToken(token, secretStore: secretStore, key: Self.tokenSecretKey(accountID: accountID))
     }
 
     public func loadToken(accountID: UUID) -> CloudOAuthToken? {
-        guard let json = secretStore.loadSecret(key: Self.tokenSecretKey(accountID: accountID)),
-            let data = json.data(using: .utf8)
-        else {
-            return nil
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(CloudOAuthToken.self, from: data)
+        CloudOAuthHelper.loadToken(secretStore: secretStore, key: Self.tokenSecretKey(accountID: accountID))
     }
 
     public func deleteToken(accountID: UUID) {
-        secretStore.deleteSecret(key: Self.tokenSecretKey(accountID: accountID))
+        CloudOAuthHelper.deleteToken(secretStore: secretStore, key: Self.tokenSecretKey(accountID: accountID))
     }
 
     @discardableResult
     public func saveClientSecret(_ clientSecret: String?, accountID: UUID) -> Bool {
-        let trimmed = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
-            secretStore.deleteSecret(key: Self.clientSecretKey(accountID: accountID))
-            return true
-        }
-        return secretStore.saveSecret(trimmed, key: Self.clientSecretKey(accountID: accountID))
+        CloudOAuthHelper.saveClientSecret(clientSecret, secretStore: secretStore, key: Self.clientSecretKey(accountID: accountID))
     }
 
     public func loadClientSecret(accountID: UUID) -> String? {
-        guard
-            let val = secretStore.loadSecret(key: Self.clientSecretKey(accountID: accountID))?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-            !val.isEmpty
-        else {
-            return nil
-        }
-        return val
+        CloudOAuthHelper.loadClientSecret(secretStore: secretStore, key: Self.clientSecretKey(accountID: accountID))
     }
 
     public func deleteClientSecret(accountID: UUID) {
-        secretStore.deleteSecret(key: Self.clientSecretKey(accountID: accountID))
+        CloudOAuthHelper.deleteClientSecret(secretStore: secretStore, key: Self.clientSecretKey(accountID: accountID))
     }
 
     // MARK: - OAuth 2.0 + PKCE
 
     public static func generateCodeVerifier(length: Int = 64) -> String {
-        let charset = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        let clampedLength = min(128, max(43, length))
-        var bytes = [UInt8](repeating: 0, count: clampedLength)
-        let status = SecRandomCopyBytes(kSecRandomDefault, clampedLength, &bytes)
-        if status == errSecSuccess {
-            return String(bytes.map { charset[Int($0) % charset.count] })
-        }
-        return String((0..<clampedLength).compactMap { _ in charset.randomElement() })
+        CloudOAuthHelper.generateCodeVerifier(length: length)
     }
 
     public static func codeChallenge(for verifier: String) -> String {
-        let digest = SHA256.hash(data: Data(verifier.utf8))
-        return Data(digest)
-            .base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        CloudOAuthHelper.codeChallengeS256(for: verifier)
     }
 
     public func buildAuthorizationURL(
@@ -1564,7 +1523,6 @@ private struct DriveFile: Decodable {
     let parents: [String]?
     let trashed: Bool?
     let md5Checksum: String?
-    let driveId: String?
 }
 
 private struct DriveParentsOnly: Decodable {

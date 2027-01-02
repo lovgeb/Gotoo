@@ -193,7 +193,18 @@ public final class SSHControlMasterPool: Sendable {
         let keyPath = config.sshIdentityFile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let jump = config.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let proxyCmd = tailscaleRoute?.openSSHProxyCommand ?? ""
-        return "\(targetSpec)|\(config.port)|\(keyPath)|\(jump)|\(proxyCmd)"
+        let customProxyKey: String
+        if jump.isEmpty && tailscaleRoute == nil, let proxy = config.activeCustomProxy {
+            let host = proxy.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let user = proxy.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            customProxyKey = "\(proxy.mode.rawValue):\(host):\(proxy.port):\(user)"
+        } else {
+            customProxyKey = ""
+        }
+        let timeoutKey = config.connectTimeoutSeconds.map(String.init) ?? ""
+        let keepAliveKey = config.effectiveKeepAliveIntervalSeconds.map(String.init) ?? ""
+        let persistKey = config.effectiveControlPersistSeconds.map(String.init) ?? ""
+        return "\(targetSpec)|\(config.port)|\(keyPath)|\(jump)|\(proxyCmd)|\(customProxyKey)|\(timeoutKey)|\(keepAliveKey)|\(persistKey)"
     }
 
     private func candidateSocketPath(

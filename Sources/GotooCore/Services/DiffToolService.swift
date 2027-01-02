@@ -505,25 +505,6 @@ public enum DiffToolService {
         }
     }
 
-    public static func launch(
-        left: URL,
-        right: URL,
-        configuredTool: String,
-        customCommand: String
-    ) -> Result<String, DiffToolError> {
-        switch resolveInvocation(
-            left: left,
-            right: right,
-            configuredTool: configuredTool,
-            customCommand: customCommand
-        ) {
-        case .success(let invocation):
-            return launchExternal(invocation)
-        case .failure(let error):
-            return .failure(error)
-        }
-    }
-
     @MainActor
     public static func presentMissingToolAlert(
         window: NSWindow?,

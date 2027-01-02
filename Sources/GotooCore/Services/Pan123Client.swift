@@ -90,29 +90,15 @@ public final class Pan123Client: Sendable {
 
     @discardableResult
     public func saveToken(_ token: CloudOAuthToken, accountID: UUID) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(token),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            return false
-        }
-        return secretStore.saveSecret(json, key: Self.tokenSecretKey(accountID: accountID))
+        CloudOAuthHelper.saveToken(token, secretStore: secretStore, key: Self.tokenSecretKey(accountID: accountID))
     }
 
     public func loadToken(accountID: UUID) -> CloudOAuthToken? {
-        guard let json = secretStore.loadSecret(key: Self.tokenSecretKey(accountID: accountID)),
-            let data = json.data(using: .utf8)
-        else {
-            return nil
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(CloudOAuthToken.self, from: data)
+        CloudOAuthHelper.loadToken(secretStore: secretStore, key: Self.tokenSecretKey(accountID: accountID))
     }
 
     public func deleteToken(accountID: UUID) {
-        secretStore.deleteSecret(key: Self.tokenSecretKey(accountID: accountID))
+        CloudOAuthHelper.deleteToken(secretStore: secretStore, key: Self.tokenSecretKey(accountID: accountID))
     }
 
     @discardableResult

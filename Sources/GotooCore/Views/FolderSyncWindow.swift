@@ -21,7 +21,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var activeDiffTask: Task<Void, Never>?
     private var diffStagingDirectory: URL?
     private var activeDiffWindows: [FileDiffWindowController] = []
-    public var currentFileDiffWindowForTesting: FileDiffWindowController? { activeDiffWindows.last }
     private var scanGeneration: UInt64 = 0
     private var executeGeneration: UInt64 = 0
 
@@ -1081,7 +1080,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     internal var presetsForTesting: [SyncPreset] { presets }
-    internal var selectedPresetIndexForTesting: Int { presetPopUp.indexOfSelectedItem }
 
     internal func selectPresetForTesting(at index: Int) {
         presetPopUp.selectItem(at: index)

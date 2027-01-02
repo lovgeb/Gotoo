@@ -27,6 +27,8 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private var records: [TransactionRecord] = []
     private var loadError: UserFacingError?
     private var hasInitializedSplitPosition = false
+    private var isRollingBack = false
+    private var isConfirmingRollback = false
     private var announcementElement: Any { window ?? rootView.window ?? rootView }
     private var selectedRecord: TransactionRecord? {
         let row = txTable.selectedRow
@@ -54,6 +56,9 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     internal var summaryCountLabelForTesting: NSTextField { summaryCountLabel }
     internal var inlineStatusLabelForTesting: NSTextField { inlineStatusLabel }
     internal var rollbackButtonForTesting: GotooPillButton { rollbackBtn }
+    internal var refreshButtonForTesting: IconToolButton { refreshIconBtn }
+    internal var isRollingBackForTesting: Bool { isRollingBack }
+    internal var rollbackExecutorForTesting: (@Sendable (UUID) -> Result<String, TransactionJournal.JournalError>)?
     internal var rollbackErrorBannerScrollHeightForTesting: CGFloat { rollbackErrorBanner.scrollHeightForTesting }
 
     internal func opRowStateForTesting(at row: Int) -> (badgeText: String, badgeHidden: Bool, titleColor: NSColor?)? {
@@ -560,7 +565,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
                 countText = "\(sel.operations.count) 项"
             }
             opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(countText)"
-            rollbackBtn.isEnabled = (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
+            rollbackBtn.isEnabled = !isRollingBack && (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
         } else if let loadError {
             opsHeaderTitle.stringValue = GotooL10n.text("timeline.loadError.title", defaultValue: "Unable to load history")
             opsHeaderMeta.stringValue = loadError.message
@@ -577,9 +582,67 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     }
 
     @objc private func performRollback() {
-        guard let sel = selectedRecord else { return }
+        guard !isRollingBack, !isConfirmingRollback, let sel = selectedRecord else { return }
+        guard (sel.status == .committed || sel.status == .partial), !sel.operations.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            await self?.confirmAndPerformRollback()
+        }
+    }
+
+    private func confirmAndPerformRollback() async {
+        guard !isRollingBack, !isConfirmingRollback, let sel = selectedRecord else { return }
+        guard (sel.status == .committed || sel.status == .partial), !sel.operations.isEmpty else { return }
+
         let targetID = sel.id
+        let isPartial = sel.status == .partial
+        let remainingCount = sel.operations.filter { !$0.rolledBack }.count
+        let operationCount = (isPartial && remainingCount > 0) ? remainingCount : sel.operations.count
+
+        let title = String(
+            format: GotooL10n.text("timeline.rollback.confirm.title", defaultValue: "Roll back \"%@\"?"),
+            sel.title
+        )
+        let message: String
+        if isPartial {
+            message = String(
+                format: GotooL10n.text(
+                    "timeline.rollback.confirm.partialMessage",
+                    defaultValue: "This will reverse %d remaining file operation(s) in \"%@\". Existing changes on disk may be moved back or overwritten."
+                ),
+                operationCount,
+                sel.title
+            )
+        } else {
+            message = String(
+                format: GotooL10n.text(
+                    "timeline.rollback.confirm.message",
+                    defaultValue: "This will reverse %d file operation(s) in \"%@\". Existing changes on disk may be moved back or overwritten."
+                ),
+                operationCount,
+                sel.title
+            )
+        }
+
+        isConfirmingRollback = true
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: rootView.window ?? window,
+            title: title,
+            message: message,
+            confirmTitle: GotooL10n.text("timeline.rollback.confirm.action", defaultValue: "Roll Back"),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        isConfirmingRollback = false
+
+        guard confirmed, !isRollingBack, records.contains(where: { $0.id == targetID }) else { return }
+        executeRollback(for: targetID)
+    }
+
+    private func executeRollback(for targetID: UUID) {
         let journalRef = self.journal
+        let customExecutor = self.rollbackExecutorForTesting
+        isRollingBack = true
         rollbackBtn.isEnabled = false
         refreshIconBtn.isEnabled = false
         inlineStatusLabel.setAccessibleStatus(
@@ -591,9 +654,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         )
         inlineStatusLabel.isHidden = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = journalRef.rollback(transactionID: targetID)
+            let result = customExecutor?(targetID) ?? journalRef.rollback(transactionID: targetID)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isRollingBack = false
                 self.refreshIconBtn.isEnabled = true
                 self.reloadSelecting(id: targetID)
                 switch result {
@@ -695,6 +759,10 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
 
     internal func applyRollbackFailureForTesting(_ errorMessage: String) {
         applyRollbackFailure(errorMessage)
+    }
+
+    internal func triggerRollbackForTesting() async {
+        await confirmAndPerformRollback()
     }
 }
 
