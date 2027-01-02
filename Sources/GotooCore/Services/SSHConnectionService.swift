@@ -947,6 +947,7 @@ public enum SSHConnectionService {
         let identityFile: String?
         let proxyJump: String?
         let title: String
+        let savedConfig: ServerConnectionConfig?
 
         switch target {
         case .savedServer(let cfg):
@@ -956,6 +957,7 @@ public enum SSHConnectionService {
             identityFile = cfg.sshIdentityFile
             proxyJump = cfg.proxyJump
             title = cfg.name.isEmpty ? cfg.host : cfg.name
+            savedConfig = cfg
         case .tailscaleNode(let node, let user, _):
             rawHost = node.preferredConnectHost
             port = 22
@@ -963,6 +965,7 @@ public enum SSHConnectionService {
             identityFile = nil
             proxyJump = nil
             title = node.hostName
+            savedConfig = nil
         case .quickConnect(let host, let p, let user, let key, let jump, _):
             rawHost = host
             port = p
@@ -970,6 +973,7 @@ public enum SSHConnectionService {
             identityFile = key
             proxyJump = jump
             title = user.isEmpty ? host : "\(user)@\(host)"
+            savedConfig = nil
         case .sshConfigHost:
             return .failure(FileOpError(message: "内部状态错误"))
         }
@@ -995,11 +999,24 @@ public enum SSHConnectionService {
             destSpec = host
         }
 
-        var args: [String] = [
-            "-o", "ServerAliveInterval=30",
-            "-o", "ServerAliveCountMax=3",
-            "-o", "StrictHostKeyChecking=\(hostKeyCheckingValue)",
-        ]
+        var args: [String] = []
+        if let savedConfig, let configuredKeepAlive = savedConfig.keepAliveIntervalSeconds {
+            if configuredKeepAlive > 0 {
+                args.append(contentsOf: [
+                    "-o", "ServerAliveInterval=\(configuredKeepAlive)",
+                    "-o", "ServerAliveCountMax=3",
+                ])
+            }
+        } else {
+            args.append(contentsOf: [
+                "-o", "ServerAliveInterval=30",
+                "-o", "ServerAliveCountMax=3",
+            ])
+        }
+        if let timeout = savedConfig?.connectTimeoutSeconds {
+            args.append(contentsOf: ["-o", "ConnectTimeout=\(max(1, min(300, timeout)))"])
+        }
+        args.append(contentsOf: ["-o", "StrictHostKeyChecking=\(hostKeyCheckingValue)"])
         if port != 22 {
             args.append(contentsOf: ["-p", "\(port)"])
         }
@@ -1019,6 +1036,15 @@ public enum SSHConnectionService {
             }
         } else if let tailscaleDialRoute {
             args.append(contentsOf: ["-o", "ProxyCommand=\(tailscaleDialRoute.openSSHProxyCommand)"])
+        } else if let customProxy = savedConfig?.activeCustomProxy {
+            switch NetworkService.buildOpenSSHProxyCommand(for: customProxy) {
+            case .success(let proxyCommand?):
+                args.append(contentsOf: ["-o", "ProxyCommand=\(proxyCommand)"])
+            case .success(nil):
+                break
+            case .failure(let err):
+                return .failure(err)
+            }
         }
 
         if let remoteCmd = makeInitialDirectoryCommand(remotePath: initialRemotePath) {

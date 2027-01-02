@@ -5638,6 +5638,9 @@ public final class AppState {
         if config.kind == .webdav {
             NetworkService.invalidateWebDAVSessions(for: config)
         }
+        if previous != nil || config.kind == .sftp || config.kind == .ssh {
+            NetworkService.disconnectSFTP(serverID: config.id)
+        }
         if let password, !password.isEmpty {
             KeychainHelper.savePassword(password, account: config.id.uuidString)
         }
@@ -5660,6 +5663,7 @@ public final class AppState {
         }
         sessionLocationColors.removeValue(forKey: colorKey)
         KeychainHelper.deletePassword(account: id.uuidString)
+        KeychainHelper.deleteProxyPassword(for: id)
         NetworkService.disconnectSFTP(serverID: id)
         rebuildSidebarNodes()
         emit(.tabs)

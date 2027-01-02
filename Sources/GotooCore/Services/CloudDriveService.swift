@@ -1920,36 +1920,28 @@ public final class CloudDriveService {
         }
     }
 
-    public func authenticateDropboxWithOAuth(
-        account: CloudDriveAccount,
+    private func authenticateWithLoopbackOAuth(
+        providerDisplayName: String,
         clientID: String,
         clientSecret: String?,
-        openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
+        missingClientIDMessage: String,
+        openURL: @MainActor (URL) -> Bool,
+        buildAuthorizationURL: (String, String, String, String) throws -> URL,
+        exchangeAuthorizationCode: (String, String, String?, String, String) async throws -> CloudOAuthToken,
+        saveCredentials: (String?, CloudOAuthToken) -> Void
     ) async -> Result<CloudOAuthToken, FileOpError> {
         let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanID.isEmpty else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "cloud.dropbox.error.missingClientID",
-                        defaultValue: "Dropbox App Key (Client ID) is required to sign in."
-                    )
-                )
-            )
+            return .failure(FileOpError(message: missingClientIDMessage))
         }
-        let listener = LoopbackOAuthListener(providerDisplayName: "Dropbox")
+        let listener = LoopbackOAuthListener(providerDisplayName: providerDisplayName)
         defer { listener.stop() }
         do {
             let redirectURL = try await listener.start()
             let verifier = CloudOAuthHelper.generateCodeVerifier()
             let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
             let state = CloudOAuthHelper.generateState()
-            let authURL = try dropboxClient.buildAuthorizationURL(
-                clientID: cleanID,
-                redirectURI: redirectURL.absoluteString,
-                codeChallenge: challenge,
-                state: state
-            )
+            let authURL = try buildAuthorizationURL(cleanID, redirectURL.absoluteString, challenge, state)
             guard openURL(authURL) else {
                 return .failure(
                     FileOpError(
@@ -1961,21 +1953,46 @@ public final class CloudDriveService {
                 )
             }
             let code = try await listener.waitForCallback(expectedState: state)
-            let token = try await dropboxClient.exchangeAuthorizationCode(
-                code: code,
-                clientID: cleanID,
-                clientSecret: clientSecret,
-                redirectURI: redirectURL.absoluteString,
-                codeVerifier: verifier
+            let token = try await exchangeAuthorizationCode(
+                code,
+                cleanID,
+                clientSecret,
+                redirectURL.absoluteString,
+                verifier
             )
-            _ = dropboxClient.saveClientSecret(clientSecret, accountID: account.id)
-            _ = dropboxClient.saveToken(token, accountID: account.id)
+            saveCredentials(clientSecret, token)
             return .success(token)
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError.from(error, action: "Dropbox OAuth"))
+            return .failure(FileOpError.from(error, action: "\(providerDisplayName) OAuth"))
         }
+    }
+
+    public func authenticateDropboxWithOAuth(
+        account: CloudDriveAccount,
+        clientID: String,
+        clientSecret: String?,
+        openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) async -> Result<CloudOAuthToken, FileOpError> {
+        await authenticateWithLoopbackOAuth(
+            providerDisplayName: "Dropbox",
+            clientID: clientID,
+            clientSecret: clientSecret,
+            missingClientIDMessage: GotooL10n.text(
+                "cloud.dropbox.error.missingClientID",
+                defaultValue: "Dropbox App Key (Client ID) is required to sign in."
+            ),
+            openURL: openURL,
+            buildAuthorizationURL: { try dropboxClient.buildAuthorizationURL(clientID: $0, redirectURI: $1, codeChallenge: $2, state: $3) },
+            exchangeAuthorizationCode: {
+                try await dropboxClient.exchangeAuthorizationCode(code: $0, clientID: $1, clientSecret: $2, redirectURI: $3, codeVerifier: $4)
+            },
+            saveCredentials: { secret, token in
+                _ = dropboxClient.saveClientSecret(secret, accountID: account.id)
+                _ = dropboxClient.saveToken(token, accountID: account.id)
+            }
+        )
     }
 
     public func authenticateOneDriveWithOAuth(
@@ -1984,56 +2001,24 @@ public final class CloudDriveService {
         clientSecret: String?,
         openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
-        let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanID.isEmpty else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "cloud.onedrive.error.missingClientID",
-                        defaultValue: "OneDrive Application (Client) ID is required to sign in."
-                    )
-                )
-            )
-        }
-        let listener = LoopbackOAuthListener(providerDisplayName: "OneDrive")
-        defer { listener.stop() }
-        do {
-            let redirectURL = try await listener.start()
-            let verifier = CloudOAuthHelper.generateCodeVerifier()
-            let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
-            let state = CloudOAuthHelper.generateState()
-            let authURL = try oneDriveClient.buildAuthorizationURL(
-                clientID: cleanID,
-                redirectURI: redirectURL.absoluteString,
-                codeChallenge: challenge,
-                state: state
-            )
-            guard openURL(authURL) else {
-                return .failure(
-                    FileOpError(
-                        message: GotooL10n.text(
-                            "cloud.oauth.error.browserOpenFailed",
-                            defaultValue: "Unable to open the default browser for OAuth sign-in."
-                        )
-                    )
-                )
+        await authenticateWithLoopbackOAuth(
+            providerDisplayName: "OneDrive",
+            clientID: clientID,
+            clientSecret: clientSecret,
+            missingClientIDMessage: GotooL10n.text(
+                "cloud.onedrive.error.missingClientID",
+                defaultValue: "OneDrive Application (Client) ID is required to sign in."
+            ),
+            openURL: openURL,
+            buildAuthorizationURL: { try oneDriveClient.buildAuthorizationURL(clientID: $0, redirectURI: $1, codeChallenge: $2, state: $3) },
+            exchangeAuthorizationCode: {
+                try await oneDriveClient.exchangeAuthorizationCode(code: $0, clientID: $1, clientSecret: $2, redirectURI: $3, codeVerifier: $4)
+            },
+            saveCredentials: { secret, token in
+                _ = oneDriveClient.saveClientSecret(secret, accountID: account.id)
+                _ = oneDriveClient.saveToken(token, accountID: account.id)
             }
-            let code = try await listener.waitForCallback(expectedState: state)
-            let token = try await oneDriveClient.exchangeAuthorizationCode(
-                code: code,
-                clientID: cleanID,
-                clientSecret: clientSecret,
-                redirectURI: redirectURL.absoluteString,
-                codeVerifier: verifier
-            )
-            _ = oneDriveClient.saveClientSecret(clientSecret, accountID: account.id)
-            _ = oneDriveClient.saveToken(token, accountID: account.id)
-            return .success(token)
-        } catch let err as FileOpError {
-            return .failure(err)
-        } catch {
-            return .failure(FileOpError.from(error, action: "OneDrive OAuth"))
-        }
+        )
     }
 
     public func hasCredentialsOrToken(for account: CloudDriveAccount) -> Bool {

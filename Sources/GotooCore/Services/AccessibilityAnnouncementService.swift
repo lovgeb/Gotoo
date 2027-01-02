@@ -142,6 +142,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case fileDiff
     case fileGallery
     case fontPicker
+    case bookmarks
     case quickLaunch
     case hexViewer
 
@@ -185,6 +186,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .fileDiff: return 0.15
         case .fileGallery: return 0.15
         case .fontPicker: return 0.20
+        case .bookmarks: return 0.20
         case .quickLaunch: return 0.15
         case .hexViewer: return 0.15
         }
