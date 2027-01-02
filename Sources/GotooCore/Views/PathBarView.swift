@@ -26,6 +26,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public var onOpenGitTerminal: ((URL) -> Void)?
     public var onCopyGitBranch: ((String) -> Void)?
     public var onSelectGitFile: ((URL) -> Void)?
+    public var onRevealFile: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
     public var gitStatusService: GitRepositoryStatusService {
@@ -58,13 +59,32 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private let gitStatusChip = GitStatusChipButton(frame: .zero)
     private let gitStatusController = PathBarGitStatusController()
     private let submissionCoordinator = PathBarSubmissionCoordinator()
+    private let suggestionCoordinator = PathBarSuggestionCoordinator()
+    private var isDropHighlighted = false
     public var gitStatus: GitRepositoryStatus? { gitStatusController.gitStatus }
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
+    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitStatusController.gitPopoverPresenter }
     public var recoveryPopoverPresenterForTesting: PathRecoveryPopoverPresenter { submissionCoordinator.recoveryPopoverPresenter }
+    public var suggestionPopoverPresenterForTesting: PathBarSuggestionPopoverPresenter { suggestionCoordinator.popoverPresenter }
+    public var suggestionDebounceIntervalForTesting: Duration {
+        get { suggestionCoordinator.debounceInterval }
+        set { suggestionCoordinator.debounceInterval = newValue }
+    }
+    public var installedEditorsProviderForTesting: ((String?) -> [(name: String, path: String)])? {
+        get { suggestionCoordinator.installedEditorsProvider }
+        set { suggestionCoordinator.installedEditorsProvider = newValue }
+    }
+    public var quickLaunchItemsProviderForTesting: () -> [QuickLaunchItem] {
+        get { suggestionCoordinator.quickLaunchItemsProvider }
+        set { suggestionCoordinator.quickLaunchItemsProvider = newValue }
+    }
     public var homeDirectoryProvider: () -> URL {
         get { submissionCoordinator.homeDirectoryProvider }
-        set { submissionCoordinator.homeDirectoryProvider = newValue }
+        set {
+            submissionCoordinator.homeDirectoryProvider = newValue
+            suggestionCoordinator.homeDirectoryProvider = newValue
+        }
     }
     private let folderNoteChip = FolderNoteChipButton(frame: .zero)
     private var isCurrentLocationLocalNoteEligible = false
@@ -236,6 +256,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         if newWindow == nil {
             gitStatusController.tearDown()
             submissionCoordinator.tearDown()
+            suggestionCoordinator.tearDown()
         }
     }
 
@@ -252,7 +273,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusPanel, yRadius: DesignTokens.radiusPanel)
         (isEditing ? theme.surfaceRaised : theme.controlBg).setFill()
         path.fill()
-        if isEditing {
+        if isEditing || isDropHighlighted {
             theme.accent.setStroke()
             path.lineWidth = 1.2
             path.stroke()
@@ -314,6 +335,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         if urlChanged {
             gitStatusController.closePopover()
             submissionCoordinator.cancelPendingValidation()
+            suggestionCoordinator.dismiss()
         }
         gitStatusController.refresh(
             url: url,
@@ -362,6 +384,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         defer { isStartingEdit = false }
         gitStatusController.closePopover()
         submissionCoordinator.cancelPendingValidation()
+        suggestionCoordinator.dismiss()
         isEditing = true
         scrollContainer.isHidden = true
         readOnlyArchiveBadge.isHidden = true
@@ -384,6 +407,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public func endEditing() {
         submissionCoordinator.cancelPendingValidation()
+        suggestionCoordinator.dismiss()
         isEditing = false
         textField.isHidden = true
         scrollContainer.isHidden = false
@@ -435,33 +459,82 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            return suggestionCoordinator.moveSelection(delta: -1)
+        }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            return suggestionCoordinator.moveSelection(delta: 1)
+        }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if let completed = completePathPrefix(textField.stringValue, includeHiddenFiles: AppState.shared.settings.showHiddenFiles) {
+            if let completed = suggestionCoordinator.tabCompletionText(for: textField.stringValue)
+                ?? completePathPrefix(textField.stringValue, includeHiddenFiles: AppState.shared.settings.showHiddenFiles)
+            {
                 textField.stringValue = completed
                 if let editor = window?.fieldEditor(false, for: textField) {
                     editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
                 }
+                refreshLiveSuggestions()
             }
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if let selected = suggestionCoordinator.selectedSuggestion {
+                activateSuggestion(selected)
+                return true
+            }
+            suggestionCoordinator.dismiss()
             let raw = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             submitEditedInput(raw)
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            suggestionCoordinator.dismiss()
             endEditing()
             return true
         }
         return false
     }
 
-    public func submitEditedInput(_ rawInput: String) {
-        let isLocal =
-            cloudAccountID == nil
+    private var isCurrentLocationLocal: Bool {
+        cloudAccountID == nil
             && activeServerID == nil
             && currentURL?.isFileURL == true
             && currentURL.map { CloudLocationURL.parse($0) == nil && RemoteLocationURL.parse($0) == nil && !ArchiveLocationURL.isArchiveURL($0) } == true
+    }
+
+    private func refreshLiveSuggestions() {
+        guard isEditing else { return }
+        suggestionCoordinator.scheduleRefresh(
+            rawInput: textField.stringValue,
+            currentURL: currentURL,
+            isLocalLocation: isCurrentLocationLocal,
+            anchorView: textField,
+            preferredEdge: .minY,
+            onSelectItem: { [weak self] item in
+                self?.activateSuggestion(item)
+            }
+        )
+    }
+
+    private func activateSuggestion(_ item: PathBarSuggestionItem) {
+        let isLocal = isCurrentLocationLocal
+        let baseURL = currentURL
+        suggestionCoordinator.dismiss()
+        guard let route = PathBarSuggestionCoordinator.resolveRoute(for: item, currentURL: baseURL, isLocalLocation: isLocal) else {
+            endEditing()
+            return
+        }
+        endEditing()
+        PathBarSubmissionCoordinator.dispatchRoute(
+            route,
+            onCommandRoute: onCommandRoute,
+            onNavigate: onNavigate
+        )
+    }
+
+    public func submitEditedInput(_ rawInput: String) {
+        suggestionCoordinator.dismiss()
+        let isLocal = isCurrentLocationLocal
         submissionCoordinator.submit(
             rawInput: rawInput,
             currentURL: currentURL,
@@ -490,12 +563,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         await submissionCoordinator.waitForPendingValidationForTesting()
     }
 
+    public func waitForPendingSuggestionsForTesting() async {
+        await suggestionCoordinator.waitForPendingRefreshForTesting()
+    }
+
+    public var textFieldForTesting: NSTextField { textField }
+
     public func controlTextDidChange(_ obj: Notification) {
         submissionCoordinator.cancelPendingValidation()
+        refreshLiveSuggestions()
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
-        if isEditing && !isStartingEdit && !submissionCoordinator.isRecoveryPopoverActive {
+        if isEditing
+            && !isStartingEdit
+            && !submissionCoordinator.isRecoveryPopoverActive
+            && !suggestionCoordinator.isPresentingPopover
+        {
             endEditing()
         }
     }
@@ -530,15 +614,51 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        PathBarBreadcrumbHelper.validateSingleFolderNavigationDrop(sender)
+        validatePathBarDrop(sender)
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validatePathBarDrop(sender)
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let dir = PathBarBreadcrumbHelper.singleFolderNavigationTarget(from: sender) else {
+        isDropHighlighted = false
+        needsDisplay = true
+        guard let target = PathBarBreadcrumbHelper.singlePathBarDropTarget(from: sender) else {
             return false
         }
-        onNavigate?(dir)
+        switch target {
+        case .navigateFolder(let dir):
+            onNavigate?(dir)
+        case .revealFile(let fileURL):
+            onRevealFile?(fileURL)
+        }
         return true
+    }
+
+    private func validatePathBarDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let op = PathBarBreadcrumbHelper.validateSinglePathBarDrop(sender)
+        let nextHighlight = !op.isEmpty
+        if isDropHighlighted != nextHighlight {
+            isDropHighlighted = nextHighlight
+            needsDisplay = true
+        }
+        return op
     }
 
     private func rebuildSegments() {
@@ -831,7 +951,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 let maxChipW = min(148, floor((bounds.width - rightMargin) * 0.42))
                 let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
                 if chipW > 0 {
-                    let chipH = min(20, max(16, bounds.height - 6))
+                    let preferredChipH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+                    let chipH: CGFloat
+                    if bounds.height >= DesignTokens.minPointerTarget {
+                        chipH = min(bounds.height, max(DesignTokens.minPointerTarget, min(preferredChipH, bounds.height - 2)))
+                    } else {
+                        chipH = max(0, bounds.height)
+                    }
                     let chipX = max(56, bounds.width - rightMargin - chipW)
                     gitStatusChip.isHidden = false
                     gitStatusChip.frame = NSRect(x: chipX, y: floor((bounds.height - chipH) / 2), width: chipW, height: chipH)

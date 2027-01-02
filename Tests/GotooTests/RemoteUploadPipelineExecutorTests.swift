@@ -471,4 +471,191 @@ struct RemoteUploadPipelineExecutorTests {
         #expect(dropletTask.stagedErrorEntries.count == 1)
         #expect(dropletTask.stagedErrorEntries.first?.itemName == "ignored.tmp")
     }
+
+    @Test("SFTP batchWhenNoResume batches multiple non-resumed targets into one uploadSFTPBatch call and falls back on resume")
+    func sftpBatchWhenNoResumeBatchesMultipleTargetsIntoSingleSession() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-exec-sftp-batch")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        let fileC = dir.appendingPathComponent("gamma.txt")
+        try Data("alpha".utf8).write(to: fileA)
+        try Data("beta".utf8).write(to: fileB)
+        try Data("gamma".utf8).write(to: fileC)
+
+        let tempRule = TransferSkipRule(name: "Tmp", target: .filesOnly, patterns: ["*.tmp"])
+        let config = makeConfig(kind: .sftp, skipRules: [tempRule])
+        let targets = [
+            RemoteUploadTarget(localURL: fileA, remoteTarget: "/remote/alpha.txt"),
+            RemoteUploadTarget(localURL: fileB, remoteTarget: "/remote/beta.txt"),
+            RemoteUploadTarget(localURL: fileC, remoteTarget: "/remote/gamma.txt"),
+        ]
+
+        // 1. Non-resumed multi-target upload: invokes uploadSFTPBatch once instead of uploadSFTP per item (3 -> 1).
+        let batchTask = TaskQueue.TaskItem(kind: .upload, title: "Main SFTP Batch", destination: dir)
+        let batchItemCounts = LockedRecorder<Int>()
+        let batchRemotePaths = LockedRecorder<[String]>()
+        let batchTaskMatches = LockedRecorder<Bool>()
+        let batchSkipRuleCounts = LockedRecorder<Int>()
+        let singleUploadPaths = LockedRecorder<String>()
+
+        let batchRes = await RemoteUploadPipelineExecutor.execute(
+            config: config,
+            targets: targets,
+            password: nil,
+            tailscaleRoute: nil,
+            taskItem: batchTask,
+            options: RemoteUploadOptions(
+                cancellationMessage: "任务已取消",
+                errorSeparator: "：",
+                unsupportedProtocolMessage: "Unsupported",
+                recordSFTPErrorEntries: true,
+                sftpMode: .batchWhenNoResume
+            ),
+            hooks: RemoteUploadPipelineExecutor.Hooks(
+                uploadSFTPBatch: { items, batchTaskItem, skipRules, precomputedPlan, onProgress in
+                    batchItemCounts.append(items.count)
+                    batchRemotePaths.append(items.map(\.remotePath))
+                    batchTaskMatches.append(batchTaskItem === batchTask)
+                    batchSkipRuleCounts.append(skipRules.count)
+                    #expect(precomputedPlan == nil)
+                    onProgress(1.0, 14, 14)
+                    return .success(())
+                },
+                uploadSFTP: { _, remotePath, _, _, _ in
+                    singleUploadPaths.append(remotePath)
+                    return .success(())
+                }
+            ),
+            onProgress: { _, _, _ in }
+        )
+
+        if case .failure(let err) = batchRes {
+            Issue.record("Unexpected SFTP batch failure: \(err.message)")
+        }
+        #expect(batchItemCounts.values == [3])
+        #expect(batchRemotePaths.values == [["/remote/alpha.txt", "/remote/beta.txt", "/remote/gamma.txt"]])
+        #expect(batchTaskMatches.values == [true])
+        #expect(batchSkipRuleCounts.values == [1])
+        #expect(singleUploadPaths.values.isEmpty)
+
+        // 2. Any target with resumeExisting == true falls back to per-item uploadSFTP.
+        let resumeTask = TaskQueue.TaskItem(kind: .upload, title: "Main SFTP Resume", destination: dir)
+        let resumeTargets = [
+            RemoteUploadTarget(localURL: fileA, remoteTarget: "/remote/alpha.txt", resumeExisting: false),
+            RemoteUploadTarget(localURL: fileB, remoteTarget: "/remote/beta.txt", resumeExisting: true),
+            RemoteUploadTarget(localURL: fileC, remoteTarget: "/remote/gamma.txt", resumeExisting: false),
+        ]
+        let resumeBatchCalls = LockedRecorder<Int>()
+        let resumeSingleCalls = LockedRecorder<String>()
+        let resumeFlags = LockedRecorder<Bool>()
+
+        let resumeRes = await RemoteUploadPipelineExecutor.execute(
+            config: config,
+            targets: resumeTargets,
+            password: nil,
+            tailscaleRoute: nil,
+            taskItem: resumeTask,
+            options: RemoteUploadOptions(
+                cancellationMessage: "任务已取消",
+                errorSeparator: "：",
+                unsupportedProtocolMessage: "Unsupported",
+                recordSFTPErrorEntries: true,
+                sftpMode: .batchWhenNoResume
+            ),
+            hooks: RemoteUploadPipelineExecutor.Hooks(
+                uploadSFTPBatch: { items, _, _, _, _ in
+                    resumeBatchCalls.append(items.count)
+                    return .success(())
+                },
+                uploadSFTP: { _, remotePath, resumeExisting, _, onProgress in
+                    resumeSingleCalls.append(remotePath)
+                    resumeFlags.append(resumeExisting)
+                    onProgress(1.0, 5, 5)
+                    return .success(())
+                }
+            ),
+            onProgress: { _, _, _ in }
+        )
+
+        if case .failure(let err) = resumeRes {
+            Issue.record("Unexpected SFTP resume fallback failure: \(err.message)")
+        }
+        #expect(resumeBatchCalls.values.isEmpty)
+        #expect(resumeSingleCalls.values == ["/remote/alpha.txt", "/remote/beta.txt", "/remote/gamma.txt"])
+        #expect(resumeFlags.values == [false, true, false])
+    }
+
+    @Test("WebDAV planning runs on BlockingIOExecutor and preserves deduplication, skip counts, and failure fallback")
+    func webDAVPlanningRunsOnBlockingIOExecutorWithDedupSkipAndFallback() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-exec-webdav-offload")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let folderA = dir.appendingPathComponent("a", isDirectory: true)
+        let folderB = dir.appendingPathComponent("b", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try Data("one".utf8).write(to: folderA.appendingPathComponent("keep1.txt"))
+        try Data("skip".utf8).write(to: folderA.appendingPathComponent("skip.tmp"))
+        try Data("two".utf8).write(to: folderB.appendingPathComponent("keep2.txt"))
+        let missingFile = dir.appendingPathComponent("missing.bin")
+
+        let tempRule = TransferSkipRule(name: "Tmp", target: .filesOnly, patterns: ["*.tmp"])
+        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "WebDAV Offload", destination: dir)
+
+        let ranOnBlockingIO = LockedRecorder<Bool>()
+        let createdDirs = LockedRecorder<[String]>()
+        let uploadedPaths = LockedRecorder<[String]>()
+
+        let hooks = RemoteUploadPipelineExecutor.Hooks(
+            createWebDAVDirectories: { dirs, _, _ in
+                createdDirs.append(dirs)
+                return .success(())
+            },
+            uploadWebDAVBatch: { items, _, _, onProgress in
+                uploadedPaths.append(items.map(\.remotePath))
+                onProgress(1.0, 6, 6)
+                return .success(())
+            },
+            planWebDAVTarget: { localURL, remotePath, skipRules in
+                ranOnBlockingIO.append(BlockingIOExecutor.isRunningOnExecutorForTesting)
+                return LocalDirectoryUploadPlanner.plan(
+                    localURL: localURL,
+                    remoteRootPath: remotePath,
+                    skipRules: skipRules
+                )
+            }
+        )
+
+        let result = await RemoteUploadPipelineExecutor.execute(
+            config: makeConfig(kind: .webdav, skipRules: [tempRule]),
+            targets: [
+                RemoteUploadTarget(localURL: folderA, remoteTarget: "/shared"),
+                RemoteUploadTarget(localURL: folderB, remoteTarget: "/shared"),
+                RemoteUploadTarget(localURL: missingFile, remoteTarget: "/shared/missing.bin"),
+            ],
+            password: nil,
+            tailscaleRoute: nil,
+            taskItem: taskItem,
+            options: RemoteUploadOptions(
+                cancellationMessage: "Cancelled",
+                unsupportedProtocolMessage: "Unsupported"
+            ),
+            hooks: hooks,
+            onProgress: { _, _, _ in }
+        )
+
+        if case .failure(let err) = result {
+            Issue.record("Unexpected WebDAV offload failure: \(err.message)")
+        }
+        let executorFlags = ranOnBlockingIO.values
+        let cooperativePoolCalls = executorFlags.filter { !$0 }.count
+        #expect(executorFlags.count == 3)
+        #expect(executorFlags.allSatisfy { $0 })
+        #expect(cooperativePoolCalls == 0)
+        #expect(taskItem.skippedItemCount == 1)
+        #expect(createdDirs.values == [["/shared"]])
+        #expect(uploadedPaths.values == [["/shared/keep1.txt", "/shared/keep2.txt", "/shared/missing.bin"]])
+    }
 }

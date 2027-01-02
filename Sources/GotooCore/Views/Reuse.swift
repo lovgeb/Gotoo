@@ -37,7 +37,7 @@ public enum Reuse {
 }
 
 /// 可配置背景色、圆角与描边的轻量自绘容器（用于卡片、图标项、状态条、分割线）。
-public final class BackgroundView: NSView {
+public class BackgroundView: NSView {
 
     public var backgroundColor: NSColor = .clear { didSet { needsDisplay = true } }
     public var cornerRadius: CGFloat = 0 { didSet { needsDisplay = true } }
@@ -372,6 +372,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
     private var originalName: String = ""
     private var finishCallback: ((String?) -> Void)?
     public var onTextChanged: ((String) -> Void)?
+    public var onFormatCycle: ((Int) -> Bool)?
 
     nonisolated public static func stemSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
         let ns = name as NSString
@@ -445,6 +446,16 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
             complete(commit: false)
             return true
         }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if onFormatCycle?(1) == true {
+                return true
+            }
+        }
+        if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+            if onFormatCycle?(-1) == true {
+                return true
+            }
+        }
         return false
     }
 
@@ -461,6 +472,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
         guard let callback = finishCallback else { return }
         finishCallback = nil
         onTextChanged = nil
+        onFormatCycle = nil
         isEditable = false
         let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if commit && !trimmed.isEmpty && trimmed != originalName {
@@ -473,7 +485,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
 
 /// 不抢占焦点的行内新建文件格式选择条（展示 Text / Markdown / Rich Text / HTML / JSON / CSV 快捷胶囊）。
 @MainActor
-public final class InlineNewFileFormatBar: NSView {
+public final class InlineNewFileFormatBar: NSView, TextScaleResponsive {
 
     public static let barHeight: CGFloat = 30
     public static let chipHeight: CGFloat = 22
@@ -486,6 +498,8 @@ public final class InlineNewFileFormatBar: NSView {
         didSet {
             guard oldValue != selectedPreset else { return }
             syncChipSelection()
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         }
     }
 
@@ -506,8 +520,11 @@ public final class InlineNewFileFormatBar: NSView {
     private func setup() {
         wantsLayer = true
         layer?.cornerRadius = DesignTokens.radiusControl
-        setAccessibilityElement(false)
-        setAccessibilityRole(.group)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
+        setAccessibilityLabel(
+            GotooL10n.text("newFile.formatBar.accessibilityLabel", defaultValue: "File format")
+        )
 
         for preset in NewFileFormatPreset.allCases {
             let chip = InlineNewFileFormatChipView(preset: preset)
@@ -522,17 +539,64 @@ public final class InlineNewFileFormatBar: NSView {
         syncChipSelection()
     }
 
+    public override func accessibilityValue() -> Any? {
+        selectedPreset?.localizedTitle
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        chips
+    }
+
+    public func stepPreset(delta: Int) {
+        let all = NewFileFormatPreset.allCases
+        guard !all.isEmpty, delta != 0 else { return }
+        let next: NewFileFormatPreset
+        if let current = selectedPreset, let idx = all.firstIndex(of: current) {
+            let count = all.count
+            let nextIndex = ((idx + delta) % count + count) % count
+            next = all[nextIndex]
+        } else {
+            next = delta > 0 ? all[0] : all[all.count - 1]
+        }
+        selectedPreset = next
+        onSelectPreset?(next)
+    }
+
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     public override func mouseDown(with event: NSEvent) {
         // Absorb clicks on padding so the underlying browser view does not steal focus from the rename field.
     }
 
+    private var resolvedChipHeight: CGFloat {
+        let chipFont = resolvedChipFont()
+        let lineHeight = ceil(chipFont.ascender - chipFont.descender)
+        let scaledBase = DesignTokens.scaledDimension(Self.chipHeight)
+        return DesignTokens.activeTextScale <= 1.0 ? Self.chipHeight : max(scaledBase, lineHeight + 8)
+    }
+
+    private var resolvedBarHeight: CGFloat {
+        let verticalPadding = DesignTokens.scaledDimension(Self.barHeight - Self.chipHeight)
+        let scaledBase = DesignTokens.scaledDimension(Self.barHeight)
+        return DesignTokens.activeTextScale <= 1.0 ? Self.barHeight : max(scaledBase, resolvedChipHeight + verticalPadding)
+    }
+
     public var preferredSize: NSSize {
         let totalChipsWidth = chips.reduce(CGFloat(0)) { $0 + $1.preferredWidth }
         let totalSpacing = CGFloat(max(0, chips.count - 1)) * Self.chipSpacing
         let width = totalChipsWidth + totalSpacing + Self.horizontalPadding * 2
-        return NSSize(width: ceil(width), height: Self.barHeight)
+        return NSSize(width: ceil(width), height: resolvedBarHeight)
+    }
+
+    public func applyTextScale() {
+        let chipFont = resolvedChipFont()
+        for chip in chips {
+            chip.chipFont = chipFont
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+        superview?.needsLayout = true
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -575,11 +639,12 @@ public final class InlineNewFileFormatBar: NSView {
         } else {
             scale = 1.0
         }
+        let chipH = resolvedChipHeight
         var x = Self.horizontalPadding
-        let y = floor((bounds.height - Self.chipHeight) / 2)
+        let y = floor((bounds.height - chipH) / 2)
         for chip in chips {
             let w = floor(chip.preferredWidth * scale)
-            chip.frame = NSRect(x: x, y: y, width: w, height: Self.chipHeight)
+            chip.frame = NSRect(x: x, y: y, width: w, height: chipH)
             x += w + Self.chipSpacing
         }
     }
@@ -634,7 +699,7 @@ public final class InlineNewFileFormatBar: NSView {
     }
 
     private func resolvedChipFont() -> NSFont {
-        let baseSize = DesignTokens.typography(for: typographyTier).listMetaFont.pointSize
+        let baseSize = DesignTokens.typography(for: typographyTier).listMetaSize
         return DesignTokens.fontMedium(max(10.5, min(12.5, baseSize)))
     }
 
@@ -692,7 +757,9 @@ private final class InlineNewFileFormatChipView: NSControl {
 
     var preferredWidth: CGFloat {
         let textWidth = ceil((preset.localizedTitle as NSString).size(withAttributes: [.font: chipFont]).width)
-        return max(38, textWidth + 14)
+        let horizontalPadding = DesignTokens.scaledDimension(14)
+        let minWidth = DesignTokens.scaledDimension(38)
+        return max(minWidth, textWidth + horizontalPadding)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -737,6 +804,15 @@ private final class InlineNewFileFormatChipView: NSControl {
         }
     }
 
+    private func activateSelection() {
+        onSelect?(preset)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        activateSelection()
+        return true
+    }
+
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
@@ -745,12 +821,12 @@ private final class InlineNewFileFormatChipView: NSControl {
             needsDisplay = true
         }
         if inside {
-            onSelect?(preset)
+            activateSelection()
         }
     }
 
     func triggerSelectionForTesting() {
-        onSelect?(preset)
+        activateSelection()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -2048,7 +2124,12 @@ public final class GotooCenteredSymbolView: NSView {
     public var pointSize: CGFloat { didSet { needsDisplay = true } }
     public var weight: NSFont.Weight { didSet { needsDisplay = true } }
     public var tintColor: NSColor { didSet { needsDisplay = true } }
-    public var accessibilityLabel: String? { didSet { needsDisplay = true } }
+    public var accessibilityLabel: String? {
+        didSet {
+            syncAccessibility()
+            needsDisplay = true
+        }
+    }
 
     public init(
         symbol: String,
@@ -2064,9 +2145,22 @@ public final class GotooCenteredSymbolView: NSView {
         self.accessibilityLabel = accessibilityLabel
         super.init(frame: .zero)
         wantsLayer = true
+        syncAccessibility()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func syncAccessibility() {
+        let trimmed = accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            setAccessibilityElement(false)
+            setAccessibilityLabel(nil)
+        } else {
+            setAccessibilityElement(true)
+            setAccessibilityRole(.image)
+            setAccessibilityLabel(trimmed)
+        }
+    }
 
     public override func draw(_ dirtyRect: NSRect) {
         GotooSymbolMetrics.drawCenteredSymbol(
@@ -2836,6 +2930,9 @@ open class GotooFocusableView: NSView {
         let accepted = super.becomeFirstResponder()
         if accepted {
             showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            if showsKeyboardFocusRing, enclosingScrollView != nil {
+                scrollToVisible(bounds)
+            }
             needsDisplay = true
             onFocusChanged?(true)
         }
@@ -2929,6 +3026,8 @@ public enum GotooKeyViewLoop {
             isRoot: true,
             orderedRootIDs: [ObjectIdentifier(root)],
             excludedIDs: [],
+            allowZeroAlphaIDs: [],
+            insideZeroAlphaSubtree: false,
             into: &collected,
             seen: &seen
         )
@@ -2940,12 +3039,14 @@ public enum GotooKeyViewLoop {
         in window: NSWindow?,
         orderedRoots: [NSView],
         excludedSubtrees: [NSView] = [],
+        allowZeroAlphaSubtrees: [NSView] = [],
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         var collected: [NSView] = []
         var seen = Set<ObjectIdentifier>()
         let orderedRootIDs = Set(orderedRoots.map(ObjectIdentifier.init))
         let excludedIDs = Set(excludedSubtrees.map(ObjectIdentifier.init))
+        let allowZeroAlphaIDs = Set(allowZeroAlphaSubtrees.map(ObjectIdentifier.init))
 
         for root in orderedRoots {
             let rootID = ObjectIdentifier(root)
@@ -2955,6 +3056,8 @@ public enum GotooKeyViewLoop {
                 isRoot: true,
                 orderedRootIDs: orderedRootIDs,
                 excludedIDs: excludedIDs,
+                allowZeroAlphaIDs: allowZeroAlphaIDs,
+                insideZeroAlphaSubtree: false,
                 into: &collected,
                 seen: &seen
             )
@@ -3004,12 +3107,15 @@ public enum GotooKeyViewLoop {
         isRoot: Bool,
         orderedRootIDs: Set<ObjectIdentifier>,
         excludedIDs: Set<ObjectIdentifier>,
+        allowZeroAlphaIDs: Set<ObjectIdentifier>,
+        insideZeroAlphaSubtree: Bool,
         into result: inout [NSView],
         seen: inout Set<ObjectIdentifier>
     ) {
-        guard !view.isHidden, view.alphaValue > 0.01 else { return }
-
         let id = ObjectIdentifier(view)
+        let allowsZeroAlpha = insideZeroAlphaSubtree || allowZeroAlphaIDs.contains(id)
+        guard !view.isHidden, allowsZeroAlpha || view.alphaValue > 0.01 else { return }
+
         if !isRoot && (orderedRootIDs.contains(id) || excludedIDs.contains(id)) {
             return
         }
@@ -3029,6 +3135,8 @@ public enum GotooKeyViewLoop {
                 isRoot: false,
                 orderedRootIDs: orderedRootIDs,
                 excludedIDs: excludedIDs,
+                allowZeroAlphaIDs: allowZeroAlphaIDs,
+                insideZeroAlphaSubtree: allowsZeroAlpha,
                 into: &result,
                 seen: &seen
             )
@@ -3043,7 +3151,7 @@ public enum GotooKeyViewLoop {
             return seg.isEnabled && seg.segmentCount > 0
         }
         if let pop = view as? GotooPopUpButton {
-            return !pop.items.isEmpty
+            return pop.isEnabled && !pop.items.isEmpty
         }
         if view is GotooFontPickerButton {
             return true
@@ -3144,6 +3252,82 @@ open class GotooAccessibleWindowController: NSWindowController {
             win.firstResponder !== fallback
         {
             win.makeFirstResponder(fallback)
+        }
+        return collected
+    }
+
+    @discardableResult
+    open func rebuildKeyViewLoopPreservingFirstResponder(
+        fallbackFirstResponders: [NSView],
+        previousFirstResponder: NSResponder? = nil
+    ) -> [NSView] {
+        let activeResponder = previousFirstResponder ?? window?.firstResponder
+        let collected = rebuildKeyViewLoopPreservingFirstResponder(
+            fallbackFirstResponder: nil,
+            previousFirstResponder: activeResponder
+        )
+        guard let win = window else { return collected }
+        let activeField: NSTextField? = {
+            if let editor = activeResponder as? NSTextView,
+                let delegateField = editor.delegate as? NSTextField
+            {
+                return delegateField
+            }
+            return activeResponder as? NSTextField
+        }()
+        let preservedField =
+            activeField.map { field in
+                !field.isHiddenOrHasHiddenAncestor && collected.contains(where: { $0 === field })
+            } ?? false
+        let preservedView =
+            (activeResponder as? NSView).map { view in
+                !view.isHiddenOrHasHiddenAncestor && collected.contains(where: { $0 === view })
+            } ?? false
+        if !preservedField && !preservedView,
+            let removedView = activeResponder as? NSView,
+            removedView !== win.contentView
+        {
+            for candidate in fallbackFirstResponders {
+                guard !candidate.isHiddenOrHasHiddenAncestor,
+                    collected.contains(where: { $0 === candidate })
+                else { continue }
+                if win.firstResponder === candidate || win.makeFirstResponder(candidate) {
+                    break
+                }
+            }
+        }
+        return collected
+    }
+
+    /// 执行会改变控件可用性或可见性的 UI 变更，在变更后重建 Key-View Loop 并保留或回退焦点，
+    /// 可选地通过 `AccessibilityAnnouncementService` 播报状态消息（WCAG 2.2 SC 2.4.3 / SC 4.1.3）。
+    @discardableResult
+    open func performFocusPreservingMutation(
+        fallbackFirstResponders: [NSView] = [],
+        announcement: String? = nil,
+        announcementPriority: NSAccessibilityPriorityLevel = .medium,
+        announcementChannel: AccessibilityAnnouncementChannel = .fileTools,
+        announcementService: AccessibilityAnnouncementService = .shared,
+        announcementDebounceInterval: TimeInterval? = nil,
+        _ mutation: () -> Void
+    ) -> [NSView] {
+        let previousResponder = window?.firstResponder
+        mutation()
+        let collected = rebuildKeyViewLoopPreservingFirstResponder(
+            fallbackFirstResponders: fallbackFirstResponders,
+            previousFirstResponder: previousResponder
+        )
+        if let announcement {
+            let trimmed = announcement.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                announcementService.announce(
+                    trimmed,
+                    priority: announcementPriority,
+                    channel: announcementChannel,
+                    debounceInterval: announcementDebounceInterval,
+                    element: window
+                )
+            }
         }
         return collected
     }
@@ -3374,6 +3558,73 @@ public enum GotooScaledSheetLayout {
         let scaledMinimum = DesignTokens.scaledDimension(minimum, for: scale)
         let intrinsic = ceil(button.intrinsicContentSize.width) + extraPadding
         return max(DesignTokens.minPointerTargetSize, max(scaledMinimum, intrinsic))
+    }
+
+    /// 计算自定义下拉按钮（`GotooPopUpButton`）在当前文本缩放比例下的宽度，确保最长选项文本与右侧箭头不被裁切。
+    public static func popUpWidth(
+        for popUp: GotooPopUpButton,
+        minimum: CGFloat,
+        availableWidth: CGFloat? = nil,
+        extraPadding: CGFloat = 8,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        let scaledMinimum = DesignTokens.scaledDimension(minimum, for: scale)
+        let font: NSFont =
+            textScale == nil
+            ? DesignTokens.fontSmall(12)
+            : NSFont.systemFont(ofSize: DesignTokens.scaledDimension(12, for: scale))
+        let maxTextW =
+            popUp.items
+            .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
+            .max() ?? 0
+        let chromeWidth: CGFloat = 32
+        let desired = max(DesignTokens.minPointerTargetSize, max(scaledMinimum, maxTextW + chromeWidth + extraPadding))
+        if let availableWidth {
+            return min(desired, max(DesignTokens.minPointerTargetSize, availableWidth))
+        }
+        return desired
+    }
+
+    /// 计算数值输入框在当前文本缩放比例下的宽度，并按可用宽度钳制以防溢出。
+    public static func numericFieldWidth(
+        base: CGFloat,
+        availableWidth: CGFloat? = nil,
+        sampleText: String? = nil,
+        font: NSFont? = nil,
+        extraPadding: CGFloat = 24,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        var desired = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(base, for: scale))
+        if let sampleText, !sampleText.isEmpty {
+            let resolvedFont =
+                font
+                ?? (textScale == nil
+                    ? DesignTokens.fontBody(12)
+                    : NSFont.systemFont(ofSize: DesignTokens.scaledDimension(12, for: scale)))
+            let sampleW = ceil((sampleText as NSString).size(withAttributes: [.font: resolvedFont]).width) + extraPadding
+            desired = max(desired, sampleW)
+        }
+        if let availableWidth {
+            return min(desired, max(DesignTokens.minPointerTargetSize, availableWidth))
+        }
+        return desired
+    }
+
+    /// 计算 `NSTableView` 在当前文本缩放比例下的行高，确保不低于最小点击热区且不裁切单元格字体。
+    public static func tableRowHeight(
+        base: CGFloat,
+        font: NSFont? = nil,
+        verticalPadding: CGFloat = 6,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        let scaledBase = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledRowHeight(base, for: scale))
+        guard let font else {
+            return scaledBase
+        }
+        return singleLineHeight(for: font, minimum: scaledBase, extraPadding: verticalPadding)
     }
 
     /// 计算表单行间垂直间距。

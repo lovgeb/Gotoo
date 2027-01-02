@@ -17,6 +17,7 @@ public final class UndoService: Sendable {
             label: String
         )
         case timestampChanges([FileService.TimestampChangeRecord], label: String)
+        case symlinkRetargets([FileService.SymlinkRetargetRecord], label: String)
         case composite([Action], label: String)
         case journalTransaction(id: UUID, label: String)
 
@@ -29,6 +30,7 @@ public final class UndoService: Sendable {
                 .tagChanges(_, let l),
                 .folderAppearanceChanges(_, let l),
                 .timestampChanges(_, let l),
+                .symlinkRetargets(_, let l),
                 .composite(_, let l),
                 .journalTransaction(_, let l):
                 return l
@@ -121,6 +123,48 @@ public final class UndoService: Sendable {
         nextWaiter?.resume()
     }
 
+    public static func transferAction(
+        kind: TaskQueue.Kind,
+        pairs: [(from: URL, to: URL)],
+        replacedTrashPairs: [(original: URL, trashed: URL)] = []
+    ) -> Action? {
+        guard !pairs.isEmpty else { return nil }
+        switch kind {
+        case .move:
+            let label = String(
+                format: GotooL10n.text("undo.moveItemsFormat", defaultValue: "Move %lld items"),
+                Int64(pairs.count)
+            )
+            if replacedTrashPairs.isEmpty {
+                return .moves(pairs, label: label)
+            }
+            return .composite(
+                [
+                    .trashed(replacedTrashPairs, label: label),
+                    .moves(pairs, label: label),
+                ],
+                label: label
+            )
+        case .copy:
+            let label = String(
+                format: GotooL10n.text("undo.copyItemsFormat", defaultValue: "Copy %lld items"),
+                Int64(pairs.count)
+            )
+            if replacedTrashPairs.isEmpty {
+                return .createdCopies(pairs.map(\.to), label: label)
+            }
+            return .composite(
+                [
+                    .trashed(replacedTrashPairs, label: label),
+                    .createdCopies(pairs.map(\.to), label: label),
+                ],
+                label: label
+            )
+        default:
+            return nil
+        }
+    }
+
     public func record(_ action: Action) {
         let journalCopy: TransactionJournal? = state.withLock { state in
             if state.activeOperation != nil {
@@ -188,6 +232,8 @@ public final class UndoService: Sendable {
         case .folderAppearanceChanges:
             return []
         case .timestampChanges:
+            return []
+        case .symlinkRetargets:
             return []
         case .composite(let steps, _):
             var result: [TransactionOpRecord] = []
@@ -467,6 +513,26 @@ public final class UndoService: Sendable {
             var restored: [(from: URL, to: URL)] = []
             do {
                 for (orig, trashedURL) in pairs {
+                    guard FileService.itemExistsAtPath(trashedURL.path, fm: fm) else {
+                        for (from, to) in restored.reversed() {
+                            try? fm.moveItem(at: to, to: from)
+                        }
+                        return .failure(
+                            FileOpError(
+                                message: String(
+                                    format: GotooL10n.text(
+                                        "undo.error.trashedItemMissing",
+                                        defaultValue: "Cannot restore \"%@\" because it is no longer in the Trash."
+                                    ),
+                                    orig.lastPathComponent
+                                ),
+                                recoverySuggestion: GotooL10n.text(
+                                    "undo.recovery.trashedItemMissing",
+                                    defaultValue: "The Trash may have been emptied or the item may have been moved."
+                                )
+                            )
+                        )
+                    }
                     try fm.createDirectory(at: orig.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try fm.moveItem(at: trashedURL, to: orig)
                     restored.append((trashedURL, orig))
@@ -560,6 +626,27 @@ public final class UndoService: Sendable {
                     )
                 )
             }
+
+        case .symlinkRetargets(let records, let label):
+            var applied: [FileService.SymlinkRetargetRecord] = []
+            for record in records {
+                switch FileService.retargetSymbolicLink(at: record.linkURL, to: record.previousTarget) {
+                case .success:
+                    applied.append(
+                        FileService.SymlinkRetargetRecord(
+                            linkURL: record.linkURL,
+                            previousTarget: record.updatedTarget,
+                            updatedTarget: record.previousTarget
+                        )
+                    )
+                case .failure(let err):
+                    for done in applied.reversed() {
+                        _ = FileService.retargetSymbolicLink(at: done.linkURL, to: done.previousTarget)
+                    }
+                    return .failure(err)
+                }
+            }
+            return .success(.symlinkRetargets(applied, label: label))
 
         case .composite(let steps, let label):
             let hasMoves = steps.contains {

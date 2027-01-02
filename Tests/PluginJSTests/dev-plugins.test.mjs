@@ -164,6 +164,16 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
       pkgI18n.t("pkg.copyUninstallTitle", { command: "brew uninstall jq" }),
       `dev-packages .row-action-btn (${locale})`
     );
+    assertLabelInName(
+      "Homebrew · 12.3 MB",
+      pkgI18n.t("cache.chipAriaLabel", { label: "Homebrew · 12.3 MB", command: "brew cleanup" }),
+      `dev-packages #cache-chips button (${locale})`
+    );
+    assertLabelInName(
+      pkgI18n.t("toast.dismiss"),
+      pkgI18n.t("toast.dismissTitle"),
+      `dev-packages .toast-dismiss-btn (${locale})`
+    );
 
     agentsI18n.setLocale(locale);
     assertLabelInName(
@@ -194,6 +204,11 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
       `ai-agents mcp share (${locale})`
     );
     assertLabelInName(
+      agentsI18n.t("localhost.openBrowser"),
+      agentsI18n.t("localhost.openBrowserTitle", { url: "http://localhost:3000" }),
+      `ai-agents localhost openBrowser (${locale})`
+    );
+    assertLabelInName(
       agentsI18n.t("localhost.copyUrl"),
       agentsI18n.t("localhost.copyUrlTitle", { url: "http://localhost:3000" }),
       `ai-agents localhost copyUrl (${locale})`
@@ -202,6 +217,36 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
       agentsI18n.t("localhost.stop"),
       agentsI18n.t("localhost.stopTitle", { name: "node", port: 3000 }),
       `ai-agents localhost stop (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.preview"),
+      agentsI18n.t("configs.previewTitle", { path: "CLAUDE.md" }),
+      `ai-agents configs preview (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.edit"),
+      agentsI18n.t("configs.editTitle", { path: "CLAUDE.md" }),
+      `ai-agents configs edit (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.revert"),
+      agentsI18n.t("configs.revertTitle"),
+      `ai-agents configs revert (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.save"),
+      agentsI18n.t("configs.saveTitle"),
+      `ai-agents configs save (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.close"),
+      agentsI18n.t("configs.closeTitle"),
+      `ai-agents configs close (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("action.undo"),
+      agentsI18n.t("configs.undoTitle"),
+      `ai-agents configs undo (${locale})`
     );
 
     calcI18n.setLocale(locale);
@@ -995,4 +1040,700 @@ test("ai-agents style.css defines disabled states for mini-btn and launcher-item
   const css = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/style.css"), "utf8");
   assert.match(css, /\.mini-btn:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
   assert.match(css, /\.launcher-item:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
+});
+
+test("ai-agents inline config drawer supports Preview/Edit, Revert, Cmd-S Save, Undo toast, and omits drawer on directory configs", async () => {
+  let fileContent = "# Claude Rules\nOriginal line\n";
+  const savedHistory = [];
+  const bridge = {
+    locale: "en",
+    localhost: { list: async () => ({ servers: [] }) },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/demo",
+        workspaceName: "demo",
+        configs: [
+          {
+            id: "claudeCode:CLAUDE.md",
+            agent: "claudeCode",
+            agentDisplayName: "Claude Code",
+            kind: "instructions",
+            relativePath: "CLAUDE.md",
+            absolutePath: "/tmp/demo/CLAUDE.md",
+            isDirectory: false
+          },
+          {
+            id: "claudeCode:.claude/commands",
+            agent: "claudeCode",
+            agentDisplayName: "Claude Code",
+            kind: "commands",
+            relativePath: ".claude/commands",
+            absolutePath: "/tmp/demo/.claude/commands",
+            isDirectory: true
+          }
+        ],
+        mcpServers: [],
+        launchableAgents: [],
+        shareTargets: []
+      }),
+      usage: async () => null,
+      readConfig: async ({ relativePath }) => ({
+        relativePath,
+        absolutePath: "/tmp/demo/" + relativePath,
+        content: fileContent,
+        sizeBytes: fileContent.length
+      }),
+      writeConfig: async ({ relativePath, content }) => {
+        const previous = fileContent;
+        fileContent = content;
+        const writeId = "write-" + (savedHistory.length + 1);
+        savedHistory.push({ writeId, relativePath, previous });
+        return { writeId, relativePath, absolutePath: "/tmp/demo/" + relativePath, sizeBytes: content.length, canUndo: true };
+      },
+      undoConfigWrite: async ({ writeId }) => {
+        const entry = savedHistory.find((s) => s.writeId === writeId);
+        fileContent = entry.previous;
+        return {
+          undone: true,
+          writeId,
+          relativePath: entry.relativePath,
+          absolutePath: "/tmp/demo/" + entry.relativePath,
+          content: fileContent,
+          sizeBytes: fileContent.length
+        };
+      }
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  const cards = elements.get("configs-list").querySelectorAll(".item-card");
+  assert.equal(cards.length, 2);
+  // Directory card must not render Preview or Edit buttons
+  const dirCard = cards[1];
+  assert.equal(
+    dirCard.querySelectorAll("button").filter((b) => b.dataset.action === "preview-config" || b.dataset.action === "edit-config").length,
+    0,
+    "directory config card must not show inline Preview/Edit buttons"
+  );
+
+  // Open Preview on CLAUDE.md
+  const fileCard = cards[0];
+  const previewBtn = fileCard.querySelectorAll("button").find((b) => b.dataset.action === "preview-config");
+  assert.ok(previewBtn, "non-directory config card must have Preview button");
+  previewBtn.click();
+  await flushMicrotasks();
+
+  const previewPre = elements.get("configs-list").querySelector(".config-preview");
+  assert.ok(previewPre, "Preview mode must render .config-preview");
+  assert.equal(previewPre.textContent, "# Claude Rules\nOriginal line\n");
+
+  // Switch to Edit mode
+  const editBtn = elements.get("configs-list").querySelectorAll("button").find((b) => b.dataset.action === "edit-config");
+  editBtn.click();
+  await flushMicrotasks();
+
+  const editor = elements.get("configs-list").querySelector(".config-editor");
+  assert.ok(editor, "Edit mode must render .config-editor textarea");
+  const dirtyBadge = elements.get("configs-list").querySelector(".config-dirty-indicator");
+  assert.equal(dirtyBadge.hidden, true, "dirty indicator starts hidden");
+
+  // Edit content -> dirty indicator appears, Revert restores original
+  editor.value = "# Claude Rules\nUnsaved edit\n";
+  editor.dispatchEvent({ type: "input", target: editor });
+  assert.equal(dirtyBadge.hidden, false, "dirty indicator must appear after edit");
+
+  const revertBtn = elements.get("configs-list").querySelectorAll("button").find((b) => b.dataset.action === "revert-config");
+  assert.equal(revertBtn.disabled, false);
+  revertBtn.click();
+  await flushMicrotasks();
+  assert.equal(elements.get("configs-list").querySelector(".config-editor").value, "# Claude Rules\nOriginal line\n");
+
+  // Edit again and save via Cmd-S
+  const editor2 = elements.get("configs-list").querySelector(".config-editor");
+  editor2.value = "# Claude Rules\nSaved via Cmd-S\n";
+  editor2.dispatchEvent({ type: "input", target: editor2 });
+  let prevented = false;
+  editor2.dispatchEvent({
+    type: "keydown",
+    key: "s",
+    metaKey: true,
+    preventDefault: () => {
+      prevented = true;
+    }
+  });
+  await flushMicrotasks();
+
+  assert.equal(prevented, true, "Cmd-S must call preventDefault");
+  assert.equal(fileContent, "# Claude Rules\nSaved via Cmd-S\n");
+  assert.equal(elements.get("toast").hidden, false, "save must show toast");
+  assert.equal(elements.get("toast-action-btn").hidden, false, "save toast must offer Undo button");
+
+  // Click Undo on toast -> restores previous bytes and updates open editor
+  elements.get("toast-action-btn").click();
+  await flushMicrotasks();
+  assert.equal(fileContent, "# Claude Rules\nOriginal line\n");
+  assert.equal(elements.get("configs-list").querySelector(".config-editor").value, "# Claude Rules\nOriginal line\n");
+});
+
+test("ai-agents renders localhost project/uptime/commandSummary with Open in Browser and flags missing stdio MCP binaries", async () => {
+  const openedUrls = [];
+  const bridge = {
+    locale: "en",
+    localhost: {
+      list: async () => ({
+        servers: [
+          {
+            pid: 1234,
+            processName: "node",
+            port: 3000,
+            host: "127.0.0.1",
+            url: "http://localhost:3000",
+            canStop: true,
+            workingDirectory: "/tmp/my-web-app",
+            projectName: "my-web-app",
+            commandSummary: "node vite --port 3000",
+            uptimeSeconds: 3720
+          }
+        ]
+      }),
+      openBrowser: async ({ url }) => {
+        openedUrls.push(url);
+        return { opened: true, url };
+      }
+    },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/my-web-app",
+        workspaceName: "my-web-app",
+        configs: [],
+        mcpServers: [
+          {
+            id: "workspace:claudeCode:broken",
+            name: "broken-mcp",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace",
+            transport: "stdio",
+            command: "missing-binary-cmd",
+            args: ["--serve"],
+            configPath: "/tmp/my-web-app/.mcp.json",
+            envKeys: [],
+            executableStatus: "missing",
+            resolvedExecutablePath: null
+          },
+          {
+            id: "workspace:claudeCode:healthy",
+            name: "healthy-mcp",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace",
+            transport: "stdio",
+            command: "node",
+            args: ["server.js"],
+            configPath: "/tmp/my-web-app/.mcp.json",
+            envKeys: [],
+            executableStatus: "ok",
+            resolvedExecutablePath: "/opt/homebrew/bin/node"
+          },
+          {
+            id: "workspace:claudeCode:remote",
+            name: "remote-http",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace",
+            transport: "http",
+            url: "https://mcp.example.com",
+            configPath: "/tmp/my-web-app/.mcp.json",
+            envKeys: [],
+            executableStatus: "unverified",
+            resolvedExecutablePath: null
+          }
+        ],
+        launchableAgents: [],
+        shareTargets: []
+      }),
+      usage: async () => null
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  // Localhost card assertions
+  const localhostList = elements.get("localhost-list");
+  const localhostText = collectText(localhostList);
+  assert.ok(localhostText.includes("my-web-app"), "must display projectName");
+  assert.ok(localhostText.includes("1h 2m"), "must display formatted uptime");
+  assert.ok(localhostText.includes("node vite --port 3000"), "must display commandSummary");
+
+  const openBtn = localhostList.querySelectorAll("button").find((b) => b.dataset.action === "open-browser");
+  assert.ok(openBtn, "must render Open in Browser button");
+  openBtn.click();
+  await flushMicrotasks();
+  assert.deepEqual(openedUrls, ["http://localhost:3000"]);
+
+  // MCP warning assertions
+  const mcpCards = elements.get("mcp-list").querySelectorAll(".item-card");
+  assert.equal(mcpCards.length, 3);
+
+  const brokenCard = mcpCards[0];
+  assert.ok(brokenCard.classList.contains("is-warning"), "missing-executable MCP card must have .is-warning");
+  const warnBadge = brokenCard.querySelector(".meta-badge.is-warning");
+  assert.ok(warnBadge, "missing-executable MCP card must render warning badge");
+  assert.ok(warnBadge.title.includes("missing-binary-cmd"), "warning tooltip must mention missing command");
+
+  assert.equal(mcpCards[1].querySelector(".meta-badge.is-warning"), null, "healthy stdio MCP card must not show warning");
+  assert.equal(mcpCards[2].querySelector(".meta-badge.is-warning"), null, "HTTP MCP card must not show false warning");
+});
+
+function bootDevPackagesApp(bridge) {
+  const root = path.join(BUILTIN_DIR, "dev-packages/ui");
+  const i18nCode = fs.readFileSync(path.join(root, "i18n.js"), "utf8");
+  const appCode = fs.readFileSync(path.join(root, "app.js"), "utf8");
+
+  const ids = [
+    "app",
+    "search-input",
+    "sort-btn",
+    "sort-label",
+    "save-list-btn",
+    "copy-list-btn",
+    "refresh-btn",
+    "summary-strip",
+    "manager-chips",
+    "tidy-section",
+    "tidy-chips",
+    "tidy-action-bar",
+    "cache-section",
+    "cache-chips",
+    "filter-status",
+    "package-list",
+    "package-list-status",
+    "package-list-items",
+    "toast",
+    "toast-status-live",
+    "toast-alert-live"
+  ];
+
+  const elements = new Map();
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const timers = new Map();
+  let nextTimerId = 1;
+
+  const bodyMock = createMockElement("body", "body");
+
+  const documentMock = {
+    readyState: "complete",
+    body: bodyMock,
+    activeElement: bodyMock,
+    documentElement: { lang: "en", dataset: {} },
+    getElementById(id) {
+      return elements.get(id) || null;
+    },
+    createElement(tag) {
+      return enhanceFocusElement(createMockElement(tag));
+    },
+    createElementNS(_ns, tag) {
+      return enhanceFocusElement(createMockElement(tag));
+    },
+    createDocumentFragment() {
+      return {
+        __isFragment: true,
+        children: [],
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        }
+      };
+    },
+    querySelectorAll() {
+      return [];
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      const list = docListeners.get(ev.type) || [];
+      for (const fn of list) {
+        fn(ev);
+      }
+    }
+  };
+
+  function enhanceFocusElement(el) {
+    el.focus = function () {
+      if (!this.disabled && !this.hidden) {
+        documentMock.activeElement = this;
+      }
+    };
+    el.contains = function (target) {
+      if (!target) return false;
+      if (this === target) return true;
+      for (const child of this.children || []) {
+        if (child === target || (typeof child.contains === "function" && child.contains(target))) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const origReplaceChildren = el.replaceChildren.bind(el);
+    el.replaceChildren = function (...nodes) {
+      if (documentMock.activeElement && this.contains(documentMock.activeElement)) {
+        documentMock.activeElement = documentMock.body;
+      }
+      return origReplaceChildren(...nodes);
+    };
+    return el;
+  }
+
+  for (const id of ids) {
+    const el = enhanceFocusElement(createMockElement("div", id));
+    if (
+      id === "tidy-section" ||
+      id === "tidy-action-bar" ||
+      id === "cache-section" ||
+      id === "package-list-status" ||
+      id === "package-list-items" ||
+      id === "toast"
+    ) {
+      el.hidden = true;
+    }
+    elements.set(id, el);
+  }
+
+  const windowMock = {
+    innerWidth: 320,
+    gotoo: bridge,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    }
+  };
+
+  const context = vm.createContext({
+    window: windowMock,
+    globalThis: windowMock,
+    document: documentMock,
+    navigator: { language: "en" },
+    setTimeout: (fn, delay) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, delay: Number(delay) || 0 });
+      return id;
+    },
+    clearTimeout: (id) => {
+      timers.delete(id);
+    },
+    Promise,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Date
+  });
+
+  vm.runInContext(i18nCode, context);
+  vm.runInContext(appCode, context);
+
+  return {
+    elements,
+    document: documentMock,
+    window: windowMock,
+    timers,
+    runTimers() {
+      const entries = Array.from(timers.entries());
+      for (const [id, entry] of entries) {
+        if (timers.has(id)) {
+          timers.delete(id);
+          entry.fn();
+        }
+      }
+    }
+  };
+}
+
+test("dev-packages index.html and style.css expose valid landmarks, headings, list container, and live regions", () => {
+  const html = fs.readFileSync(path.join(BUILTIN_DIR, "dev-packages/ui/index.html"), "utf8");
+  const css = fs.readFileSync(path.join(BUILTIN_DIR, "dev-packages/ui/style.css"), "utf8");
+
+  assert.match(html, /<h1 class="sr-only" data-i18n="app\.title">Installed Packages<\/h1>/, "must include sr-only h1 title");
+  assert.match(html, /<main id="package-list" class="package-list">/, "main landmark must not be overridden with role=list");
+  assert.doesNotMatch(html, /<main[^>]*role="list"/, "main must not carry role=list");
+  assert.match(html, /<div id="package-list-items" class="package-list-items" role="list"/, "must have dedicated role=list container inside main");
+  assert.match(html, /<section id="tidy-section"[^>]*aria-labelledby="tidy-heading"/, "tidy section must reference heading");
+  assert.match(html, /<h2 id="tidy-heading" class="section-heading"/, "tidy heading must be h2");
+  assert.match(html, /<section id="cache-section"[^>]*aria-labelledby="cache-heading"/, "cache section must reference heading");
+  assert.match(html, /<h2 id="cache-heading" class="section-heading"/, "cache heading must be h2");
+  assert.match(html, /<div id="cache-chips" class="chip-row" role="group" aria-labelledby="cache-heading"/, "cache chips must have group role and aria-labelledby");
+  assert.match(html, /<div id="manager-chips"[^>]*data-i18n-aria-label="manager\.ariaLabel"/, "manager chips must localize aria-label");
+  assert.doesNotMatch(html, /id="summary-strip"[^>]*aria-live/, "summary-strip must not have aria-live");
+  assert.match(html, /<div id="filter-status" class="sr-only" role="status" aria-live="polite"/, "must provide visually hidden filter-status live region");
+  assert.match(html, /<div id="toast-status-live" class="sr-only" role="status" aria-live="polite"/, "must pre-mount status live region");
+  assert.match(html, /<div id="toast-alert-live" class="sr-only" role="alert" aria-live="assertive"/, "must pre-mount alert live region");
+
+  assert.match(css, /\.sr-only\s*\{/, "must define .sr-only utility");
+  assert.match(css, /\.section-heading\s*\{[^}]*margin:\s*0;/, "must reset default h2 margin on .section-heading");
+  assert.match(css, /\.toast-dismiss-btn:focus-visible/, "must style focus-visible outline on .toast-dismiss-btn");
+  assert.match(css, /\.toast-dismiss-btn\s*\{[^}]*min-width:\s*var\(--gotoo-target-min,\s*24px\);[^}]*min-height:\s*var\(--gotoo-target-min,\s*24px\);/, "must enforce 24px minimum target on .toast-dismiss-btn");
+});
+
+test("dev-packages preserves chip focus, sets aria-pressed, separates list/status nodes, labels caches, and announces filter counts", async () => {
+  const report = {
+    scannedAt: "2027-01-01T00:00:00Z",
+    totalPackageCount: 2,
+    totalSizeBytes: 50_000_000,
+    totalCacheBytes: 12_582_912,
+    managers: [
+      {
+        id: "homebrew",
+        displayName: "Homebrew",
+        available: true,
+        status: "ok",
+        packageCount: 1,
+        cacheSizeBytes: 12_582_912,
+        cacheCleanupCommand: "brew cleanup"
+      },
+      {
+        id: "npm",
+        displayName: "npm",
+        available: true,
+        status: "ok",
+        packageCount: 1,
+        cacheSizeBytes: 0,
+        cacheCleanupCommand: ""
+      },
+      {
+        id: "cargo",
+        displayName: "Cargo",
+        available: true,
+        status: "failed",
+        errorMessage: "cargo not found",
+        packageCount: 0,
+        cacheSizeBytes: 0,
+        cacheCleanupCommand: ""
+      }
+    ],
+    packages: [
+      {
+        id: "homebrew:orphan-lib",
+        name: "orphan-lib",
+        version: "1.0.0",
+        manager: "homebrew",
+        managerDisplayName: "Homebrew",
+        sizeBytes: 20_000_000,
+        isOrphanDependency: true,
+        duplicateGroupKey: null,
+        isUnused: false,
+        uninstallCommand: "brew uninstall orphan-lib"
+      },
+      {
+        id: "npm:typescript",
+        name: "typescript",
+        version: "5.8.0",
+        manager: "npm",
+        managerDisplayName: "npm",
+        sizeBytes: 30_000_000,
+        isOrphanDependency: false,
+        duplicateGroupKey: null,
+        isUnused: false,
+        uninstallCommand: "npm uninstall -g typescript"
+      }
+    ]
+  };
+
+  const { elements, document, timers, runTimers } = bootDevPackagesApp({
+    locale: "en",
+    packages: {
+      inspect: async () => report
+    }
+  });
+  await flushMicrotasks();
+
+  // 1. List vs status separation: partial error banner goes in #package-list-status, only role=listitem cards in #package-list-items
+  const statusEl = elements.get("package-list-status");
+  const itemsEl = elements.get("package-list-items");
+  assert.equal(statusEl.hidden, false, "partial failure banner should show in status container");
+  assert.ok(statusEl.querySelector('[role="alert"]'), "status container must hold error banner");
+  assert.equal(itemsEl.hidden, false, "items container should show matching packages");
+  assert.equal(itemsEl.children.length, 2, "items container must contain only package cards");
+  assert.ok(
+    itemsEl.children.every((child) => child.getAttribute("role") === "listitem"),
+    "every child inside role=list container must have role=listitem"
+  );
+  assert.equal(itemsEl.querySelector(".error-banner"), null, "error banner must not be inside role=list");
+  assert.equal(itemsEl.querySelector(".state-box"), null, "state box must not be inside role=list");
+
+  // 2. Manager chips expose data-manager-id + aria-pressed and preserve focus on click
+  const managerChips = elements.get("manager-chips");
+  const allBtn = managerChips.children[0];
+  const brewBtn = managerChips.children[1];
+  const npmBtn = managerChips.children[2];
+  assert.equal(allBtn.getAttribute("data-manager-id"), "all");
+  assert.equal(allBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(brewBtn.getAttribute("data-manager-id"), "homebrew");
+  assert.equal(brewBtn.getAttribute("aria-pressed"), "false");
+
+  brewBtn.focus();
+  brewBtn.click();
+  assert.equal(
+    document.activeElement.getAttribute("data-manager-id"),
+    "homebrew",
+    "focus must be restored to rebuilt homebrew chip after click"
+  );
+  assert.equal(document.activeElement.getAttribute("aria-pressed"), "true");
+  assert.equal(elements.get("filter-status").textContent, "1 matching package");
+
+  // 3. Tidy chip focus preservation and fallback when #tidy-section hides after switching to manager with 0 tidy signals
+  const tidyChips = elements.get("tidy-chips");
+  const orphanBtn = tidyChips.children[0];
+  orphanBtn.focus();
+  orphanBtn.click();
+  assert.equal(
+    document.activeElement.getAttribute("data-tidy-filter"),
+    "orphan",
+    "focus must stay on tidy chip when toggled"
+  );
+  assert.equal(document.activeElement.getAttribute("aria-pressed"), "true");
+
+  // Un-toggle orphan so selectedTidy is null, keep focus on tidy chip, then switch to npm (0 tidy signals -> #tidy-section hides)
+  document.activeElement.click();
+  assert.equal(document.activeElement.getAttribute("data-tidy-filter"), "orphan");
+  assert.equal(document.activeElement.getAttribute("aria-pressed"), "false");
+  // Simulate manager switch while focus is on the tidy chip (e.g., programmatic or keyboard refresh)
+  const rebuiltNpmBtn = elements.get("manager-chips").children[2];
+  rebuiltNpmBtn.click();
+  assert.equal(elements.get("tidy-section").hidden, true, "tidy section should hide when npm has no tidy signals");
+  assert.notEqual(document.activeElement, document.body, "focus must not drop to body when tidy section hides");
+  assert.equal(
+    document.activeElement.getAttribute("data-manager-id"),
+    "npm",
+    "focus must move to active manager chip when focused tidy chip disappears"
+  );
+
+  // 4. Cache chip aria-label starts with visible label and includes copy action
+  const cacheBtn = elements.get("cache-chips").children[0];
+  assert.ok(cacheBtn, "Homebrew cache chip should render");
+  assert.ok(
+    cacheBtn.getAttribute("aria-label").startsWith(cacheBtn.textContent),
+    "cache chip aria-label must start with visible manager + size text"
+  );
+  assert.ok(
+    cacheBtn.getAttribute("aria-label").includes("brew cleanup"),
+    "cache chip aria-label must include cleanup command"
+  );
+
+  // 5. Debounced #search-input status announcement (250ms)
+  const searchInput = elements.get("search-input");
+  searchInput.value = "nonexistent-pkg";
+  searchInput.dispatchEvent({ type: "input", target: searchInput });
+  assert.equal(elements.get("package-list-items").hidden, true, "empty search hides role=list container");
+  assert.ok(elements.get("package-list-status").querySelector(".state-box"), "empty state renders in status container");
+  assert.equal(elements.get("filter-status").textContent, "1 matching package", "filter-status should wait for 250ms debounce");
+  assert.ok(
+    Array.from(timers.values()).some((t) => t.delay === 250),
+    "search input should schedule 250ms debounce timer"
+  );
+  runTimers();
+  assert.equal(elements.get("filter-status").textContent, "No matching packages");
+});
+
+test("dev-packages keeps interactive Brewfile Reveal toast persistent with Dismiss/Escape focus return, pauses non-interactive toasts, and routes status vs alert live regions", async () => {
+  const copied = [];
+  const { elements, document, timers, runTimers } = bootDevPackagesApp({
+    locale: "en",
+    packages: {
+      inspect: async () => ({
+        scannedAt: "2027-01-01T00:00:00Z",
+        totalPackageCount: 1,
+        totalSizeBytes: 1000,
+        totalCacheBytes: 0,
+        managers: [{ id: "homebrew", displayName: "Homebrew", available: true, status: "ok", packageCount: 1 }],
+        packages: [
+          {
+            id: "homebrew:jq",
+            name: "jq",
+            version: "1.7",
+            manager: "homebrew",
+            managerDisplayName: "Homebrew",
+            sizeBytes: 1000,
+            uninstallCommand: "brew uninstall jq"
+          }
+        ]
+      }),
+      exportList: async () => ({ saved: true, fileName: "Brewfile", path: "/tmp/Brewfile" })
+    },
+    clipboard: {
+      writeText: async (text) => {
+        if (text === "fail") throw new Error("clipboard denied");
+        copied.push(text);
+      }
+    }
+  });
+  await flushMicrotasks();
+
+  // 1. Interactive Brewfile Reveal toast stays open (no auto-dismiss timer) and renders Dismiss button
+  const saveBtn = elements.get("save-list-btn");
+  saveBtn.focus();
+  saveBtn.click();
+  await flushMicrotasks();
+
+  const toast = elements.get("toast");
+  assert.equal(toast.hidden, false, "Brewfile save toast should be visible");
+  assert.equal(timers.size, 0, "interactive Reveal toast must NOT schedule an auto-dismiss timer");
+  assert.ok(toast.querySelector(".toast-reveal-btn"), "interactive toast must render Reveal button");
+  const dismissBtn = toast.querySelector(".toast-dismiss-btn");
+  assert.ok(dismissBtn, "interactive toast must render Dismiss button");
+  assert.equal(elements.get("toast-status-live").textContent, "Saved Brewfile");
+  assert.equal(elements.get("toast-alert-live").textContent, "");
+
+  // Focusing Dismiss and clicking it hides toast and returns focus to #save-list-btn
+  dismissBtn.focus();
+  dismissBtn.click();
+  assert.equal(toast.hidden, true, "Dismiss button must hide interactive toast");
+  assert.equal(document.activeElement, saveBtn, "Dismissing focused toast must restore focus to #save-list-btn");
+
+  // 2. Re-open interactive toast and dismiss via Escape while focused inside toast
+  saveBtn.focus();
+  saveBtn.click();
+  await flushMicrotasks();
+  assert.equal(toast.hidden, false);
+  toast.querySelector(".toast-reveal-btn").focus();
+  document.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  assert.equal(toast.hidden, true, "Escape must hide interactive toast");
+  assert.equal(document.activeElement, saveBtn, "Escape dismissal while focused inside toast must restore focus to #save-list-btn");
+
+  // 3. Non-interactive toast pauses on hover/focus and resumes on leave/blur
+  const copyUninstallBtn = elements.get("package-list-items").querySelector(".row-action-btn");
+  copyUninstallBtn.click();
+  await flushMicrotasks();
+  assert.equal(toast.hidden, false);
+  assert.equal(timers.size, 1, "non-interactive toast should schedule 2600ms timer");
+  assert.equal(Array.from(timers.values())[0].delay, 2600);
+
+  toast.dispatchEvent({ type: "mouseenter" });
+  assert.equal(timers.size, 0, "mouseenter must pause non-interactive toast timer");
+  toast.dispatchEvent({ type: "mouseleave" });
+  assert.equal(timers.size, 1, "mouseleave must resume non-interactive toast timer");
+
+  toast.dispatchEvent({ type: "focusin" });
+  assert.equal(timers.size, 0, "focusin must pause non-interactive toast timer");
+  toast.dispatchEvent({ type: "focusout", relatedTarget: null });
+  assert.equal(timers.size, 1, "focusout must resume non-interactive toast timer");
+
+  runTimers();
+  assert.equal(toast.hidden, true, "resumed timer must hide non-interactive toast");
+
+  // 4. Error toast routes to #toast-alert-live instead of #toast-status-live
+  const copyListBtn = elements.get("copy-list-btn");
+  copyListBtn.click(); // exportList returns no content -> triggers copyFailedToast error
+  await flushMicrotasks();
+  assert.equal(toast.hidden, false);
+  assert.ok(toast.classList.contains("is-error"));
+  assert.equal(elements.get("toast-alert-live").textContent, "Failed to copy package list");
+  assert.equal(elements.get("toast-status-live").textContent, "");
 });

@@ -318,6 +318,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
     private var currentScope: SearchScope = .currentFolder
     private var currentMatchContent = false
     private var searchBackend: PaneSearchBackend = .local
+    private var activeProjectHubName: String?
     private let searchDebouncer = SearchQueryDebouncer()
 
     private let searchBox = BackgroundView(frame: .zero)
@@ -526,7 +527,8 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         query: String,
         scope: SearchScope,
         matchContent: Bool,
-        searchBackend: PaneSearchBackend
+        searchBackend: PaneSearchBackend,
+        activeProjectHubName: String? = nil
     ) {
         if !isViewLoaded { _ = view }
         guard let hostWin = anchorView.window else { return }
@@ -538,6 +540,8 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         currentScope = searchBackend.normalizedScope(scope)
         currentMatchContent = searchBackend.allowsMatchContent ? matchContent : false
         self.searchBackend = searchBackend
+        let trimmedHubName = activeProjectHubName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeProjectHubName = (trimmedHubName?.isEmpty == false) ? trimmedHubName : nil
         searchField.stringValue = query
 
         let p = ensurePanel()
@@ -576,8 +580,16 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         )
     }
 
-    func updateState(query: String, scope: SearchScope, matchContent: Bool, searchBackend: PaneSearchBackend) {
+    func updateState(
+        query: String,
+        scope: SearchScope,
+        matchContent: Bool,
+        searchBackend: PaneSearchBackend,
+        activeProjectHubName: String? = nil
+    ) {
         self.searchBackend = searchBackend
+        let trimmedHubName = activeProjectHubName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeProjectHubName = (trimmedHubName?.isEmpty == false) ? trimmedHubName : nil
         currentScope = searchBackend.normalizedScope(scope)
         currentMatchContent = searchBackend.allowsMatchContent ? matchContent : false
         if searchField.currentEditor() == nil || query != currentQuery {
@@ -587,6 +599,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
             }
         }
         guard isViewLoaded else { return }
+        updateSearchPlaceholder()
         updateHeaderControls()
         updateScopeButtons()
         rebuildKeyViewLoop()
@@ -667,11 +680,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
                 format: GotooL10n.text("search.compact.syntaxTooltipShortcutFormat", defaultValue: "Supports ext: kind: -exclude (%@)"),
                 focusSC
             )
-        searchField.setTruncatedPlaceholder(
-            GotooL10n.text("search.compact.placeholder", defaultValue: "Search files… ext: kind: -exclude"),
-            font: scale.controlFont,
-            color: theme.inkTertiary
-        )
+        updateSearchPlaceholder(theme: theme, scale: scale)
         searchField.recenterEditorIfNeeded()
 
         for btn in [folderScopeBtn, spotlightScopeBtn, contentToggleBtn, remoteScopeBtn] {
@@ -696,6 +705,27 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         updateHeaderControls()
         updateScopeButtons()
         updateSearchBoxAppearance(theme: theme)
+    }
+
+    private func updateSearchPlaceholder(
+        theme: ResolvedTheme = AppState.shared.resolvedTheme,
+        scale: TypographyScale? = nil
+    ) {
+        let resolvedScale = scale ?? DesignTokens.typography(for: typographyTier)
+        let placeholderText: String
+        if let hubName = activeProjectHubName, !hubName.isEmpty {
+            placeholderText = String(
+                format: GotooL10n.text("search.compact.placeholderInHubFormat", defaultValue: "Search in %@…"),
+                hubName
+            )
+        } else {
+            placeholderText = GotooL10n.text("search.compact.placeholder", defaultValue: "Search files… ext: kind: -exclude")
+        }
+        searchField.setTruncatedPlaceholder(
+            placeholderText,
+            font: resolvedScale.controlFont,
+            color: theme.inkTertiary
+        )
     }
 
     private func updateSearchBoxAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
@@ -769,6 +799,19 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
             folderScopeBtn.isHidden = false
             spotlightScopeBtn.isHidden = false
             contentToggleBtn.isHidden = false
+            if let hubName = activeProjectHubName, !hubName.isEmpty {
+                folderScopeBtn.title = GotooL10n.text("search.compact.scope.projectHub", defaultValue: "This Hub")
+                folderScopeBtn.toolTip = String(
+                    format: GotooL10n.text("search.compact.scope.projectHubTooltip", defaultValue: "Search all folders in %@"),
+                    hubName
+                )
+            } else {
+                folderScopeBtn.title = GotooL10n.text("search.compact.scope.currentFolder", defaultValue: "Current Folder")
+                folderScopeBtn.toolTip = GotooL10n.text(
+                    "search.compact.scope.currentFolderTooltip",
+                    defaultValue: "Search only the current folder and subfolders"
+                )
+            }
             let activeScope: SearchScope = (currentScope == .spotlight || currentScope == .semantic) ? .spotlight : .currentFolder
             folderScopeBtn.isToggledOn = (activeScope == .currentFolder)
             spotlightScopeBtn.isToggledOn = (activeScope == .spotlight)

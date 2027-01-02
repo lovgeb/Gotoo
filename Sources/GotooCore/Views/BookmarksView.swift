@@ -8,13 +8,20 @@ import Foundation
 public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, GotooThemeable, TextScaleResponsive {
     public var onOpenURL: ((URL) -> Void)?
     public var onToggleStar: ((UUID) -> Void)?
+    public var onEditTitle: ((UUID, String) -> Void)?
     public var onEditTags: ((UUID, [String]) -> Void)?
     public var onAssignCollection: ((UUID, UUID?) -> Void)?
+    public var onToggleCollection: ((UUID, UUID) -> Void)?
+    public var onPinToProjectHub: ((URL, UUID) -> Void)?
+    public var onAddLink: ((URL, UUID?) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
     public var onUndoRemoveRequested: (() -> Bool)?
     public var onEnableGlobalCaptureRequested: (() -> Void)?
     public var isGlobalCaptureActiveProvider: () -> Bool = {
         AppState.shared.settings.enableGlobalBookmarkCapture && GlobalBookmarkCaptureService.shared.isRegistered
+    }
+    public var clipboardURLProvider: () -> URL? = {
+        GlobalBookmarkCaptureService.extractWebURL()
     }
     public var onPasteURLRequested: ((UUID?) -> Void)?
     public var onDropWebURLs: (([URL], UUID?) -> Void)?
@@ -45,6 +52,11 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     internal var overflowTagsForTesting: [String] { overflowTags }
     internal var clearFiltersButtonForTesting: GotooPillButton { clearFiltersBtn }
     internal var enableGlobalCaptureButtonForTesting: GotooPillButton { enableGlobalCaptureBtn }
+    internal var addLinkButtonForTesting: GotooPillButton { addLinkBtn }
+    internal var isAddLinkBarVisibleForTesting: Bool { isAddLinkBarVisible }
+    internal var addLinkFieldForTesting: GotooFocusAwareTextField { addLinkField }
+    internal var addLinkCollectionPopupForTesting: GotooPopUpButton { addLinkCollectionPopup }
+    internal var addLinkErrorTextForTesting: String { addLinkErrorLabel.stringValue }
     internal var emptyHintTextForTesting: String { emptyHintLabel.stringValue }
     internal var emptyTitleLabelForTesting: NSTextField { emptyTitleLabel }
     internal var emptyHintLabelForTesting: NSTextField { emptyHintLabel }
@@ -61,10 +73,14 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
 
     private var allWebBookmarks: [SavedBookmark] = []
     private var collections: [BookmarkCollection] = []
+    private var projectHubs: [ProjectHub] = []
     private var displayedBookmarks: [SavedBookmark] = []
     private var availableTags: [String] = []
     private var overflowTags: [String] = []
     private var isFilterFocused = false
+    private var isAddLinkFieldFocused = false
+    private var isAddLinkBarVisible = false
+    private var addLinkSelectedCollectionID: UUID?
     private var isDropTargeted = false
 
     private let headerContainer = BackgroundView(frame: .zero)
@@ -81,6 +97,12 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     )
     private let filterField = GotooFocusAwareTextField(frame: .zero)
 
+    private let addLinkBtn = GotooPillButton(
+        title: GotooL10n.text("bookmarks.action.addLink", defaultValue: "Add Link"),
+        symbol: "plus",
+        style: .neutral,
+        tooltip: GotooL10n.text("bookmarks.action.addLink.tooltip", defaultValue: "Add a web link inline (⇧⌘L)")
+    )
     private let pasteBtn = GotooPillButton(
         title: GotooL10n.text("bookmarks.action.pasteURL", defaultValue: "Paste URL"),
         symbol: "link.badge.plus",
@@ -94,6 +116,37 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         tooltip: GotooL10n.text("bookmarks.sort.tooltip", defaultValue: "Sort bookmarks")
     )
     private var layoutButtons: [(mode: BookmarkLayoutMode, button: GotooPillButton)] = []
+
+    private let addLinkBar = BackgroundView(frame: .zero)
+    private let addLinkFieldContainer = BackgroundView(frame: .zero)
+    private let addLinkIcon = GotooCenteredSymbolView(
+        symbol: "link",
+        pointSize: 11.5,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("bookmarks.addLink.urlAccessibility", defaultValue: "Web link URL")
+    )
+    private let addLinkField = GotooFocusAwareTextField(frame: .zero)
+    private let addLinkClipboardBtn = GotooPillButton(
+        title: GotooL10n.text("bookmarks.addLink.fromClipboard", defaultValue: "Clipboard"),
+        symbol: "doc.on.clipboard",
+        style: .neutral,
+        tooltip: GotooL10n.text("bookmarks.addLink.fromClipboardTooltip", defaultValue: "Fill URL from clipboard")
+    )
+    private let addLinkCollectionPopup = GotooPopUpButton(frame: .zero)
+    private let addLinkSaveBtn = GotooPillButton(
+        title: GotooL10n.text("common.save", defaultValue: "Save"),
+        symbol: "checkmark",
+        style: .accent,
+        tooltip: GotooL10n.text("bookmarks.addLink.saveTooltip", defaultValue: "Save web link to bookmarks (↵)")
+    )
+    private let addLinkCloseBtn = GotooPillButton(
+        title: "",
+        symbol: "xmark",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("bookmarks.addLink.closeTooltip", defaultValue: "Close Add Link bar (Esc)")
+    )
+    private let addLinkErrorLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11))
 
     private let filterBar = NSView(frame: .zero)
     private var filterButtons: [(filter: BookmarkFilterKind, button: GotooPillButton)] = []
@@ -180,6 +233,11 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         filterContainer.addSubview(filterField)
         headerContainer.addSubview(filterContainer)
 
+        addLinkBtn.target = self
+        addLinkBtn.action = #selector(handleAddLinkButtonClicked)
+        addLinkBtn.setAccessibilityLabel(GotooL10n.text("bookmarks.action.addLink", defaultValue: "Add Link"))
+        headerContainer.addSubview(addLinkBtn)
+
         pasteBtn.target = self
         pasteBtn.action = #selector(handlePasteClicked)
         pasteBtn.setAccessibilityLabel(GotooL10n.text("bookmarks.action.pasteURL", defaultValue: "Paste URL"))
@@ -208,6 +266,58 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
             headerContainer.addSubview(btn)
             layoutButtons.append((mode, btn))
         }
+
+        addLinkBar.cornerRadius = DesignTokens.radiusControl
+        addLinkBar.isHidden = true
+        addLinkFieldContainer.cornerRadius = DesignTokens.radiusPill
+        addLinkFieldContainer.addSubview(addLinkIcon)
+        addLinkField.font = DesignTokens.fontSmall(12)
+        addLinkField.placeholderString = GotooL10n.text("bookmarks.addLink.placeholder", defaultValue: "https://example.com")
+        addLinkField.setAccessibilityLabel(GotooL10n.text("bookmarks.addLink.urlAccessibility", defaultValue: "Web link URL"))
+        addLinkField.delegate = self
+        addLinkField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isAddLinkFieldFocused = focused
+            self.applyAddLinkBarTheme()
+        }
+        addLinkFieldContainer.addSubview(addLinkField)
+        addLinkBar.addSubview(addLinkFieldContainer)
+
+        addLinkClipboardBtn.target = self
+        addLinkClipboardBtn.action = #selector(handlePrefillFromClipboardClicked)
+        addLinkClipboardBtn.setAccessibilityLabel(
+            GotooL10n.text("bookmarks.addLink.fromClipboardTooltip", defaultValue: "Fill URL from clipboard")
+        )
+        addLinkBar.addSubview(addLinkClipboardBtn)
+
+        addLinkCollectionPopup.setAccessibilityLabel(
+            GotooL10n.text("bookmarks.addLink.collectionAccessibility", defaultValue: "Destination collection")
+        )
+        addLinkCollectionPopup.onSelect = { [weak self] idx, _ in
+            guard let self else { return }
+            if idx <= 0 {
+                self.addLinkSelectedCollectionID = nil
+            } else {
+                let colIdx = idx - 1
+                self.addLinkSelectedCollectionID = self.collections.indices.contains(colIdx) ? self.collections[colIdx].id : nil
+            }
+        }
+        addLinkBar.addSubview(addLinkCollectionPopup)
+
+        addLinkSaveBtn.target = self
+        addLinkSaveBtn.action = #selector(handleSubmitAddLinkClicked)
+        addLinkSaveBtn.setAccessibilityLabel(GotooL10n.text("common.save", defaultValue: "Save"))
+        addLinkBar.addSubview(addLinkSaveBtn)
+
+        addLinkCloseBtn.target = self
+        addLinkCloseBtn.action = #selector(handleCloseAddLinkClicked)
+        addLinkCloseBtn.setAccessibilityLabel(GotooL10n.text("common.cancel", defaultValue: "Cancel"))
+        addLinkBar.addSubview(addLinkCloseBtn)
+
+        addLinkErrorLabel.lineBreakMode = .byTruncatingTail
+        addLinkErrorLabel.isHidden = true
+        addLinkBar.addSubview(addLinkErrorLabel)
+        addSubview(addLinkBar)
 
         addSubview(filterBar)
         for (index, filter) in BookmarkFilterKind.allCases.enumerated() {
@@ -269,6 +379,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         target: BookmarksLocationURL.Target,
         bookmarks: [SavedBookmark],
         collections: [BookmarkCollection],
+        projectHubs: [ProjectHub] = [],
         layoutMode: BookmarkLayoutMode,
         sortOrder: BookmarkSortOrder
     ) {
@@ -276,6 +387,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         currentTarget = target
         allWebBookmarks = bookmarks.filter(\.isWebLink)
         self.collections = collections
+        self.projectHubs = projectHubs
         self.layoutMode = layoutMode
         self.sortOrder = sortOrder
 
@@ -287,13 +399,69 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
                 activeFilter = .all
             }
             activeTagFilter = nil
+            if !isAddLinkBarVisible {
+                addLinkSelectedCollectionID = activeCollectionID
+            }
+        }
+        if let selectedCol = addLinkSelectedCollectionID,
+            !collections.contains(where: { $0.id == selectedCol })
+        {
+            addLinkSelectedCollectionID = activeCollectionID
         }
 
         syncHeaderChrome()
+        syncAddLinkCollectionPopup()
         syncLayoutButtons()
         syncFilterButtons()
         rebuildTagButtons()
         reloadDisplayedBookmarks(announce: false)
+    }
+
+    public func openAddLinkBar(prefillFromClipboardIfEmpty: Bool = false) {
+        if !isAddLinkBarVisible {
+            isAddLinkBarVisible = true
+            addLinkSelectedCollectionID = activeCollectionID
+            addLinkErrorLabel.stringValue = ""
+            addLinkErrorLabel.isHidden = true
+            addLinkBar.isHidden = false
+            syncAddLinkCollectionPopup()
+        }
+        if prefillFromClipboardIfEmpty,
+            addLinkField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let url = clipboardURLProvider()
+        {
+            addLinkField.stringValue = url.absoluteString
+        }
+        addLinkBtn.style = .accent
+        needsLayout = true
+        window?.makeFirstResponder(addLinkField)
+    }
+
+    public func closeAddLinkBar() {
+        guard isAddLinkBarVisible else { return }
+        isAddLinkBarVisible = false
+        addLinkBar.isHidden = true
+        addLinkField.stringValue = ""
+        addLinkErrorLabel.stringValue = ""
+        addLinkErrorLabel.isHidden = true
+        addLinkBtn.style = .neutral
+        needsLayout = true
+        window?.makeFirstResponder(self)
+    }
+
+    internal func setAddLinkSelectedCollectionForTesting(_ collectionID: UUID?) {
+        addLinkSelectedCollectionID = collectionID
+        syncAddLinkCollectionPopup()
+    }
+
+    @discardableResult
+    internal func prefillAddLinkFromClipboardForTesting() -> Bool {
+        prefillAddLinkFromClipboard()
+    }
+
+    @discardableResult
+    internal func submitAddLinkForTesting() -> Bool {
+        submitAddLink()
     }
 
     public func focusSearchField() {
@@ -346,6 +514,81 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     }
 
     // MARK: - Actions
+
+    @objc private func handleAddLinkButtonClicked() {
+        onFocused?()
+        if isAddLinkBarVisible {
+            closeAddLinkBar()
+        } else {
+            openAddLinkBar()
+        }
+    }
+
+    @objc private func handlePrefillFromClipboardClicked() {
+        onFocused?()
+        _ = prefillAddLinkFromClipboard()
+    }
+
+    @objc private func handleSubmitAddLinkClicked() {
+        onFocused?()
+        _ = submitAddLink()
+    }
+
+    @objc private func handleCloseAddLinkClicked() {
+        onFocused?()
+        closeAddLinkBar()
+    }
+
+    @discardableResult
+    private func prefillAddLinkFromClipboard() -> Bool {
+        guard let url = clipboardURLProvider() else {
+            addLinkErrorLabel.stringValue = GotooL10n.text(
+                "bookmarks.status.noClipboardURL",
+                defaultValue: "No valid http/https URL found on clipboard"
+            )
+            addLinkErrorLabel.isHidden = false
+            needsLayout = true
+            return false
+        }
+        addLinkField.stringValue = url.absoluteString
+        addLinkErrorLabel.stringValue = ""
+        addLinkErrorLabel.isHidden = true
+        needsLayout = true
+        window?.makeFirstResponder(addLinkField)
+        return true
+    }
+
+    @discardableResult
+    private func submitAddLink() -> Bool {
+        let raw = addLinkField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = GlobalBookmarkCaptureService.parseWebURL(from: raw) else {
+            addLinkErrorLabel.stringValue = GotooL10n.text(
+                "bookmarks.addLink.invalidURL",
+                defaultValue: "Enter a valid http:// or https:// URL"
+            )
+            addLinkErrorLabel.isHidden = false
+            needsLayout = true
+            return false
+        }
+        let targetCollectionID = addLinkSelectedCollectionID
+        addLinkErrorLabel.stringValue = ""
+        addLinkErrorLabel.isHidden = true
+        onAddLink?(url, targetCollectionID)
+        closeAddLinkBar()
+        return true
+    }
+
+    private func syncAddLinkCollectionPopup() {
+        let noCollectionTitle = GotooL10n.text("bookmarks.menu.unassigned", defaultValue: "No Collection")
+        let titles = [noCollectionTitle] + collections.map(\.name)
+        var selectedIdx = 0
+        if let targetID = addLinkSelectedCollectionID,
+            let colIdx = collections.firstIndex(where: { $0.id == targetID })
+        {
+            selectedIdx = colIdx + 1
+        }
+        addLinkCollectionPopup.setItems(titles, selectedIndex: selectedIdx)
+    }
 
     @objc private func handlePasteClicked() {
         onFocused?()
@@ -482,11 +725,23 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     }
 
     private var isFilterFieldFocused: Bool {
-        if window?.firstResponder === filterField {
+        isTextFieldFocused(filterField)
+    }
+
+    private var isAddLinkInputFocused: Bool {
+        isTextFieldFocused(addLinkField)
+    }
+
+    private var isAnyTextFieldFocused: Bool {
+        isFilterFieldFocused || isAddLinkInputFocused
+    }
+
+    private func isTextFieldFocused(_ field: NSTextField) -> Bool {
+        if window?.firstResponder === field {
             return true
         }
         if let fieldEditor = window?.firstResponder as? NSTextView,
-            fieldEditor.delegate as? NSTextField === filterField
+            fieldEditor.delegate as? NSTextField === field
         {
             return true
         }
@@ -494,19 +749,41 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     }
 
     public func controlTextDidChange(_ obj: Notification) {
-        guard (obj.object as? NSTextField) === filterField else { return }
-        inlineQuery = filterField.stringValue
-        reloadDisplayedBookmarks(announce: true)
+        if (obj.object as? NSTextField) === filterField {
+            inlineQuery = filterField.stringValue
+            reloadDisplayedBookmarks(announce: true)
+            return
+        }
+        if (obj.object as? NSTextField) === addLinkField {
+            if !addLinkErrorLabel.isHidden {
+                addLinkErrorLabel.stringValue = ""
+                addLinkErrorLabel.isHidden = true
+                needsLayout = true
+            }
+        }
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard control === filterField else { return false }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            if hasActiveFilters {
-                clearAllFilters()
+        if control === filterField {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                if hasActiveFilters {
+                    clearAllFilters()
+                }
+                window?.makeFirstResponder(self)
+                return true
             }
-            window?.makeFirstResponder(self)
-            return true
+            return false
+        }
+        if control === addLinkField {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                _ = submitAddLink()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                closeAddLinkBar()
+                return true
+            }
+            return false
         }
         return false
     }
@@ -514,13 +791,18 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if mods == [.command, .shift] && chars == "l" {
+            onFocused?()
+            openAddLinkBar()
+            return true
+        }
         if mods == .command && chars == "f" {
             onFocused?()
             focusSearchField()
             return true
         }
         if mods == .command && chars == "c" {
-            if isFilterFieldFocused {
+            if isAnyTextFieldFocused {
                 return super.performKeyEquivalent(with: event)
             }
             if copySelectedBookmarkURL() {
@@ -529,8 +811,8 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
             }
         }
         if mods == .command && chars == "v" {
-            // Do not intercept Cmd+V if the user is typing inside the inline filter text field.
-            if isFilterFieldFocused {
+            // Do not intercept Cmd+V if the user is typing inside an inline text field.
+            if isAnyTextFieldFocused {
                 return super.performKeyEquivalent(with: event)
             }
             onFocused?()
@@ -538,7 +820,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
             return true
         }
         if mods == .command && chars == "z" {
-            if isFilterFieldFocused {
+            if isAnyTextFieldFocused {
                 return super.performKeyEquivalent(with: event)
             }
             if onUndoRemoveRequested?() == true {
@@ -575,7 +857,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         case 53:  // Escape
             cancelOperation(nil)
         case 109 where event.modifierFlags.contains(.shift):  // Shift+F10
-            if !isFilterFieldFocused, presentContextMenuForSelectedCard(event: event) {
+            if !isAnyTextFieldFocused, presentContextMenuForSelectedCard(event: event) {
                 return
             }
             super.keyDown(with: event)
@@ -585,6 +867,10 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        if isAddLinkBarVisible {
+            closeAddLinkBar()
+            return
+        }
         if isFilterFieldFocused {
             if hasActiveFilters {
                 clearAllFilters()
@@ -818,7 +1104,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
             case .favourites:
                 return bm.isStarred
             case .collection(let colID):
-                return bm.collectionID == colID
+                return bm.belongsToCollection(colID)
             }
         }
 
@@ -943,7 +1229,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
             switch currentTarget {
             case .all: return true
             case .favourites: return bm.isStarred
-            case .collection(let id): return bm.collectionID == id
+            case .collection(let id): return bm.belongsToCollection(id)
             }
         }
         var seen = Set<String>()
@@ -1036,6 +1322,7 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
                 bookmark: bookmark,
                 layoutMode: layoutMode,
                 collections: collections,
+                projectHubs: projectHubs,
                 isSelected: bookmark.id == selectedBookmarkID
             )
             card.setTypographyTier(typographyTier)
@@ -1064,11 +1351,20 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
                 self?.onFocused?()
                 self?.onToggleStar?(id)
             }
+            card.onEditTitleRequested = { [weak self] bm in
+                self?.presentTitleEditor(for: bm)
+            }
             card.onEditTagsRequested = { [weak self] bm in
                 self?.presentTagEditor(for: bm)
             }
             card.onAssignCollection = { [weak self] id, colID in
                 self?.onAssignCollection?(id, colID)
+            }
+            card.onToggleCollection = { [weak self] id, colID in
+                self?.onToggleCollection?(id, colID)
+            }
+            card.onPinToProjectHub = { [weak self] url, hubID in
+                self?.onPinToProjectHub?(url, hubID)
             }
             card.onRemove = { [weak self] id in
                 self?.onRemoveBookmark?(id)
@@ -1086,6 +1382,35 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
             GotooL10n.text("bookmarks.tags.inputAccessibility", defaultValue: "Bookmark tags")
         )
         return input
+    }
+
+    private func presentTitleEditor(for bookmark: SavedBookmark) {
+        let alert = NSAlert()
+        alert.messageText = GotooL10n.text("bookmarks.title.editTitle", defaultValue: "Edit Bookmark Title")
+        alert.informativeText = GotooL10n.text(
+            "bookmarks.title.editPrompt",
+            defaultValue: "Enter a custom title for this bookmark:"
+        )
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.stringValue = bookmark.displayTitle
+        alert.accessoryView = input
+        alert.addButton(withTitle: GotooL10n.text("common.save", defaultValue: "Save"))
+        alert.addButton(withTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"))
+        if let window {
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertFirstButtonReturn else { return }
+                let trimmed = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                Task { @MainActor in
+                    self?.onEditTitle?(bookmark.id, trimmed)
+                }
+            }
+        } else if alert.runModal() == .alertFirstButtonReturn {
+            let trimmed = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                onEditTitle?(bookmark.id, trimmed)
+            }
+        }
     }
 
     private func presentTagEditor(for bookmark: SavedBookmark) {
@@ -1226,14 +1551,15 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         for entry in layoutButtons {
             entry.button.compactIconOnly = useIconOnlyLayouts
         }
-        pasteBtn.compactIconOnly = w < 540
+        addLinkBtn.compactIconOnly = w < 620
+        pasteBtn.compactIconOnly = w < 620
         sortBtn.compactIconOnly = w < 540
 
         var y: CGFloat = 0
         let headerH: CGFloat = isCompactHeader ? (topRowH + controlH + 10) : topRowH
         headerContainer.frame = NSRect(x: 0, y: y, width: w, height: headerH)
 
-        // Row 1: icon + title + count on left, layout + sort + paste on right
+        // Row 1: icon + title + count on left, layout + sort + paste + addLink on right
         let row1Y = floor((topRowH - controlH) / 2)
         let scopeIconW = max(20, DesignTokens.scaledDimension(20))
         scopeIconView.frame = NSRect(x: padX, y: 0, width: scopeIconW, height: topRowH)
@@ -1256,6 +1582,11 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         let pasteW = max(28, ceil(pasteBtn.fittingSize.width))
         rightX -= pasteW
         pasteBtn.frame = NSRect(x: rightX, y: row1Y, width: pasteW, height: controlH)
+        rightX -= 6
+
+        let addLinkW = max(28, ceil(addLinkBtn.fittingSize.width))
+        rightX -= addLinkW
+        addLinkBtn.frame = NSRect(x: rightX, y: row1Y, width: addLinkW, height: controlH)
         rightX -= 8
 
         if !isCompactHeader {
@@ -1280,6 +1611,65 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         countBadgeLabel.frame = NSRect(x: titleStartX + naturalTitleW + 6, y: 0, width: badgeW, height: topRowH)
 
         y += headerH
+
+        if isAddLinkBarVisible {
+            let barInnerPad: CGFloat = 8
+            let barW = max(200, w - padX * 2)
+            let showError = !addLinkErrorLabel.isHidden && !addLinkErrorLabel.stringValue.isEmpty
+            let isCompactBar = barW < 540
+            let rowH: CGFloat = 26
+            let barH: CGFloat = (isCompactBar ? (rowH * 2 + 22) : (rowH + 16)) + (showError ? 18 : 0)
+            addLinkBar.frame = NSRect(x: padX, y: y + 4, width: barW, height: barH)
+
+            let closeW: CGFloat = 26
+            let saveW = max(58, ceil(addLinkSaveBtn.fittingSize.width))
+            let clipW = max(32, ceil(addLinkClipboardBtn.fittingSize.width))
+            let popupW = min(150, max(108, floor(barW * 0.25)))
+
+            if isCompactBar {
+                let row1Y: CGFloat = 8
+                let closeX = barW - barInnerPad - closeW
+                addLinkCloseBtn.frame = NSRect(x: closeX, y: row1Y, width: closeW, height: rowH)
+                addLinkFieldContainer.frame = NSRect(x: barInnerPad, y: row1Y, width: max(80, closeX - barInnerPad - 6), height: rowH)
+                layoutAddLinkFieldContainer()
+
+                let row2Y = row1Y + rowH + 6
+                addLinkClipboardBtn.compactIconOnly = barW < 340
+                let actualClipW = max(28, ceil(addLinkClipboardBtn.fittingSize.width))
+                addLinkClipboardBtn.frame = NSRect(x: barInnerPad, y: row2Y, width: actualClipW, height: rowH)
+                let saveX = barW - barInnerPad - saveW
+                addLinkSaveBtn.frame = NSRect(x: saveX, y: row2Y, width: saveW, height: rowH)
+                let popupX = barInnerPad + actualClipW + 6
+                addLinkCollectionPopup.frame = NSRect(x: popupX, y: row2Y, width: max(60, saveX - popupX - 6), height: rowH)
+                if showError {
+                    addLinkErrorLabel.frame = NSRect(x: barInnerPad, y: row2Y + rowH + 2, width: barW - barInnerPad * 2, height: 16)
+                }
+            } else {
+                addLinkClipboardBtn.compactIconOnly = false
+                let row1Y: CGFloat = 8
+                var rx = barW - barInnerPad
+                rx -= closeW
+                addLinkCloseBtn.frame = NSRect(x: rx, y: row1Y, width: closeW, height: rowH)
+                rx -= 6
+                rx -= saveW
+                addLinkSaveBtn.frame = NSRect(x: rx, y: row1Y, width: saveW, height: rowH)
+                rx -= 6
+                rx -= popupW
+                addLinkCollectionPopup.frame = NSRect(x: rx, y: row1Y, width: popupW, height: rowH)
+                rx -= 6
+                rx -= clipW
+                addLinkClipboardBtn.frame = NSRect(x: rx, y: row1Y, width: clipW, height: rowH)
+                rx -= 6
+                addLinkFieldContainer.frame = NSRect(x: barInnerPad, y: row1Y, width: max(100, rx - barInnerPad), height: rowH)
+                layoutAddLinkFieldContainer()
+                if showError {
+                    addLinkErrorLabel.frame = NSRect(x: barInnerPad, y: row1Y + rowH + 2, width: barW - barInnerPad * 2, height: 16)
+                }
+            }
+            y += barH + 8
+        } else {
+            addLinkBar.frame = .zero
+        }
 
         // Filter bar (auto-wraps pills onto multiple rows if narrow so nothing clips or overlaps)
         let pillH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
@@ -1375,6 +1765,13 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         filterField.frame = NSRect(x: 26, y: 0, width: max(20, w - 34), height: h)
     }
 
+    private func layoutAddLinkFieldContainer() {
+        let h = addLinkFieldContainer.bounds.height
+        let w = addLinkFieldContainer.bounds.width
+        addLinkIcon.frame = NSRect(x: 8, y: 0, width: 14, height: h)
+        addLinkField.frame = NSRect(x: 26, y: 0, width: max(20, w - 34), height: h)
+    }
+
     private func layoutCards(viewportWidth: CGFloat, minHeight: CGFloat) {
         let pad: CGFloat = 16
         let usableW = max(180, viewportWidth - pad * 2)
@@ -1454,6 +1851,8 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         headerDivider.lineColor = theme.hairline
 
         applyFilterContainerTheme()
+        applyAddLinkBarTheme()
+        addLinkBtn.needsDisplay = true
         pasteBtn.needsDisplay = true
         sortBtn.needsDisplay = true
         for entry in layoutButtons { entry.button.needsDisplay = true }
@@ -1491,12 +1890,36 @@ public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, Gotoo
         filterField.textColor = theme.inkPrimary
     }
 
+    private func applyAddLinkBarTheme() {
+        let theme = AppState.shared.resolvedTheme
+        addLinkBar.backgroundColor = theme.surfaceRaised
+        addLinkBar.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        addLinkBar.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+
+        addLinkFieldContainer.backgroundColor = theme.controlBg
+        if isAddLinkFieldFocused {
+            addLinkFieldContainer.borderColor = theme.accent
+            addLinkFieldContainer.borderWidth = 1.5
+        } else {
+            addLinkFieldContainer.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+            addLinkFieldContainer.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        }
+        addLinkIcon.tintColor = isAddLinkFieldFocused ? theme.accent : theme.inkSecondary
+        addLinkField.textColor = theme.inkPrimary
+        addLinkErrorLabel.textColor = theme.danger
+        addLinkClipboardBtn.needsDisplay = true
+        addLinkCollectionPopup.needsDisplay = true
+        addLinkSaveBtn.needsDisplay = true
+        addLinkCloseBtn.needsDisplay = true
+    }
+
     public func applyTextScale() {
         setTypographyTier(typographyTier)
         let metrics = DesignTokens.typography(for: typographyTier)
         emptyTitleLabel.font = DesignTokens.fontTitle(14)
         emptyHintLabel.font = metrics.listMetaFont
         let pillFont = DesignTokens.fontSmall(11.5)
+        addLinkBtn.font = pillFont
         pasteBtn.font = pillFont
         sortBtn.font = pillFont
         for entry in layoutButtons { entry.button.font = pillFont }
@@ -1658,6 +2081,7 @@ internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource,
     let bookmark: SavedBookmark
     let layoutMode: BookmarkLayoutMode
     private let collections: [BookmarkCollection]
+    private let projectHubs: [ProjectHub]
     private var isSelected: Bool
     private var isHovered: Bool = false
     private var typographyTier: TypographyTier = .standard
@@ -1667,8 +2091,11 @@ internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource,
     var onSelect: ((UUID) -> Void)?
     var onOpen: ((SavedBookmark) -> Void)?
     var onToggleStar: ((UUID) -> Void)?
+    var onEditTitleRequested: ((SavedBookmark) -> Void)?
     var onEditTagsRequested: ((SavedBookmark) -> Void)?
     var onAssignCollection: ((UUID, UUID?) -> Void)?
+    var onToggleCollection: ((UUID, UUID) -> Void)?
+    var onPinToProjectHub: ((URL, UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
     var onMenuPopUpForTesting: ((NSMenu, NSRect) -> Bool)?
     var pasteboardProvider: (() -> NSPasteboard)?
@@ -1698,11 +2125,13 @@ internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource,
         bookmark: SavedBookmark,
         layoutMode: BookmarkLayoutMode,
         collections: [BookmarkCollection],
+        projectHubs: [ProjectHub] = [],
         isSelected: Bool
     ) {
         self.bookmark = bookmark
         self.layoutMode = layoutMode
         self.collections = collections
+        self.projectHubs = projectHubs
         self.isSelected = isSelected
         super.init(frame: .zero)
         setup()
@@ -2023,6 +2452,14 @@ internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource,
         starItem.target = self
         menu.addItem(starItem)
 
+        let editTitleItem = NSMenuItem(
+            title: GotooL10n.text("bookmarks.menu.editTitle", defaultValue: "Edit Title…"),
+            action: #selector(ctxEditTitle),
+            keyEquivalent: ""
+        )
+        editTitleItem.target = self
+        menu.addItem(editTitleItem)
+
         let tagItem = NSMenuItem(
             title: GotooL10n.text("bookmarks.menu.editTags", defaultValue: "Edit Tags…"),
             action: #selector(ctxEditTags),
@@ -2032,31 +2469,51 @@ internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource,
         menu.addItem(tagItem)
 
         if !collections.isEmpty {
-            let moveItem = NSMenuItem(
-                title: GotooL10n.text("bookmarks.menu.moveToCollection", defaultValue: "Move to Collection"),
+            let collectionsItem = NSMenuItem(
+                title: GotooL10n.text("bookmarks.menu.collections", defaultValue: "Collections"),
                 action: nil,
                 keyEquivalent: ""
             )
             let submenu = NSMenu()
             let noneItem = NSMenuItem(
                 title: GotooL10n.text("bookmarks.menu.unassigned", defaultValue: "No Collection"),
-                action: #selector(ctxAssignCollection(_:)),
+                action: #selector(ctxClearCollections),
                 keyEquivalent: ""
             )
             noneItem.target = self
-            noneItem.representedObject = nil
-            noneItem.state = bookmark.collectionID == nil ? .on : .off
+            noneItem.state = bookmark.collectionIDs.isEmpty ? .on : .off
             submenu.addItem(noneItem)
             submenu.addItem(.separator())
             for col in collections {
-                let colItem = NSMenuItem(title: col.name, action: #selector(ctxAssignCollection(_:)), keyEquivalent: "")
+                let colItem = NSMenuItem(title: col.name, action: #selector(ctxToggleCollection(_:)), keyEquivalent: "")
                 colItem.target = self
                 colItem.representedObject = col.id
-                colItem.state = bookmark.collectionID == col.id ? .on : .off
+                colItem.state = bookmark.belongsToCollection(col.id) ? .on : .off
                 submenu.addItem(colItem)
             }
-            moveItem.submenu = submenu
-            menu.addItem(moveItem)
+            collectionsItem.submenu = submenu
+            menu.addItem(collectionsItem)
+        }
+
+        if !projectHubs.isEmpty, let webURL = bookmark.resolvedWebURL {
+            let hubItem = NSMenuItem(
+                title: GotooL10n.text("bookmarks.menu.addToProjectHub", defaultValue: "Add to Project Hub"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let hubSubmenu = NSMenu()
+            for hub in projectHubs {
+                let entry = NSMenuItem(title: hub.name, action: #selector(ctxPinToProjectHub(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = hub.id
+                let isPinned = hub.items.contains {
+                    $0.kind == .webLink && $0.target == webURL.absoluteString
+                }
+                entry.state = isPinned ? .on : .off
+                hubSubmenu.addItem(entry)
+            }
+            hubItem.submenu = hubSubmenu
+            menu.addItem(hubItem)
         }
 
         menu.addItem(.separator())
@@ -2082,9 +2539,24 @@ internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource,
     @objc private func ctxCopyURL() {
         _ = copyURL(to: pasteboardProvider?() ?? .general)
     }
+    @objc private func ctxEditTitle() { onEditTitleRequested?(bookmark) }
     @objc private func ctxEditTags() { onEditTagsRequested?(bookmark) }
-    @objc private func ctxAssignCollection(_ sender: NSMenuItem) {
-        onAssignCollection?(bookmark.id, sender.representedObject as? UUID)
+    @objc private func ctxClearCollections() {
+        onAssignCollection?(bookmark.id, nil)
+    }
+    @objc private func ctxToggleCollection(_ sender: NSMenuItem) {
+        guard let colID = sender.representedObject as? UUID else { return }
+        if let onToggleCollection {
+            onToggleCollection(bookmark.id, colID)
+        } else {
+            onAssignCollection?(bookmark.id, colID)
+        }
+    }
+    @objc private func ctxPinToProjectHub(_ sender: NSMenuItem) {
+        guard let hubID = sender.representedObject as? UUID,
+            let url = bookmark.resolvedWebURL
+        else { return }
+        onPinToProjectHub?(url, hubID)
     }
     @objc private func ctxRemove() { onRemove?(bookmark.id) }
 

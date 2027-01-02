@@ -659,6 +659,317 @@ struct FileDiffTests {
         _ = controller.tableView(table, viewFor: nil, row: 2)
         #expect(controller.intraLineSpanCacheCountForTesting == cachedAfterVisible)
     }
+
+    @Test("FileDiffService ignoreCase works independently and with ignoreWhitespace across line matching and intra-line spans")
+    func ignoreCaseOptionAndIntraLineSpans() {
+        let leftMeta = FileDiffService.FileMetadata(url: URL(fileURLWithPath: "/tmp/case-a.sql"), fileSizeBytes: 60)
+        let rightMeta = FileDiffService.FileMetadata(url: URL(fileURLWithPath: "/tmp/case-b.sql"), fileSizeBytes: 62)
+
+        let leftText = "SELECT id FROM users\n  WHERE active = TRUE\nORDER BY name\n"
+        let rightText = "select id from users\nwhere   active = true\nORDER BY title\n"
+
+        let strictDoc = FileDiffService.computeTextDiff(
+            leftText: leftText,
+            rightText: rightText,
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta,
+            options: FileDiffService.Options(ignoreWhitespace: false, ignoreCase: false)
+        )
+        #expect(strictDoc.stats.unchangedLines == 0)
+        #expect(strictDoc.hunks.count == 1)
+
+        let ignoreCaseOnly = FileDiffService.computeTextDiff(
+            leftText: leftText,
+            rightText: rightText,
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta,
+            options: FileDiffService.Options(ignoreWhitespace: false, ignoreCase: true)
+        )
+        #expect(ignoreCaseOnly.ignoreCase)
+        #expect(ignoreCaseOnly.stats.unchangedLines == 1)
+        #expect(ignoreCaseOnly.hunks.count == 1)
+
+        let combinedDoc = FileDiffService.computeTextDiff(
+            leftText: leftText,
+            rightText: rightText,
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta,
+            options: FileDiffService.Options(ignoreWhitespace: true, ignoreCase: true)
+        )
+        #expect(combinedDoc.stats.unchangedLines == 2)
+        #expect(combinedDoc.hunks.count == 1)
+        #expect(combinedDoc.hunks[0].leftLineRange == 2..<3)
+        #expect(combinedDoc.hunks[0].rightLineRange == 2..<3)
+
+        // Intra-line highlights ignore case-only differences while highlighting real token changes
+        let spans = FileDiffService.computeIntraLineSpans(
+            left: "SELECT Name FROM Users",
+            right: "select title from users",
+            ignoreCase: true
+        )
+        #expect(!spans.left.isEmpty)
+        #expect(!spans.right.isEmpty)
+        let leftNS = "SELECT Name FROM Users" as NSString
+        let rightNS = "select title from users" as NSString
+        #expect(leftNS.substring(with: spans.left[0].nsRange) == "Name")
+        #expect(rightNS.substring(with: spans.right[0].nsRange) == "title")
+
+        let caseOnlySpans = FileDiffService.computeIntraLineSpans(
+            left: "Hello World",
+            right: "hello world",
+            ignoreCase: true
+        )
+        #expect(caseOnlySpans.left.isEmpty)
+        #expect(caseOnlySpans.right.isEmpty)
+    }
+
+    @Test("FileDiffService exposes exact 0-based DiffHunk line ranges and applies bidirectional hunk merges")
+    func diffHunkRangesAndBidirectionalApply() {
+        let leftMeta = FileDiffService.FileMetadata(url: URL(fileURLWithPath: "/tmp/merge-l.txt"), fileSizeBytes: 40)
+        let rightMeta = FileDiffService.FileMetadata(url: URL(fileURLWithPath: "/tmp/merge-r.txt"), fileSizeBytes: 40)
+
+        let leftLines = ["header", "leftOnly1", "leftOnly2", "middle", "oldVal", "footer"]
+        let rightLines = ["header", "middle", "newVal", "extraRight", "footer"]
+
+        let doc = FileDiffService.computeTextDiff(
+            leftText: leftLines.joined(separator: "\n") + "\n",
+            rightText: rightLines.joined(separator: "\n") + "\n",
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta
+        )
+
+        #expect(doc.hunks.count == 2)
+        // Hunk 0: pure deletion on right (left 1..<3, right 1..<1)
+        #expect(doc.hunks[0].leftLineRange == 1..<3)
+        #expect(doc.hunks[0].rightLineRange == 1..<1)
+        // Hunk 1: modification + insertion (left 4..<5, right 2..<4)
+        #expect(doc.hunks[1].leftLineRange == 4..<5)
+        #expect(doc.hunks[1].rightLineRange == 2..<4)
+
+        let mergedLR = FileDiffService.applyHunk(
+            doc.hunks[0],
+            direction: .leftToRight,
+            leftLines: leftLines,
+            rightLines: rightLines
+        )
+        #expect(mergedLR.leftLines == leftLines)
+        #expect(mergedLR.rightLines == ["header", "leftOnly1", "leftOnly2", "middle", "newVal", "extraRight", "footer"])
+
+        let mergedRL = FileDiffService.applyHunk(
+            doc.hunks[1],
+            direction: .rightToLeft,
+            leftLines: leftLines,
+            rightLines: rightLines
+        )
+        #expect(mergedRL.rightLines == rightLines)
+        #expect(mergedRL.leftLines == ["header", "leftOnly1", "leftOnly2", "middle", "newVal", "extraRight", "footer"])
+    }
+
+    @Test("FileDiffService preserves LF, CRLF, CR, and trailing newline state during serialization")
+    func lineEndingDetectionAndPreservation() {
+        let crlfFormat = FileDiffService.detectTextFormat("a\r\nb\r\n")
+        #expect(crlfFormat == FileDiffService.TextFileFormat(lineEnding: .crlf, hasTrailingNewline: true))
+        #expect(FileDiffService.joinLines(["a", "b"], format: crlfFormat) == "a\r\nb\r\n")
+
+        let crNoTrailing = FileDiffService.detectTextFormat("a\rb")
+        #expect(crNoTrailing == FileDiffService.TextFileFormat(lineEnding: .cr, hasTrailingNewline: false))
+        #expect(FileDiffService.joinLines(["a", "b"], format: crNoTrailing) == "a\rb")
+
+        let lfNoTrailing = FileDiffService.detectTextFormat("single")
+        #expect(lfNoTrailing == FileDiffService.TextFileFormat(lineEnding: .lf, hasTrailingNewline: false))
+        #expect(FileDiffService.joinLines(["single"], format: lfNoTrailing) == "single")
+
+        let emptyFormat = FileDiffService.detectTextFormat("")
+        #expect(emptyFormat == FileDiffService.TextFileFormat(lineEnding: .lf, hasTrailingNewline: false))
+        #expect(FileDiffService.joinLines([], format: crlfFormat) == "")
+    }
+
+    @Test("FileDiffWindowController supports hunk merge, multi-step undo/redo, independent dirty tracking, and inline editing")
+    @MainActor
+    func diffWindowMergeInlineEditAndUndoRedo() throws {
+        let poster = FileDiffRecordingAnnouncementPoster()
+        let scheduler = FileDiffQueuedAnnouncementScheduler()
+        let announcementService = AccessibilityAnnouncementService(poster: poster, scheduler: scheduler)
+
+        let left = URL(fileURLWithPath: "/tmp/merge-ui-left.txt")
+        let right = URL(fileURLWithPath: "/tmp/merge-ui-right.txt")
+        let controller = FileDiffWindowController(
+            leftURL: left,
+            rightURL: right,
+            announcementService: announcementService,
+            autoLoad: false
+        )
+        defer { controller.close() }
+
+        let leftMeta = FileDiffService.FileMetadata(url: left, fileSizeBytes: 30)
+        let rightMeta = FileDiffService.FileMetadata(url: right, fileSizeBytes: 30)
+        let doc = FileDiffService.computeTextDiff(
+            leftText: "line1\nleftA\nline3\nleftB\n",
+            rightText: "line1\nrightA\nline3\nrightB\n",
+            leftMetadata: leftMeta,
+            rightMetadata: rightMeta
+        )
+        controller.applyDiffResult(.text(doc))
+
+        #expect(!controller.isLeftDirty)
+        #expect(!controller.isRightDirty)
+        #expect(!controller.canUndo)
+        #expect(!controller.canRedo)
+
+        // Verify inline merge buttons appear on the first row of hunk 0
+        let table = controller.diffTableViewForTesting
+        let hunkCell = try #require(controller.tableView(table, viewFor: nil, row: 1) as? SideBySideDiffRowCell)
+        #expect(!hunkCell.copyLeftToRightButtonForTesting.isHidden)
+        #expect(!hunkCell.copyRightToLeftButtonForTesting.isHidden)
+        let unchangedCell = try #require(controller.tableView(table, viewFor: nil, row: 0) as? SideBySideDiffRowCell)
+        #expect(unchangedCell.copyLeftToRightButtonForTesting.isHidden)
+
+        // Copy hunk 0 Left -> Right
+        #expect(controller.copyHunk(at: 0, direction: .leftToRight))
+        #expect(!controller.isLeftDirty)
+        #expect(controller.isRightDirty)
+        #expect(controller.rightBufferLinesForTesting[1] == "leftA")
+        #expect(controller.canUndo)
+        #expect(!controller.canRedo)
+        #expect(controller.rightPathLabelForTesting.stringValue.hasPrefix("• "))
+        #expect(!controller.leftPathLabelForTesting.stringValue.hasPrefix("• "))
+
+        // Inline edit on right side line 4 (row 3)
+        #expect(controller.beginInlineEdit(row: 3, side: .right))
+        #expect(controller.isInlineEditing)
+        let editorField = try #require(controller.inlineEditorFieldForTesting)
+        #expect(editorField.cell is VerticallyCenteredTextFieldCell)
+        #expect(!editorField.usesSingleLineMode)
+        editorField.stringValue = "editedRightB"
+        #expect(controller.commitInlineEdit())
+        #expect(!controller.isInlineEditing)
+        #expect(controller.rightBufferLinesForTesting[3] == "editedRightB")
+
+        // Inline edit cancel preserves buffer
+        #expect(controller.beginInlineEdit(row: 3, side: .right))
+        controller.inlineEditorFieldForTesting?.stringValue = "discardedText"
+        controller.cancelInlineEdit()
+        #expect(!controller.isInlineEditing)
+        #expect(controller.rightBufferLinesForTesting[3] == "editedRightB")
+
+        // Multi-step Undo and Redo
+        #expect(controller.undoEdit())
+        #expect(controller.rightBufferLinesForTesting[3] == "rightB")
+        #expect(controller.isRightDirty)
+        #expect(controller.canRedo)
+
+        #expect(controller.undoEdit())
+        #expect(controller.rightBufferLinesForTesting[1] == "rightA")
+        #expect(!controller.isRightDirty)
+        #expect(!controller.canUndo)
+
+        #expect(controller.redoEdit())
+        #expect(controller.rightBufferLinesForTesting[1] == "leftA")
+        #expect(controller.isRightDirty)
+
+        // Toggle Ignore Case announces and preserves in-memory edits
+        controller.toggleIgnoreCase()
+        #expect(controller.ignoreCase)
+        #expect(controller.isRightDirty)
+
+        scheduler.flush()
+        #expect(!poster.messages.isEmpty)
+    }
+
+    @Test("FileDiffWindowController saves atomically preserving permissions/line endings, guards read-only, and resolves external conflicts")
+    @MainActor
+    func atomicSavePermissionsReadOnlyAndConflicts() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let leftURL = dir.appendingPathComponent("save-left.sh")
+        let rightURL = dir.appendingPathComponent("save-right.sh")
+        try Data("echo OLD\r\necho TWO\r\n".utf8).write(to: leftURL)
+        try Data("echo NEW\r\necho TWO\r\n".utf8).write(to: rightURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rightURL.path)
+
+        let controller = FileDiffWindowController(
+            leftURL: leftURL,
+            rightURL: rightURL,
+            autoLoad: false
+        )
+        defer { controller.close() }
+
+        controller.reloadDiff(discardUnsavedChanges: true)
+        await controller.waitForDiffLoadForTesting()
+
+        #expect(controller.copyActiveHunk(direction: .leftToRight))
+        #expect(controller.isRightDirty)
+
+        let saved = await controller.saveChanges(side: .right)
+        #expect(saved)
+        #expect(!controller.isRightDirty)
+
+        let savedData = try Data(contentsOf: rightURL)
+        #expect(String(data: savedData, encoding: .utf8) == "echo OLD\r\necho TWO\r\n")
+        let attrs = try FileManager.default.attributesOfItem(atPath: rightURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.uint16Value
+        #expect(perms == 0o755)
+
+        // External conflict detection: modify file on disk with newer timestamp
+        #expect(controller.beginInlineEdit(row: 0, side: .right))
+        controller.inlineEditorFieldForTesting?.stringValue = "echo LOCAL"
+        #expect(controller.commitInlineEdit())
+        #expect(controller.isRightDirty)
+
+        try Data("echo EXTERNAL\r\necho TWO\r\n".utf8).write(to: rightURL)
+        let futureDate = Date().addingTimeInterval(60)
+        try FileManager.default.setAttributes([.modificationDate: futureDate], ofItemAtPath: rightURL.path)
+
+        var conflictObserved = false
+        controller.externalConflictDecisionForTesting = { side in
+            conflictObserved = (side == .right)
+            return .cancel
+        }
+        let cancelledSave = await controller.saveChanges(side: .right)
+        #expect(conflictObserved)
+        #expect(!cancelledSave)
+        #expect(controller.isRightDirty)
+
+        controller.externalConflictDecisionForTesting = { _ in .overwrite }
+        let overwrittenSave = await controller.saveChanges(side: .right)
+        #expect(overwrittenSave)
+        #expect(!controller.isRightDirty)
+        #expect(try String(contentsOf: rightURL, encoding: .utf8) == "echo LOCAL\r\necho TWO\r\n")
+
+        // Unsaved close prompt: cancel keeps window open, discard allows close
+        #expect(controller.beginInlineEdit(row: 0, side: .right))
+        controller.inlineEditorFieldForTesting?.stringValue = "echo UNSAVED"
+        #expect(controller.commitInlineEdit())
+        let window = try #require(controller.window)
+
+        controller.unsavedChangesDecisionForTesting = { .cancel }
+        #expect(!controller.windowShouldClose(window))
+        #expect(controller.isRightDirty)
+
+        controller.unsavedChangesDecisionForTesting = { .discard }
+        #expect(controller.windowShouldClose(window))
+        #expect(!controller.isRightDirty)
+
+        // Read-only guard disables merge-to-read-only and inline edit
+        let roLeft = dir.appendingPathComponent("ro-left.txt")
+        let roRight = dir.appendingPathComponent("ro-right.txt")
+        try Data("alpha\n".utf8).write(to: roLeft)
+        try Data("beta\n".utf8).write(to: roRight)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: roRight.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: roRight.path) }
+
+        let roController = FileDiffWindowController(leftURL: roLeft, rightURL: roRight, autoLoad: false)
+        defer { roController.close() }
+        roController.reloadDiff(discardUnsavedChanges: true)
+        await roController.waitForDiffLoadForTesting()
+
+        #expect(roController.isRightReadOnly)
+        #expect(!roController.copyLeftToRightButtonForTesting.isEnabled)
+        #expect(!roController.copyActiveHunk(direction: .leftToRight))
+        #expect(!roController.beginInlineEdit(row: 0, side: .right))
+        #expect(roController.copyActiveHunk(direction: .rightToLeft))
+    }
 }
 
 @MainActor
@@ -994,6 +1305,14 @@ struct FileDiffAccessibilityTests {
 
         let help = try #require(button.accessibilityHelp())
         #expect(help.contains("⌥W"))
+
+        let caseBtn = controller.ignoreCaseButtonForTesting
+        let caseAccessibleName = try #require(caseBtn.accessibilityLabel())
+        #expect(!caseBtn.title.isEmpty)
+        #expect(caseAccessibleName.contains(caseBtn.title))
+        #expect(caseAccessibleName.hasPrefix(caseBtn.title))
+        let caseHelp = try #require(caseBtn.accessibilityHelp())
+        #expect(caseHelp.contains("⌥C"))
     }
 
     @Test("Diff line numbers and markers meet 4.5:1 contrast across all themes and intra-line highlights include non-color cues")

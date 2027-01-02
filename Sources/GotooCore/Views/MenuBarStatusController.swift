@@ -32,6 +32,12 @@ public final class MenuBarStatusController: NSObject, NSPopoverDelegate {
         popover?.isShown == true
     }
 
+    /// Screen-space frame of the attached `NSStatusItem` button when visible in the menu bar.
+    public var statusItemScreenFrame: NSRect? {
+        guard let button = statusItem?.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
     internal var statusItemButtonForTesting: NSStatusBarButton? {
         statusItem?.button
     }

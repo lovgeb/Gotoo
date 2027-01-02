@@ -1771,6 +1771,270 @@ struct GitStatusAndPathBarCommandTests {
         #expect(coordinator.isRecoveryPopoverActive == false)
     }
 
+    // MARK: - 6. Git Status Popover Accessibility, 24pt Targets & Text Scaling
+
+    @Test("GitStatusPopoverPresenter builds key-view loop, assigns initial focus, updates disclosure state, and restores focus on close")
+    func popoverKeyViewLoopInitialFocusAndFocusRestoration() throws {
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-a11y-repo")
+        let dirtyStatus = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "feature/a11y-focus",
+            modifiedFiles: [
+                GitChangedFile(path: "Sources/First.swift", kind: .modified, statusCode: "M"),
+                GitChangedFile(path: "Sources/Second.swift", kind: .modified, statusCode: "M"),
+            ],
+            untrackedFiles: [
+                GitChangedFile(path: "Sources/Third.swift", kind: .untracked, statusCode: "?")
+            ]
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        window.contentView = statusPath
+        statusPath.configure(
+            with: PanePathDisplayInfo(
+                url: repoRoot,
+                displayPath: repoRoot.path,
+                editablePath: repoRoot.path,
+                locationSymbol: "folder"
+            )
+        )
+        statusPath.setGitStatus(dirtyStatus)
+        statusPath.layoutSubtreeIfNeeded()
+
+        let chip = statusPath.gitStatusChipForTesting
+        var postedNotifications: [NSAccessibility.Notification] = []
+        chip.onAccessibilityNotificationPostedForTesting = { postedNotifications.append($0) }
+        #expect(chip.isPopoverExpanded == false)
+        #expect(chip.isAccessibilityExpanded() == false)
+
+        statusPath.toggleGitStatusPopover()
+        let presenter = statusPath.gitPopoverPresenterForTesting
+        let controller = try #require(presenter.activeController)
+        #expect(chip.isPopoverExpanded == true)
+        #expect(chip.isAccessibilityExpanded() == true)
+        #expect(postedNotifications == [.valueChanged])
+
+        let loop = controller.rebuildKeyViewLoop(assignInitialFocus: false)
+        let rows = controller.fileRowViewsForTesting
+        try #require(rows.count == 3)
+        #expect(loop.count == 5)
+        #expect(loop[0] === rows[0])
+        #expect(loop[1] === rows[1])
+        #expect(loop[2] === rows[2])
+        #expect(loop[3] === controller.copyBranchButtonForTesting)
+        #expect(loop[4] === controller.openTerminalButtonForTesting)
+        #expect(loop.last?.nextKeyView === loop.first)
+        if let popoverWindow = controller.view.window {
+            #expect(popoverWindow.initialFirstResponder === rows[0])
+            #expect(popoverWindow.firstResponder === rows[0])
+        }
+
+        // Programmatic close collapses disclosure state and restores focus to anchor chip.
+        presenter.close()
+        #expect(presenter.activeController == nil)
+        #expect(chip.isPopoverExpanded == false)
+        #expect(chip.isAccessibilityExpanded() == false)
+        #expect(postedNotifications == [.valueChanged, .valueChanged])
+        #expect(window.firstResponder === chip)
+
+        // System-driven popoverDidClose also collapses disclosure state and restores focus.
+        statusPath.toggleGitStatusPopover()
+        let reopenedPopover = try #require(presenter.activePopover)
+        #expect(chip.isAccessibilityExpanded() == true)
+        window.makeFirstResponder(nil)
+        presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: reopenedPopover))
+        #expect(presenter.activeController == nil)
+        #expect(chip.isAccessibilityExpanded() == false)
+        #expect(window.firstResponder === chip)
+
+        // Clean and fallback .git/HEAD repositories have zero file rows and fall back to copyBranchButton.
+        let cleanStatus = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "main",
+            isFallbackHeadOnly: true
+        )
+        let cleanController = GitStatusPopoverController(status: cleanStatus)
+        let cleanWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 260),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        cleanWindow.contentView = cleanController.view
+        let cleanLoop = cleanController.rebuildKeyViewLoop(assignInitialFocus: true)
+        #expect(cleanLoop.count == 2)
+        #expect(cleanLoop[0] === cleanController.copyBranchButtonForTesting)
+        #expect(cleanLoop[1] === cleanController.openTerminalButtonForTesting)
+        #expect(cleanWindow.initialFirstResponder === cleanController.copyBranchButtonForTesting)
+        #expect(cleanWindow.firstResponder === cleanController.copyBranchButtonForTesting)
+    }
+
+    @Test("GotooFocusableView.becomeFirstResponder scrolls off-screen Git changed file rows into view")
+    func focusableViewAutoScrollsOffScreenGitRowsIntoView() throws {
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-scroll-repo")
+        let files = (0..<24).map { idx in
+            GitChangedFile(path: "Sources/File\(idx).swift", kind: .modified, statusCode: "M")
+        }
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "feature/long-list",
+            modifiedFiles: files
+        )
+
+        let controller = GitStatusPopoverController(status: status)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = controller.view
+        window.layoutIfNeeded()
+
+        let scrollView = controller.scrollViewForTesting
+        let lastRow = try #require(controller.fileRowViewsForTesting.last)
+        #expect(lastRow.frame.maxY > scrollView.contentView.bounds.maxY)
+
+        #expect(window.makeFirstResponder(lastRow) == true)
+        #expect(window.firstResponder === lastRow)
+        #expect(scrollView.contentView.bounds.intersects(lastRow.frame))
+    }
+
+    @Test("Git status chip, host bars, file rows, and footer buttons enforce 24pt targets and clamp in narrow bars")
+    func gitStatusTargetsMeet24ptMinimumAndClampInNarrowBars() throws {
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        AppState.shared.applyTextScale(1.0)
+
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-targets")
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "main",
+            modifiedFiles: [
+                GitChangedFile(path: "Sources/A.swift", kind: .modified, statusCode: "M"),
+                GitChangedFile(path: "Sources/B.swift", kind: .modified, statusCode: "M"),
+            ]
+        )
+
+        // Chip intrinsic height >= 24pt
+        let chip = GitStatusChipButton(frame: .zero)
+        chip.configure(with: status)
+        #expect(chip.intrinsicContentSize.height >= DesignTokens.minPointerTarget)
+
+        // StatusBarPathView: 24pt+ bar gives >= 24pt chip; narrow bar (< 24pt) clamps to bounds.height
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        statusPath.configure(
+            with: PanePathDisplayInfo(
+                url: repoRoot,
+                displayPath: repoRoot.path,
+                editablePath: repoRoot.path,
+                locationSymbol: "folder"
+            )
+        )
+        statusPath.setGitStatus(status)
+        statusPath.layoutSubtreeIfNeeded()
+        #expect(statusPath.gitStatusChipForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(statusPath.gitStatusChipForTesting.frame.height <= statusPath.bounds.height)
+
+        statusPath.frame = NSRect(x: 0, y: 0, width: 340, height: 18)
+        statusPath.layoutSubtreeIfNeeded()
+        #expect(statusPath.gitStatusChipForTesting.frame.height <= 18)
+        #expect(statusPath.gitStatusChipForTesting.frame.minY >= 0)
+        #expect(statusPath.gitStatusChipForTesting.frame.maxY <= 18)
+
+        // PathBarView: 24pt+ bar gives >= 24pt chip; narrow bar (< 24pt) clamps to bounds.height
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        pathBar.setURL(repoRoot)
+        pathBar.setGitStatus(status)
+        pathBar.layoutSubtreeIfNeeded()
+        #expect(pathBar.gitStatusChipForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(pathBar.gitStatusChipForTesting.frame.height <= pathBar.bounds.height)
+
+        pathBar.frame = NSRect(x: 0, y: 0, width: 420, height: 18)
+        pathBar.layoutSubtreeIfNeeded()
+        #expect(pathBar.gitStatusChipForTesting.frame.height <= 18)
+        #expect(pathBar.gitStatusChipForTesting.frame.minY >= 0)
+        #expect(pathBar.gitStatusChipForTesting.frame.maxY <= 18)
+
+        // Popover file rows and footer buttons >= 24pt
+        let controller = GitStatusPopoverController(status: status)
+        _ = controller.view
+        let rows = controller.fileRowViewsForTesting
+        try #require(rows.count == 2)
+        for row in rows {
+            #expect(row.frame.height >= DesignTokens.minPointerTarget)
+        }
+        #expect(rows[1].frame.minY - rows[0].frame.minY >= DesignTokens.minPointerTarget)
+        #expect(controller.copyBranchButtonForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(controller.openTerminalButtonForTesting.frame.height >= DesignTokens.minPointerTarget)
+    }
+
+    @Test("GitStatusPopoverController conforms to TextScaleResponsive, scales cleanly to 200% without clipping, and clamps to small screens")
+    func gitStatusPopoverTextScale200PercentWithoutClipping() throws {
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        AppState.shared.applyTextScale(1.0)
+
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-scale")
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "feature/text-scale-200",
+            aheadCount: 2,
+            behindCount: 1,
+            modifiedFiles: (0..<12).map { idx in
+                GitChangedFile(path: "Sources/Module/File\(idx).swift", kind: .modified, statusCode: "M")
+            },
+            untrackedFiles: [GitChangedFile(path: "Sources/New.swift", kind: .untracked, statusCode: "?")],
+            deletedFiles: [GitChangedFile(path: "Docs/Old.md", kind: .deleted, statusCode: "D")],
+            isTruncated: true
+        )
+
+        let controller = GitStatusPopoverController(status: status)
+        controller.screenVisibleFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        #expect((controller as AnyObject) is any TextScaleResponsive)
+        _ = controller.view
+        #expect(controller.fileRowViewsForTesting.allSatisfy { ($0 as AnyObject) is any TextScaleResponsive })
+
+        let sizeAt1x = controller.preferredContentSize
+        let rowHeightAt1x = try #require(controller.fileRowViewsForTesting.first?.frame.height)
+
+        AppState.shared.applyTextScale(2.0)
+        controller.applyTextScale()
+        let sizeAt2x = controller.preferredContentSize
+        let rowHeightAt2x = try #require(controller.fileRowViewsForTesting.first?.frame.height)
+
+        #expect(sizeAt2x.width > sizeAt1x.width)
+        #expect(sizeAt2x.height > sizeAt1x.height)
+        #expect(rowHeightAt2x > rowHeightAt1x)
+        #expect(rowHeightAt2x >= DesignTokens.scaledDimension(24))
+
+        #expect(controller.branchLabelForTesting.frame.height + 1.0 >= controller.branchLabelForTesting.intrinsicContentSize.height)
+        #expect(controller.summaryLabelForTesting.frame.height + 1.0 >= controller.summaryLabelForTesting.intrinsicContentSize.height)
+
+        let copyBtn = controller.copyBranchButtonForTesting
+        let termBtn = controller.openTerminalButtonForTesting
+        #expect(copyBtn.frame.width + 1.0 >= copyBtn.intrinsicContentSize.width)
+        #expect(copyBtn.frame.height + 1.0 >= copyBtn.intrinsicContentSize.height)
+        #expect(termBtn.frame.width + 1.0 >= termBtn.intrinsicContentSize.width)
+        #expect(termBtn.frame.height + 1.0 >= termBtn.intrinsicContentSize.height)
+        #expect(!copyBtn.frame.intersects(termBtn.frame))
+
+        // Clamp to small screen visible frame while preserving vertical scrolling.
+        controller.screenVisibleFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 420, height: 340)
+        controller.applyTextScale()
+        #expect(controller.preferredContentSize.width <= 420 - 24)
+        #expect(controller.preferredContentSize.height <= 340 - 24)
+        let scrollView = controller.scrollViewForTesting
+        let documentHeight = try #require(scrollView.documentView?.frame.height)
+        #expect(documentHeight > scrollView.contentView.bounds.height)
+    }
+
     // MARK: - Hardening Test Helpers
 
     private func makeFakeRepo(

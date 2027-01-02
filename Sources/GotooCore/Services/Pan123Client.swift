@@ -22,9 +22,11 @@ public final class Pan123Client: Sendable {
         ".123912.com",
     ]
     public static let defaultSliceSize: Int64 = 16 * 1024 * 1024
+    public static let defaultMaxConcurrentSlices: Int = 3
     public static let maxBatchFileIDCount: Int = 100
     private static let maxPaginationPages = 50
     private static let maxAsyncPollAttempts = 20
+    private static let cancelledMessage = "任务已取消"
 
     public struct Credentials: Codable, Sendable, Equatable {
         public let clientID: String
@@ -39,16 +41,41 @@ public final class Pan123Client: Sendable {
     public let transport: any CloudHTTPTransport
     public let secretStore: any CloudSecretStore
     public let retryPolicy: CloudRetryPolicy
+    public let maxConcurrentSlices: Int
     private let tokenRefreshCoordinator = CloudTokenRefreshCoordinator()
+    private let onFileHashForTesting: (@Sendable () -> Void)?
+    private let onSliceReadForTesting: (@Sendable (Int) -> Void)?
 
-    public init(
+    public convenience init(
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
         secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
-        retryPolicy: CloudRetryPolicy = CloudRetryPolicy()
+        retryPolicy: CloudRetryPolicy = CloudRetryPolicy(),
+        maxConcurrentSlices: Int = Pan123Client.defaultMaxConcurrentSlices
+    ) {
+        self.init(
+            transport: transport,
+            secretStore: secretStore,
+            retryPolicy: retryPolicy,
+            maxConcurrentSlices: maxConcurrentSlices,
+            onFileHashForTesting: nil,
+            onSliceReadForTesting: nil
+        )
+    }
+
+    internal init(
+        transport: any CloudHTTPTransport,
+        secretStore: any CloudSecretStore,
+        retryPolicy: CloudRetryPolicy,
+        maxConcurrentSlices: Int = Pan123Client.defaultMaxConcurrentSlices,
+        onFileHashForTesting: (@Sendable () -> Void)?,
+        onSliceReadForTesting: (@Sendable (Int) -> Void)?
     ) {
         self.transport = transport
         self.secretStore = secretStore
         self.retryPolicy = retryPolicy
+        self.maxConcurrentSlices = max(1, maxConcurrentSlices)
+        self.onFileHashForTesting = onFileHashForTesting
+        self.onSliceReadForTesting = onSliceReadForTesting
     }
 
     // MARK: - Keychain 凭据存取
@@ -205,13 +232,51 @@ public final class Pan123Client: Sendable {
         throw FileOpError(message: "未找到 123云盘访问令牌或开发者凭据，请先连接账号")
     }
 
+    private func refreshTokenForUpload(
+        account: CloudDriveAccount,
+        tokenHolder: UploadTokenHolder,
+        failedAccessToken: String
+    ) async throws -> CloudOAuthToken? {
+        let current = tokenHolder.current
+        if current.accessToken != failedAccessToken && !current.isExpiringSoon(within: 120) {
+            return current
+        }
+        guard let creds = loadCredentials(accountID: account.id) else {
+            return nil
+        }
+        let refreshed = try await refreshTokenSingleFlight(
+            account: account,
+            credentials: creds,
+            failedAccessToken: failedAccessToken
+        )
+        tokenHolder.update(refreshed)
+        return refreshed
+    }
+
     // MARK: - 授权请求与信封解析
 
     private func sendAuthorizedAPI<T: Decodable>(
         account: CloudDriveAccount,
+        tokenHolder: UploadTokenHolder? = nil,
         buildRequest: @Sendable (CloudOAuthToken) throws -> URLRequest
     ) async throws -> T {
-        var token = try await resolveValidToken(for: account)
+        var token: CloudOAuthToken
+        if let tokenHolder {
+            let cached = tokenHolder.current
+            if cached.isExpiringSoon(within: 120),
+                let refreshed = try await refreshTokenForUpload(
+                    account: account,
+                    tokenHolder: tokenHolder,
+                    failedAccessToken: cached.accessToken
+                )
+            {
+                token = refreshed
+            } else {
+                token = cached
+            }
+        } else {
+            token = try await resolveValidToken(for: account)
+        }
         var refreshedOn401 = false
         var attempt = 0
 
@@ -224,14 +289,26 @@ public final class Pan123Client: Sendable {
             let (data, http) = try await transport.send(req)
 
             if http.statusCode == 401 {
-                if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
-                    refreshedOn401 = true
-                    token = try await refreshTokenSingleFlight(
-                        account: account,
-                        credentials: creds,
-                        failedAccessToken: token.accessToken
-                    )
-                    continue
+                if !refreshedOn401 {
+                    if let tokenHolder {
+                        if let refreshed = try await refreshTokenForUpload(
+                            account: account,
+                            tokenHolder: tokenHolder,
+                            failedAccessToken: token.accessToken
+                        ) {
+                            refreshedOn401 = true
+                            token = refreshed
+                            continue
+                        }
+                    } else if let creds = loadCredentials(accountID: account.id) {
+                        refreshedOn401 = true
+                        token = try await refreshTokenSingleFlight(
+                            account: account,
+                            credentials: creds,
+                            failedAccessToken: token.accessToken
+                        )
+                        continue
+                    }
                 }
                 throw FileOpError(message: "123云盘认证已失效 (HTTP 401)，请重新连接账号")
             }
@@ -250,14 +327,26 @@ public final class Pan123Client: Sendable {
 
             if let header = try? JSONDecoder().decode(Pan123CodeHeader.self, from: data) {
                 if header.code == 401 {
-                    if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
-                        refreshedOn401 = true
-                        token = try await refreshTokenSingleFlight(
-                            account: account,
-                            credentials: creds,
-                            failedAccessToken: token.accessToken
-                        )
-                        continue
+                    if !refreshedOn401 {
+                        if let tokenHolder {
+                            if let refreshed = try await refreshTokenForUpload(
+                                account: account,
+                                tokenHolder: tokenHolder,
+                                failedAccessToken: token.accessToken
+                            ) {
+                                refreshedOn401 = true
+                                token = refreshed
+                                continue
+                            }
+                        } else if let creds = loadCredentials(accountID: account.id) {
+                            refreshedOn401 = true
+                            token = try await refreshTokenSingleFlight(
+                                account: account,
+                                credentials: creds,
+                                failedAccessToken: token.accessToken
+                            )
+                            continue
+                        }
                     }
                     let msg = (header.message?.isEmpty == false) ? header.message! : "123云盘令牌已过期 (code: 401)"
                     throw FileOpError(message: msg)
@@ -448,15 +537,19 @@ public final class Pan123Client: Sendable {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> Result<FileEntry, FileOpError> {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: localURL.path) else {
-            return .failure(FileOpError(message: "待上传文件不存在：\(localURL.lastPathComponent)"))
-        }
-
         do {
-            let (md5Hex, fileSize) = try Self.computeFileMD5AndSize(at: localURL)
+            let (md5Hex, fileSize) = try await runBlockingIOWithCancellation { isCancelled in
+                guard FileManager.default.fileExists(atPath: localURL.path) else {
+                    throw FileOpError(message: "待上传文件不存在：\(localURL.lastPathComponent)")
+                }
+                self.onFileHashForTesting?()
+                return try Self.computeFileMD5AndSize(at: localURL, isCancelled: isCancelled)
+            }
             let resolvedName = filename ?? localURL.lastPathComponent
             let parentInt = Int64(parentFolderID) ?? 0
+
+            let initialToken = try await resolveValidToken(for: account)
+            let tokenHolder = UploadTokenHolder(initialToken)
 
             let createURL = try makeAPIURL(account: account, path: "/upload/v2/file/create")
             let createReqBody = try JSONEncoder().encode(
@@ -468,7 +561,7 @@ public final class Pan123Client: Sendable {
                     duplicate: duplicate
                 ))
 
-            let createData: CreateFileData = try await sendAuthorizedAPI(account: account) { _ in
+            let createData: CreateFileData = try await sendAuthorizedAPI(account: account, tokenHolder: tokenHolder) { _ in
                 var req = URLRequest(url: createURL, timeoutInterval: 25)
                 req.httpMethod = "POST"
                 req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -487,7 +580,7 @@ public final class Pan123Client: Sendable {
             if fileSize == 0 {
                 var finalID = createData.fileID
                 if let preuploadID = createData.preuploadID, !preuploadID.isEmpty {
-                    let completeData = try await completeUpload(account: account, preuploadID: preuploadID)
+                    let completeData = try await completeUpload(account: account, preuploadID: preuploadID, tokenHolder: tokenHolder)
                     finalID = completeData.fileID ?? finalID
                 }
                 onProgress(1.0, 0, 0)
@@ -515,59 +608,56 @@ public final class Pan123Client: Sendable {
             )
             let sliceSize = max(1, createData.sliceSize ?? Self.defaultSliceSize)
             let totalSlices = Int((fileSize + sliceSize - 1) / sliceSize)
+            let workerCount = max(1, min(maxConcurrentSlices, totalSlices))
+            let progressAggregator = SliceUploadProgressAggregator(fileSize: fileSize, onProgress: onProgress)
 
-            let handle = try FileHandle(forReadingFrom: localURL)
-            defer { try? handle.close() }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                var nextSliceNo = 1
 
-            var uploadedBytes: Int64 = 0
-            for sliceNo in 1...totalSlices {
-                if Task.isCancelled {
-                    return .failure(FileOpError(message: "任务已取消"))
+                func enqueueNextSlice() {
+                    guard nextSliceNo <= totalSlices else { return }
+                    let sliceNo = nextSliceNo
+                    nextSliceNo += 1
+                    group.addTask {
+                        try await self.processAndUploadSlice(
+                            sliceNo: sliceNo,
+                            sliceSize: sliceSize,
+                            fileSize: fileSize,
+                            localURL: localURL,
+                            preuploadID: preuploadID,
+                            account: account,
+                            tokenHolder: tokenHolder,
+                            sliceURL: sliceURL,
+                            allowedHosts: allowedHosts,
+                            progressAggregator: progressAggregator,
+                            onTaskCreated: onTaskCreated
+                        )
+                    }
                 }
-                let offset = Int64(sliceNo - 1) * sliceSize
-                let chunkLen = Int(min(sliceSize, fileSize - offset))
-                try handle.seek(toOffset: UInt64(offset))
-                guard let sliceData = try handle.read(upToCount: chunkLen), !sliceData.isEmpty else {
-                    return .failure(FileOpError(message: "读取本地分片数据失败"))
+
+                for _ in 0..<workerCount {
+                    enqueueNextSlice()
                 }
 
-                let sliceMD5 = Self.md5Hex(sliceData)
-                let boundary = "Gotoo123Boundary-\(UUID().uuidString)"
-                let multipartBody = Self.buildSliceMultipartBody(
-                    boundary: boundary,
-                    preuploadID: preuploadID,
-                    sliceNo: sliceNo,
-                    sliceMD5: sliceMD5,
-                    sliceData: sliceData
-                )
-
-                let baseBytes = uploadedBytes
-                let thisChunkTotal = Int64(sliceData.count)
-                let sliceRes = try await uploadSliceWithAuthAndRetry(
-                    account: account,
-                    sliceURL: sliceURL,
-                    allowedHosts: allowedHosts,
-                    boundary: boundary,
-                    bodyData: multipartBody,
-                    onProgress: { ratio, _, _ in
-                        let current = min(fileSize, baseBytes + Int64(ratio * Double(thisChunkTotal)))
-                        let overall = min(0.99, Double(current) / Double(fileSize))
-                        onProgress(overall, current, fileSize)
-                    },
-                    onTaskCreated: onTaskCreated
-                )
-                if case .failure(let err) = sliceRes {
-                    return .failure(err)
+                do {
+                    while try await group.next() != nil {
+                        if Task.isCancelled {
+                            group.cancelAll()
+                            throw FileOpError(message: Self.cancelledMessage)
+                        }
+                        enqueueNextSlice()
+                    }
+                } catch {
+                    group.cancelAll()
+                    throw error
                 }
-                uploadedBytes += thisChunkTotal
-                onProgress(min(0.99, Double(uploadedBytes) / Double(fileSize)), uploadedBytes, fileSize)
             }
 
-            let completeData = try await completeUpload(account: account, preuploadID: preuploadID)
+            let completeData = try await completeUpload(account: account, preuploadID: preuploadID, tokenHolder: tokenHolder)
             var resolvedFileID = completeData.fileID
 
             if (completeData.async == true) && (completeData.completed == false) {
-                resolvedFileID = try await pollAsyncUploadResult(account: account, preuploadID: preuploadID) ?? resolvedFileID
+                resolvedFileID = try await pollAsyncUploadResult(account: account, preuploadID: preuploadID, tokenHolder: tokenHolder) ?? resolvedFileID
             }
 
             onProgress(1.0, fileSize, fileSize)
@@ -575,13 +665,80 @@ public final class Pan123Client: Sendable {
             return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: fileSize, etag: md5Hex))
         } catch let err as FileOpError {
             return .failure(err)
+        } catch is CancellationError {
+            return .failure(FileOpError(message: Self.cancelledMessage))
         } catch {
             return .failure(FileOpError.from(error))
         }
     }
 
+    private func processAndUploadSlice(
+        sliceNo: Int,
+        sliceSize: Int64,
+        fileSize: Int64,
+        localURL: URL,
+        preuploadID: String,
+        account: CloudDriveAccount,
+        tokenHolder: UploadTokenHolder,
+        sliceURL: URL,
+        allowedHosts: Set<String>,
+        progressAggregator: SliceUploadProgressAggregator,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async throws {
+        if Task.isCancelled {
+            throw FileOpError(message: Self.cancelledMessage)
+        }
+        let offset = Int64(sliceNo - 1) * sliceSize
+        let chunkLen = Int(min(sliceSize, fileSize - offset))
+        let (boundary, multipartBody, thisChunkTotal) = try await runBlockingIOWithCancellation { isCancelled in
+            self.onSliceReadForTesting?(sliceNo)
+            let handle = try FileHandle(forReadingFrom: localURL)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(offset))
+            if isCancelled() {
+                throw FileOpError(message: Self.cancelledMessage)
+            }
+            guard let sliceData = try handle.read(upToCount: chunkLen), !sliceData.isEmpty else {
+                throw FileOpError(message: "读取本地分片数据失败")
+            }
+            if isCancelled() {
+                throw FileOpError(message: Self.cancelledMessage)
+            }
+            let sliceMD5 = Self.md5Hex(sliceData)
+            let boundary = "Gotoo123Boundary-\(UUID().uuidString)"
+            let multipartBody = Self.buildSliceMultipartBody(
+                boundary: boundary,
+                preuploadID: preuploadID,
+                sliceNo: sliceNo,
+                sliceMD5: sliceMD5,
+                sliceData: sliceData
+            )
+            return (boundary, multipartBody, Int64(sliceData.count))
+        }
+
+        let sliceRes = try await uploadSliceWithAuthAndRetry(
+            account: account,
+            tokenHolder: tokenHolder,
+            sliceURL: sliceURL,
+            allowedHosts: allowedHosts,
+            boundary: boundary,
+            bodyData: multipartBody,
+            onProgress: { ratio, _, _ in
+                let clampedRatio = max(0.0, min(1.0, ratio))
+                let sliceBytes = Int64(clampedRatio * Double(thisChunkTotal))
+                progressAggregator.update(sliceNo: sliceNo, uploadedBytes: sliceBytes, sliceTotalBytes: thisChunkTotal)
+            },
+            onTaskCreated: onTaskCreated
+        )
+        if case .failure(let err) = sliceRes {
+            throw err
+        }
+        progressAggregator.update(sliceNo: sliceNo, uploadedBytes: thisChunkTotal, sliceTotalBytes: thisChunkTotal)
+    }
+
     private func uploadSliceWithAuthAndRetry(
         account: CloudDriveAccount,
+        tokenHolder: UploadTokenHolder,
         sliceURL: URL,
         allowedHosts: Set<String>,
         boundary: String,
@@ -589,13 +746,31 @@ public final class Pan123Client: Sendable {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async throws -> OpResult {
-        var token = try await resolveValidToken(for: account)
+        var token = tokenHolder.current
+        if token.isExpiringSoon(within: 120),
+            let refreshed = try await refreshTokenForUpload(
+                account: account,
+                tokenHolder: tokenHolder,
+                failedAccessToken: token.accessToken
+            )
+        {
+            token = refreshed
+        }
         var refreshedOn401 = false
         var attempt = 0
 
         while attempt < retryPolicy.maxAttempts {
             if Task.isCancelled {
-                return .failure(FileOpError(message: "任务已取消"))
+                return .failure(FileOpError(message: Self.cancelledMessage))
+            }
+            if token.isExpiringSoon(within: 120),
+                let refreshed = try await refreshTokenForUpload(
+                    account: account,
+                    tokenHolder: tokenHolder,
+                    failedAccessToken: token.accessToken
+                )
+            {
+                token = refreshed
             }
             var req = URLRequest(url: sliceURL, timeoutInterval: 120)
             req.httpMethod = "POST"
@@ -617,13 +792,15 @@ public final class Pan123Client: Sendable {
                 return .failure(err)
             case .success(let (data, http)):
                 if http.statusCode == 401 {
-                    if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
-                        refreshedOn401 = true
-                        token = try await refreshTokenSingleFlight(
+                    if !refreshedOn401,
+                        let refreshed = try await refreshTokenForUpload(
                             account: account,
-                            credentials: creds,
+                            tokenHolder: tokenHolder,
                             failedAccessToken: token.accessToken
                         )
+                    {
+                        refreshedOn401 = true
+                        token = refreshed
                         continue
                     }
                     return .failure(FileOpError(message: "123云盘分片上传认证失败 (HTTP 401)"))
@@ -641,13 +818,15 @@ public final class Pan123Client: Sendable {
                 }
                 if let header = try? JSONDecoder().decode(Pan123CodeHeader.self, from: data) {
                     if header.code == 401 {
-                        if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
-                            refreshedOn401 = true
-                            token = try await refreshTokenSingleFlight(
+                        if !refreshedOn401,
+                            let refreshed = try await refreshTokenForUpload(
                                 account: account,
-                                credentials: creds,
+                                tokenHolder: tokenHolder,
                                 failedAccessToken: token.accessToken
                             )
+                        {
+                            refreshedOn401 = true
+                            token = refreshed
                             continue
                         }
                         return .failure(FileOpError(message: header.message ?? "123云盘分片认证已过期"))
@@ -676,10 +855,14 @@ public final class Pan123Client: Sendable {
         return .failure(FileOpError(message: "分片上传重试次数已耗尽"))
     }
 
-    private func completeUpload(account: CloudDriveAccount, preuploadID: String) async throws -> UploadCompleteData {
+    private func completeUpload(
+        account: CloudDriveAccount,
+        preuploadID: String,
+        tokenHolder: UploadTokenHolder? = nil
+    ) async throws -> UploadCompleteData {
         let url = try makeAPIURL(account: account, path: "/upload/v2/file/upload_complete")
         let bodyData = try JSONEncoder().encode(PreuploadIDRequest(preuploadID: preuploadID))
-        return try await sendAuthorizedAPI(account: account) { _ in
+        return try await sendAuthorizedAPI(account: account, tokenHolder: tokenHolder) { _ in
             var req = URLRequest(url: url, timeoutInterval: 25)
             req.httpMethod = "POST"
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -688,12 +871,16 @@ public final class Pan123Client: Sendable {
         }
     }
 
-    private func pollAsyncUploadResult(account: CloudDriveAccount, preuploadID: String) async throws -> Int64? {
+    private func pollAsyncUploadResult(
+        account: CloudDriveAccount,
+        preuploadID: String,
+        tokenHolder: UploadTokenHolder? = nil
+    ) async throws -> Int64? {
         let url = try makeAPIURL(account: account, path: "/upload/v1/file/upload_async_result")
         let bodyData = try JSONEncoder().encode(PreuploadIDRequest(preuploadID: preuploadID))
         for _ in 0..<Self.maxAsyncPollAttempts {
             try Task.checkCancellation()
-            let res: UploadAsyncResultData = try await sendAuthorizedAPI(account: account) { _ in
+            let res: UploadAsyncResultData = try await sendAuthorizedAPI(account: account, tokenHolder: tokenHolder) { _ in
                 var req = URLRequest(url: url, timeoutInterval: 20)
                 req.httpMethod = "POST"
                 req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -970,12 +1157,41 @@ public final class Pan123Client: Sendable {
         )
     }
 
-    private static func computeFileMD5AndSize(at url: URL) throws -> (String, Int64) {
+    private func runBlockingIOWithCancellation<T: Sendable>(
+        _ work: @escaping @Sendable (@escaping @Sendable () -> Bool) throws -> T
+    ) async throws -> T {
+        let cancelFlag = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            if Task.isCancelled {
+                cancelFlag.withLock { $0 = true }
+                throw FileOpError(message: Self.cancelledMessage)
+            }
+            return try await BlockingIOExecutor.runThrowing {
+                let isCancelled: @Sendable () -> Bool = {
+                    cancelFlag.withLock { $0 } || Task.isCancelled
+                }
+                if isCancelled() {
+                    throw FileOpError(message: Self.cancelledMessage)
+                }
+                return try work(isCancelled)
+            }
+        } onCancel: {
+            cancelFlag.withLock { $0 = true }
+        }
+    }
+
+    private static func computeFileMD5AndSize(
+        at url: URL,
+        isCancelled: () -> Bool = { Task.isCancelled }
+    ) throws -> (String, Int64) {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = Insecure.MD5()
         var totalSize: Int64 = 0
         while true {
+            if isCancelled() || Task.isCancelled {
+                throw FileOpError(message: Self.cancelledMessage)
+            }
             let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
             if chunk.isEmpty { break }
             hasher.update(data: chunk)
@@ -991,29 +1207,84 @@ public final class Pan123Client: Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func buildSliceMultipartBody(
+    internal static func buildSliceMultipartBody(
         boundary: String,
         preuploadID: String,
         sliceNo: Int,
         sliceMD5: String,
         sliceData: Data
     ) -> Data {
+        let header =
+            "--\(boundary)\r\n"
+            + "Content-Disposition: form-data; name=\"preuploadID\"\r\n\r\n"
+            + "\(preuploadID)\r\n"
+            + "--\(boundary)\r\n"
+            + "Content-Disposition: form-data; name=\"sliceNo\"\r\n\r\n"
+            + "\(sliceNo)\r\n"
+            + "--\(boundary)\r\n"
+            + "Content-Disposition: form-data; name=\"sliceMD5\"\r\n\r\n"
+            + "\(sliceMD5)\r\n"
+            + "--\(boundary)\r\n"
+            + "Content-Disposition: form-data; name=\"slice\"; filename=\"slice\"\r\n"
+            + "Content-Type: application/octet-stream\r\n\r\n"
+        let footer = "\r\n--\(boundary)--\r\n"
+        let headerUTF8 = header.utf8
+        let footerUTF8 = footer.utf8
         var body = Data()
-        func appendField(name: String, value: String) {
-            body.append(Data("--\(boundary)\r\n".utf8))
-            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
-            body.append(Data("\(value)\r\n".utf8))
-        }
-        appendField(name: "preuploadID", value: preuploadID)
-        appendField(name: "sliceNo", value: "\(sliceNo)")
-        appendField(name: "sliceMD5", value: sliceMD5)
-
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"slice\"; filename=\"slice\"\r\n".utf8))
-        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        body.reserveCapacity(headerUTF8.count + sliceData.count + footerUTF8.count)
+        body.append(contentsOf: headerUTF8)
         body.append(sliceData)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        body.append(contentsOf: footerUTF8)
         return body
+    }
+
+    private final class UploadTokenHolder: Sendable {
+        private let token: OSAllocatedUnfairLock<CloudOAuthToken>
+
+        init(_ initialToken: CloudOAuthToken) {
+            self.token = OSAllocatedUnfairLock(initialState: initialToken)
+        }
+
+        var current: CloudOAuthToken {
+            token.withLock { $0 }
+        }
+
+        func update(_ newToken: CloudOAuthToken) {
+            token.withLock { $0 = newToken }
+        }
+    }
+
+    private final class SliceUploadProgressAggregator: Sendable {
+        private struct State: Sendable {
+            var perSliceBytes: [Int: Int64] = [:]
+            var maxReportedBytes: Int64 = 0
+            var hasReported = false
+        }
+
+        private let fileSize: Int64
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        private let onProgress: @Sendable (Double, Int64, Int64) -> Void
+
+        init(fileSize: Int64, onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void) {
+            self.fileSize = max(1, fileSize)
+            self.onProgress = onProgress
+        }
+
+        func update(sliceNo: Int, uploadedBytes: Int64, sliceTotalBytes: Int64) {
+            let clampedSliceBytes = max(0, min(sliceTotalBytes, uploadedBytes))
+            state.withLock { state in
+                state.perSliceBytes[sliceNo] = clampedSliceBytes
+                let summed = state.perSliceBytes.values.reduce(Int64(0), +)
+                let clampedTotal = min(fileSize, summed)
+                if state.hasReported && clampedTotal < state.maxReportedBytes {
+                    return
+                }
+                state.hasReported = true
+                state.maxReportedBytes = max(state.maxReportedBytes, clampedTotal)
+                let ratio = min(0.99, Double(state.maxReportedBytes) / Double(fileSize))
+                onProgress(ratio, state.maxReportedBytes, fileSize)
+            }
+        }
     }
 
     // MARK: - 双格式日期解析（ISO-8601 与 yyyy-MM-dd HH:mm:ss）

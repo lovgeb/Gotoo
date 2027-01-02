@@ -1,4 +1,5 @@
 import AppKit
+import CoreSpotlight
 import UniformTypeIdentifiers
 
 /// 可测试模块入口：由 GotooApp 的 @main 调用。
@@ -77,6 +78,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
     private var pendingDropletUploadURLs: [URL] = []
+    private var pendingSpotlightIdentifiers: [String] = []
     private var dropletUploadDispatcher: DropletUploadDispatcher?
     private var hasFinishedLaunching = false
     private var isConfirmingTermination = false
@@ -84,8 +86,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     internal var replyToApplicationShouldTerminateOverrideForTesting: ((Bool) -> Void)?
     internal var pendingTerminationTaskForTesting: Task<Void, Never>?
     internal var onHandleDropletUploadURLForTesting: ((URL) -> Void)?
+    internal var destinationRouterForTesting: SystemDestinationRouter?
+    internal var isWarmLaunchOverrideForTesting: Bool?
     internal var pendingExternalOpenURLsForTesting: [URL] { pendingExternalOpenURLs }
     internal var pendingDropletUploadURLsForTesting: [URL] { pendingDropletUploadURLs }
+    internal var pendingSpotlightIdentifiersForTesting: [String] { pendingSpotlightIdentifiers }
 
     internal func setMainControllerForTesting(_ controller: MainWindowController?) {
         mainController = controller
@@ -218,6 +223,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             pendingDropletUploadURLs.removeAll()
             dispatchDropletUploadURLs(dropletURLs)
         }
+        replayPendingSpotlightIdentifiers()
 
         if let snapshotPrefix = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] {
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
@@ -226,6 +232,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             let didPresentRecovery = presentSettingsRecoveryAlertIfNeeded()
             presentWelcomeWindowIfNeeded(didPresentSettingsRecovery: didPresentRecovery)
             configureAndStartSyncletScheduler()
+            SystemIntegrationService.shared.spotlightCoordinator.syncAll(from: state.settings, immediate: true)
         }
     }
 
@@ -353,6 +360,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
     }
 
+    public func application(
+        _ application: NSApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        guard userActivity.activityType == CSSearchableItemActionType,
+            let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+            SpotlightItemIdentifier.parse(identifier) != nil
+        else {
+            return false
+        }
+        let isWarm =
+            isWarmLaunchOverrideForTesting
+            ?? (hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil)
+        if isWarm {
+            let router = destinationRouterForTesting ?? SystemDestinationRouter.shared
+            return router.openSpotlightIdentifier(identifier)
+        } else {
+            pendingSpotlightIdentifiers.append(identifier)
+            return true
+        }
+    }
+
+    internal func replayPendingSpotlightIdentifiers() {
+        guard !pendingSpotlightIdentifiers.isEmpty else { return }
+        let identifiers = pendingSpotlightIdentifiers
+        pendingSpotlightIdentifiers.removeAll()
+        let router = destinationRouterForTesting ?? SystemDestinationRouter.shared
+        for identifier in identifiers {
+            _ = router.openSpotlightIdentifier(identifier)
+        }
+    }
+
     private func resolveDropletUploadDispatcher() -> DropletUploadDispatcher {
         if let existing = dropletUploadDispatcher {
             return existing
@@ -474,6 +514,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             primary.showStashShelf()
         }
         menuBarController = controller
+        GlobalBookmarkCaptureService.shared.menuBarAnchorRectProvider = { [weak self] in
+            guard let self, self.state.settings.menuBarEnabled else { return nil }
+            return self.menuBarController?.statusItemScreenFrame
+        }
         if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil {
             controller.setEnabled(state.settings.menuBarEnabled)
         }
@@ -718,7 +762,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l",
                 mods: [.control, .command], actionID: .showOriginal))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.makeSymlink", defaultValue: "Make Symlink…", comment: "Make symlink menu item"), #selector(makeSymlink), key: "l",
+                mods: [.command, .option, .shift], actionID: .makeSymlink))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.makeHardlink", defaultValue: "Make Hardlink…", comment: "Make hardlink menu item"), #selector(makeHardlink), key: "h",
+                mods: [.control, .command], actionID: .makeHardlink))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.editSymlinkTarget", defaultValue: "Edit Symlink Target…", comment: "Edit symlink target menu item"),
+                #selector(editSymlinkTarget),
+                key: "l",
+                mods: [.control, .shift],
+                actionID: .editSymlinkTarget))
         fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.airDrop", defaultValue: "AirDrop…", comment: "AirDrop menu item"),
+                #selector(airDropSelected),
+                key: "r",
+                mods: [.command, .shift],
+                actionID: .airDrop
+            )
+        )
         fileMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.file.showQuickActionsBar", defaultValue: "Quick Actions Bar", comment: "Show floating Quick Actions bar menu item"),
@@ -1976,11 +2044,48 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return activeController?.isRightPanelVisible == true
         case #selector(shareSelected):
             return sel.contains { !$0.isRemote && $0.url.isFileURL }
+        case #selector(airDropSelected):
+            return !QuickActionsService.airDropEligibleURLs(from: sel).isEmpty
         case #selector(showQuickActionsBar):
             return !QuickActionsService.localMaterializedURLs(from: sel).isEmpty
         case #selector(showOriginal):
             guard sel.count == 1, let first = sel.first, !first.isRemote else { return false }
             return first.isSymlink || FileService.isAliasFile(at: first.url)
+        case #selector(makeSymlink):
+            guard let pane, pane.isLocalDirectoryPane else { return false }
+            return sel.contains { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+        case #selector(makeHardlink):
+            guard let pane, pane.isLocalDirectoryPane else { return false }
+            return sel.contains { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL && !$0.isDirectory }
+        case #selector(editSymlinkTarget):
+            guard let pane, pane.isLocalDirectoryPane,
+                sel.count == 1,
+                let first = sel.first,
+                !first.isRemote,
+                !first.isArchiveMember,
+                first.url.isFileURL,
+                first.isSymlink
+            else {
+                menuItem.title = GotooL10n.text(
+                    "menu.file.editSymlinkTarget",
+                    defaultValue: "Edit Symlink Target…",
+                    comment: "Edit symlink target menu item"
+                )
+                return false
+            }
+            menuItem.title =
+                first.isBrokenSymlink
+                ? GotooL10n.text(
+                    "menu.file.repairBrokenSymlink",
+                    defaultValue: "Repair Broken Symlink…",
+                    comment: "Repair broken symlink menu item"
+                )
+                : GotooL10n.text(
+                    "menu.file.editSymlinkTarget",
+                    defaultValue: "Edit Symlink Target…",
+                    comment: "Edit symlink target menu item"
+                )
+            return true
         case #selector(extractSelected), #selector(extractToFolder), #selector(testSelectedArchives):
             return sel.contains { $0.isArchive && !$0.isRemote }
         case #selector(installSelectedPackages):
@@ -2190,7 +2295,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func showInfo() { activeController?.showInfoDialog() }
     @objc private func showInspector() { activeController?.toggleInspectorWindow() }
     @objc private func showOriginal() { activeController?.showOriginal() }
+    @objc private func makeSymlink() { activeController?.showLinkCreationSheet(kind: .symlink) }
+    @objc private func makeHardlink() { activeController?.showLinkCreationSheet(kind: .hardlink) }
+    @objc private func editSymlinkTarget() { activeController?.showEditSymlinkTargetSheet() }
     @objc private func shareSelected() { activeController?.shareSelected() }
+    @objc private func airDropSelected() { activeController?.airDropSelected() }
     @objc private func showQuickActionsBar() { activeController?.showQuickActionsBar() }
     @objc private func emptyTrash() { activeController?.emptyTrash() }
     @objc private func compressSelected() {
