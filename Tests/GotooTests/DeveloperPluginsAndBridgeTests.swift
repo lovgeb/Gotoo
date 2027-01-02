@@ -1999,4 +1999,383 @@ struct DeveloperPluginsAndBridgeTests {
         ).get()
         #expect(undoPayload["undone"] as? Bool == true)
     }
+
+    @Test("AIAgentWorkspaceInspectorService reads, atomically writes, and undoes workspace configs with path and directory guardrails")
+    func workspaceConfigReadWriteUndoAndGuardrails() throws {
+        AIAgentWorkspaceInspectorService.clearConfigWriteSnapshots()
+        let root = try Self.makeTempDir(prefix: "gotoo-config-drawer")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let project = root.appendingPathComponent("Project", isDirectory: true)
+        let outsideFile = root.appendingPathComponent("outside.md", isDirectory: false)
+        let commandsDir = project.appendingPathComponent(".claude/commands", isDirectory: true)
+        try FileManager.default.createDirectory(at: commandsDir, withIntermediateDirectories: true)
+        try Data("# Outside Secret".utf8).write(to: outsideFile)
+
+        let claudeFile = project.appendingPathComponent("CLAUDE.md", isDirectory: false)
+        let originalText = "# Project Rules\nUse Swift 6.\n"
+        try Data(originalText.utf8).write(to: claudeFile)
+
+        // Symlink inside workspace pointing outside workspace must be rejected
+        let symlinkEscape = project.appendingPathComponent("AGENTS.md", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkEscape, withDestinationURL: outsideFile)
+
+        // 1. Read discovered text config
+        let readResult = try AIAgentWorkspaceInspectorService.readWorkspaceConfig(
+            relativePath: "CLAUDE.md",
+            in: project
+        ).get()
+        #expect(readResult.relativePath == "CLAUDE.md")
+        #expect(readResult.content == originalText)
+        #expect(readResult.sizeBytes == Data(originalText.utf8).count)
+
+        // 2. Write atomically and verify disk content
+        let updatedText = "# Project Rules\nUse Swift 6 and strict concurrency.\n"
+        let writeResult = try AIAgentWorkspaceInspectorService.writeWorkspaceConfig(
+            relativePath: "CLAUDE.md",
+            content: updatedText,
+            in: project
+        ).get()
+        #expect(writeResult.canUndo == true)
+        #expect(!writeResult.writeId.isEmpty)
+        #expect(try String(contentsOf: claudeFile, encoding: .utf8) == updatedText)
+
+        // 3. Undo restores exact pre-write bytes
+        let undoResult = try AIAgentWorkspaceInspectorService.undoWorkspaceConfigWrite(
+            writeId: writeResult.writeId,
+            in: project
+        ).get()
+        #expect(undoResult.undone == true)
+        #expect(undoResult.content == originalText)
+        #expect(try String(contentsOf: claudeFile, encoding: .utf8) == originalText)
+
+        // 4. Reject directory config entry
+        let dirRead = AIAgentWorkspaceInspectorService.readWorkspaceConfig(
+            relativePath: ".claude/commands",
+            in: project
+        )
+        switch dirRead {
+        case .success:
+            Issue.record("Expected directory config read to fail")
+        case .failure(let error):
+            #expect(error.code == "invalid_params")
+        }
+
+        // 5. Reject out-of-workspace path and symlink escape
+        for badPath in ["../outside.md", "AGENTS.md", "unrecognized.txt"] {
+            let badRead = AIAgentWorkspaceInspectorService.readWorkspaceConfig(relativePath: badPath, in: project)
+            switch badRead {
+            case .success:
+                Issue.record("Expected unsafe config read \(badPath) to fail")
+            case .failure(let error):
+                #expect(error.code == "unsafe_path")
+            }
+
+            let badWrite = AIAgentWorkspaceInspectorService.writeWorkspaceConfig(
+                relativePath: badPath,
+                content: "hack",
+                in: project
+            )
+            switch badWrite {
+            case .success:
+                Issue.record("Expected unsafe config write \(badPath) to fail")
+            case .failure(let error):
+                #expect(error.code == "unsafe_path")
+            }
+        }
+
+        // 6. Reject oversized write above maxConfigFileBytes
+        let oversized = String(repeating: "a", count: AIAgentWorkspaceInspectorService.maxConfigFileBytes + 16)
+        let oversizedWrite = AIAgentWorkspaceInspectorService.writeWorkspaceConfig(
+            relativePath: "CLAUDE.md",
+            content: oversized,
+            in: project
+        )
+        switch oversizedWrite {
+        case .success:
+            Issue.record("Expected oversized config write to fail")
+        case .failure(let error):
+            #expect(error.code == "invalid_params")
+        }
+    }
+
+    @Test("AIAgentWorkspaceInspectorService parses batched ps and lsof cwd metadata and validates localhost browser URLs")
+    func batchedLocalhostEnrichmentAndBrowserURLValidation() throws {
+        #expect(AIAgentWorkspaceInspectorService.parsePsElapsedTimeSeconds("05:12") == 312)
+        #expect(AIAgentWorkspaceInspectorService.parsePsElapsedTimeSeconds("01:05:12") == 3912)
+        #expect(AIAgentWorkspaceInspectorService.parsePsElapsedTimeSeconds("2-03:04:05") == 183_845)
+        #expect(AIAgentWorkspaceInspectorService.parsePsElapsedTimeSeconds("invalid") == nil)
+
+        let baseItems = [
+            LocalhostServerItem(
+                pid: 1234,
+                processName: "node",
+                port: 3000,
+                host: "127.0.0.1",
+                url: "http://localhost:3000",
+                canStop: true
+            ),
+            LocalhostServerItem(
+                pid: 5678,
+                processName: "python3",
+                port: 8000,
+                host: "*",
+                url: "http://localhost:8000",
+                canStop: true
+            ),
+        ]
+
+        let psOutput = """
+              1234    05:12 /opt/homebrew/bin/node /tmp/web-app/node_modules/.bin/vite --port 3000
+              5678 1-02:30:00 /usr/bin/python3 -m http.server 8000
+            """
+        let lsofCwdOutput = """
+            p1234
+            n/tmp/web-app
+            p5678
+            n/tmp/api-docs
+            """
+
+        let enriched = AIAgentWorkspaceInspectorService.enrichLocalhostServers(
+            baseItems,
+            psOutput: psOutput,
+            lsofCwdOutput: lsofCwdOutput
+        )
+        let nodeSrv = try #require(enriched.first(where: { $0.pid == 1234 }))
+        #expect(nodeSrv.projectName == "web-app")
+        #expect(nodeSrv.workingDirectory?.hasSuffix("/web-app") == true)
+        #expect(nodeSrv.uptimeSeconds == 312)
+        #expect(nodeSrv.commandSummary == "node /tmp/web-app/node_modules/.bin/vite --port 3000")
+
+        let pySrv = try #require(enriched.first(where: { $0.pid == 5678 }))
+        #expect(pySrv.projectName == "api-docs")
+        #expect(pySrv.uptimeSeconds == 95_400)
+        #expect(pySrv.commandSummary == "python3 -m http.server 8000")
+
+        // Valid active loopback URLs
+        let validLocalhost = try AIAgentWorkspaceInspectorService.validatedLocalhostBrowserURL(
+            from: "http://localhost:3000",
+            activeServers: enriched
+        ).get()
+        #expect(validLocalhost.absoluteString == "http://localhost:3000")
+
+        let validIPv4 = try AIAgentWorkspaceInspectorService.validatedLocalhostBrowserURL(
+            from: "http://127.0.0.1:8000",
+            activeServers: enriched
+        ).get()
+        #expect(validIPv4.absoluteString == "http://127.0.0.1:8000")
+
+        // Inactive port rejected as not_found
+        let inactivePort = AIAgentWorkspaceInspectorService.validatedLocalhostBrowserURL(
+            from: "http://localhost:9999",
+            activeServers: enriched
+        )
+        switch inactivePort {
+        case .success:
+            Issue.record("Expected inactive port to fail")
+        case .failure(let error):
+            #expect(error.code == "not_found")
+        }
+
+        // Non-loopback or non-http URLs rejected as invalid_params
+        for badURL in ["https://localhost:3000", "http://example.com:3000", "file:///etc/passwd", "http://user:pass@localhost:3000"] {
+            let res = AIAgentWorkspaceInspectorService.validatedLocalhostBrowserURL(from: badURL, activeServers: enriched)
+            switch res {
+            case .success:
+                Issue.record("Expected \(badURL) to be rejected")
+            case .failure(let error):
+                #expect(error.code == "invalid_params")
+            }
+        }
+    }
+
+    @Test("AIAgentWorkspaceInspectorService resolves stdio MCP executables without false warnings on HTTP servers")
+    func mcpExecutableResolution() throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-mcp-exec")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let binDir = root.appendingPathComponent("bin", isDirectory: true)
+        let project = root.appendingPathComponent("Project", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+
+        let fakeBinary = binDir.appendingPathComponent("fake-mcp-cli", isDirectory: false)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBinary.path)
+
+        let absOK = AIAgentWorkspaceInspectorService.resolveMCPExecutable(
+            transport: "stdio",
+            command: fakeBinary.path,
+            homeDirectory: fakeHome,
+            cliSearchDirectories: [binDir]
+        )
+        #expect(absOK.status == .ok)
+        #expect(absOK.resolvedPath != nil)
+
+        let bareOK = AIAgentWorkspaceInspectorService.resolveMCPExecutable(
+            transport: "stdio",
+            command: "fake-mcp-cli",
+            homeDirectory: fakeHome,
+            cliSearchDirectories: [binDir]
+        )
+        #expect(bareOK.status == .ok)
+        #expect(bareOK.resolvedPath != nil)
+
+        let missingBare = AIAgentWorkspaceInspectorService.resolveMCPExecutable(
+            transport: "stdio",
+            command: "nonexistent-mcp-binary-xyz",
+            homeDirectory: fakeHome,
+            cliSearchDirectories: [binDir]
+        )
+        #expect(missingBare.status == .missing)
+        #expect(missingBare.resolvedPath == nil)
+
+        let httpUnverified = AIAgentWorkspaceInspectorService.resolveMCPExecutable(
+            transport: "http",
+            command: nil,
+            homeDirectory: fakeHome,
+            cliSearchDirectories: [binDir]
+        )
+        #expect(httpUnverified.status == .unverified)
+        #expect(httpUnverified.resolvedPath == nil)
+
+        // End-to-end workspace inspection populates executableStatus on cards
+        let mcpJSON = """
+            {
+              "mcpServers": {
+                "valid-tool": { "command": "fake-mcp-cli", "args": ["--stdio"] },
+                "broken-tool": { "command": "definitely-missing-cli", "args": [] },
+                "remote-http": { "url": "https://mcp.example.com/sse" }
+              }
+            }
+            """
+        try Data(mcpJSON.utf8).write(to: project.appendingPathComponent(".mcp.json"))
+
+        let report = AIAgentWorkspaceInspectorService.inspectWorkspace(
+            workspaceDirectory: project,
+            homeDirectory: fakeHome,
+            includeGlobalMCP: false,
+            includeUsage: false,
+            cliSearchDirectories: [binDir]
+        )
+        let validCard = try #require(report.mcpServers.first(where: { $0.name == "valid-tool" }))
+        #expect(validCard.executableStatus == .ok)
+        let brokenCard = try #require(report.mcpServers.first(where: { $0.name == "broken-tool" }))
+        #expect(brokenCard.executableStatus == .missing)
+        let remoteCard = try #require(report.mcpServers.first(where: { $0.name == "remote-http" }))
+        #expect(remoteCard.executableStatus == .unverified)
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler gates localhost.openBrowser and agents.{readConfig,writeConfig,undoConfigWrite}")
+    func bridgeConfigDrawerAndOpenBrowserRPCs() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-bridge-config-drawer")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let projectDir = root.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        let claudeFile = projectDir.appendingPathComponent("CLAUDE.md", isDirectory: false)
+        try Data("Initial".utf8).write(to: claudeFile)
+
+        let host = MockHostContext()
+        host.activeDir = projectDir
+
+        // Denied plugin without permissions
+        let deniedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.example.denied-drawer",
+                name: "Denied Drawer",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.themeRead]
+            ),
+            rootURL: root,
+            source: .installed,
+            isEnabled: true
+        )
+        let deniedHandler = PluginBridgeHandler(
+            plugin: deniedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-denied", isDirectory: true)
+        )
+        for method in ["localhost.openBrowser", "agents.readConfig", "agents.writeConfig", "agents.undoConfigWrite"] {
+            let res = await deniedHandler.handleRequest(method: method, params: [:])
+            switch res {
+            case .success:
+                Issue.record("Expected \(method) to be denied")
+            case .failure(let error):
+                #expect(error.code == "permission_denied")
+            }
+        }
+
+        // Authorized plugin
+        let authorizedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.gotoo.test-drawer",
+                name: "Drawer Test",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.systemLocalhostRead, .agentsConfigRead, .agentsConfigWrite]
+            ),
+            rootURL: root,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let handler = PluginBridgeHandler(
+            plugin: authorizedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-auth", isDirectory: true)
+        )
+        handler.localhostListerForTesting = {
+            [
+                LocalhostServerItem(
+                    pid: 4242,
+                    processName: "vite",
+                    port: 5173,
+                    host: "127.0.0.1",
+                    url: "http://localhost:5173",
+                    canStop: true
+                )
+            ]
+        }
+        var openedURLs: [URL] = []
+        handler.localhostBrowserOpenerForTesting = { url in
+            openedURLs.append(url)
+            return true
+        }
+
+        let openPayload = try await handler.handleRequest(
+            method: "localhost.openBrowser",
+            params: ["url": "http://localhost:5173"]
+        ).get()
+        #expect(openPayload["opened"] as? Bool == true)
+        #expect(openedURLs.map(\.absoluteString) == ["http://localhost:5173"])
+
+        let readPayload = try await handler.handleRequest(
+            method: "agents.readConfig",
+            params: ["relativePath": "CLAUDE.md"]
+        ).get()
+        #expect(readPayload["content"] as? String == "Initial")
+
+        let writePayload = try await handler.handleRequest(
+            method: "agents.writeConfig",
+            params: ["relativePath": "CLAUDE.md", "content": "Updated"]
+        ).get()
+        let writeId = try #require(writePayload["writeId"] as? String)
+        #expect(try String(contentsOf: claudeFile, encoding: .utf8) == "Updated")
+
+        let undoPayload = try await handler.handleRequest(
+            method: "agents.undoConfigWrite",
+            params: ["writeId": writeId]
+        ).get()
+        #expect(undoPayload["undone"] as? Bool == true)
+        #expect(undoPayload["content"] as? String == "Initial")
+        #expect(try String(contentsOf: claudeFile, encoding: .utf8) == "Initial")
+    }
 }
