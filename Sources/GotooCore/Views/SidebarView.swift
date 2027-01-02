@@ -4,7 +4,11 @@ import AppKit
 @MainActor
 public final class SidebarView: NSView, NSTextFieldDelegate {
 
-    public weak var stateOverride: AppState?
+    public weak var stateOverride: AppState? {
+        didSet {
+            syncCollapsedSectionsFromSettings(force: true)
+        }
+    }
     private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
 
     public var onSelectNode: ((SidebarNode) -> Void)?
@@ -25,6 +29,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onLocateBookmark: ((UUID) -> Void)?
     public var onToggleBookmarkStar: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
+    public var onAddBookmarkPathAtIndex: ((URL, Int?) -> Void)?
+    public var onReorderFavorite: ((String, Int) -> Void)?
+    public var onSetSectionCollapsed: ((String, Bool) -> Void)?
     public var onSelectHoverPreviewItem: ((URL, Bool) -> Void)?
     public var onCreateBookmarkCollection: (() -> Void)?
     public var onRenameBookmarkCollection: ((UUID) -> Void)?
@@ -190,7 +197,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
     private var lastPlaceholderColor: NSColor?
-    private var collapsedSectionIDs: Set<String> = ["sec-tag", "sec-hub-archived"]
+    private var collapsedSectionIDs: Set<String> = Set(UserSettings.defaultCollapsedSidebarSectionIDs)
+    private var lastSyncedCollapsedSectionIDs: [String]?
     private var hoverExpandedSectionID: String?
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
@@ -308,6 +316,37 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     private var hasActiveSearch: Bool {
         compactSearchHost.state.hasActiveSearch(effectiveQuery: activeSearchQuery)
+    }
+
+    private var hasActiveSidebarFilter: Bool {
+        !windowState.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func syncCollapsedSectionsFromSettings(force: Bool = false) {
+        let persisted = windowState.settings.collapsedSidebarSectionIDs
+        if force || lastSyncedCollapsedSectionIDs != persisted {
+            lastSyncedCollapsedSectionIDs = persisted
+            collapsedSectionIDs = Set(persisted)
+        }
+    }
+
+    private func isReorderableFavoriteNode(_ node: SidebarNode) -> Bool {
+        guard AppState.isReorderableFavoriteNode(node),
+            let favSection = nodes.first(where: { $0.id == "sec-fav" })
+        else {
+            return false
+        }
+        return favSection.children.contains(where: { $0.id == node.id })
+    }
+
+    private func clampedFavoriteDropIndex(_ proposedIndex: Int, in favSection: SidebarNode) -> Int {
+        let leadingPinnedCount = favSection.children.prefix(while: { AppState.isLeadingPinnedFavoriteNode($0) }).count
+        let trailingPinnedCount = favSection.children.reversed().prefix(while: { AppState.isTrailingPinnedFavoriteNode($0) }).count
+        let maxInsertIndex = max(leadingPinnedCount, favSection.children.count - trailingPinnedCount)
+        if proposedIndex == NSOutlineViewDropOnItemIndex {
+            return maxInsertIndex
+        }
+        return max(leadingPinnedCount, min(maxInsertIndex, proposedIndex))
     }
 
     private func isSectionCollapsedInCompactRail(_ node: SidebarNode) -> Bool {
@@ -457,6 +496,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             else { return }
             self.activateNode(node)
         }
+        syncCollapsedSectionsFromSettings(force: true)
+        outline.setDraggingSourceOperationMask(.move, forLocal: true)
+        outline.setDraggingSourceOperationMask([], forLocal: false)
         outline.registerForDraggedTypes(FileDragDrop.acceptedBookmarkAndHubDraggedTypes)
         outline.springLoadingDestination = springLoadingBridge
         outline.menu = NSMenu()
@@ -1566,6 +1608,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
         nodes = newNodes
+        syncCollapsedSectionsFromSettings()
         invalidatePreferredFullWidthCache()
         if let hoverID = hoverExpandedSectionID,
             !newNodes.contains(where: { $0.id == hoverID && !$0.children.isEmpty })
@@ -1732,7 +1775,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private func expandAllSections() {
         isApplyingExpandState = true
         defer { isApplyingExpandState = false }
-        let hasActiveSidebarFilter = !windowState.sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let visibleSections = displayedNodes
 
         func applyExpandStateRecursively(_ nodes: [SidebarNode]) {
@@ -1927,6 +1969,8 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         if let node = notification.userInfo?["NSObject"] as? SidebarNode {
             if !isApplyingExpandState {
                 collapsedSectionIDs.remove(node.id)
+                onSetSectionCollapsed?(node.id, false)
+                lastSyncedCollapsedSectionIDs = windowState.settings.collapsedSidebarSectionIDs
                 invalidatePreferredFullWidthCache()
                 if hoverExpandedSectionID == node.id {
                     hoverExpandedSectionID = nil
@@ -1962,6 +2006,8 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         if let node = notification.userInfo?["NSObject"] as? SidebarNode {
             if !isApplyingExpandState {
                 collapsedSectionIDs.insert(node.id)
+                onSetSectionCollapsed?(node.id, true)
+                lastSyncedCollapsedSectionIDs = windowState.settings.collapsedSidebarSectionIDs
                 invalidatePreferredFullWidthCache()
             }
             let row = outline.row(forItem: node)
@@ -2139,13 +2185,46 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
     }
 
-    // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
+    // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏/重排个人收藏）
+
+    public func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
+        guard !hasActiveSidebarFilter,
+            let node = item as? SidebarNode,
+            isReorderableFavoriteNode(node)
+        else {
+            return nil
+        }
+        let pbItem = NSPasteboardItem()
+        pbItem.setString(node.id, forType: FileDragDrop.sidebarFavoriteNodeIDPasteboardType)
+        return pbItem
+    }
 
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int)
         -> NSDragOperation
     {
         dismissHoverPreview()
         guard let node = item as? SidebarNode else {
+            return []
+        }
+        if let draggedNodeID = FileDragDrop.draggedSidebarFavoriteNodeID(from: info) {
+            guard !hasActiveSidebarFilter,
+                let favSection = nodes.first(where: { $0.id == "sec-fav" }),
+                favSection.children.contains(where: { $0.id == draggedNodeID && AppState.isReorderableFavoriteNode($0) })
+            else {
+                return []
+            }
+            if node.id == "sec-fav" {
+                let clamped = clampedFavoriteDropIndex(index, in: node)
+                if clamped != index {
+                    outlineView.setDropItem(node, dropChildIndex: clamped)
+                }
+                return .move
+            }
+            if let childIdx = favSection.children.firstIndex(where: { $0.id == node.id }) {
+                let clamped = clampedFavoriteDropIndex(childIdx, in: favSection)
+                outlineView.setDropItem(favSection, dropChildIndex: clamped)
+                return .move
+            }
             return []
         }
         if node.kind == .bookmarkCollection || node.id == "bm-scope-all" || node.id == "sec-bookmarks" {
@@ -2181,7 +2260,13 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 return url.isFileURL && FileManager.default.fileExists(atPath: url.path)
             }
             guard hasAcceptable else { return [] }
-            if index != NSOutlineViewDropOnItemIndex {
+            let hasLocalFile = dropped.contains { $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) }
+            if !hasActiveSidebarFilter && hasLocalFile && index != NSOutlineViewDropOnItemIndex {
+                let clamped = clampedFavoriteDropIndex(index, in: node)
+                if clamped != index {
+                    outlineView.setDropItem(node, dropChildIndex: clamped)
+                }
+            } else if index != NSOutlineViewDropOnItemIndex {
                 outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
             }
             return .link
@@ -2247,17 +2332,46 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             onDropToProjectHub?(hubID, dropped)
             return true
         }
+        if let draggedNodeID = FileDragDrop.draggedSidebarFavoriteNodeID(from: info) {
+            guard !hasActiveSidebarFilter,
+                node.id == "sec-fav",
+                node.children.contains(where: { $0.id == draggedNodeID && AppState.isReorderableFavoriteNode($0) })
+            else {
+                return false
+            }
+            let targetIndex = clampedFavoriteDropIndex(index, in: node)
+            onReorderFavorite?(draggedNodeID, targetIndex)
+            return true
+        }
         if node.id == "sec-fav" {
             let dropped = FileDragDrop.droppedURLsIncludingWeb(from: info)
             guard !dropped.isEmpty else { return false }
+            var nextInsertIndex: Int? =
+                (!hasActiveSidebarFilter && index != NSOutlineViewDropOnItemIndex)
+                ? clampedFavoriteDropIndex(index, in: node)
+                : nil
+            var handled = false
             for u in dropped {
                 if let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                    onAddBookmarkPath?(u)
+                    if let onAddBookmarkPathAtIndex {
+                        onAddBookmarkPathAtIndex(u, nil)
+                    } else {
+                        onAddBookmarkPath?(u)
+                    }
+                    handled = true
                 } else if u.isFileURL, FileManager.default.fileExists(atPath: u.path) {
-                    onAddBookmarkPath?(u)
+                    if let onAddBookmarkPathAtIndex {
+                        onAddBookmarkPathAtIndex(u, nextInsertIndex)
+                    } else {
+                        onAddBookmarkPath?(u)
+                    }
+                    if let current = nextInsertIndex {
+                        nextInsertIndex = current + 1
+                    }
+                    handled = true
                 }
             }
-            return true
+            return handled
         }
         let urls = FileDragDrop.fileURLs(from: info)
         guard !urls.isEmpty else {

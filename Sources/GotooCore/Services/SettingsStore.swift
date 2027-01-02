@@ -757,6 +757,12 @@ public struct UserSettings: Codable, Sendable {
     public var showRemoteLocations: Bool = true
     public var hiddenSidebarItemIDs: [String] = []
     public var showHiddenSidebarItems: Bool = false
+    public static let defaultCollapsedSidebarSectionIDs: [String] = [
+        "sec-tag",
+        "sec-hub-archived",
+    ]
+    public var collapsedSidebarSectionIDs: [String] = UserSettings.defaultCollapsedSidebarSectionIDs
+    public var sidebarFavoriteOrder: [String] = []
     public static let defaultListColumnOrder: [String] = [
         "name",
         "location",
@@ -858,7 +864,7 @@ public struct UserSettings: Codable, Sendable {
             customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
-        case hiddenSidebarItemIDs, showHiddenSidebarItems
+        case hiddenSidebarItemIDs, showHiddenSidebarItems, collapsedSidebarSectionIDs, sidebarFavoriteOrder
         case visibleListColumns, listColumnOrder, autoCloseListColumns, autoFitNameColumnOnOpen, calculateAllFolderSizes, automaticFolderSymbolsEnabled
         case newFileTemplates, customEditorApp, fileTypeEditorRules, diffToolPreset, customDiffToolCommand, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
@@ -1048,6 +1054,10 @@ public struct UserSettings: Codable, Sendable {
         showRemoteLocations = try c.decodeIfPresent(Bool.self, forKey: .showRemoteLocations) ?? true
         hiddenSidebarItemIDs = try c.decodeIfPresent([String].self, forKey: .hiddenSidebarItemIDs) ?? []
         showHiddenSidebarItems = try c.decodeIfPresent(Bool.self, forKey: .showHiddenSidebarItems) ?? false
+        collapsedSidebarSectionIDs =
+            try c.decodeIfPresent([String].self, forKey: .collapsedSidebarSectionIDs)
+            ?? Self.defaultCollapsedSidebarSectionIDs
+        sidebarFavoriteOrder = try c.decodeIfPresent([String].self, forKey: .sidebarFavoriteOrder) ?? []
         let decodedColumns = try c.decodeIfPresent([String].self, forKey: .visibleListColumns) ?? ["name", "size", "kind", "date"]
         visibleListColumns = decodedColumns.isEmpty ? ["name", "size", "kind", "date"] : decodedColumns
         let decodedColumnOrder = try c.decodeIfPresent([String].self, forKey: .listColumnOrder) ?? Self.defaultListColumnOrder
