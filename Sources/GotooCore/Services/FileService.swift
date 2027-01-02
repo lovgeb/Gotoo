@@ -2062,8 +2062,92 @@ public enum FileService {
 
     // MARK: - 基础文件操作
 
+    public enum RenameGuardrailPrompt: Equatable, Sendable {
+        case leadingDot(itemName: String)
+        case extensionChange(oldExtension: String, newExtension: String)
+        case extensionAddition(newExtension: String)
+        case extensionRemoval(oldExtension: String)
+    }
+
     public static func isValidItemName(_ trimmed: String) -> Bool {
-        !trimmed.isEmpty && trimmed != "." && trimmed != ".." && !trimmed.contains("/") && !trimmed.contains("\0")
+        !trimmed.isEmpty
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains("/")
+            && !trimmed.contains(":")
+            && !trimmed.contains("\0")
+    }
+
+    public static func validateItemName(_ trimmed: String) -> FileOpError? {
+        if trimmed.contains("/") || trimmed.contains(":") {
+            return FileOpError(
+                message: GotooL10n.text(
+                    "fileOp.error.invalidNameCharacters",
+                    defaultValue: "Item names cannot contain \"/\" or \":\""
+                )
+            )
+        }
+        guard isValidItemName(trimmed) else {
+            return FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name"))
+        }
+        return nil
+    }
+
+    public static func renameGuardrailPrompts(
+        for entry: FileEntry,
+        targetName: String,
+        skipExtensionCheck: Bool = false
+    ) -> [RenameGuardrailPrompt] {
+        renameGuardrailPrompts(
+            currentName: entry.name,
+            targetName: targetName,
+            isEffectiveFolder: entry.isEffectiveFolder,
+            skipExtensionCheck: skipExtensionCheck
+        )
+    }
+
+    public static func renameGuardrailPrompts(
+        currentName: String,
+        targetName: String,
+        isEffectiveFolder: Bool,
+        skipExtensionCheck: Bool = false
+    ) -> [RenameGuardrailPrompt] {
+        let trimmed = targetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != currentName else { return [] }
+
+        var prompts: [RenameGuardrailPrompt] = []
+
+        if !currentName.hasPrefix(".") && trimmed.hasPrefix(".") {
+            prompts.append(.leadingDot(itemName: trimmed))
+        }
+
+        if !isEffectiveFolder && !skipExtensionCheck {
+            let oldExtension = fileExtension(for: currentName)
+            let newExtension = fileExtension(for: trimmed)
+            if oldExtension.caseInsensitiveCompare(newExtension) != .orderedSame {
+                switch (oldExtension.isEmpty, newExtension.isEmpty) {
+                case (false, false):
+                    prompts.append(.extensionChange(oldExtension: oldExtension, newExtension: newExtension))
+                case (true, false):
+                    prompts.append(.extensionAddition(newExtension: newExtension))
+                case (false, true):
+                    prompts.append(.extensionRemoval(oldExtension: oldExtension))
+                case (true, true):
+                    break
+                }
+            }
+        }
+
+        return prompts
+    }
+
+    private static func fileExtension(for name: String) -> String {
+        guard let dotIndex = name.lastIndex(of: ".") else { return "" }
+        let stem = name[..<dotIndex]
+        guard !stem.isEmpty, !stem.allSatisfy({ $0 == "." }) else { return "" }
+        let afterDot = name.index(after: dotIndex)
+        guard afterDot < name.endIndex else { return "" }
+        return String(name[afterDot...])
     }
 
     public static func itemExistsAtPath(_ path: String, fm: FileManager = .default) -> Bool {
@@ -2309,8 +2393,8 @@ public enum FileService {
     public static func rename(url: URL, to newName: String) -> Result<URL, FileOpError> {
         let fm = FileManager.default
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isValidItemName(trimmed) else {
-            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name")))
+        if let validationError = validateItemName(trimmed) {
+            return .failure(validationError)
         }
         let parent = url.deletingLastPathComponent()
         let target = parent.appendingPathComponent(trimmed)

@@ -3849,10 +3849,9 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             v = cur.superview
         }
         endHandler?()
+        nameField.stringValue = originalName
         if commit && newName != originalName && !newName.isEmpty {
             handler?(newName)
-        } else {
-            nameField.stringValue = originalName
         }
     }
 }

@@ -10034,25 +10034,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             renameCloudEntry(entry, to: newName, account: account, paneID: paneID)
             return
         }
-        switch FileService.rename(entry, to: newName) {
-        case .success(let newURL):
-            seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
-            state.undoService.record(
-                .renames(
-                    [(entry.url, newURL)],
-                    label: GotooL10n.format("workspace.undo.rename", defaultValue: "Rename %@", entry.name)
-                )
-            )
-            state.setStatus(
-                GotooL10n.format("workspace.status.renamed", defaultValue: "Renamed: %@", newURL.lastPathComponent),
-                severity: .success
-            )
-            if let pid = paneID {
-                reloadAndSelect(urls: [newURL], inPane: pid, directory: newURL.deletingLastPathComponent())
-            }
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
-        }
+        handleLocalInlineRename(entry: entry, to: newName, paneID: paneID, columnDepth: nil)
     }
 
     private func seedEmptyNewFileFormatIfNeeded(originalURL: URL, renamedURL: URL) {
@@ -10086,7 +10068,197 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             commitInlineRename(entry: entry, to: newName, paneID: paneID)
             return
         }
-        switch FileService.rename(entry, to: newName) {
+        handleLocalInlineRename(entry: entry, to: newName, paneID: paneID, columnDepth: depth)
+    }
+
+    private func handleLocalInlineRename(entry: FileEntry, to newName: String, paneID: UUID?, columnDepth: Int?) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let validationError = FileService.validateItemName(trimmed) {
+            state.setStatus(validationError.message, severity: .error)
+            revertInlineRenamePresentation(entry: entry, paneID: paneID, columnDepth: columnDepth)
+            return
+        }
+        if trimmed == entry.name {
+            revertInlineRenamePresentation(entry: entry, paneID: paneID, columnDepth: columnDepth)
+            return
+        }
+        let skipExtensionCheck = pendingNewFileFormatSeedURLs.contains(entry.url.standardizedFileURL.path)
+        let prompts = FileService.renameGuardrailPrompts(
+            for: entry,
+            targetName: trimmed,
+            skipExtensionCheck: skipExtensionCheck
+        )
+        if prompts.isEmpty {
+            performLocalInlineRename(entry: entry, to: trimmed, paneID: paneID, columnDepth: columnDepth)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.confirmAndPerformLocalInlineRename(
+                entry: entry,
+                trimmedName: trimmed,
+                prompts: prompts,
+                paneID: paneID,
+                columnDepth: columnDepth
+            )
+        }
+    }
+
+    internal func commitInlineRenameWithGuardrailsForTesting(
+        entry: FileEntry,
+        to newName: String,
+        paneID: UUID?,
+        columnDepth: Int? = nil
+    ) async {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let validationError = FileService.validateItemName(trimmed) {
+            state.setStatus(validationError.message, severity: .error)
+            revertInlineRenamePresentation(entry: entry, paneID: paneID, columnDepth: columnDepth)
+            return
+        }
+        if trimmed == entry.name {
+            revertInlineRenamePresentation(entry: entry, paneID: paneID, columnDepth: columnDepth)
+            return
+        }
+        let skipExtensionCheck = pendingNewFileFormatSeedURLs.contains(entry.url.standardizedFileURL.path)
+        let prompts = FileService.renameGuardrailPrompts(
+            for: entry,
+            targetName: trimmed,
+            skipExtensionCheck: skipExtensionCheck
+        )
+        await confirmAndPerformLocalInlineRename(
+            entry: entry,
+            trimmedName: trimmed,
+            prompts: prompts,
+            paneID: paneID,
+            columnDepth: columnDepth
+        )
+    }
+
+    private func confirmAndPerformLocalInlineRename(
+        entry: FileEntry,
+        trimmedName: String,
+        prompts: [FileService.RenameGuardrailPrompt],
+        paneID: UUID?,
+        columnDepth: Int?
+    ) async {
+        for prompt in prompts {
+            let confirmed = await confirmRenameGuardrailPrompt(prompt)
+            guard confirmed else {
+                revertInlineRenamePresentation(entry: entry, paneID: paneID, columnDepth: columnDepth)
+                return
+            }
+        }
+        performLocalInlineRename(entry: entry, to: trimmedName, paneID: paneID, columnDepth: columnDepth)
+    }
+
+    private func confirmRenameGuardrailPrompt(_ prompt: FileService.RenameGuardrailPrompt) async -> Bool {
+        switch prompt {
+        case .leadingDot(let itemName):
+            return await WindowSheetCoordinator.confirm(
+                in: window,
+                title: GotooL10n.text(
+                    "workspace.rename.guard.leadingDot.title",
+                    defaultValue: "Hide Item with Leading Dot?"
+                ),
+                message: GotooL10n.format(
+                    "workspace.rename.guard.leadingDot.message",
+                    defaultValue: "Names starting with a dot (\".\") are hidden by default on macOS. Are you sure you want to rename this item to \"%@\"?",
+                    itemName
+                ),
+                confirmTitle: GotooL10n.text(
+                    "workspace.rename.guard.leadingDot.use",
+                    defaultValue: "Use \".\""
+                ),
+                cancelTitle: GotooL10n.text(
+                    "workspace.rename.guard.leadingDot.keep",
+                    defaultValue: "Keep Visible"
+                ),
+                style: .warning,
+                isDestructive: false
+            )
+        case .extensionChange(let oldExtension, let newExtension):
+            return await WindowSheetCoordinator.confirm(
+                in: window,
+                title: GotooL10n.text(
+                    "workspace.rename.guard.extensionChange.title",
+                    defaultValue: "Change Extension?"
+                ),
+                message: GotooL10n.format(
+                    "workspace.rename.guard.extensionChange.message",
+                    defaultValue:
+                        "Are you sure you want to change the extension from \".%@\" to \".%@\"? Changing the extension may make the file open in a different app.",
+                    oldExtension,
+                    newExtension
+                ),
+                confirmTitle: GotooL10n.format(
+                    "workspace.rename.guard.extension.use",
+                    defaultValue: "Use .%@",
+                    newExtension
+                ),
+                cancelTitle: GotooL10n.format(
+                    "workspace.rename.guard.extension.keep",
+                    defaultValue: "Keep .%@",
+                    oldExtension
+                ),
+                style: .warning,
+                isDestructive: false
+            )
+        case .extensionAddition(let newExtension):
+            return await WindowSheetCoordinator.confirm(
+                in: window,
+                title: GotooL10n.text(
+                    "workspace.rename.guard.extensionAdd.title",
+                    defaultValue: "Add Extension?"
+                ),
+                message: GotooL10n.format(
+                    "workspace.rename.guard.extensionAdd.message",
+                    defaultValue:
+                        "Are you sure you want to add the extension \".%@\" to the end of the name? Adding an extension may change how this item opens.",
+                    newExtension
+                ),
+                confirmTitle: GotooL10n.format(
+                    "workspace.rename.guard.extension.use",
+                    defaultValue: "Use .%@",
+                    newExtension
+                ),
+                cancelTitle: GotooL10n.text(
+                    "workspace.rename.guard.extensionAdd.keep",
+                    defaultValue: "Don't Add"
+                ),
+                style: .warning,
+                isDestructive: false
+            )
+        case .extensionRemoval(let oldExtension):
+            return await WindowSheetCoordinator.confirm(
+                in: window,
+                title: GotooL10n.text(
+                    "workspace.rename.guard.extensionRemove.title",
+                    defaultValue: "Remove Extension?"
+                ),
+                message: GotooL10n.format(
+                    "workspace.rename.guard.extensionRemove.message",
+                    defaultValue:
+                        "Are you sure you want to remove the extension \".%@\"? Removing the extension may prevent the file from opening in its default app.",
+                    oldExtension
+                ),
+                confirmTitle: GotooL10n.text(
+                    "workspace.rename.guard.extensionRemove.confirm",
+                    defaultValue: "Remove"
+                ),
+                cancelTitle: GotooL10n.format(
+                    "workspace.rename.guard.extension.keep",
+                    defaultValue: "Keep .%@",
+                    oldExtension
+                ),
+                style: .warning,
+                isDestructive: false
+            )
+        }
+    }
+
+    private func performLocalInlineRename(entry: FileEntry, to trimmedName: String, paneID: UUID?, columnDepth: Int?) {
+        switch FileService.rename(entry, to: trimmedName) {
         case .success(let newURL):
             seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
             state.undoService.record(
@@ -10099,16 +10271,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 GotooL10n.format("workspace.status.renamed", defaultValue: "Renamed: %@", newURL.lastPathComponent),
                 severity: .success
             )
-            if let pv = workspaceGrid.paneView(for: paneID) {
-                let parentDir = entry.url.deletingLastPathComponent()
-                pv.browserView.columnsView.reloadColumn(at: depth, directory: parentDir, selecting: newURL)
-                let updatedSelection = pv.browserView.columnsView.selectedEntries
-                handleSelectionChanged(paneID: paneID, entries: updatedSelection)
-            } else {
-                reloadPane(paneID)
+            if let columnDepth, let pid = paneID {
+                if let pv = workspaceGrid.paneView(for: pid) {
+                    let parentDir = entry.url.deletingLastPathComponent()
+                    pv.browserView.columnsView.reloadColumn(at: columnDepth, directory: parentDir, selecting: newURL)
+                    let updatedSelection = pv.browserView.columnsView.selectedEntries
+                    handleSelectionChanged(paneID: pid, entries: updatedSelection)
+                } else {
+                    reloadPane(pid)
+                }
+            } else if let pid = paneID {
+                reloadAndSelect(urls: [newURL], inPane: pid, directory: newURL.deletingLastPathComponent())
             }
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
+            revertInlineRenamePresentation(entry: entry, paneID: paneID, columnDepth: columnDepth)
+        }
+    }
+
+    private func revertInlineRenamePresentation(entry: FileEntry, paneID: UUID?, columnDepth: Int?) {
+        guard let pid = paneID else { return }
+        let parentDir = entry.url.deletingLastPathComponent()
+        if let columnDepth {
+            if let pv = workspaceGrid.paneView(for: pid) {
+                pv.browserView.columnsView.reloadColumn(at: columnDepth, directory: parentDir, selecting: entry.url)
+                let updatedSelection = pv.browserView.columnsView.selectedEntries
+                handleSelectionChanged(paneID: pid, entries: updatedSelection)
+            } else {
+                reloadPane(pid)
+            }
+        } else {
+            reloadAndSelect(urls: [entry.url], inPane: pid, directory: parentDir)
         }
     }
 
