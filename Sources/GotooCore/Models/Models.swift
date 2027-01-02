@@ -3182,9 +3182,9 @@ public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
 }
 
 public enum ServerProxyMode: String, CaseIterable, Codable, Hashable, Sendable {
-    case none = "none"
-    case http = "http"
-    case socks5 = "socks5"
+    case none
+    case http
+    case socks5
 
     public var localizedTitle: String {
         switch self {
