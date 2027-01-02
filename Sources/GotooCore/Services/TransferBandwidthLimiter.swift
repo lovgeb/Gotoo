@@ -375,20 +375,23 @@ public final class TransferBandwidthLimiter: Sendable {
 
 /// Shared lightweight background `RunLoop` thread used to receive event-driven `StreamDelegate`
 /// callbacks for `ThrottledUploadStream` without idle CPU or timer wakeups.
-private final class StreamRunLoopThread: @unchecked Sendable {
+private final class StreamRunLoopThread: Sendable {
     static let shared = StreamRunLoopThread()
 
-    private let lock = NSLock()
+    private struct State {
+        var cfRunLoop: CFRunLoop?
+        var thread: Thread?
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let readySemaphore = DispatchSemaphore(value: 0)
-    private var cfRunLoop: CFRunLoop?
-    private var thread: Thread?
 
     private init() {
         let worker = Thread { [weak self] in
             guard let self else { return }
             let runLoop = CFRunLoopGetCurrent()
-            self.lock.withLock {
-                self.cfRunLoop = runLoop
+            self.state.withLockUnchecked { state in
+                state.cfRunLoop = runLoop
             }
             RunLoop.current.add(NSMachPort(), forMode: .default)
             self.readySemaphore.signal()
@@ -396,13 +399,15 @@ private final class StreamRunLoopThread: @unchecked Sendable {
         }
         worker.name = "com.gotoo.throttled-upload-stream-runloop"
         worker.qualityOfService = .utility
-        self.thread = worker
+        state.withLockUnchecked { state in
+            state.thread = worker
+        }
         worker.start()
         readySemaphore.wait()
     }
 
     func perform(_ work: @escaping @Sendable () -> Void) {
-        let runLoop = lock.withLock { cfRunLoop }
+        let runLoop = state.withLockUnchecked { $0.cfRunLoop }
         guard let runLoop else { return }
         CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) {
             work()
@@ -412,7 +417,7 @@ private final class StreamRunLoopThread: @unchecked Sendable {
 
     func performSync(_ work: @escaping @Sendable () -> Void) {
         let currentThread = Thread.current
-        let isSameThread = lock.withLock { thread === currentThread }
+        let isSameThread = state.withLockUnchecked { $0.thread === currentThread }
         if isSameThread {
             work()
             return
@@ -467,11 +472,10 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
         }
     }
 
-    private static let allocationCounterLock = NSLock()
-    private nonisolated(unsafe) static var allocationCounter = 0
+    private static let allocationCounter = OSAllocatedUnfairLock(initialState: 0)
 
     internal static var allocationCountForTesting: Int {
-        allocationCounterLock.withLock { allocationCounter }
+        allocationCounter.withLock { $0 }
     }
 
     let inputStream: InputStream
@@ -511,9 +515,7 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
             return nil
         }
 
-        Self.allocationCounterLock.withLock {
-            Self.allocationCounter += 1
-        }
+        Self.allocationCounter.withLock { $0 += 1 }
 
         let streamBox = SendableOutputStreamBox(stream: boundOutput)
         let bridge = WriteStreamEventBridge()

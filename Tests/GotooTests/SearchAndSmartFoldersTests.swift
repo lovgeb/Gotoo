@@ -3135,6 +3135,102 @@ struct SearchAndSmartFoldersTests {
         #expect(MatchSelectWindowController.loadRecentPatterns(from: defaults) == ["*.log", "IMG_??.jpg"])
     }
 
+    @Test("MatchSelectMode.evaluateSelection computes accurate Replace, Add, and Deselect selection deltas")
+    func matchSelectEvaluateSelectionDeltas() {
+        let log1 = URL(fileURLWithPath: "/tmp/a.log")
+        let log2 = URL(fileURLWithPath: "/tmp/b.log")
+        let log3 = URL(fileURLWithPath: "/tmp/c.log")
+        let log4 = URL(fileURLWithPath: "/tmp/d.log")
+        let log5 = URL(fileURLWithPath: "/tmp/e.log")
+        let png1 = URL(fileURLWithPath: "/tmp/p1.png")
+        let png2 = URL(fileURLWithPath: "/tmp/p2.png")
+
+        // Add mode: 3 already-selected .log files + 2 unselected .log files -> 2 added, 5 selected
+        let addDelta = MatchSelectMode.evaluateSelection(
+            mode: .add,
+            currentSelection: [log1, log2, log3],
+            matched: [log1, log2, log3, log4, log5]
+        )
+        #expect(addDelta.addedCount == 2)
+        #expect(addDelta.removedCount == 0)
+        #expect(addDelta.updatedSelection == [log1, log2, log3, log4, log5])
+
+        // Deselect mode: 2 selected .png files and 4 unselected .log matches -> 0 deselected, 2 remaining
+        let disjointDeselect = MatchSelectMode.evaluateSelection(
+            mode: .deselect,
+            currentSelection: [png1, png2],
+            matched: [log1, log2, log3, log4]
+        )
+        #expect(disjointDeselect.addedCount == 0)
+        #expect(disjointDeselect.removedCount == 0)
+        #expect(disjointDeselect.updatedSelection == [png1, png2])
+
+        // Deselect mode with partial overlap: removes only currently selected matches
+        let overlappingDeselect = MatchSelectMode.evaluateSelection(
+            mode: .deselect,
+            currentSelection: [log1, log2, png1, png2],
+            matched: [log1, log2, log3]
+        )
+        #expect(overlappingDeselect.addedCount == 0)
+        #expect(overlappingDeselect.removedCount == 2)
+        #expect(overlappingDeselect.updatedSelection == [png1, png2])
+
+        // Replace mode reports exact added/removed delta against current selection
+        let replaceDelta = MatchSelectMode.evaluateSelection(
+            mode: .replace,
+            currentSelection: [log1, png1],
+            matched: [log1, log2, log3]
+        )
+        #expect(replaceDelta.updatedSelection == [log1, log2, log3])
+        #expect(replaceDelta.addedCount == 2)
+        #expect(replaceDelta.removedCount == 1)
+    }
+
+    @Test("SearchQuery captures invalid regex diagnostics without altering valid regex matching")
+    func searchQueryRegexCompilationDiagnostics() {
+        let validEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/report_09.log"),
+            name: "report_09.log",
+            isDirectory: false,
+            fileSize: 12
+        )
+        let otherEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/notes.txt"),
+            name: "notes.txt",
+            isDirectory: false,
+            fileSize: 12
+        )
+
+        let validQuery = SearchQuery(rawQuery: "/report_[0-9]+/")
+        #expect(!validQuery.hasRegexErrors)
+        #expect(validQuery.regexErrors.isEmpty)
+        let validEvaluator = validQuery.prepared()
+        #expect(validEvaluator.matches(validEntry))
+        #expect(!validEvaluator.matches(otherEntry))
+
+        let invalidQuery = SearchQuery(rawQuery: "/report_[0-9/")
+        #expect(invalidQuery.hasRegexErrors)
+        #expect(invalidQuery.regexErrors.count == 1)
+        #expect(invalidQuery.regexErrors[0].pattern == "report_[0-9")
+        #expect(!invalidQuery.regexErrors[0].reason.isEmpty)
+        #expect(!invalidQuery.prepared().matches(validEntry))
+
+        // Duplicate invalid regexes are deduplicated while preserving declaration order
+        let multiInvalid = SearchQuery(rawQuery: "/[unclosed/ OR /(bad/ OR /[unclosed/")
+        #expect(multiInvalid.hasRegexErrors)
+        #expect(multiInvalid.regexErrors.map(\.pattern) == ["[unclosed", "(bad"])
+
+        // Structured SearchRuleGroup initializer also captures regex diagnostics
+        let ruleGroup = SearchRuleGroup(
+            match: .all,
+            nodes: [.term(.regex("[unclosed", negated: false))]
+        )
+        let groupQuery = SearchQuery(ruleGroup: ruleGroup)
+        #expect(groupQuery.hasRegexErrors)
+        #expect(groupQuery.regexErrors.count == 1)
+        #expect(groupQuery.regexErrors[0].pattern == "[unclosed")
+    }
+
     @MainActor
     @Test("SmartFolderPredicateSheetController validates regex syntax inline for positive and negated rules")
     func smartFolderPredicateSheetValidatesRegexSyntaxInline() {

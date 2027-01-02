@@ -39,6 +39,18 @@ private actor ConnectionTestGate {
     }
 }
 
+private actor SessionTokenRecorder {
+    private var tokens: [String?] = []
+
+    func record(_ token: String?) {
+        tokens.append(token)
+    }
+
+    func snapshot() -> [String?] {
+        tokens
+    }
+}
+
 @Suite("ConnectServerWindowController Hardening Tests", .serialized)
 @MainActor
 struct ConnectServerWindowControllerTests {
@@ -787,5 +799,265 @@ struct ConnectServerWindowControllerTests {
         #expect(ctrl.currentFTPCharacterEncodingForTesting == .gb18030)
         #expect(ctrl.allowInsecureTLSCheck.isHidden == false)
         #expect(ctrl.allowInsecureTLSCheck.isChecked == true)
+    }
+
+    // MARK: - 6. S3 STS Session Tokens, Presets, Validation, TLS, and Labels
+
+    @Test("S3 Test Connection and unsaved Connect thread entered STS token without writing to Keychain")
+    func s3TestAndUnsavedConnectPassSessionTokenWithoutKeychainWrite() async throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        let tokenRecorder = SessionTokenRecorder()
+        var connectedConfig: ServerConnectionConfig?
+        var connectedPassword: String?
+        var connectedToken: String?
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            if let cfg = connectedConfig {
+                S3Client.deleteCredentials(for: cfg)
+            }
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [] }
+
+        let ctrl = ConnectServerWindowController()
+        ctrl.showWindow(nil)
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        ctrl.connectionTesterWithSessionTokenForTesting = { _, _, token, _, _ in
+            await tokenRecorder.record(token)
+            return .success("Connected to S3")
+        }
+        ctrl.onConnectWithSessionToken = { cfg, pwd, token in
+            connectedConfig = cfg
+            connectedPassword = pwd
+            connectedToken = token
+        }
+
+        ctrl.selectProtocol(.s3)
+        ctrl.setNameInputForTesting("Temp STS S3")
+        ctrl.setHostInputForTesting("s3.us-east-1.amazonaws.com")
+        ctrl.setUsernameInputForTesting("ASIAEXAMPLE")
+        ctrl.setPasswordInputForTesting("temp-secret-key")
+        ctrl.setS3SessionTokenInputForTesting("FwoG-temp-sts-token")
+        ctrl.setSaveToSavedServersForTesting(false)
+
+        ctrl.triggerTestConnectionForTesting()
+        await ctrl.waitForActiveTestTaskForTesting()
+        #expect(await tokenRecorder.snapshot() == ["FwoG-temp-sts-token"])
+
+        ctrl.triggerConnectForTesting()
+        await ctrl.waitForActiveTestTaskForTesting()
+
+        let cfg = try #require(connectedConfig)
+        #expect(await tokenRecorder.snapshot() == ["FwoG-temp-sts-token", "FwoG-temp-sts-token"])
+        #expect(connectedPassword == "temp-secret-key")
+        #expect(connectedToken == "FwoG-temp-sts-token")
+        #expect(AppState.shared.settings.savedServers.isEmpty)
+        #expect(S3Client.loadSessionToken(for: cfg) == nil)
+        #expect(KeychainHelper.loadPassword(account: cfg.id.uuidString) == nil)
+    }
+
+    @Test("Editing a saved S3 server tests with the updated STS token and restores the matching provider preset")
+    func s3SavedBookmarkRestoresPresetAndTestsEditedSessionToken() async throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        let savedS3 = ServerConnectionConfig(
+            name: "Prod R2",
+            kind: .s3,
+            host: "acct999.r2.cloudflarestorage.com",
+            port: 443,
+            username: "r2-access-key",
+            basePath: "/",
+            useTLS: true,
+            allowInsecureTLS: false,
+            s3Region: "auto",
+            s3UsePathStyle: true
+        )
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            S3Client.deleteCredentials(for: savedS3)
+        }
+
+        _ = KeychainHelper.savePassword("r2-secret-key", account: savedS3.id.uuidString)
+        _ = S3Client.saveSessionToken("expired-keychain-token", for: savedS3)
+        AppState.shared.updateSettings { $0.savedServers = [savedS3] }
+
+        let ctrl = ConnectServerWindowController()
+        ctrl.showWindow(nil)
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        let idx = try #require(indexOfServer(named: "Prod R2", in: ctrl))
+        ctrl.selectSavedIndexForTesting(idx)
+        #expect(ctrl.currentS3PresetForTesting == .cloudflareR2)
+        #expect(ctrl.currentS3SessionTokenInputForTesting == "expired-keychain-token")
+
+        let tokenRecorder = SessionTokenRecorder()
+        ctrl.connectionTesterWithSessionTokenForTesting = { _, _, token, _, _ in
+            await tokenRecorder.record(token)
+            return .success("Connected to S3")
+        }
+
+        ctrl.setS3SessionTokenInputForTesting("rotated-sts-token")
+        ctrl.triggerTestConnectionForTesting()
+        await ctrl.waitForActiveTestTaskForTesting()
+
+        #expect(await tokenRecorder.snapshot() == ["rotated-sts-token"])
+        // Test Connection must not overwrite Keychain before explicit Save/Connect
+        #expect(S3Client.loadSessionToken(for: savedS3) == "expired-keychain-token")
+    }
+
+    @Test("Cloudflare R2 preset uses a host placeholder and S3 validation rejects placeholder hosts and blank keys")
+    func s3CloudflareR2PlaceholderAndFormValidation() {
+        _ = NSApplication.shared
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        ctrl.selectProtocol(.s3)
+        ctrl.setS3PresetForTesting(.cloudflareR2)
+        #expect(ctrl.hostTextFieldForTesting.stringValue.isEmpty)
+        #expect(ctrl.hostPlaceholderForTesting == "<account-id>.r2.cloudflarestorage.com")
+
+        // Literal placeholder host fails immediately before network calls
+        ctrl.setHostInputForTesting("<account-id>.r2.cloudflarestorage.com")
+        ctrl.setUsernameInputForTesting("ak")
+        ctrl.setPasswordInputForTesting("sk")
+        ctrl.triggerTestConnectionForTesting()
+        #expect(
+            ctrl.lastValidationError
+                == GotooL10n.text(
+                    "connectServer.error.placeholderHost",
+                    defaultValue: "Replace the placeholder in Host with your actual endpoint hostname."
+                )
+        )
+
+        // Missing Access Key ID fails with specific localized error
+        ctrl.setHostInputForTesting("acct123.r2.cloudflarestorage.com")
+        ctrl.setUsernameInputForTesting("")
+        ctrl.setPasswordInputForTesting("sk")
+        ctrl.triggerTestConnectionForTesting()
+        #expect(
+            ctrl.lastValidationError
+                == GotooL10n.text(
+                    "connectServer.error.s3MissingAccessKey",
+                    defaultValue: "Please enter an S3 Access Key ID."
+                )
+        )
+
+        // Missing Secret Access Key fails with specific localized error
+        ctrl.setUsernameInputForTesting("ak")
+        ctrl.setPasswordInputForTesting("")
+        ctrl.triggerTestConnectionForTesting()
+        #expect(
+            ctrl.lastValidationError
+                == GotooL10n.text(
+                    "connectServer.error.s3MissingSecretKey",
+                    defaultValue: "Please enter an S3 Secret Access Key."
+                )
+        )
+    }
+
+    @Test("S3 enables Allow Self-Signed Certificate when TLS is checked and updates localized labels and accessibility links")
+    func s3InsecureTLSAndLocalizedLabels() throws {
+        _ = NSApplication.shared
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        // Default WebDAV labels & placeholders
+        #expect(ctrl.userLabelTextForTesting == GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username"))
+        #expect(ctrl.passLabelTextForTesting == GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password"))
+        #expect(ctrl.pathLabelTextForTesting == GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path"))
+
+        // Switching to S3 updates labels, placeholders, accessibility labels, and shows allowInsecureTLSCheck
+        ctrl.selectProtocol(.s3)
+        #expect(ctrl.tlsCheck.isHidden == false)
+        #expect(ctrl.tlsCheck.isChecked == true)
+        #expect(ctrl.allowInsecureTLSCheck.isHidden == false)
+        #expect(ctrl.userLabelTextForTesting == GotooL10n.text("connectServer.s3AccessKeyLabel", defaultValue: "Access Key ID"))
+        #expect(ctrl.passLabelTextForTesting == GotooL10n.text("connectServer.s3SecretKeyLabel", defaultValue: "Secret Access Key"))
+        #expect(ctrl.pathLabelTextForTesting == GotooL10n.text("connectServer.s3PrefixLabel", defaultValue: "Key Prefix"))
+        #expect(
+            ctrl.userFieldForTesting.accessibilityLabel()
+                == GotooL10n.text("connectServer.s3AccessKeyLabel", defaultValue: "Access Key ID")
+        )
+        #expect(
+            ctrl.passFieldForTesting.accessibilityLabel()
+                == GotooL10n.text("connectServer.s3SecretKeyLabel", defaultValue: "Secret Access Key")
+        )
+
+        var connectedConfig: ServerConnectionConfig?
+        ctrl.onConnect = { cfg, _ in connectedConfig = cfg }
+        ctrl.setHostInputForTesting("minio.local")
+        ctrl.setPortInputForTesting("9000")
+        ctrl.setUsernameInputForTesting("minioadmin")
+        ctrl.setPasswordInputForTesting("miniosecret")
+        ctrl.allowInsecureTLSCheck.isChecked = true
+        ctrl.setSaveToSavedServersForTesting(false)
+        ctrl.triggerConnectForTesting()
+
+        let cfg = try #require(connectedConfig)
+        #expect(cfg.kind == .s3)
+        #expect(cfg.useTLS == true)
+        #expect(cfg.allowInsecureTLS == true)
+
+        // Switching away from S3 restores localized generic labels and accessibility links
+        ctrl.selectProtocol(.sftp)
+        #expect(ctrl.userLabelTextForTesting == GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username"))
+        #expect(ctrl.passLabelTextForTesting == GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password"))
+        #expect(ctrl.pathLabelTextForTesting == GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path"))
+        #expect(
+            ctrl.userPlaceholderForTesting
+                == GotooL10n.text("connectServer.usernamePlaceholder", defaultValue: "e.g. root or ubuntu")
+        )
+        #expect(
+            ctrl.userFieldForTesting.accessibilityLabel()
+                == GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username")
+        )
+    }
+
+    @Test("MainWindowController stores and evicts transient S3 session tokens in memory without touching Keychain")
+    func mainWindowControllerTransientS3SessionTokenLifecycle() {
+        _ = NSApplication.shared
+        let mwc = MainWindowController()
+        let s3Cfg = ServerConnectionConfig(
+            name: "Ephemeral S3",
+            kind: .s3,
+            host: "s3.us-east-1.amazonaws.com",
+            port: 443,
+            username: "ASIAEPHEMERAL",
+            basePath: "/",
+            useTLS: true,
+            s3Region: "us-east-1"
+        )
+        defer {
+            mwc.clearAllTransientRemoteSessions()
+            S3Client.deleteCredentials(for: s3Cfg)
+        }
+
+        mwc.registerTransientRemoteServer(s3Cfg, password: "ephemeral-secret", s3SessionToken: "FwoG-ephemeral-token")
+        #expect(mwc.transientRemotePasswordForTesting(serverID: s3Cfg.id) == "ephemeral-secret")
+        #expect(mwc.transientRemoteS3SessionTokenForTesting(serverID: s3Cfg.id) == "FwoG-ephemeral-token")
+        #expect(mwc.resolveServerS3SessionToken(for: s3Cfg.id) == "FwoG-ephemeral-token")
+        #expect(S3Client.loadSessionToken(for: s3Cfg) == nil)
+
+        mwc.pruneUnusedTransientRemoteCredentials()
+        #expect(mwc.transientRemoteS3SessionTokenForTesting(serverID: s3Cfg.id) == nil)
+        #expect(mwc.resolveServerS3SessionToken(for: s3Cfg.id) == nil)
+
+        mwc.registerTransientRemoteServer(s3Cfg, password: "ephemeral-secret", s3SessionToken: "FwoG-second-token")
+        mwc.clearTransientRemoteSession(for: s3Cfg.id)
+        #expect(mwc.transientRemoteS3SessionTokenForTesting(serverID: s3Cfg.id) == nil)
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import GotooCore
 
@@ -436,6 +437,113 @@ struct S3ClientUnitTests {
         #expect(roundTripped.s3Bucket == "media")
         #expect(roundTripped.s3UsePathStyle == true)
     }
+
+    @Test("S3Client.loadCredentials honors in-memory sessionTokenOverride without mutating Keychain")
+    func loadCredentialsSessionTokenOverride() {
+        let cfg = ServerConnectionConfig(
+            name: "STS Test",
+            kind: .s3,
+            host: "s3.us-east-1.amazonaws.com",
+            port: 443,
+            username: "ASIAEXAMPLE",
+            basePath: "/",
+            useTLS: true,
+            s3Region: "us-east-1"
+        )
+        defer {
+            S3Client.deleteCredentials(for: cfg)
+        }
+
+        // Unsaved config with in-memory override does not write to Keychain
+        let unsavedCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory",
+            sessionTokenOverride: "  FwoG-in-memory-token  "
+        )
+        #expect(unsavedCreds.accessKeyID == "ASIAEXAMPLE")
+        #expect(unsavedCreds.secretAccessKey == "secret-in-memory")
+        #expect(unsavedCreds.sessionToken == "FwoG-in-memory-token")
+        #expect(S3Client.loadSessionToken(for: cfg) == nil)
+
+        // Saved Keychain token is overridden when an explicit non-nil sessionTokenOverride is provided
+        _ = S3Client.saveSessionToken("stored-keychain-token", for: cfg)
+        let rotatedCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory",
+            sessionTokenOverride: "rotated-field-token"
+        )
+        #expect(rotatedCreds.sessionToken == "rotated-field-token")
+
+        // Empty non-nil override clears the token rather than falling back to stale Keychain value
+        let clearedCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory",
+            sessionTokenOverride: "   "
+        )
+        #expect(clearedCreds.sessionToken == nil)
+
+        // Nil override falls back to Keychain
+        let fallbackCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory"
+        )
+        #expect(fallbackCreds.sessionToken == "stored-keychain-token")
+    }
+
+    @Test("S3ProviderPreset detects template hosts and infers presets from saved host settings")
+    func providerPresetTemplateAndInference() {
+        #expect(S3ProviderPreset.cloudflareR2.isTemplateHost == true)
+        #expect(S3ProviderPreset.awsS3.isTemplateHost == false)
+        #expect(S3ProviderPreset.minio.isTemplateHost == false)
+        #expect(S3ProviderPreset.custom.isTemplateHost == false)
+
+        #expect(S3ProviderPreset.infer(from: "s3.us-west-2.amazonaws.com") == .awsS3)
+        #expect(S3ProviderPreset.infer(from: "s3.amazonaws.com") == .awsS3)
+        #expect(S3ProviderPreset.infer(from: "acct123.r2.cloudflarestorage.com") == .cloudflareR2)
+        #expect(S3ProviderPreset.infer(from: "s3.us-west-004.backblazeb2.com") == .backblazeB2)
+        #expect(S3ProviderPreset.infer(from: "sgp1.digitaloceanspaces.com") == .digitalOceanSpaces)
+        #expect(S3ProviderPreset.infer(from: "s3.eu-central-1.wasabisys.com") == .wasabi)
+        #expect(S3ProviderPreset.infer(from: "127.0.0.1", port: 9000) == .minio)
+        #expect(S3ProviderPreset.infer(from: "minio.internal.local", port: 443) == .minio)
+        #expect(S3ProviderPreset.infer(from: "storage.example.org", port: 443) == .custom)
+    }
+
+    @Test("S3Client.makeURLSession attaches WebDAVSessionDelegate when useTLS and allowInsecureTLS are enabled")
+    func makeURLSessionAttachesInsecureTLSDelegate() throws {
+        let insecureCfg = ServerConnectionConfig(
+            name: "MinIO HTTPS",
+            kind: .s3,
+            host: "minio.local",
+            port: 9000,
+            username: "minioadmin",
+            basePath: "/",
+            useTLS: true,
+            allowInsecureTLS: true,
+            s3Region: "us-east-1",
+            s3UsePathStyle: true
+        )
+        let strictCfg = ServerConnectionConfig(
+            name: "AWS S3",
+            kind: .s3,
+            host: "s3.us-east-1.amazonaws.com",
+            port: 443,
+            username: "AKIAEXAMPLE",
+            basePath: "/",
+            useTLS: true,
+            allowInsecureTLS: false,
+            s3Region: "us-east-1"
+        )
+        let request = URLRequest(url: try #require(URL(string: "https://minio.local:9000/")))
+        let insecureSession = S3Client.makeURLSession(for: request, config: insecureCfg, tailscaleRoute: nil)
+        defer { insecureSession.finishTasksAndInvalidate() }
+        let hasInsecureDelegate = insecureSession.delegate is WebDAVSessionDelegate
+        #expect(hasInsecureDelegate == true)
+
+        let strictRequest = URLRequest(url: try #require(URL(string: "https://s3.us-east-1.amazonaws.com/")))
+        let strictSession = S3Client.makeURLSession(for: strictRequest, config: strictCfg, tailscaleRoute: nil)
+        defer { strictSession.finishTasksAndInvalidate() }
+        #expect(strictSession.delegate == nil)
+    }
 }
 
 // MARK: - CloudLocationURL, DropboxClient, OneDriveClient & CloudDriveService Tests
@@ -816,6 +924,205 @@ struct CloudProvidersUnitTests {
         #expect(uploaded.fileSize == 9)
     }
 
+    @Test("DropboxClient uploadChunkedFile streams multi-chunk uploads and handles EOF cleanly")
+    func dropboxClientChunkedUploadMultiChunkAndEOF() async throws {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let client = DropboxClient(transport: transport, secretStore: secrets)
+        let account = CloudDriveAccount(
+            provider: .dropbox,
+            displayName: "Chunked Dropbox",
+            customClientID: "dbx-chunk-key"
+        )
+        let token = CloudOAuthToken(
+            accessToken: "valid-dbx-token",
+            refreshToken: "valid-dbx-refresh",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        #expect(client.saveToken(token, accountID: account.id))
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbx-chunked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("0123456789".utf8)
+        let uploadSrc = tempDir.appendingPathComponent("large.bin")
+        try payload.write(to: uploadSrc)
+
+        transport.uploadHandler = { request, _, _, _ in
+            let url = request.url!
+            switch url.path {
+            case "/2/files/upload_session/start":
+                let json = #"{"session_id":"sess-1"}"#
+                return .success((Data(json.utf8), makeHTTPResponse(url: url)))
+            case "/2/files/upload_session/append_v2":
+                return .success((Data("null".utf8), makeHTTPResponse(url: url)))
+            case "/2/files/upload_session/finish":
+                let json = #"{"id":"id:chunked1","name":"large.bin","path_display":"/large.bin","size":10}"#
+                return .success((Data(json.utf8), makeHTTPResponse(url: url)))
+            default:
+                return .success((Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404)))
+            }
+        }
+
+        let chunkedRes = try await client.uploadChunkedFile(
+            account: account,
+            localURL: uploadSrc,
+            fileSize: Int64(payload.count),
+            targetPath: "/large.bin",
+            targetName: "large.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let uploaded = try chunkedRes.get()
+        #expect(uploaded.name == "large.bin")
+        #expect(uploaded.fileSize == 10)
+
+        let captured = transport.requests
+        #expect(captured.count == 3)
+        #expect(captured[0].request.url?.path == "/2/files/upload_session/start")
+        #expect(captured[1].request.url?.path == "/2/files/upload_session/append_v2")
+        #expect(captured[2].request.url?.path == "/2/files/upload_session/finish")
+
+        let reassembled = captured.reduce(into: Data()) { acc, item in
+            if let body = item.bodyData {
+                acc.append(body)
+            }
+        }
+        #expect(reassembled == payload)
+        #expect(captured[0].bodyData == Data("0123".utf8))
+        #expect(captured[1].bodyData == Data("4567".utf8))
+        #expect(captured[2].bodyData == Data("89".utf8))
+
+        // Immediate EOF on an empty file should coalesce nil from FileHandle.read(upToCount:) to empty Data()
+        // and break cleanly out of the append loop when declared fileSize exceeds available bytes.
+        let emptyTransport = StubCloudTransport()
+        let emptyClient = DropboxClient(transport: emptyTransport, secretStore: secrets)
+        emptyTransport.uploadHandler = { request, _, _, _ in
+            let url = request.url!
+            if url.path == "/2/files/upload_session/start" {
+                return .success((Data(#"{"session_id":"sess-eof"}"#.utf8), makeHTTPResponse(url: url)))
+            }
+            return .success((Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404)))
+        }
+        let emptySrc = tempDir.appendingPathComponent("empty.bin")
+        try Data().write(to: emptySrc)
+        let eofRes = try await emptyClient.uploadChunkedFile(
+            account: account,
+            localURL: emptySrc,
+            fileSize: 8,
+            targetPath: "/empty.bin",
+            targetName: "empty.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let eofEntry = try eofRes.get()
+        #expect(eofEntry.name == "empty.bin")
+        #expect(emptyTransport.requests.count == 1)
+        #expect(emptyTransport.requests[0].bodyData == Data())
+    }
+
+    @Test("OneDriveClient uploadResumableSession streams multi-chunk uploads and handles EOF cleanly")
+    func oneDriveClientResumableUploadMultiChunkAndEOF() async throws {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let client = OneDriveClient(transport: transport, secretStore: secrets)
+        let account = CloudDriveAccount(
+            provider: .oneDrive,
+            displayName: "Chunked OneDrive",
+            customClientID: "entra-chunk-id"
+        )
+        let token = CloudOAuthToken(
+            accessToken: "valid-od-token",
+            refreshToken: "valid-od-refresh",
+            expiresAt: Date().addingTimeInterval(3600)
+        )
+        #expect(client.saveToken(token, accountID: account.id))
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("od-chunked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("abcdefghij".utf8)
+        let uploadSrc = tempDir.appendingPathComponent("large.bin")
+        try payload.write(to: uploadSrc)
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            if request.httpMethod == "POST" && url.path.hasSuffix(":/createUploadSession") {
+                let json = #"{"uploadUrl":"https://api.onedrive.com/upload/session-1"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            return (Data("{}".utf8), makeHTTPResponse(url: url, statusCode: 404))
+        }
+        transport.uploadHandler = { request, _, _, _ in
+            let url = request.url!
+            if request.value(forHTTPHeaderField: "Content-Range") == "bytes 8-9/10" {
+                let json = #"{"id":"file-chunked","name":"large.bin","size":10,"file":{"mimeType":"application/octet-stream"}}"#
+                return .success((Data(json.utf8), makeHTTPResponse(url: url, statusCode: 201)))
+            }
+            return .success((Data(#"{"nextExpectedRanges":["4-"]}"#.utf8), makeHTTPResponse(url: url, statusCode: 202)))
+        }
+
+        let chunkedRes = try await client.uploadResumableSession(
+            account: account,
+            localURL: uploadSrc,
+            fileSize: Int64(payload.count),
+            parentFolderID: "root",
+            targetName: "large.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let uploaded = try chunkedRes.get()
+        #expect(uploaded.name == "large.bin")
+        #expect(uploaded.fileSize == 10)
+
+        let putRequests = transport.requests.filter { $0.request.httpMethod == "PUT" }
+        #expect(putRequests.count == 3)
+        #expect(putRequests[0].request.value(forHTTPHeaderField: "Content-Range") == "bytes 0-3/10")
+        #expect(putRequests[1].request.value(forHTTPHeaderField: "Content-Range") == "bytes 4-7/10")
+        #expect(putRequests[2].request.value(forHTTPHeaderField: "Content-Range") == "bytes 8-9/10")
+
+        let reassembled = putRequests.reduce(into: Data()) { acc, item in
+            if let body = item.bodyData {
+                acc.append(body)
+            }
+        }
+        #expect(reassembled == payload)
+
+        // Early EOF when the file on disk is shorter than declared fileSize should break cleanly out of the loop.
+        let eofTransport = StubCloudTransport()
+        let eofClient = OneDriveClient(transport: eofTransport, secretStore: secrets)
+        eofTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let json = #"{"uploadUrl":"https://api.onedrive.com/upload/session-eof"}"#
+            return (Data(json.utf8), makeHTTPResponse(url: url))
+        }
+        eofTransport.uploadHandler = { request, _, _, _ in
+            return .success((Data("{}".utf8), makeHTTPResponse(url: request.url!, statusCode: 202)))
+        }
+        let shortSrc = tempDir.appendingPathComponent("short.bin")
+        try Data("abcd".utf8).write(to: shortSrc)
+        let eofRes = try await eofClient.uploadResumableSession(
+            account: account,
+            localURL: shortSrc,
+            fileSize: 12,
+            parentFolderID: "root",
+            targetName: "short.bin",
+            chunkSize: 4,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        let eofEntry = try eofRes.get()
+        #expect(eofEntry.name == "short.bin")
+        let eofPuts = eofTransport.requests.filter { $0.request.httpMethod == "PUT" }
+        #expect(eofPuts.count == 1)
+        #expect(eofPuts[0].bodyData == Data("abcd".utf8))
+    }
+
     @MainActor
     @Test("CloudDriveService dispatches polymorphically for Dropbox and OneDrive backends")
     func cloudDriveServicePolymorphicRouting() async throws {
@@ -856,5 +1163,288 @@ struct CloudProvidersUnitTests {
         service.signOutAccount(odAccount)
         #expect(!service.hasCredentialsOrToken(for: dbxAccount))
         #expect(!service.hasCredentialsOrToken(for: odAccount))
+    }
+
+    @Test("DropboxClient and OneDriveClient coalesce concurrent 401 token refreshes into 1 refresh request")
+    func dropboxAndOneDriveCoalesceConcurrent401TokenRefreshes() async throws {
+        // 1. Dropbox concurrent 401 refresh coalescing
+        let dbxTransport = StubCloudTransport()
+        let dbxSecrets = StubCloudSecretStore()
+        let dbxClient = DropboxClient(
+            transport: dbxTransport,
+            secretStore: dbxSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let dbxAccount = CloudDriveAccount(
+            provider: .dropbox,
+            displayName: "Dropbox SingleFlight",
+            customClientID: "dbx-sf-id"
+        )
+        #expect(
+            dbxClient.saveToken(
+                CloudOAuthToken(
+                    accessToken: "stale-dbx-tok",
+                    refreshToken: "ref-dbx-tok",
+                    expiresAt: Date().addingTimeInterval(3600)
+                ),
+                accountID: dbxAccount.id
+            )
+        )
+
+        let dbxRefreshCalls = OSAllocatedUnfairLock(initialState: 0)
+        dbxTransport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.path == "/oauth2/token" {
+                try? await Task.sleep(for: .milliseconds(30))
+                let n = dbxRefreshCalls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                let json = #"{"access_token":"fresh-dbx-tok-\#(n)","expires_in":14400,"token_type":"bearer"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if auth == "Bearer stale-dbx-tok" {
+                return (Data(#"{"error_summary":"expired_access_token/"}"#.utf8), makeHTTPResponse(url: url, statusCode: 401))
+            }
+            #expect(auth == "Bearer fresh-dbx-tok-1")
+            return (Data("{}".utf8), makeHTTPResponse(url: url))
+        }
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 1...12 {
+                group.addTask {
+                    try await dbxClient.trash(account: dbxAccount, fileID: "/file-\(i).txt")
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(dbxRefreshCalls.withLock { $0 } == 1)
+        #expect(dbxClient.loadToken(accountID: dbxAccount.id)?.accessToken == "fresh-dbx-tok-1")
+
+        // 2. OneDrive concurrent 401 refresh coalescing
+        let odTransport = StubCloudTransport()
+        let odSecrets = StubCloudSecretStore()
+        let odClient = OneDriveClient(
+            transport: odTransport,
+            secretStore: odSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let odAccount = CloudDriveAccount(
+            provider: .oneDrive,
+            displayName: "OneDrive SingleFlight",
+            customClientID: "od-sf-id"
+        )
+        #expect(
+            odClient.saveToken(
+                CloudOAuthToken(
+                    accessToken: "stale-od-tok",
+                    refreshToken: "ref-od-tok",
+                    expiresAt: Date().addingTimeInterval(3600)
+                ),
+                accountID: odAccount.id
+            )
+        )
+
+        let odRefreshCalls = OSAllocatedUnfairLock(initialState: 0)
+        odTransport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.absoluteString.contains("/oauth2/v2.0/token") {
+                try? await Task.sleep(for: .milliseconds(30))
+                let n = odRefreshCalls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                let json = #"{"access_token":"fresh-od-tok-\#(n)","expires_in":3600,"token_type":"Bearer"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if auth == "Bearer stale-od-tok" {
+                return (Data(#"{"error":{"code":"InvalidAuthenticationToken"}}"#.utf8), makeHTTPResponse(url: url, statusCode: 401))
+            }
+            #expect(auth == "Bearer fresh-od-tok-1")
+            return (Data(), makeHTTPResponse(url: url, statusCode: 204))
+        }
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 1...12 {
+                group.addTask {
+                    try await odClient.trash(account: odAccount, fileID: "item-\(i)")
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(odRefreshCalls.withLock { $0 } == 1)
+        #expect(odClient.loadToken(accountID: odAccount.id)?.accessToken == "fresh-od-tok-1")
+    }
+
+    @Test("DropboxClient and OneDriveClient retry transient token exchange and refresh failures")
+    func dropboxAndOneDriveRetryTransientTokenRequests() async throws {
+        // 1. Dropbox token exchange and refresh retries
+        let dbxTransport = StubCloudTransport()
+        let dbxSecrets = StubCloudSecretStore()
+        let dbxClient = DropboxClient(
+            transport: dbxTransport,
+            secretStore: dbxSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 3, baseDelay: 0)
+        )
+        let dbxAccount = CloudDriveAccount(
+            provider: .dropbox,
+            displayName: "Dropbox Retry",
+            customClientID: "dbx-retry-id"
+        )
+
+        let dbxAttempts = OSAllocatedUnfairLock(initialState: 0)
+        dbxTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let attempt = dbxAttempts.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if attempt == 1 {
+                return (Data("service unavailable".utf8), makeHTTPResponse(url: url, statusCode: 503))
+            }
+            if attempt == 2 {
+                let json = #"{"access_token":"dbx-exchanged","refresh_token":"dbx-ref","expires_in":3600,"token_type":"bearer"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            if attempt == 3 {
+                return (Data("rate limited".utf8), makeHTTPResponse(url: url, statusCode: 429))
+            }
+            let json = #"{"access_token":"dbx-refreshed","expires_in":3600,"token_type":"bearer"}"#
+            return (Data(json.utf8), makeHTTPResponse(url: url))
+        }
+
+        let dbxExchanged = try await dbxClient.exchangeAuthorizationCode(
+            code: "auth-code",
+            clientID: "dbx-retry-id",
+            clientSecret: nil,
+            redirectURI: "http://127.0.0.1:8080/oauth2callback",
+            codeVerifier: "verifier-123"
+        )
+        #expect(dbxExchanged.accessToken == "dbx-exchanged")
+        #expect(dbxExchanged.refreshToken == "dbx-ref")
+        #expect(dbxClient.saveToken(dbxExchanged, accountID: dbxAccount.id))
+
+        let dbxRefreshed = try await dbxClient.refreshAccessToken(account: dbxAccount, existingToken: dbxExchanged)
+        #expect(dbxRefreshed.accessToken == "dbx-refreshed")
+        #expect(dbxRefreshed.refreshToken == "dbx-ref")
+        #expect(dbxAttempts.withLock { $0 } == 4)
+
+        // 2. OneDrive token exchange and refresh retries
+        let odTransport = StubCloudTransport()
+        let odSecrets = StubCloudSecretStore()
+        let odClient = OneDriveClient(
+            transport: odTransport,
+            secretStore: odSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 3, baseDelay: 0)
+        )
+        let odAccount = CloudDriveAccount(
+            provider: .oneDrive,
+            displayName: "OneDrive Retry",
+            customClientID: "od-retry-id"
+        )
+
+        let odAttempts = OSAllocatedUnfairLock(initialState: 0)
+        odTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let attempt = odAttempts.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if attempt == 1 {
+                return (Data("service unavailable".utf8), makeHTTPResponse(url: url, statusCode: 503))
+            }
+            if attempt == 2 {
+                let json = #"{"access_token":"od-exchanged","refresh_token":"od-ref","expires_in":3600,"token_type":"Bearer"}"#
+                return (Data(json.utf8), makeHTTPResponse(url: url))
+            }
+            if attempt == 3 {
+                return (Data("rate limited".utf8), makeHTTPResponse(url: url, statusCode: 429))
+            }
+            let json = #"{"access_token":"od-refreshed","expires_in":3600,"token_type":"Bearer"}"#
+            return (Data(json.utf8), makeHTTPResponse(url: url))
+        }
+
+        let odExchanged = try await odClient.exchangeAuthorizationCode(
+            code: "auth-code",
+            clientID: "od-retry-id",
+            clientSecret: nil,
+            redirectURI: "http://127.0.0.1:8080/oauth2callback",
+            codeVerifier: "verifier-123"
+        )
+        #expect(odExchanged.accessToken == "od-exchanged")
+        #expect(odExchanged.refreshToken == "od-ref")
+        #expect(odClient.saveToken(odExchanged, accountID: odAccount.id))
+
+        let odRefreshed = try await odClient.refreshAccessToken(account: odAccount, existingToken: odExchanged)
+        #expect(odRefreshed.accessToken == "od-refreshed")
+        #expect(odRefreshed.refreshToken == "od-ref")
+        #expect(odAttempts.withLock { $0 } == 4)
+    }
+
+    @Test("All four cloud clients preserve exact Keychain keys and trim loaded client secrets")
+    func cloudClientsPreserveKeychainKeysAndTrimClientSecrets() {
+        let transport = StubCloudTransport()
+        let secrets = StubCloudSecretStore()
+        let dbxID = UUID()
+        let odID = UUID()
+        let gdID = UUID()
+        let panID = UUID()
+
+        let dbxClient = DropboxClient(transport: transport, secretStore: secrets)
+        let odClient = OneDriveClient(transport: transport, secretStore: secrets)
+        let gdClient = GoogleDriveClient(transport: transport, secretStore: secrets)
+        let panClient = Pan123Client(transport: transport, secretStore: secrets)
+
+        let dbxToken = CloudOAuthToken(accessToken: "tok-dbx", refreshToken: "ref-dbx")
+        let odToken = CloudOAuthToken(accessToken: "tok-od", refreshToken: "ref-od")
+        let gdToken = CloudOAuthToken(accessToken: "tok-gd", refreshToken: "ref-gd")
+        let panToken = CloudOAuthToken(accessToken: "tok-pan")
+
+        #expect(dbxClient.saveToken(dbxToken, accountID: dbxID))
+        #expect(odClient.saveToken(odToken, accountID: odID))
+        #expect(gdClient.saveToken(gdToken, accountID: gdID))
+        #expect(panClient.saveToken(panToken, accountID: panID))
+
+        #expect(secrets.loadSecret(key: "dropbox.token.\(dbxID.uuidString)") != nil)
+        #expect(secrets.loadSecret(key: "onedrive.token.\(odID.uuidString)") != nil)
+        #expect(secrets.loadSecret(key: "cloud-\(gdID.uuidString)-token") != nil)
+        #expect(secrets.loadSecret(key: "cloud-\(panID.uuidString)-token") != nil)
+
+        #expect(dbxClient.loadToken(accountID: dbxID)?.accessToken == "tok-dbx")
+        #expect(odClient.loadToken(accountID: odID)?.accessToken == "tok-od")
+        #expect(gdClient.loadToken(accountID: gdID)?.accessToken == "tok-gd")
+        #expect(panClient.loadToken(accountID: panID)?.accessToken == "tok-pan")
+
+        // Verify client secret keys and whitespace trimming on load
+        #expect(secrets.saveSecret("  dbx-secret \n", key: "dropbox.clientSecret.\(dbxID.uuidString)"))
+        #expect(secrets.saveSecret("\t od-secret  ", key: "onedrive.clientSecret.\(odID.uuidString)"))
+        #expect(secrets.saveSecret("  gd-secret\n", key: "cloud-\(gdID.uuidString)-client-secret"))
+
+        #expect(dbxClient.loadClientSecret(accountID: dbxID) == "dbx-secret")
+        #expect(odClient.loadClientSecret(accountID: odID) == "od-secret")
+        #expect(gdClient.loadClientSecret(accountID: gdID) == "gd-secret")
+
+        #expect(secrets.saveSecret("   \n\t ", key: "dropbox.clientSecret.\(dbxID.uuidString)"))
+        #expect(secrets.saveSecret("   \n\t ", key: "onedrive.clientSecret.\(odID.uuidString)"))
+        #expect(dbxClient.loadClientSecret(accountID: dbxID) == nil)
+        #expect(odClient.loadClientSecret(accountID: odID) == nil)
+
+        dbxClient.deleteToken(accountID: dbxID)
+        dbxClient.deleteClientSecret(accountID: dbxID)
+        odClient.deleteToken(accountID: odID)
+        odClient.deleteClientSecret(accountID: odID)
+        gdClient.deleteToken(accountID: gdID)
+        gdClient.deleteClientSecret(accountID: gdID)
+        panClient.deleteToken(accountID: panID)
+
+        #expect(secrets.loadSecret(key: "dropbox.token.\(dbxID.uuidString)") == nil)
+        #expect(secrets.loadSecret(key: "dropbox.clientSecret.\(dbxID.uuidString)") == nil)
+        #expect(secrets.loadSecret(key: "onedrive.token.\(odID.uuidString)") == nil)
+        #expect(secrets.loadSecret(key: "onedrive.clientSecret.\(odID.uuidString)") == nil)
+        #expect(secrets.loadSecret(key: "cloud-\(gdID.uuidString)-token") == nil)
+        #expect(secrets.loadSecret(key: "cloud-\(gdID.uuidString)-client-secret") == nil)
+        #expect(secrets.loadSecret(key: "cloud-\(panID.uuidString)-token") == nil)
     }
 }

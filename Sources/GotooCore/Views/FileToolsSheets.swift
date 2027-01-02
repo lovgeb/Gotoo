@@ -3029,19 +3029,53 @@ public enum MatchSelectMode: String, CaseIterable, Sendable {
         }
     }
 
+    public struct SelectionDelta: Equatable, Sendable {
+        public let updatedSelection: Set<URL>
+        public let addedCount: Int
+        public let removedCount: Int
+
+        public init(updatedSelection: Set<URL>, addedCount: Int, removedCount: Int) {
+            self.updatedSelection = updatedSelection
+            self.addedCount = addedCount
+            self.removedCount = removedCount
+        }
+    }
+
+    public static func evaluateSelection(
+        mode: MatchSelectMode,
+        currentSelection: Set<URL>,
+        matched: Set<URL>
+    ) -> SelectionDelta {
+        switch mode {
+        case .replace:
+            return SelectionDelta(
+                updatedSelection: matched,
+                addedCount: matched.subtracting(currentSelection).count,
+                removedCount: currentSelection.subtracting(matched).count
+            )
+        case .add:
+            let newlyAdded = matched.subtracting(currentSelection)
+            return SelectionDelta(
+                updatedSelection: currentSelection.union(matched),
+                addedCount: newlyAdded.count,
+                removedCount: 0
+            )
+        case .deselect:
+            let removed = currentSelection.intersection(matched)
+            return SelectionDelta(
+                updatedSelection: currentSelection.subtracting(matched),
+                addedCount: 0,
+                removedCount: removed.count
+            )
+        }
+    }
+
     public static func applySelection(
         mode: MatchSelectMode,
         currentSelection: Set<URL>,
         matched: Set<URL>
     ) -> Set<URL> {
-        switch mode {
-        case .replace:
-            return matched
-        case .add:
-            return currentSelection.union(matched)
-        case .deselect:
-            return currentSelection.subtracting(matched)
-        }
+        evaluateSelection(mode: mode, currentSelection: currentSelection, matched: matched).updatedSelection
     }
 }
 
@@ -3055,8 +3089,10 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var selectedMode: MatchSelectMode
     private let entries: [FileEntry]
+    private let currentSelection: Set<URL>
     private let defaults: UserDefaults
     private var recentPatterns: [String] = []
+    private var isShowingQueryError = false
 
     private let formCard = GotooCardView(frame: .zero)
     private let modeLabel: NSTextField
@@ -3072,6 +3108,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     private let okBtn: GotooPillButton
     private var secondaryLabels: [NSTextField] = []
 
+    internal var modeControlForTesting: GotooSegmentedPill { modeControl }
     internal var queryFieldForTesting: GotooCapsuleTextField { queryField }
     internal var kindPopUpForTesting: GotooPopUpButton { kindPopUp }
     internal var recentPopUpForTesting: GotooPopUpButton { recentPopUp }
@@ -3106,10 +3143,12 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     public init(
         initialMode: MatchSelectMode = .replace,
         entries: [FileEntry] = [],
+        currentSelection: Set<URL> = [],
         defaults: UserDefaults = .standard
     ) {
         self.selectedMode = initialMode
         self.entries = entries
+        self.currentSelection = currentSelection
         self.defaults = defaults
         self.modeLabel = NSTextField.gotooOpticallyCenteredLabel(
             GotooL10n.text("fileTools.matchSelect.modeLabel", defaultValue: "Mode"),
@@ -3215,7 +3254,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         for label in secondaryLabels {
             label.textColor = theme.inkSecondary
         }
-        matchCountLabel.textColor = theme.inkTertiary
+        matchCountLabel.textColor = isShowingQueryError ? theme.danger : theme.inkTertiary
         queryField.applyTheme()
         formCard.needsDisplay = true
         modeControl.needsDisplay = true
@@ -3635,23 +3674,79 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     private func updateLiveMatchCount(announce: Bool = true) {
         let raw = currentRawQuery()
         let query = SearchQuery(rawQuery: raw)
+        let theme = AppState.shared.resolvedTheme
         let statusText: String
+        let hasError: Bool
         if query.isEmpty {
+            hasError = false
             statusText = GotooL10n.text(
                 "fileTools.matchSelect.liveCountEmpty",
                 defaultValue: "Enter a pattern or choose a type to preview matches"
             )
-        } else {
-            let matched = Self.matchedURLs(for: query, in: entries)
+        } else if let regexError = query.regexErrors.first {
+            hasError = true
             statusText = String(
                 format: GotooL10n.text(
-                    "fileTools.matchSelect.liveCountFormat",
-                    defaultValue: "%lld of %lld items match"
+                    "fileTools.matchSelect.invalidRegexFormat",
+                    defaultValue: "Invalid regular expression /%@/: %@"
                 ),
-                Int64(matched.count),
-                Int64(entries.count)
+                regexError.pattern,
+                regexError.reason
             )
+        } else {
+            hasError = false
+            let matched = Self.matchedURLs(for: query, in: entries)
+            let delta = MatchSelectMode.evaluateSelection(
+                mode: selectedMode,
+                currentSelection: currentSelection,
+                matched: matched
+            )
+            switch selectedMode {
+            case .replace:
+                statusText = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.liveCountFormat",
+                        defaultValue: "%lld of %lld items match"
+                    ),
+                    Int64(matched.count),
+                    Int64(entries.count)
+                )
+            case .add:
+                statusText = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.liveCountAddFormat",
+                        defaultValue: "Will add %lld items (%lld selected)"
+                    ),
+                    Int64(delta.addedCount),
+                    Int64(delta.updatedSelection.count)
+                )
+            case .deselect:
+                statusText = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.liveCountDeselectFormat",
+                        defaultValue: "Will deselect %lld items (%lld remaining)"
+                    ),
+                    Int64(delta.removedCount),
+                    Int64(delta.updatedSelection.count)
+                )
+            }
         }
+        isShowingQueryError = hasError
+        matchCountLabel.textColor = hasError ? theme.danger : theme.inkTertiary
+
+        let canApply = !query.isEmpty && !query.hasRegexErrors
+        if okBtn.isEnabled != canApply {
+            if announce {
+                performFocusPreservingMutation(
+                    fallbackFirstResponders: [queryField.textField, cancelBtn]
+                ) {
+                    self.okBtn.isEnabled = canApply
+                }
+            } else {
+                okBtn.isEnabled = canApply
+            }
+        }
+
         matchCountLabel.setAccessibleStatus(
             statusText,
             priority: .medium,
@@ -3672,11 +3767,16 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
 
+    internal func applyForTesting() {
+        apply()
+    }
+
     @objc private func apply() {
         let raw = currentRawQuery()
         let query = SearchQuery(rawQuery: raw)
-        guard !query.isEmpty else {
-            window?.close()
+        guard !query.isEmpty, !query.hasRegexErrors else {
+            updateLiveMatchCount(announce: true)
+            window?.makeFirstResponder(queryField.textField)
             return
         }
         Self.recordRecentPattern(raw, in: defaults)
@@ -4741,6 +4841,7 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
 public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
+    public var onConnectWithSessionToken: ((ServerConnectionConfig, String?, String?) -> Void)?
     public var onExportDroplet: ((ServerConnectionConfig) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
@@ -4870,6 +4971,70 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let uploadFolderModeField = GotooCapsuleTextField(frame: .zero)
+    internal let advancedToggleBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.advancedSectionTitle", defaultValue: "Advanced Connection"),
+        symbol: "chevron.right",
+        style: .ghost,
+        tooltip: GotooL10n.text(
+            "connectServer.advancedSectionTooltip",
+            defaultValue: "Configure per-server connection limits, timeouts, keep-alive, and custom proxy"
+        )
+    )
+    private let maxConcurrentLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.maxConcurrentLabel", defaultValue: "Max Connections"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let maxConcurrentField = GotooCapsuleTextField(frame: .zero)
+    private let connectTimeoutLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.connectTimeoutLabel", defaultValue: "Connect Timeout"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let connectTimeoutField = GotooCapsuleTextField(frame: .zero)
+    private let keepAliveLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.keepAliveLabel", defaultValue: "Keep-Alive"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let keepAliveField = GotooCapsuleTextField(frame: .zero)
+    private let controlPersistLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.controlPersistLabel", defaultValue: "ControlPersist"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let controlPersistField = GotooCapsuleTextField(frame: .zero)
+    private let proxyModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.proxyModeLabel", defaultValue: "Proxy"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let proxyModePopUp = GotooPopUpButton(frame: .zero)
+    private let proxyHostLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.proxyHostLabel", defaultValue: "Proxy Host"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let proxyHostField = GotooCapsuleTextField(frame: .zero)
+    private let proxyPortLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.proxyPortLabel", defaultValue: "Port"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let proxyPortField = GotooCapsuleTextField(frame: .zero)
+    private let proxyUserLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.proxyUserLabel", defaultValue: "Proxy User"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let proxyUserField = GotooCapsuleTextField(frame: .zero)
+    private let proxyPassLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.proxyPassLabel", defaultValue: "Proxy Password"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let proxyPassField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private var isAdvancedSectionExpanded = false
     internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
@@ -4919,7 +5084,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             LocalMachineIdentitySnapshot?
         ) async -> Result<String, FileOpError>
 
+    public typealias ConnectionTestWithSessionTokenHandler =
+        @Sendable (
+            ServerConnectionConfig,
+            String?,
+            String?,
+            TailscaleDialRoute?,
+            LocalMachineIdentitySnapshot?
+        ) async -> Result<String, FileOpError>
+
     internal var connectionTesterForTesting: ConnectionTestHandler?
+    internal var connectionTesterWithSessionTokenForTesting: ConnectionTestWithSessionTokenHandler?
     internal var hostKeyRecoveryRunnerForTesting: (@MainActor (SSHHostKeyMismatchInfo, NSWindow?, (() -> Void)?) async -> SSHHostKeyRecoveryOutcome)?
 
     private var savedServers: [ServerConnectionConfig] = []
@@ -4938,6 +5113,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var headerTitleLabel: NSTextField?
     private var headerSubLabel: NSTextField?
     private var primaryRowLabels: [NSTextField] = []
+    private var userRowLabel: NSTextField?
+    private var passRowLabel: NSTextField?
+    private var pathRowLabel: NSTextField?
     private var portLabel: NSTextField?
     private var formLabels: [NSTextField] = []
     private let savedDivider = HairlineView(frame: .zero)
@@ -5009,6 +5187,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         preservePermissionsLabel.textColor = theme.inkSecondary
         uploadFileModeLabel.textColor = theme.inkSecondary
         uploadFolderModeLabel.textColor = theme.inkSecondary
+        for label in [
+            maxConcurrentLabel, connectTimeoutLabel, keepAliveLabel, controlPersistLabel,
+            proxyModeLabel, proxyHostLabel, proxyPortLabel, proxyUserLabel, proxyPassLabel,
+        ] {
+            label.textColor = theme.inkSecondary
+        }
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
@@ -5016,6 +5200,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
             s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
             uploadFileModeField, uploadFolderModeField,
+            maxConcurrentField, connectTimeoutField, keepAliveField, controlPersistField,
+            proxyHostField, proxyPortField, proxyUserField, proxyPassField,
         ] {
             field.applyTheme()
         }
@@ -5068,11 +5254,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         preservePermissionsLabel.font = labelFont
         uploadFileModeLabel.font = labelFont
         uploadFolderModeLabel.font = labelFont
+        for label in [
+            maxConcurrentLabel, connectTimeoutLabel, keepAliveLabel, controlPersistLabel,
+            proxyModeLabel, proxyHostLabel, proxyPortLabel, proxyUserLabel, proxyPassLabel,
+        ] {
+            label.font = labelFont
+        }
         sshPermLabel.font = permFont
         statusLabel.font = statusFont
 
         deleteServerBtn.font = smallBtnFont
         tailscaleSettingsBtn.font = smallBtnFont
+        advancedToggleBtn.font = smallBtnFont
         sshFixPermBtn.font = miniBtnFont
         viewTranscriptBtn.font = footerBtnFont
         testConnectionBtn.font = footerBtnFont
@@ -5086,6 +5279,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
             s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
             uploadFileModeField, uploadFolderModeField,
+            maxConcurrentField, connectTimeoutField, keepAliveField, controlPersistField,
+            proxyHostField, proxyPortField, proxyUserField, proxyPassField,
         ] {
             field.applyTextScale()
         }
@@ -5094,7 +5289,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         for popUp in [
             savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp,
             ftpTLSModePopUp, ftpDataModePopUp, ftpTransferTypePopUp, ftpCharsetPopUp,
-            skipModePopUp, conflictPolicyPopUp, metadataOverrideModePopUp,
+            skipModePopUp, conflictPolicyPopUp, metadataOverrideModePopUp, proxyModePopUp,
         ] {
             popUp.applyTextScale()
         }
@@ -5145,6 +5340,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 ftpTLSModeLabel, ftpDataModeLabel, ftpTransferTypeLabel, ftpASCIIExtensionsLabel, ftpCharsetLabel,
                 skipModeLabel, skipCustomLabel, conflictPolicyLabel, metadataOverrideModeLabel,
                 preserveTimestampsLabel, preservePermissionsLabel, uploadFileModeLabel, uploadFolderModeLabel,
+                maxConcurrentLabel, connectTimeoutLabel, keepAliveLabel, controlPersistLabel,
+                proxyModeLabel, proxyHostLabel, proxyUserLabel, proxyPassLabel,
             ]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
         let docPadL: CGFloat = 12
@@ -5213,6 +5410,27 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             (metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) == .custom)
         let toggleRowH = max(fieldH, GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize))
         let metadataExtraH: CGFloat = isCustomMetadataSelected ? ((toggleRowH + smallGap) * 2 + (fieldH + rowGap) * 2) : 0
+        let supportsKeepAlive = (selectedKind == .sftp || selectedKind == .ssh || selectedKind == .ftp)
+        let supportsControlPersist = (selectedKind == .sftp || selectedKind == .ssh)
+        let supportsCustomProxy = (selectedKind != .smb)
+        let selectedProxyMode = proxyModePopUp.selectedCase(from: ServerProxyMode.allCases) ?? .none
+        let showsProxyFields = supportsCustomProxy && selectedProxyMode != .none
+        var advancedExtraH: CGFloat = inlineBtnH + smallGap
+        if isAdvancedSectionExpanded {
+            advancedExtraH += (fieldH + rowGap) * 2  // maxConcurrent + connectTimeout
+            if supportsKeepAlive {
+                advancedExtraH += fieldH + rowGap
+            }
+            if supportsControlPersist {
+                advancedExtraH += fieldH + rowGap
+            }
+            if supportsCustomProxy {
+                advancedExtraH += fieldH + rowGap  // proxyMode
+                if showsProxyFields {
+                    advancedExtraH += (fieldH + rowGap) * 3  // proxyHost+port, proxyUser, proxyPass
+                }
+            }
+        }
         let docH =
             docPadV
             + fieldH + rowGap  // saved
@@ -5236,6 +5454,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // conflictPolicy
             + fieldH + smallGap  // metadataOverrideMode
             + metadataExtraH
+            + advancedExtraH
             + checkH + smallGap  // saveServer
             + statusRowH  // status + transcriptBtn
             + docPadV
@@ -5546,7 +5765,56 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             y += fieldH + rowGap
         }
 
-        // 14. Save to Saved Servers
+        // 16. Collapsible Advanced Connection section
+        let advBtnW = min(fieldW, max(160, GotooScaledSheetLayout.buttonWidth(for: advancedToggleBtn, minimum: 160, extraPadding: 12)))
+        advancedToggleBtn.frame = NSRect(x: fieldX, y: y, width: advBtnW, height: inlineBtnH)
+        y += inlineBtnH + smallGap
+        if isAdvancedSectionExpanded {
+            maxConcurrentLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            maxConcurrentField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            connectTimeoutLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            connectTimeoutField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            if supportsKeepAlive {
+                keepAliveLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                keepAliveField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                y += fieldH + rowGap
+            }
+            if supportsControlPersist {
+                controlPersistLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                controlPersistField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                y += fieldH + rowGap
+            }
+            if supportsCustomProxy {
+                proxyModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                proxyModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                y += fieldH + rowGap
+
+                if showsProxyFields {
+                    let proxyPortLblW = ceil(proxyPortLabel.intrinsicContentSize.width) + 4
+                    let proxyHostW = max(110, fieldW - proxyPortLblW - portFieldW - 14)
+                    proxyHostLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                    proxyHostField.frame = NSRect(x: fieldX, y: y, width: proxyHostW, height: fieldH)
+                    let proxyPortLblX = fieldX + proxyHostW + 8
+                    proxyPortLabel.frame = NSRect(x: proxyPortLblX, y: y, width: proxyPortLblW, height: fieldH)
+                    proxyPortField.frame = NSRect(x: proxyPortLblX + proxyPortLblW + 6, y: y, width: portFieldW, height: fieldH)
+                    y += fieldH + rowGap
+
+                    proxyUserLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                    proxyUserField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                    y += fieldH + rowGap
+
+                    proxyPassLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                    proxyPassField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                    y += fieldH + rowGap
+                }
+            }
+        }
+
+        // 17. Save to Saved Servers
         saveServerCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(saveServerW, 180)), height: checkH)
         y += checkH + smallGap
 
@@ -5640,10 +5908,19 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "files.example.com or sftp://user@host/path"
         )
         portField.stringValue = "443"
-        userField.placeholderString = "例如：root 或 ubuntu"
-        passField.placeholderString = "可选（使用 SSH 私钥时留空）"
+        userField.placeholderString = GotooL10n.text(
+            "connectServer.usernamePlaceholder",
+            defaultValue: "e.g. root or ubuntu"
+        )
+        passField.placeholderString = GotooL10n.text(
+            "connectServer.passwordPlaceholder",
+            defaultValue: "Optional (leave empty when using SSH key)"
+        )
         pathField.stringValue = "/"
-        pathField.placeholderString = "例如：/ 或 /srv/data"
+        pathField.placeholderString = GotooL10n.text(
+            "connectServer.basePathPlaceholder",
+            defaultValue: "e.g. / or /srv/data"
+        )
         webURLField.placeholderString = GotooL10n.text(
             "connectServer.webURLPlaceholder",
             defaultValue: "Optional, e.g. https://cdn.example.com"
@@ -5719,6 +5996,40 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "Optional octal mode, e.g. 0755"
         )
 
+        advancedToggleBtn.target = self
+        advancedToggleBtn.action = #selector(toggleAdvancedSectionClicked)
+        maxConcurrentField.placeholderString = GotooL10n.text(
+            "connectServer.maxConcurrentPlaceholder",
+            defaultValue: "Default (1–16)"
+        )
+        connectTimeoutField.placeholderString = GotooL10n.text(
+            "connectServer.connectTimeoutPlaceholder",
+            defaultValue: "Default (seconds, 1–300)"
+        )
+        keepAliveField.placeholderString = GotooL10n.text(
+            "connectServer.keepAlivePlaceholder",
+            defaultValue: "Default (seconds, 0 = off)"
+        )
+        controlPersistField.placeholderString = GotooL10n.text(
+            "connectServer.controlPersistPlaceholder",
+            defaultValue: "Default (300s, 10–3600)"
+        )
+        proxyModePopUp.setCases(ServerProxyMode.allCases, selected: .none, title: \.localizedTitle)
+        proxyModePopUp.onSelect = { [weak self] _, _ in self?.proxyModeChanged() }
+        proxyHostField.placeholderString = GotooL10n.text(
+            "connectServer.proxyHostPlaceholder",
+            defaultValue: "e.g. proxy.corp.internal"
+        )
+        proxyPortField.placeholderString = "8080"
+        proxyUserField.placeholderString = GotooL10n.text(
+            "connectServer.proxyUserPlaceholder",
+            defaultValue: "Optional proxy username"
+        )
+        proxyPassField.placeholderString = GotooL10n.text(
+            "connectServer.proxyPassPlaceholder",
+            defaultValue: "Optional (stored in Keychain)"
+        )
+
         hostField.onTextChanged = { [weak self] text in
             guard let self else { return }
             if !self.isApplyingParsedURI, self.applyRemoteURI(text) {
@@ -5739,9 +6050,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField),
             ("协议", kindPopUp),
             ("主机地址", hostField),
-            ("用户名", userField),
-            ("密码", passField),
-            ("根路径", pathField),
+            (GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username"), userField),
+            (GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password"), passField),
+            (GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path"), pathField),
             (GotooL10n.text("connectServer.webURLLabel", defaultValue: "Web URL"), webURLField),
             (GotooL10n.text("connectServer.webRootPathLabel", defaultValue: "Web Root Path"), webRootPathField),
         ]
@@ -5752,6 +6063,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             primaryRowLabels.append(l)
             formLabels.append(l)
             formDocumentView.addSubview(l)
+
+            if control === userField {
+                userRowLabel = l
+            } else if control === passField {
+                passRowLabel = l
+            } else if control === pathField {
+                pathRowLabel = l
+            }
 
             GotooAccessibilityHelpers.associateLabel(l, with: control, fallbackLabel: title)
             formDocumentView.addSubview(control)
@@ -5846,6 +6165,26 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             (preservePermissionsLabel, preservePermissionsSwitch as NSView),
             (uploadFileModeLabel, uploadFileModeField as NSView),
             (uploadFolderModeLabel, uploadFolderModeField as NSView),
+        ] {
+            lbl.textColor = theme.inkSecondary
+            lbl.isHidden = true
+            ctrl.isHidden = true
+            formDocumentView.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: ctrl)
+            formDocumentView.addSubview(ctrl)
+        }
+
+        formDocumentView.addSubview(advancedToggleBtn)
+        for (lbl, ctrl) in [
+            (maxConcurrentLabel, maxConcurrentField as NSView),
+            (connectTimeoutLabel, connectTimeoutField as NSView),
+            (keepAliveLabel, keepAliveField as NSView),
+            (controlPersistLabel, controlPersistField as NSView),
+            (proxyModeLabel, proxyModePopUp as NSView),
+            (proxyHostLabel, proxyHostField as NSView),
+            (proxyPortLabel, proxyPortField as NSView),
+            (proxyUserLabel, proxyUserField as NSView),
+            (proxyPassLabel, proxyPassField as NSView),
         ] {
             lbl.textColor = theme.inkSecondary
             lbl.isHidden = true
@@ -5964,6 +6303,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        resetAdvancedFields()
         updateProtocolControls(announce: false)
         refreshLocalityStatusHint(announce: false)
     }
@@ -6009,7 +6349,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
-    internal var currentConflictPolicyOverrideForTesting: ConflictPolicyOption? { selectedConflictPolicyOverride }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
     internal var isFTPTLSModeVisibleForTesting: Bool { !ftpTLSModePopUp.isHidden && !ftpTLSModeLabel.isHidden }
@@ -6091,10 +6430,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         updateSkipOverrideControls()
     }
 
-    internal func setConflictPolicyOverrideForTesting(_ override: ConflictPolicyOption?) {
-        selectConflictPolicyOverride(override)
-    }
-
     internal func setTransferMetadataOverrideForTesting(
         mode: ServerTransferMetadataOverrideMode,
         preserveTimestamps: Bool = true,
@@ -6108,6 +6443,74 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         uploadFileModeField.stringValue = uploadFileMode
         uploadFolderModeField.stringValue = uploadFolderMode
         updateMetadataOverrideControls()
+    }
+
+    internal var isAdvancedSectionExpandedForTesting: Bool { isAdvancedSectionExpanded }
+    internal var isKeepAliveControlVisibleForTesting: Bool { !keepAliveField.isHidden }
+    internal var isControlPersistControlVisibleForTesting: Bool { !controlPersistField.isHidden }
+    internal var isProxyModeControlVisibleForTesting: Bool { !proxyModePopUp.isHidden }
+    internal var isProxyHostControlVisibleForTesting: Bool { !proxyHostField.isHidden }
+    internal var currentMaxConcurrentInputForTesting: String { maxConcurrentField.stringValue }
+    internal var currentConnectTimeoutInputForTesting: String { connectTimeoutField.stringValue }
+    internal var currentKeepAliveInputForTesting: String { keepAliveField.stringValue }
+    internal var currentControlPersistInputForTesting: String { controlPersistField.stringValue }
+    internal var currentProxyModeForTesting: ServerProxyMode {
+        proxyModePopUp.selectedCase(from: ServerProxyMode.allCases) ?? .none
+    }
+    internal var currentProxyHostInputForTesting: String { proxyHostField.stringValue }
+    internal var currentProxyPortInputForTesting: String { proxyPortField.stringValue }
+    internal var currentProxyUserInputForTesting: String { proxyUserField.stringValue }
+    internal var currentProxyPassInputForTesting: String { proxyPassField.stringValue }
+
+    internal func setProtocolForTesting(_ kind: ServerProtocolKind) {
+        kindPopUp.selectCase(kind, in: ServerProtocolKind.allCases)
+        kindChanged()
+    }
+
+    internal func setAdvancedSectionExpandedForTesting(_ expanded: Bool) {
+        guard isAdvancedSectionExpanded != expanded else { return }
+        toggleAdvancedSectionClicked()
+    }
+
+    internal func setMaxConcurrentInputForTesting(_ value: String) {
+        maxConcurrentField.stringValue = value
+    }
+
+    internal func setConnectTimeoutInputForTesting(_ value: String) {
+        connectTimeoutField.stringValue = value
+    }
+
+    internal func setKeepAliveInputForTesting(_ value: String) {
+        keepAliveField.stringValue = value
+    }
+
+    internal func setControlPersistInputForTesting(_ value: String) {
+        controlPersistField.stringValue = value
+    }
+
+    internal func setProxyModeForTesting(_ mode: ServerProxyMode) {
+        proxyModePopUp.selectCase(mode, in: ServerProxyMode.allCases)
+        proxyModeChanged()
+    }
+
+    internal func setProxyHostInputForTesting(_ value: String) {
+        proxyHostField.stringValue = value
+    }
+
+    internal func setProxyPortInputForTesting(_ value: String) {
+        proxyPortField.stringValue = value
+    }
+
+    internal func setProxyUserInputForTesting(_ value: String) {
+        proxyUserField.stringValue = value
+    }
+
+    internal func setProxyPassInputForTesting(_ value: String) {
+        proxyPassField.stringValue = value
+    }
+
+    internal func buildValidatedConfigForTesting() -> Result<(ServerConnectionConfig, String?), FileOpError> {
+        buildValidatedConfig()
     }
 
     private var selectedConflictPolicyOverride: ConflictPolicyOption? {
@@ -6148,8 +6551,57 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         await activeTestTask?.value
     }
 
+    internal func setS3PresetForTesting(_ preset: S3ProviderPreset) {
+        s3PresetPopUp.selectCase(preset, in: S3ProviderPreset.allCases)
+        s3PresetChanged()
+    }
+
+    internal var currentS3PresetForTesting: S3ProviderPreset {
+        s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases) ?? .custom
+    }
+
+    internal func setS3SessionTokenInputForTesting(_ token: String) {
+        s3SessionTokenField.stringValue = token
+    }
+
+    internal var currentS3SessionTokenInputForTesting: String {
+        s3SessionTokenField.stringValue
+    }
+
+    internal var hostPlaceholderForTesting: String? {
+        hostField.placeholderString
+    }
+
+    internal var userLabelTextForTesting: String? {
+        userRowLabel?.stringValue
+    }
+
+    internal var passLabelTextForTesting: String? {
+        passRowLabel?.stringValue
+    }
+
+    internal var pathLabelTextForTesting: String? {
+        pathRowLabel?.stringValue
+    }
+
+    internal var userPlaceholderForTesting: String? {
+        userField.placeholderString
+    }
+
+    internal var passPlaceholderForTesting: String? {
+        passField.placeholderString
+    }
+
+    internal var pathPlaceholderForTesting: String? {
+        pathField.placeholderString
+    }
+
+    internal var userFieldForTesting: GotooCapsuleTextField { userField }
+    internal var passFieldForTesting: GotooCapsuleTextField { passField }
+    internal var pathFieldForTesting: GotooCapsuleTextField { pathField }
+
     public func triggerConnectForTesting() {
-        if connectionTesterForTesting != nil {
+        if connectionTesterForTesting != nil || connectionTesterWithSessionTokenForTesting != nil {
             connect()
             return
         }
@@ -6158,7 +6610,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         case .failure(let err):
             showStatus(err.message, color: theme.danger, isError: true)
         case .success(let (cfg, pwd)):
-            completeConnect(config: cfg, password: pwd)
+            let s3SessionToken: String? =
+                cfg.kind == .s3
+                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            completeConnect(config: cfg, password: pwd, sessionToken: s3SessionToken)
         }
     }
 
@@ -6185,6 +6641,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         uploadFileModeField.stringValue = ""
         uploadFolderModeField.stringValue = ""
         updateMetadataOverrideControls(relayout: false)
+        resetAdvancedFields()
         tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
         updateProtocolControls()
         refreshLocalityStatusHint()
@@ -6392,7 +6849,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let isFTP = (k == .ftp)
         let supportsSimpleTLS = (k == .webdav || isS3)
         tlsCheck.isHidden = !supportsSimpleTLS
-        allowInsecureTLSCheck.isHidden = !((k == .webdav && tlsCheck.isChecked) || (isFTP && selectedFTPTLSMode.usesTLS))
+        allowInsecureTLSCheck.isHidden = !(((k == .webdav || isS3) && tlsCheck.isChecked) || (isFTP && selectedFTPTLSMode.usesTLS))
         tsSSHCheck.isHidden = (k != .ssh)
         let usesSSH = (k == .sftp || k == .ssh)
         sshKeyLabel.isHidden = !usesSSH
@@ -6422,15 +6879,64 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         ftpASCIIExtensionsField.isHidden = !showFTPASCIIExtensions
         ftpCharsetLabel.isHidden = !isFTP
         ftpCharsetPopUp.isHidden = !isFTP
+        let userTitle: String
+        let passTitle: String
+        let pathTitle: String
         if isS3 {
+            userTitle = GotooL10n.text("connectServer.s3AccessKeyLabel", defaultValue: "Access Key ID")
+            passTitle = GotooL10n.text("connectServer.s3SecretKeyLabel", defaultValue: "Secret Access Key")
+            pathTitle = GotooL10n.text("connectServer.s3PrefixLabel", defaultValue: "Key Prefix")
             userField.placeholderString = GotooL10n.text("connectServer.s3AccessKeyPlaceholder", defaultValue: "Access Key ID")
             passField.placeholderString = GotooL10n.text("connectServer.s3SecretKeyPlaceholder", defaultValue: "Secret Access Key")
             pathField.placeholderString = GotooL10n.text("connectServer.s3PrefixPlaceholder", defaultValue: "Optional prefix, e.g. / or /backups")
+            if let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases), preset.isTemplateHost {
+                hostField.placeholderString = preset.defaultHost
+            } else {
+                hostField.placeholderString = GotooL10n.text(
+                    "connectServer.hostPlaceholder",
+                    defaultValue: "files.example.com or sftp://user@host/path"
+                )
+            }
         } else {
-            userField.placeholderString = "例如：root 或 ubuntu"
-            passField.placeholderString = "可选（使用 SSH 私钥时留空）"
-            pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
+            userTitle = GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username")
+            passTitle = GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password")
+            pathTitle = GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path")
+            userField.placeholderString = GotooL10n.text(
+                "connectServer.usernamePlaceholder",
+                defaultValue: "e.g. root or ubuntu"
+            )
+            passField.placeholderString = GotooL10n.text(
+                "connectServer.passwordPlaceholder",
+                defaultValue: "Optional (leave empty when using SSH key)"
+            )
+            pathField.placeholderString =
+                (k == .ssh)
+                ? GotooL10n.text(
+                    "connectServer.sshPathPlaceholder",
+                    defaultValue: "Optional working directory (e.g. ~/projects)"
+                )
+                : GotooL10n.text(
+                    "connectServer.basePathPlaceholder",
+                    defaultValue: "e.g. / or /srv/data"
+                )
+            hostField.placeholderString = GotooL10n.text(
+                "connectServer.hostPlaceholder",
+                defaultValue: "files.example.com or sftp://user@host/path"
+            )
         }
+        if let userRowLabel {
+            userRowLabel.stringValue = userTitle
+            GotooAccessibilityHelpers.associateLabel(userRowLabel, with: userField, fallbackLabel: userTitle)
+        }
+        if let passRowLabel {
+            passRowLabel.stringValue = passTitle
+            GotooAccessibilityHelpers.associateLabel(passRowLabel, with: passField, fallbackLabel: passTitle)
+        }
+        if let pathRowLabel {
+            pathRowLabel.stringValue = pathTitle
+            GotooAccessibilityHelpers.associateLabel(pathRowLabel, with: pathField, fallbackLabel: pathTitle)
+        }
+        updateAdvancedControlsVisibility()
         applyTextScale()
         if usesSSH {
             updateSSHPermissionBadge(announce: announce)
@@ -6446,6 +6952,77 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             : DropletExportService.unsupportedReason(for: k)
         refreshLocalityStatusHint(announce: announce)
         rebuildKeyViewLoopPreservingFirstResponder()
+    }
+
+    @objc private func toggleAdvancedSectionClicked() {
+        isAdvancedSectionExpanded.toggle()
+        updateAdvancedControlsVisibility()
+        applyTextScale()
+        rebuildKeyViewLoopPreservingFirstResponder()
+    }
+
+    private func proxyModeChanged() {
+        let mode = proxyModePopUp.selectedCase(from: ServerProxyMode.allCases) ?? .none
+        proxyPortField.placeholderString = "\(mode.defaultPort > 0 ? mode.defaultPort : 8080)"
+        updateAdvancedControlsVisibility()
+        applyTextScale()
+        rebuildKeyViewLoopPreservingFirstResponder()
+    }
+
+    private func updateAdvancedControlsVisibility() {
+        let kind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        let usesSSH = (kind == .sftp || kind == .ssh)
+        let supportsKeepAlive = (kind != .smb)
+        let supportsProxy = (kind != .smb)
+        let proxyMode = proxyModePopUp.selectedCase(from: ServerProxyMode.allCases) ?? .none
+        let showProxyDetails = isAdvancedSectionExpanded && supportsProxy && proxyMode != .none
+
+        advancedToggleBtn.symbolName = isAdvancedSectionExpanded ? "chevron.down" : "chevron.right"
+        maxConcurrentLabel.isHidden = !isAdvancedSectionExpanded
+        maxConcurrentField.isHidden = !isAdvancedSectionExpanded
+        connectTimeoutLabel.isHidden = !isAdvancedSectionExpanded
+        connectTimeoutField.isHidden = !isAdvancedSectionExpanded
+        keepAliveLabel.isHidden = !(isAdvancedSectionExpanded && supportsKeepAlive)
+        keepAliveField.isHidden = !(isAdvancedSectionExpanded && supportsKeepAlive)
+        controlPersistLabel.isHidden = !(isAdvancedSectionExpanded && usesSSH)
+        controlPersistField.isHidden = !(isAdvancedSectionExpanded && usesSSH)
+        proxyModeLabel.isHidden = !(isAdvancedSectionExpanded && supportsProxy)
+        proxyModePopUp.isHidden = !(isAdvancedSectionExpanded && supportsProxy)
+        proxyHostLabel.isHidden = !showProxyDetails
+        proxyHostField.isHidden = !showProxyDetails
+        proxyPortLabel.isHidden = !showProxyDetails
+        proxyPortField.isHidden = !showProxyDetails
+        proxyUserLabel.isHidden = !showProxyDetails
+        proxyUserField.isHidden = !showProxyDetails
+        proxyPassLabel.isHidden = !showProxyDetails
+        proxyPassField.isHidden = !showProxyDetails
+    }
+
+    private func resetAdvancedFields() {
+        isAdvancedSectionExpanded = false
+        maxConcurrentField.stringValue = ""
+        connectTimeoutField.stringValue = ""
+        keepAliveField.stringValue = ""
+        controlPersistField.stringValue = ""
+        proxyModePopUp.selectCase(.none, in: ServerProxyMode.allCases)
+        proxyHostField.stringValue = ""
+        proxyPortField.stringValue = ""
+        proxyPortField.placeholderString = "8080"
+        proxyUserField.stringValue = ""
+        proxyPassField.stringValue = ""
+    }
+
+    private func persistCustomProxyPasswordIfNeeded(for config: ServerConnectionConfig) {
+        if config.activeCustomProxy != nil {
+            let proxyPassword = proxyPassField.stringValue
+            if proxyPassword.isEmpty {
+                KeychainHelper.deleteProxyPassword(for: config.id)
+            } else {
+                KeychainHelper.saveProxyPassword(proxyPassword, for: config.id)
+            }
+        } else {
+            KeychainHelper.deleteProxyPassword(for: config.id)
+        }
     }
 
     private func refreshLocalityStatusHint(announce: Bool = true) {
@@ -6540,7 +7117,41 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         guard !host.isEmpty else {
             return .failure(FileOpError(message: "请输入主机地址或域名"))
         }
+        guard !host.contains("<") && !host.contains(">") else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.placeholderHost",
+                        defaultValue: "Replace the placeholder in Host with your actual endpoint hostname."
+                    )
+                )
+            )
+        }
         let kind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        if kind == .s3 {
+            let accessKey = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !accessKey.isEmpty else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.s3MissingAccessKey",
+                            defaultValue: "Please enter an S3 Access Key ID."
+                        )
+                    )
+                )
+            }
+            let secretKey = passField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !secretKey.isEmpty else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.s3MissingSecretKey",
+                            defaultValue: "Please enter an S3 Secret Access Key."
+                        )
+                    )
+                )
+            }
+        }
         let trimmedPort = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let port: Int
         if trimmedPort.isEmpty {
@@ -6605,7 +7216,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let ftpTLSMode = selectedFTPTLSMode
         let effectiveUseTLS = (kind == .ftp) ? ftpTLSMode.usesTLS : tlsCheck.isChecked
         let effectiveAllowInsecureTLS =
-            ((kind == .webdav && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
+            (((kind == .webdav || kind == .s3) && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
             && allowInsecureTLSCheck.isChecked
         let metadataMode =
             metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) ?? .inherit
@@ -6637,6 +7248,123 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             resolvedPreservePermissionsOverride = nil
             resolvedUploadFileModeOverride = nil
             resolvedUploadFolderModeOverride = nil
+        }
+
+        let rawMaxConcurrent = maxConcurrentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxConcurrentTransfers: Int?
+        if rawMaxConcurrent.isEmpty {
+            maxConcurrentTransfers = nil
+        } else if let parsed = Int(rawMaxConcurrent), (1...16).contains(parsed) {
+            maxConcurrentTransfers = parsed
+        } else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidMaxConcurrent",
+                        defaultValue: "Max connections must be a whole number between 1 and 16."
+                    )
+                )
+            )
+        }
+
+        let rawConnectTimeout = connectTimeoutField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let connectTimeoutSeconds: Int?
+        if rawConnectTimeout.isEmpty {
+            connectTimeoutSeconds = nil
+        } else if let parsed = Int(rawConnectTimeout), (1...300).contains(parsed) {
+            connectTimeoutSeconds = parsed
+        } else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidConnectTimeout",
+                        defaultValue: "Connect timeout must be a whole number between 1 and 300 seconds."
+                    )
+                )
+            )
+        }
+
+        let keepAliveIntervalSeconds: Int?
+        if kind == .smb {
+            keepAliveIntervalSeconds = nil
+        } else {
+            let rawKeepAlive = keepAliveField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawKeepAlive.isEmpty {
+                keepAliveIntervalSeconds = nil
+            } else if let parsed = Int(rawKeepAlive), (0...600).contains(parsed) {
+                keepAliveIntervalSeconds = parsed
+            } else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.invalidKeepAlive",
+                            defaultValue: "Keep-alive interval must be a whole number between 0 and 600 seconds."
+                        )
+                    )
+                )
+            }
+        }
+
+        let controlPersistSeconds: Int?
+        if usesSSH {
+            let rawControlPersist = controlPersistField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawControlPersist.isEmpty {
+                controlPersistSeconds = nil
+            } else if let parsed = Int(rawControlPersist), (10...3600).contains(parsed) {
+                controlPersistSeconds = parsed
+            } else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.invalidControlPersist",
+                            defaultValue: "ControlPersist must be a whole number between 10 and 3600 seconds."
+                        )
+                    )
+                )
+            }
+        } else {
+            controlPersistSeconds = nil
+        }
+
+        let validatedProxy: ServerProxyConfig?
+        if kind == .smb {
+            validatedProxy = nil
+        } else {
+            let selectedProxyMode = proxyModePopUp.selectedCase(from: ServerProxyMode.allCases) ?? .none
+            if selectedProxyMode == .none {
+                validatedProxy = nil
+            } else {
+                let rawProxyHost = proxyHostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawProxyPort = proxyPortField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let proxyPort: Int
+                if rawProxyPort.isEmpty {
+                    proxyPort = selectedProxyMode.defaultPort > 0 ? selectedProxyMode.defaultPort : 8080
+                } else if let parsed = Int(rawProxyPort) {
+                    proxyPort = parsed
+                } else {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text(
+                                "connectServer.error.invalidProxyPort",
+                                defaultValue: "Proxy port must be a number between 1 and 65535."
+                            )
+                        )
+                    )
+                }
+                let rawProxyUser = proxyUserField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidate = ServerProxyConfig(
+                    mode: selectedProxyMode,
+                    host: rawProxyHost,
+                    port: proxyPort,
+                    username: rawProxyUser.isEmpty ? nil : rawProxyUser
+                )
+                switch candidate.validated() {
+                case .success(let cleanProxy):
+                    validatedProxy = cleanProxy
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
         }
         let cfg = ServerConnectionConfig(
             id: serverID,
@@ -6673,7 +7401,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             ftpASCIIExtensions: kind == .ftp
                 ? ServerConnectionConfig.parseFTPASCIIExtensions(ftpASCIIExtensionsField.stringValue)
                 : ServerConnectionConfig.defaultFTPASCIIExtensions,
-            ftpCharacterEncoding: kind == .ftp ? selectedFTPCharacterEncoding : .utf8
+            ftpCharacterEncoding: kind == .ftp ? selectedFTPCharacterEncoding : .utf8,
+            maxConcurrentTransfers: maxConcurrentTransfers,
+            connectTimeoutSeconds: connectTimeoutSeconds,
+            keepAliveIntervalSeconds: keepAliveIntervalSeconds,
+            controlPersistSeconds: controlPersistSeconds,
+            customProxy: validatedProxy
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -6734,6 +7467,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         uploadFileModeField.stringValue = ""
         uploadFolderModeField.stringValue = ""
         updateMetadataOverrideControls(relayout: false)
+        resetAdvancedFields()
         lastValidationError = nil
         statusLabel.stringValue = ""
         statusLabel.toolTip = nil
@@ -6776,15 +7510,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            let s3SessionToken: String? =
+                cfg.kind == .s3
+                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let testerWithToken = connectionTesterWithSessionTokenForTesting
             let tester = connectionTesterForTesting
             activeTestTask = Task { @MainActor [weak self] in
                 let res: Result<String, FileOpError>
-                if let tester {
+                if let testerWithToken {
+                    res = await testerWithToken(cfg, pwd, s3SessionToken, route, localIdentity)
+                } else if let tester {
                     res = await tester(cfg, pwd, route, localIdentity)
                 } else {
                     res = await NetworkService.testConnection(
                         config: cfg,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: route,
                         localIdentity: localIdentity
                     )
@@ -6863,7 +7605,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = cfg.webURL ?? ""
         webRootPathField.stringValue = cfg.webRootPath ?? ""
         proxyJumpField.stringValue = cfg.proxyJump ?? ""
-        s3PresetPopUp.selectCase(.custom, in: S3ProviderPreset.allCases)
+        let inferredS3Preset: S3ProviderPreset =
+            cfg.kind == .s3 ? S3ProviderPreset.infer(from: cfg.host, port: cfg.port) : .custom
+        s3PresetPopUp.selectCase(inferredS3Preset, in: S3ProviderPreset.allCases)
         s3RegionField.stringValue = cfg.s3Region ?? "us-east-1"
         s3BucketField.stringValue = cfg.s3Bucket ?? ""
         s3SessionTokenField.stringValue = (cfg.kind == .s3 ? S3Client.loadSessionToken(for: cfg) : nil) ?? ""
@@ -6887,6 +7631,25 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
         tsSSHCheck.isChecked = cfg.useTailscaleSSH
         passField.stringValue = KeychainHelper.loadPassword(account: cfg.id.uuidString) ?? ""
+        maxConcurrentField.stringValue = cfg.maxConcurrentTransfers.map(String.init) ?? ""
+        connectTimeoutField.stringValue = cfg.connectTimeoutSeconds.map(String.init) ?? ""
+        keepAliveField.stringValue = cfg.keepAliveIntervalSeconds.map(String.init) ?? ""
+        controlPersistField.stringValue = cfg.controlPersistSeconds.map(String.init) ?? ""
+        if let proxy = cfg.customProxy, proxy.mode != .none {
+            proxyModePopUp.selectCase(proxy.mode, in: ServerProxyMode.allCases)
+            proxyHostField.stringValue = proxy.host
+            proxyPortField.stringValue = "\(proxy.port)"
+            proxyPortField.placeholderString = "\(proxy.mode.defaultPort > 0 ? proxy.mode.defaultPort : 8080)"
+            proxyUserField.stringValue = proxy.username ?? ""
+            proxyPassField.stringValue = KeychainHelper.loadProxyPassword(for: cfg.id) ?? ""
+        } else {
+            proxyModePopUp.selectCase(.none, in: ServerProxyMode.allCases)
+            proxyHostField.stringValue = ""
+            proxyPortField.stringValue = ""
+            proxyPortField.placeholderString = "8080"
+            proxyUserField.stringValue = ""
+            proxyPassField.stringValue = ""
+        }
         reloadSSHKeys(selecting: cfg.sshIdentityFile)
         updateProtocolControls()
     }
@@ -6947,11 +7710,25 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     @objc private func s3PresetChanged() {
-        guard let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases), preset != .custom else {
+        guard let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases) else {
             return
         }
-        if !preset.defaultHost.isEmpty {
+        guard preset != .custom else {
+            hostField.placeholderString = GotooL10n.text(
+                "connectServer.hostPlaceholder",
+                defaultValue: "files.example.com or sftp://user@host/path"
+            )
+            return
+        }
+        if preset.isTemplateHost {
+            hostField.stringValue = ""
+            hostField.placeholderString = preset.defaultHost
+        } else if !preset.defaultHost.isEmpty {
             hostField.stringValue = preset.defaultHost
+            hostField.placeholderString = GotooL10n.text(
+                "connectServer.hostPlaceholder",
+                defaultValue: "files.example.com or sftp://user@host/path"
+            )
         }
         portField.stringValue = "\(preset.defaultPort)"
         s3RegionField.stringValue = preset.defaultRegion
@@ -7040,6 +7817,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             return
         case .success(let (cfg, pwd)):
             AppState.shared.saveServer(cfg, password: pwd)
+            persistCustomProxyPasswordIfNeeded(for: cfg)
             if cfg.kind == .s3 {
                 let token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 S3Client.saveSessionToken(token.isEmpty ? nil : token, for: cfg)
@@ -7052,15 +7830,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
     }
 
-    private func completeConnect(config: ServerConnectionConfig, password: String?) {
+    private func completeConnect(config: ServerConnectionConfig, password: String?, sessionToken: String? = nil) {
         lastValidationError = nil
+        let trimmedToken = config.kind == .s3 ? sessionToken?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let effectiveSessionToken = (trimmedToken?.isEmpty == false) ? trimmedToken : nil
         if saveServerCheck.isChecked {
             AppState.shared.saveServer(config, password: password)
+            persistCustomProxyPasswordIfNeeded(for: config)
             if config.kind == .s3 {
-                let token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                S3Client.saveSessionToken(token.isEmpty ? nil : token, for: config)
+                S3Client.saveSessionToken(effectiveSessionToken, for: config)
             }
         }
+        onConnectWithSessionToken?(config, password, effectiveSessionToken)
         onConnect?(config, password)
         window?.close()
     }
@@ -7084,6 +7865,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             }
             lastValidationError = nil
             AppState.shared.saveServer(cfg, password: pwd)
+            persistCustomProxyPasswordIfNeeded(for: cfg)
             editingServerID = cfg.id
             editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
             editingCustomSkipRules = cfg.customSkipRules
@@ -7107,15 +7889,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            let s3SessionToken: String? =
+                cfg.kind == .s3
+                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let testerWithToken = connectionTesterWithSessionTokenForTesting
             let tester = connectionTesterForTesting
             activeTestTask = Task { @MainActor [weak self] in
                 let res: Result<String, FileOpError>
-                if let tester {
+                if let testerWithToken {
+                    res = await testerWithToken(cfg, pwd, s3SessionToken, route, localIdentity)
+                } else if let tester {
                     res = await tester(cfg, pwd, route, localIdentity)
                 } else {
                     res = await NetworkService.testConnection(
                         config: cfg,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: route,
                         localIdentity: localIdentity
                     )
@@ -7127,7 +7917,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 self.connectBtn.isEnabled = true
                 switch res {
                 case .success:
-                    self.completeConnect(config: cfg, password: pwd)
+                    self.completeConnect(config: cfg, password: pwd, sessionToken: s3SessionToken)
                 case .failure(let err):
                     self.showStatus("✗ \(err.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
                     if let mismatch = err.sshHostKeyMismatch {

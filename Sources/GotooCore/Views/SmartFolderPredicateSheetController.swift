@@ -3540,14 +3540,6 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     internal var rawPredicateDetailLabelForTesting: NSTextField { rawPredicateDetailLabel }
     internal var replaceRawPredicateButtonForTesting: GotooPillButton { replaceRawPredicateButton }
 
-    internal func renderedGroupErrorLabelForTesting(groupID: UUID) -> NSTextField? {
-        renderedGroupsByID[groupID]?.emptyErrorLabel
-    }
-
-    internal func renderedGroupErrorIconForTesting(groupID: UUID) -> GotooCenteredSymbolView? {
-        renderedGroupsByID[groupID]?.emptyErrorIcon
-    }
-
     internal func renderedRowErrorLabelForTesting(rowID: UUID) -> NSTextField? {
         renderedRowsByID[rowID]?.errorLabel
     }

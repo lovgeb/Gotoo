@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Flipped container view used as the document view inside `QuickLaunchEditorSheetController`'s form scroll view.
 @MainActor
@@ -18,6 +19,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
     public let nameField = GotooCapsuleTextField(frame: .zero)
     public let kindSegment: GotooSegmentedPill
     public let targetField = GotooCapsuleTextField(frame: .zero)
+    public let chooseAppButton: GotooPillButton
     public let argumentsField = GotooCapsuleTextField(frame: .zero)
     public let executionModePopUp = GotooPopUpButton(frame: .zero)
     public let refreshToggle: GotooToggleSwitch
@@ -34,8 +36,9 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
     internal var formScrollViewForTesting: NSScrollView { formScrollView }
     internal var shortcutLabelForTesting: NSTextField { shortcutLabel }
     internal var refreshLabelForTesting: NSTextField { refreshLabel }
+    internal var targetLabelForTesting: NSTextField { targetLabel }
 
-    private let existingItem: QuickLaunchItem
+    private let existingItem: QuickLaunchItem?
     private let allQuickLaunchItems: [QuickLaunchItem]
     private var selectedKind: QuickLaunchKind
     private var selectedExecutionMode: QuickLaunchExecutionMode
@@ -60,15 +63,18 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
     private let formDocumentView = QuickLaunchFlippedFormView(frame: .zero)
     private let footerDivider = HairlineView(frame: .zero)
 
-    public init(existing: QuickLaunchItem, allQuickLaunchItems: [QuickLaunchItem]) {
+    public init(existing: QuickLaunchItem?, allQuickLaunchItems: [QuickLaunchItem]) {
         self.existingItem = existing
         self.allQuickLaunchItems = allQuickLaunchItems
-        self.selectedKind = existing.kind
-        self.selectedExecutionMode = existing.executionMode
-        self.refreshPanesOnExit = existing.refreshPanesOnExit
-        self.recordedShortcut = existing.shortcut
+        self.selectedKind = existing?.kind ?? .shellCommand
+        self.selectedExecutionMode = existing?.executionMode ?? .background
+        self.refreshPanesOnExit = existing?.refreshPanesOnExit ?? true
+        self.recordedShortcut = existing?.shortcut
 
-        let winTitle = GotooL10n.text("prefs.quickLaunch.editor.title", defaultValue: "Edit Quick Launch Item")
+        let winTitle =
+            existing != nil
+            ? GotooL10n.text("prefs.quickLaunch.editor.title", defaultValue: "Edit Quick Launch Item")
+            : GotooL10n.text("prefs.quickLaunch.editor.addTitle", defaultValue: "Add Quick Launch Item")
         self.headingLabel = NSTextField.gotooOpticallyCenteredLabel(
             winTitle,
             font: DesignTokens.fontTitle(14)
@@ -84,6 +90,10 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         self.targetLabel = NSTextField.gotooOpticallyCenteredLabel(
             GotooL10n.text("prefs.quickLaunch.editor.fieldTarget", defaultValue: "Command or Application Path"),
             font: DesignTokens.fontSmall(11.5)
+        )
+        self.chooseAppButton = GotooPillButton(
+            title: GotooL10n.text("prefs.quickLaunch.editor.chooseApp", defaultValue: "Choose App…"),
+            style: .neutral
         )
         self.argsLabel = NSTextField.gotooOpticallyCenteredLabel(
             GotooL10n.text("prefs.quickLaunch.editor.fieldArguments", defaultValue: "Arguments (Optional)"),
@@ -114,7 +124,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             QuickLaunchKind.shellCommand.localizedTitle,
             QuickLaunchKind.application.localizedTitle,
         ])
-        self.refreshToggle = GotooToggleSwitch(isOn: existing.refreshPanesOnExit)
+        self.refreshToggle = GotooToggleSwitch(isOn: existing?.refreshPanesOnExit ?? true)
         self.shortcutButton = GotooPillButton(title: "", style: .neutral)
         self.clearShortcutButton = GotooPillButton(
             title: GotooL10n.text("prefs.quickLaunch.editor.clearShortcut", defaultValue: "Clear"),
@@ -171,7 +181,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         formDocumentView.addSubview(nameLabel)
         formDocumentView.addSubview(kindLabel)
 
-        nameField.stringValue = existingItem.name
+        nameField.stringValue = existingItem?.name ?? ""
         nameField.placeholderString = GotooL10n.text(
             "prefs.locations.quickLaunchNamePlaceholder",
             defaultValue: "Display name, e.g. Git Status / Preview Script"
@@ -190,10 +200,10 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         }
         formDocumentView.addSubview(kindSegment)
 
-        // Row 2: Target
+        // Row 2: Target + Choose App (Application mode)
         formDocumentView.addSubview(targetLabel)
 
-        targetField.stringValue = existingItem.target
+        targetField.stringValue = existingItem?.target ?? ""
         targetField.placeholderString = GotooL10n.text(
             "prefs.locations.quickLaunchTargetPlaceholder",
             defaultValue: "Command or app path, e.g. open -a Fork $folder"
@@ -203,10 +213,14 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         GotooAccessibilityHelpers.associateLabel(targetLabel, with: targetField, fallbackLabel: targetLabel.stringValue)
         formDocumentView.addSubview(targetField)
 
+        chooseAppButton.target = self
+        chooseAppButton.action = #selector(chooseAppAction)
+        formDocumentView.addSubview(chooseAppButton)
+
         // Row 3: Arguments + Macros Hint
         formDocumentView.addSubview(argsLabel)
 
-        argumentsField.stringValue = existingItem.arguments
+        argumentsField.stringValue = existingItem?.arguments ?? ""
         argumentsField.placeholderString = GotooL10n.text(
             "prefs.quickLaunch.editor.argumentsPlaceholder",
             defaultValue: "e.g. -av --progress $files $target_folder"
@@ -279,7 +293,9 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
         DispatchQueue.main.async { [weak self] in
             guard let self, let win = self.window else { return }
-            win.makeFirstResponder(self.nameField.textField)
+            if win.firstResponder == nil || win.firstResponder === win || win.firstResponder === win.contentView {
+                win.makeFirstResponder(self.nameField.textField)
+            }
         }
     }
 
@@ -303,6 +319,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
         nameField.applyTheme()
         targetField.applyTheme()
+        chooseAppButton.applyTheme()
         argumentsField.applyTheme()
         kindSegment.applyTheme()
         executionModePopUp.applyTheme()
@@ -339,6 +356,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         executionModePopUp.applyTextScale()
 
         let buttonFont = DesignTokens.fontBody(12.5)
+        chooseAppButton.font = buttonFont
         shortcutButton.font = buttonFont
         clearShortcutButton.font = buttonFont
         cancelButton.font = buttonFont
@@ -386,9 +404,11 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         let toggleH = max(DesignTokens.minPointerTarget, ceil(toggleIntrinsic.height))
 
         let rawKindW = max(GotooScaledSheetLayout.textHeight(176), ceil(kindSegment.intrinsicContentSize.width))
+        let chooseAppW = GotooScaledSheetLayout.buttonWidth(for: chooseAppButton, minimum: 100, extraPadding: 12)
         let clearW = GotooScaledSheetLayout.buttonWidth(for: clearShortcutButton, minimum: 68, extraPadding: 12)
         let saveW = GotooScaledSheetLayout.buttonWidth(for: saveButton, minimum: 84, extraPadding: 12)
         let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelButton, minimum: 76, extraPadding: 12)
+        let row2ControlH = max(monoFieldH, btnH)
 
         let headerTopPad: CGFloat = 16
         let headerBottomPad = GotooScaledSheetLayout.rowSpacing(10)
@@ -401,8 +421,8 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             var y: CGFloat = 4
             // Row 1: Name + Kind
             y += fieldLblH + labelGap + max(fieldH, segH) + rowGap
-            // Row 2: Target
-            y += fieldLblH + labelGap + monoFieldH + rowGap
+            // Row 2: Target (+ Choose App in Application mode)
+            y += fieldLblH + labelGap + row2ControlH + rowGap
             // Row 3: Arguments + varsHint
             y += fieldLblH + labelGap + monoFieldH + smallGap
             let varsHintH = GotooScaledSheetLayout.wrappingTextHeight(
@@ -441,10 +461,14 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
         if resizeWindow {
             let minNameW = GotooScaledSheetLayout.textHeight(200)
+            let minTargetW = GotooScaledSheetLayout.textHeight(200)
             let minRecordW = GotooScaledSheetLayout.textHeight(220)
             let desiredContentW = max(
                 GotooScaledSheetLayout.textHeight(520) - pad * 2,
-                max(minNameW + colGap + rawKindW, max(minRecordW + smallGap + clearW, cancelW + colGap + saveW))
+                max(
+                    max(minNameW + colGap + rawKindW, minTargetW + smallGap + chooseAppW),
+                    max(minRecordW + smallGap + clearW, cancelW + colGap + saveW)
+                )
             )
             let desiredW = desiredContentW + pad * 2
             let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
@@ -515,11 +539,24 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         )
         y += row1ControlH + rowGap
 
-        // Row 2: Target
+        // Row 2: Target (+ Choose App in Application mode)
         targetLabel.frame = NSRect(x: pad, y: y, width: contentW, height: fieldLblH)
         y += fieldLblH + labelGap
-        targetField.frame = NSRect(x: pad, y: y, width: contentW, height: monoFieldH)
-        y += monoFieldH + rowGap
+        if chooseAppButton.isHidden {
+            targetField.frame = NSRect(x: pad, y: y + floor((row2ControlH - monoFieldH) / 2), width: contentW, height: monoFieldH)
+            chooseAppButton.frame = .zero
+        } else {
+            let fittedChooseW = min(chooseAppW, max(DesignTokens.minPointerTarget, contentW - 140 - smallGap))
+            let targetW = max(140, contentW - fittedChooseW - smallGap)
+            targetField.frame = NSRect(x: pad, y: y + floor((row2ControlH - monoFieldH) / 2), width: targetW, height: monoFieldH)
+            chooseAppButton.frame = NSRect(
+                x: pad + targetW + smallGap,
+                y: y + floor((row2ControlH - btnH) / 2),
+                width: fittedChooseW,
+                height: btnH
+            )
+        }
+        y += row2ControlH + rowGap
 
         // Row 3: Arguments + Macros Hint
         argsLabel.frame = NSRect(x: pad, y: y, width: contentW, height: fieldLblH)
@@ -594,13 +631,63 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
     private func updateShellControlsEnabled(rebuildLoop: Bool = true) {
         let isShell = (selectedKind == .shellCommand)
-        let changed = (executionModePopUp.isEnabled != isShell) || (refreshToggle.isEnabled != isShell)
+        let isApp = !isShell
+        let changed =
+            (executionModePopUp.isEnabled != isShell)
+            || (refreshToggle.isEnabled != isShell)
+            || (chooseAppButton.isHidden != isShell)
+
+        targetLabel.stringValue =
+            isShell
+            ? GotooL10n.text("prefs.quickLaunch.editor.fieldTargetShell", defaultValue: "Shell Command")
+            : GotooL10n.text("prefs.quickLaunch.editor.fieldTargetApplication", defaultValue: "Application Path")
+        targetField.placeholderString =
+            isShell
+            ? GotooL10n.text(
+                "prefs.locations.quickLaunchTargetPlaceholder",
+                defaultValue: "Command or app path, e.g. open -a Fork $folder"
+            )
+            : GotooL10n.text(
+                "prefs.quickLaunch.editor.appTargetPlaceholder",
+                defaultValue: "e.g. /Applications/Fork.app"
+            )
+        GotooAccessibilityHelpers.associateLabel(targetLabel, with: targetField, fallbackLabel: targetLabel.stringValue)
+
+        let previousResponder = window?.firstResponder
+        chooseAppButton.isHidden = isShell
+        chooseAppButton.isEnabled = isApp
         executionModePopUp.isEnabled = isShell
         executionModePopUp.alphaValue = isShell ? 1.0 : 0.45
         refreshToggle.isEnabled = isShell
         refreshToggle.alphaValue = isShell ? 1.0 : 0.45
+
         if rebuildLoop && changed {
-            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: kindSegment)
+            layoutControls(resizeWindow: false)
+            rebuildKeyViewLoopPreservingFirstResponder(
+                fallbackFirstResponder: kindSegment,
+                previousFirstResponder: previousResponder
+            )
+        }
+    }
+
+    @objc private func chooseAppAction() {
+        let panel = NSOpenPanel()
+        panel.title = GotooL10n.text("prefs.quickLaunch.editor.chooseAppTitle", defaultValue: "Choose Application")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.targetField.stringValue = appURL.path
+            if self.nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.nameField.stringValue = QuickLaunchService.displayNameForApp(at: appURL.path)
+            }
+            self.updateSaveEnabled()
         }
     }
 
@@ -638,11 +725,15 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             )
         )
 
+        let previousResponder = window?.firstResponder
         let shouldEnableClear = recordedShortcut != nil && !isRecordingShortcut
         let clearChanged = (clearShortcutButton.isEnabled != shouldEnableClear)
         clearShortcutButton.isEnabled = shouldEnableClear
         if rebuildLoop && clearChanged {
-            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: shortcutButton)
+            rebuildKeyViewLoopPreservingFirstResponder(
+                fallbackFirstResponder: shortcutButton,
+                previousFirstResponder: previousResponder
+            )
         }
     }
 
@@ -743,7 +834,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         let settings = AppState.shared.settings
         if let conflict = QuickLaunchService.findShortcutConflict(
             for: binding,
-            excludingItemID: existingItem.id,
+            excludingItemID: existingItem?.id,
             quickLaunchItems: allQuickLaunchItems,
             preset: settings.shortcutPreset,
             customShortcuts: settings.customShortcuts
@@ -835,9 +926,13 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         let hasTarget = !targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let shouldEnable = hasName && hasTarget
         if saveButton.isEnabled != shouldEnable {
+            let previousResponder = window?.firstResponder
             saveButton.isEnabled = shouldEnable
             if rebuildLoop {
-                rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: cancelButton)
+                rebuildKeyViewLoopPreservingFirstResponder(
+                    fallbackFirstResponder: cancelButton,
+                    previousFirstResponder: previousResponder
+                )
             }
         }
     }
@@ -862,21 +957,21 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         guard !trimmedName.isEmpty, !trimmedTarget.isEmpty else { return }
         let trimmedArgs = argumentsField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSymbol: String
-        if existingItem.kind == selectedKind {
-            resolvedSymbol = existingItem.symbolName
+        if let existing = existingItem, existing.kind == selectedKind {
+            resolvedSymbol = existing.symbolName
         } else {
             resolvedSymbol = (selectedKind == .application) ? "app.badge" : "terminal.fill"
         }
 
         didFinish = true
         resultItem = QuickLaunchItem(
-            id: existingItem.id,
+            id: existingItem?.id ?? UUID(),
             name: trimmedName,
             kind: selectedKind,
             target: trimmedTarget,
             arguments: trimmedArgs,
             symbolName: resolvedSymbol,
-            isEnabled: existingItem.isEnabled,
+            isEnabled: existingItem?.isEnabled ?? true,
             executionMode: selectedExecutionMode,
             shortcut: recordedShortcut,
             refreshPanesOnExit: refreshPanesOnExit

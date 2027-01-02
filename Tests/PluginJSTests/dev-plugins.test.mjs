@@ -482,7 +482,7 @@ async function flushMicrotasks(turns = 8) {
   }
 }
 
-function createMockElement(tagName, id = "") {
+function createMockElement(tagName, id = "", ownerDocument = null) {
   const listeners = new Map();
   const attributes = new Map();
   const classes = new Set();
@@ -490,6 +490,8 @@ function createMockElement(tagName, id = "") {
   const el = {
     tagName: String(tagName || "div").toUpperCase(),
     id,
+    ownerDocument,
+    parentElement: null,
     children: [],
     dataset: {},
     style: {},
@@ -547,18 +549,52 @@ function createMockElement(tagName, id = "") {
     removeAttribute(name) {
       attributes.delete(name);
     },
+    contains(target) {
+      if (!target) return false;
+      if (target === this) return true;
+      for (const child of this.children) {
+        if (child && typeof child.contains === "function" && child.contains(target)) {
+          return true;
+        }
+      }
+      return false;
+    },
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (matchesSelector(cur, selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    focus() {
+      if (this.ownerDocument) {
+        this.ownerDocument.activeElement = this;
+      }
+    },
     appendChild(child) {
       if (child && child.__isFragment) {
         for (const item of child.children) {
+          item.parentElement = this;
           this.children.push(item);
         }
         child.children.length = 0;
         return child;
       }
+      if (child) {
+        child.parentElement = this;
+      }
       this.children.push(child);
       return child;
     },
     replaceChildren(...nodes) {
+      const doc = this.ownerDocument;
+      if (doc && doc.activeElement && doc.activeElement !== this && this.contains(doc.activeElement)) {
+        doc.activeElement = doc.body || null;
+      }
+      for (const child of this.children) {
+        if (child) child.parentElement = null;
+      }
       this.children.length = 0;
       for (const node of nodes) {
         this.appendChild(node);
@@ -649,31 +685,26 @@ function bootAIAgentsApp(bridge) {
     "configs-list",
     "toast",
     "toast-message",
-    "toast-action-btn"
+    "toast-action-btn",
+    "toast-dismiss-btn"
   ];
-  const elements = new Map();
-  for (const id of ids) {
-    const el = createMockElement("div", id);
-    if (id === "launcher-popover" || id === "launcher-install-box" || id === "toast" || id === "toast-action-btn") {
-      el.hidden = true;
-    }
-    elements.set(id, el);
-  }
-
   const docListeners = new Map();
   const winListeners = new Map();
+  const elements = new Map();
 
   const documentMock = {
     readyState: "complete",
     documentElement: { lang: "en", dataset: {} },
+    body: null,
+    activeElement: null,
     getElementById(id) {
       return elements.get(id) || null;
     },
     createElement(tag) {
-      return createMockElement(tag);
+      return createMockElement(tag, "", documentMock);
     },
     createElementNS(_ns, tag) {
-      return createMockElement(tag);
+      return createMockElement(tag, "", documentMock);
     },
     createDocumentFragment() {
       return {
@@ -684,6 +715,9 @@ function bootAIAgentsApp(bridge) {
           return child;
         }
       };
+    },
+    contains(node) {
+      return Boolean(documentMock.body && documentMock.body.contains(node));
     },
     querySelectorAll() {
       return [];
@@ -700,6 +734,69 @@ function bootAIAgentsApp(bridge) {
     }
   };
 
+  const bodyEl = createMockElement("body", "", documentMock);
+  documentMock.body = bodyEl;
+  documentMock.activeElement = bodyEl;
+
+  for (const id of ids) {
+    const tag = id.endsWith("-btn") ? "button" : "div";
+    const el = createMockElement(tag, id, documentMock);
+    if (
+      id === "launcher-popover" ||
+      id === "launcher-install-box" ||
+      id === "toast" ||
+      id === "toast-action-btn" ||
+      id === "toast-dismiss-btn"
+    ) {
+      el.hidden = true;
+    }
+    elements.set(id, el);
+  }
+
+  // Wire mock DOM hierarchy so contains(), closest(), and document.contains() work faithfully
+  const appEl = elements.get("app");
+  bodyEl.appendChild(appEl);
+  for (const id of [
+    "workspace-pill",
+    "launch-agent-btn",
+    "copy-setup-btn",
+    "refresh-btn",
+    "launcher-popover",
+    "usage-range-bar",
+    "usage-body",
+    "localhost-count",
+    "localhost-list",
+    "mcp-count",
+    "mcp-list",
+    "configs-count",
+    "configs-list",
+    "toast"
+  ]) {
+    appEl.appendChild(elements.get(id));
+  }
+  elements.get("workspace-pill").appendChild(elements.get("workspace-name"));
+  elements.get("launcher-popover").appendChild(elements.get("launcher-close-btn"));
+  elements.get("launcher-popover").appendChild(elements.get("launcher-list"));
+  elements.get("launcher-popover").appendChild(elements.get("launcher-install-box"));
+  elements.get("toast").appendChild(elements.get("toast-message"));
+  elements.get("toast").appendChild(elements.get("toast-action-btn"));
+  elements.get("toast").appendChild(elements.get("toast-dismiss-btn"));
+
+  for (const range of ["today", "week", "month"]) {
+    const pill = createMockElement("button", `usage-range-${range}`, documentMock);
+    pill.className = range === "today" ? "range-pill is-active" : "range-pill";
+    pill.setAttribute("role", "tab");
+    pill.setAttribute("aria-selected", range === "today" ? "true" : "false");
+    pill.setAttribute("aria-controls", "usage-body");
+    pill.setAttribute("tabindex", range === "today" ? "0" : "-1");
+    pill.dataset.range = range;
+    elements.get("usage-range-bar").appendChild(pill);
+    elements.set(pill.id, pill);
+  }
+
+  const pendingTimers = new Map();
+  let nextTimerId = 1;
+
   const windowMock = {
     innerWidth: 320,
     gotoo: bridge,
@@ -714,11 +811,15 @@ function bootAIAgentsApp(bridge) {
     globalThis: windowMock,
     document: documentMock,
     navigator: { language: "en" },
-    setTimeout: (fn) => {
-      void fn;
-      return 1;
+    Date,
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      pendingTimers.set(id, { fn, ms });
+      return id;
     },
-    clearTimeout: () => {},
+    clearTimeout: (id) => {
+      pendingTimers.delete(id);
+    },
     Promise,
     Array,
     Object,
@@ -731,7 +832,7 @@ function bootAIAgentsApp(bridge) {
   vm.runInContext(i18nCode, context);
   vm.runInContext(appCode, context);
 
-  return { elements, document: documentMock, window: windowMock };
+  return { elements, document: documentMock, window: windowMock, pendingTimers };
 }
 
 test("ai-agents surfaces usageError as role=alert with retry and isolates partial inspect failures", async () => {
@@ -1040,6 +1141,466 @@ test("ai-agents style.css defines disabled states for mini-btn and launcher-item
   const css = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/style.css"), "utf8");
   assert.match(css, /\.mini-btn:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
   assert.match(css, /\.launcher-item:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
+});
+
+test("ai-agents HTML, CSS, i18n, and dynamic list roles satisfy WCAG 2.2 landmark, heading, and list semantics", async () => {
+  const root = path.join(BUILTIN_DIR, "ai-agents/ui");
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(root, "style.css"), "utf8");
+  const i18nMod = await import(path.join(root, "i18n.js"));
+  const i18n = i18nMod.default || i18nMod;
+
+  assert.match(html, /<main[^>]*>[\s\S]*?<h1 class="sr-only" data-i18n="app\.title">/);
+  assert.match(css, /\.sr-only\s*\{/);
+  assert.match(html, /id="launch-agent-btn"[\s\S]*?aria-haspopup="dialog"/);
+  assert.match(html, /id="launcher-install-box"[\s\S]*?aria-live="polite"/);
+  assert.match(html, /id="usage-range-bar"[\s\S]*?data-i18n-aria-label="usage\.range\.ariaLabel"/);
+  assert.match(html, /id="usage-body"[\s\S]*?role="tabpanel"[\s\S]*?aria-labelledby="usage-range-today"/);
+  assert.match(html, /id="toast-dismiss-btn"[\s\S]*?data-i18n="action\.dismiss"/);
+
+  for (const key of ["usage.range.ariaLabel", "usage.group.ariaLabel", "action.dismiss"]) {
+    assert.ok(i18n.DICTIONARIES.en[key], `missing en key ${key}`);
+    assert.ok(i18n.DICTIONARIES["zh-Hans"][key], `missing zh-Hans key ${key}`);
+  }
+
+  let hasItems = false;
+  const bridge = {
+    locale: "en",
+    localhost: {
+      list: async () => ({
+        servers: hasItems
+          ? [{ pid: 11, port: 3000, processName: "node", url: "http://localhost:3000", canStop: true }]
+          : []
+      })
+    },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/demo",
+        workspaceName: "demo",
+        configs: hasItems
+          ? [{ relativePath: "CLAUDE.md", absolutePath: "/tmp/demo/CLAUDE.md", agent: "claudeCode", kind: "instructions" }]
+          : [],
+        mcpServers: hasItems
+          ? [{ id: "mcp-1", name: "gotoo", transport: "stdio", configPath: "/tmp/demo/.mcp.json", clientId: "claudeCode", scope: "workspace" }]
+          : [],
+        launchableAgents: [],
+        shareTargets: []
+      }),
+      usage: async () => null
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  // Empty state: role="list" must be omitted when displaying .empty-note
+  assert.equal(elements.get("localhost-list").getAttribute("role"), null);
+  assert.equal(elements.get("mcp-list").getAttribute("role"), null);
+  assert.equal(elements.get("configs-list").getAttribute("role"), null);
+
+  // Populated state: role="list" must be present when rendering role="listitem" cards
+  hasItems = true;
+  elements.get("refresh-btn").click();
+  await flushMicrotasks();
+  assert.equal(elements.get("localhost-list").getAttribute("role"), "list");
+  assert.equal(elements.get("mcp-list").getAttribute("role"), "list");
+  assert.equal(elements.get("configs-list").getAttribute("role"), "list");
+});
+
+test("ai-agents launcher manages focus on open/close, supports arrow-key navigation, and preserves focus on uninstalled agents", async () => {
+  let workspacePath = null;
+  const bridge = {
+    locale: "en",
+    localhost: { list: async () => ({ servers: [] }) },
+    agents: {
+      inspect: async () => ({
+        workspacePath,
+        workspaceName: workspacePath ? "demo" : null,
+        configs: [],
+        mcpServers: [],
+        launchableAgents: [
+          { agent: "claudeCode", displayName: "Claude Code", binaryName: "claude", installed: true, installCommand: "" },
+          { agent: "codex", displayName: "Codex", binaryName: "codex", installed: false, installCommand: "npm i -g @openai/codex" },
+          { agent: "geminiCLI", displayName: "Gemini CLI", binaryName: "gemini", installed: false, installCommand: "npm i -g @google/gemini-cli" }
+        ],
+        shareTargets: []
+      }),
+      usage: async () => null
+    }
+  };
+
+  const { elements, document } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  // Opening launcher with no workspace removes role="menu" and focuses close button
+  elements.get("launch-agent-btn").click();
+  assert.equal(elements.get("launcher-list").getAttribute("role"), null, "empty launcher list must not have role=menu");
+  assert.equal(document.activeElement, elements.get("launcher-close-btn"), "empty launcher should focus close button");
+
+  // Escape restores focus to #launch-agent-btn when focus was inside popover
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(elements.get("launcher-popover").hidden, true);
+  assert.equal(document.activeElement, elements.get("launch-agent-btn"), "Escape must restore focus to #launch-agent-btn");
+
+  // Now set a workspace and refresh
+  workspacePath = "/tmp/demo";
+  elements.get("refresh-btn").click();
+  await flushMicrotasks();
+
+  elements.get("launch-agent-btn").click();
+  const launcherList = elements.get("launcher-list");
+  assert.equal(launcherList.getAttribute("role"), "menu");
+  const items = launcherList.querySelectorAll('[role="menuitem"]');
+  assert.equal(items.length, 3);
+  assert.equal(document.activeElement, items[0], "opening populated launcher should focus first menuitem");
+  assert.equal(items[0].getAttribute("tabindex"), "0");
+  assert.equal(items[1].getAttribute("tabindex"), "-1");
+
+  // ArrowDown -> items[1], End -> items[2], ArrowUp -> items[1], Home -> items[0]
+  launcherList.dispatchEvent({ type: "keydown", key: "ArrowDown", target: items[0], preventDefault() {} });
+  assert.equal(document.activeElement, items[1]);
+  assert.equal(items[1].getAttribute("tabindex"), "0");
+  assert.equal(items[0].getAttribute("tabindex"), "-1");
+
+  launcherList.dispatchEvent({ type: "keydown", key: "End", target: items[1], preventDefault() {} });
+  assert.equal(document.activeElement, items[2]);
+
+  launcherList.dispatchEvent({ type: "keydown", key: "ArrowUp", target: items[2], preventDefault() {} });
+  assert.equal(document.activeElement, items[1]);
+
+  launcherList.dispatchEvent({ type: "keydown", key: "Home", target: items[1], preventDefault() {} });
+  assert.equal(document.activeElement, items[0]);
+
+  // Clicking uninstalled agent (codex) preserves focus on [data-agent="codex"] and announces install box politely
+  items[1].focus();
+  items[1].click();
+  const updatedItems = launcherList.querySelectorAll('[role="menuitem"]');
+  assert.equal(document.activeElement, updatedItems[1], "clicking uninstalled agent must restore focus to its button");
+  assert.equal(document.activeElement.dataset.agent, "codex");
+  assert.equal(elements.get("launcher-install-box").hidden, false);
+  assert.equal(elements.get("launcher-install-box").getAttribute("aria-live"), "polite");
+
+  // If focus moved outside popover, closing must NOT steal focus back to #launch-agent-btn
+  elements.get("refresh-btn").focus();
+  elements.get("launcher-close-btn").click();
+  assert.equal(document.activeElement, elements.get("refresh-btn"));
+});
+
+test("ai-agents usage range and group tablists support arrow-key navigation and preserve focus across replaceChildren()", async () => {
+  const usagePayload = {
+    today: {
+      totals: { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1500, estimatedCostUSD: 1.5, entryCount: 2 },
+      byAgent: [{ key: "claude", label: "Claude Code", totalTokens: 1500, estimatedCostUSD: 1.5 }],
+      byProject: [{ key: "demo", label: "demo", totalTokens: 1500, estimatedCostUSD: 1.5 }],
+      byModel: [{ key: "sonnet", label: "Claude Sonnet", totalTokens: 1500, estimatedCostUSD: 1.5 }],
+      byDay: [{ date: "2027-01-01", totalTokens: 1500, estimatedCostUSD: 1.5 }]
+    },
+    week: {
+      totals: { inputTokens: 2000, outputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 3000, estimatedCostUSD: 3.0, entryCount: 4 },
+      byAgent: [{ key: "claude", label: "Claude Code", totalTokens: 3000, estimatedCostUSD: 3.0 }],
+      byProject: [],
+      byModel: [],
+      byDay: []
+    },
+    month: {
+      totals: { inputTokens: 5000, outputTokens: 2000, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 7000, estimatedCostUSD: 7.0, entryCount: 10 },
+      byAgent: [{ key: "claude", label: "Claude Code", totalTokens: 7000, estimatedCostUSD: 7.0 }],
+      byProject: [],
+      byModel: [],
+      byDay: []
+    }
+  };
+
+  const bridge = {
+    locale: "en",
+    localhost: { list: async () => ({ servers: [] }) },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/demo",
+        workspaceName: "demo",
+        configs: [],
+        mcpServers: [],
+        launchableAgents: [],
+        shareTargets: []
+      }),
+      usage: async () => usagePayload
+    }
+  };
+
+  const { elements, document } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  const rangeBar = elements.get("usage-range-bar");
+  const todayPill = elements.get("usage-range-today");
+  const weekPill = elements.get("usage-range-week");
+  const monthPill = elements.get("usage-range-month");
+  const usageBody = elements.get("usage-body");
+
+  assert.equal(usageBody.getAttribute("role"), "tabpanel");
+  assert.equal(usageBody.getAttribute("aria-labelledby"), "usage-range-today");
+  assert.equal(todayPill.getAttribute("tabindex"), "0");
+  assert.equal(weekPill.getAttribute("tabindex"), "-1");
+
+  // ArrowRight on range tablist moves to Week, updates aria-labelledby, and focuses Week pill
+  todayPill.focus();
+  rangeBar.dispatchEvent({ type: "keydown", key: "ArrowRight", target: todayPill, preventDefault() {} });
+  assert.equal(document.activeElement, weekPill);
+  assert.equal(weekPill.getAttribute("aria-selected"), "true");
+  assert.equal(weekPill.getAttribute("tabindex"), "0");
+  assert.equal(todayPill.getAttribute("tabindex"), "-1");
+  assert.equal(usageBody.getAttribute("aria-labelledby"), "usage-range-week");
+
+  // End jumps to Month, Home returns to Today
+  rangeBar.dispatchEvent({ type: "keydown", key: "End", target: weekPill, preventDefault() {} });
+  assert.equal(document.activeElement, monthPill);
+  assert.equal(usageBody.getAttribute("aria-labelledby"), "usage-range-month");
+  rangeBar.dispatchEvent({ type: "keydown", key: "Home", target: monthPill, preventDefault() {} });
+  assert.equal(document.activeElement, todayPill);
+
+  // Group tablist semantics and focus preservation across replaceChildren()
+  const groupBar = usageBody.querySelector(".usage-group-bar");
+  assert.equal(groupBar.getAttribute("role"), "tablist");
+  assert.equal(groupBar.getAttribute("aria-label"), "Usage breakdown grouping");
+  const groupTabs = groupBar.querySelectorAll(".group-tab");
+  assert.equal(groupTabs.length, 4);
+  assert.equal(groupTabs[0].getAttribute("role"), "tab");
+  assert.equal(groupTabs[0].getAttribute("aria-selected"), "true");
+  assert.equal(groupTabs[0].getAttribute("tabindex"), "0");
+  assert.equal(groupTabs[1].getAttribute("tabindex"), "-1");
+
+  // Clicking "Project" tab must not drop focus to document.body
+  groupTabs[1].focus();
+  groupTabs[1].click();
+  const rebuiltTabs = usageBody.querySelectorAll(".group-tab");
+  assert.equal(document.activeElement, rebuiltTabs[1], "clicking group-tab must preserve focus after replaceChildren()");
+  assert.equal(rebuiltTabs[1].dataset.group, "project");
+  assert.equal(rebuiltTabs[1].getAttribute("aria-selected"), "true");
+  assert.equal(rebuiltTabs[1].getAttribute("tabindex"), "0");
+
+  // ArrowRight on groupBar moves to "Model" and preserves focus
+  const rebuiltGroupBar = usageBody.querySelector(".usage-group-bar");
+  rebuiltGroupBar.dispatchEvent({ type: "keydown", key: "ArrowRight", target: rebuiltTabs[1], preventDefault() {} });
+  const afterArrowTabs = usageBody.querySelectorAll(".group-tab");
+  assert.equal(document.activeElement, afterArrowTabs[2]);
+  assert.equal(afterArrowTabs[2].dataset.group, "model");
+});
+
+test("ai-agents Stop and Share disclosures set ARIA state, preserve select focus, announce conflicts, and restore focus safely", async () => {
+  let servers = [{ pid: 909, port: 8080, processName: "vite", url: "http://localhost:8080", canStop: true }];
+  let shareShouldConflict = true;
+
+  const bridge = {
+    locale: "en",
+    localhost: {
+      list: async () => ({ servers })
+    },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/demo",
+        workspaceName: "demo",
+        configs: [],
+        mcpServers: [
+          {
+            id: "mcp:fs/1",
+            name: "filesystem",
+            transport: "stdio",
+            configPath: "/tmp/demo/.mcp.json",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace"
+          }
+        ],
+        launchableAgents: [],
+        shareTargets: [
+          { clientId: "codex", displayName: "Codex", configPath: "/tmp/.codex/config.toml", configFormat: "toml" },
+          { clientId: "cursor", displayName: "Cursor", configPath: "/tmp/.cursor/mcp.json", configFormat: "json" }
+        ]
+      }),
+      usage: async () => null,
+      shareMCP: async () => {
+        if (shareShouldConflict) {
+          throw new Error("conflict: already exists");
+        }
+        return { shareId: "share-1", serverName: "filesystem", targetClientDisplayName: "Cursor" };
+      }
+    }
+  };
+
+  const { elements, document } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  // 1. Stop disclosure ARIA and focus flow
+  const localhostList = elements.get("localhost-list");
+  const stopBtn = localhostList.querySelector(".mini-btn.is-danger.has-icon");
+  assert.equal(stopBtn.getAttribute("aria-expanded"), "false");
+  const confirmBarId = stopBtn.getAttribute("aria-controls");
+  assert.ok(confirmBarId);
+
+  stopBtn.focus();
+  stopBtn.click();
+  const confirmBar = localhostList.querySelector(".confirm-bar");
+  assert.ok(confirmBar);
+  assert.equal(confirmBar.id, confirmBarId);
+  assert.equal(localhostList.querySelector(".mini-btn.is-danger.has-icon").getAttribute("aria-expanded"), "true");
+  assert.ok(confirmBar.contains(document.activeElement), "opening Stop confirm bar must move focus inside .confirm-bar");
+
+  // Escape restores focus to triggering Stop button
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(localhostList.querySelector(".confirm-bar"), null);
+  const restoredStopBtn = localhostList.querySelector(".mini-btn.is-danger.has-icon");
+  assert.equal(document.activeElement, restoredStopBtn, "Escape on Stop confirm bar must restore focus to Stop button");
+
+  // Background refresh removing the server while confirm bar is open must not throw
+  restoredStopBtn.click();
+  servers = [];
+  elements.get("refresh-btn").click();
+  await flushMicrotasks();
+  assert.equal(localhostList.querySelector(".confirm-bar"), null);
+
+  // 2. Share disclosure ARIA, select focus preservation, conflict role="alert", and Escape/Cancel restoration
+  const mcpList = elements.get("mcp-list");
+  const shareBtn = mcpList.querySelector(".mini-btn.has-icon");
+  assert.equal(shareBtn.getAttribute("aria-expanded"), "false");
+  const drawerId = shareBtn.getAttribute("aria-controls");
+  assert.ok(drawerId);
+
+  shareBtn.focus();
+  shareBtn.click();
+  const drawer = mcpList.querySelector(".share-drawer");
+  assert.ok(drawer);
+  assert.equal(drawer.id, drawerId);
+  assert.equal(mcpList.querySelector(".mini-btn.has-icon").getAttribute("aria-expanded"), "true");
+  const selectEl = drawer.querySelector(".share-select");
+  assert.equal(document.activeElement, selectEl, "opening Share drawer must focus <select class='share-select'>");
+
+  // Changing <select> value preserves focus on the rebuilt <select>
+  selectEl.value = "cursor";
+  selectEl.dispatchEvent({ type: "change", target: selectEl });
+  const updatedSelect = mcpList.querySelector(".share-select");
+  assert.equal(document.activeElement, updatedSelect, "changing target select must preserve focus on select");
+
+  // Trigger overwrite conflict and verify role="alert" on .confirm-text
+  const shareConfirmBtn = mcpList.querySelector(".share-drawer-actions").children[0];
+  shareConfirmBtn.click();
+  await flushMicrotasks();
+  const conflictEl = mcpList.querySelector(".confirm-text");
+  assert.ok(conflictEl, "conflict message should render");
+  assert.equal(conflictEl.getAttribute("role"), "alert", "overwrite conflict warning must have role=alert");
+
+  // Cancel button restores focus to triggering Share button
+  const shareCancelBtn = mcpList.querySelector(".share-drawer-actions").children[1];
+  shareCancelBtn.focus();
+  shareCancelBtn.click();
+  assert.equal(mcpList.querySelector(".share-drawer"), null);
+  assert.equal(document.activeElement, mcpList.querySelector(".mini-btn.has-icon"), "Cancel must restore focus to Share button");
+});
+
+test("ai-agents toast switches live-region roles, persists interactive Undo toasts, and pauses non-interactive timers on hover/focus", async () => {
+  let shareShouldFail = false;
+  let undoCalls = 0;
+
+  const bridge = {
+    locale: "en",
+    clipboard: {
+      writeText: async () => {}
+    },
+    localhost: {
+      list: async () => ({
+        servers: [{ pid: 77, port: 3000, processName: "node", url: "http://localhost:3000", canStop: false }]
+      })
+    },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/demo",
+        workspaceName: "demo",
+        configs: [],
+        mcpServers: [
+          {
+            id: "mcp-undo",
+            name: "github",
+            transport: "stdio",
+            configPath: "/tmp/demo/.mcp.json",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace"
+          }
+        ],
+        launchableAgents: [],
+        shareTargets: [
+          { clientId: "codex", displayName: "Codex", configPath: "/tmp/.codex/config.toml", configFormat: "toml" }
+        ]
+      }),
+      usage: async () => null,
+      shareMCP: async () => {
+        if (shareShouldFail) {
+          throw new Error("disk full");
+        }
+        return { shareId: "undo-42", serverName: "github", targetClientDisplayName: "Codex" };
+      },
+      undoMCPShare: async () => {
+        undoCalls += 1;
+      }
+    }
+  };
+
+  const { elements, document, pendingTimers } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  const toast = elements.get("toast");
+  const dismissBtn = elements.get("toast-dismiss-btn");
+  const actionBtn = elements.get("toast-action-btn");
+
+  // 1. Non-interactive status toast: role="status", aria-live="polite", pauses on hover/focus
+  const copyUrlBtn = elements
+    .get("localhost-list")
+    .querySelectorAll(".mini-btn.has-icon")
+    .find((b) => b.dataset.action !== "open-browser" && !b.classList.contains("is-danger"));
+  copyUrlBtn.click();
+  await flushMicrotasks();
+  assert.equal(toast.hidden, false);
+  assert.equal(toast.getAttribute("role"), "status");
+  assert.equal(toast.getAttribute("aria-live"), "polite");
+  assert.equal(dismissBtn.hidden, true);
+  assert.equal(pendingTimers.size, 1, "non-interactive toast should schedule auto-dismiss timer");
+
+  toast.dispatchEvent({ type: "mouseenter", target: toast });
+  assert.equal(pendingTimers.size, 0, "mouseenter must pause non-interactive toast timer");
+  toast.dispatchEvent({ type: "mouseleave", target: toast });
+  assert.equal(pendingTimers.size, 1, "mouseleave must resume non-interactive toast timer");
+
+  toast.dispatchEvent({ type: "focusin", target: toast });
+  assert.equal(pendingTimers.size, 0, "focusin must pause non-interactive toast timer");
+  toast.dispatchEvent({ type: "focusout", target: toast });
+  assert.equal(pendingTimers.size, 1, "focusout must resume non-interactive toast timer");
+
+  // Escape dismisses visible toast when no popover/drawer/confirm-bar is open
+  document.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(toast.hidden, true, "Escape must dismiss visible toast");
+
+  // 2. Interactive Undo toast: NO auto-dismiss timer, visible localized Dismiss button, Escape dismisses
+  elements.get("mcp-list").querySelector(".mini-btn.has-icon").click();
+  elements.get("mcp-list").querySelector(".share-drawer-actions").children[0].click();
+  await flushMicrotasks();
+  assert.equal(toast.hidden, false);
+  assert.equal(toast.getAttribute("role"), "status");
+  assert.equal(toast.getAttribute("aria-live"), "polite");
+  assert.equal(actionBtn.hidden, false);
+  assert.equal(dismissBtn.hidden, false, "interactive Undo toast must display Dismiss button");
+  assert.equal(dismissBtn.textContent, "Dismiss");
+  assert.equal(pendingTimers.size, 0, "interactive Undo toast must NOT auto-dismiss on a timer");
+
+  dismissBtn.click();
+  assert.equal(toast.hidden, true, "Dismiss button must close interactive toast");
+  assert.equal(undoCalls, 0);
+
+  // 3. Error toast: role="alert", aria-live="assertive"
+  shareShouldFail = true;
+  elements.get("mcp-list").querySelector(".mini-btn.has-icon").click();
+  elements.get("mcp-list").querySelector(".share-drawer-actions").children[0].click();
+  await flushMicrotasks();
+  assert.equal(toast.hidden, false);
+  assert.equal(toast.getAttribute("role"), "alert");
+  assert.equal(toast.getAttribute("aria-live"), "assertive");
 });
 
 test("ai-agents inline config drawer supports Preview/Edit, Revert, Cmd-S Save, Undo toast, and omits drawer on directory configs", async () => {

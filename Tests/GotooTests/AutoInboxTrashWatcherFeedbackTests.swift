@@ -4,7 +4,7 @@ import Testing
 @testable import GotooAI
 @testable import GotooCore
 
-@Suite("AutoInboxTrashWatcherFeedbackTests")
+@Suite("AutoInboxTrashWatcherFeedbackTests", .serialized)
 struct AutoInboxTrashWatcherFeedbackTests {
 
     private func makeTempDir() throws -> URL {
@@ -370,5 +370,166 @@ struct AutoInboxTrashWatcherFeedbackTests {
         #expect(pendingAfterCoalesced.count == 4)
         #expect(pendingRuleIDs == [ruleA.id, ruleB.id])
         #expect(!pendingRuleIDs.contains(ruleC.id))
+    }
+
+    @MainActor
+    @Test("Deleting an Auto-Inbox rule requires destructive confirmation and rule row keeps 8pt gap between edit and delete")
+    func deleteRuleConfirmationAndButtonGap() async throws {
+        let origConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirm }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Invoices", isDirectory: true)
+        let archiveDir = dir.appendingPathComponent("Archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        let pdfFile = watchDir.appendingPathComponent("receipt.pdf")
+        try Data("pdf".utf8).write(to: pdfFile)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("delete-confirm.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let rule = WatchRule(
+            name: "Archive Invoices",
+            naturalPrompt: "Archive PDF invoices",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(extensions: ["pdf"], actionKind: .moveToFolder, destinationTemplate: archiveDir.path),
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule)
+        _ = await engine.evaluateRule(rule)
+        #expect(engine.pendingCount() == 1)
+
+        let ctrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+        ctrl.rootView.layoutSubtreeIfNeeded()
+        ctrl.switchTab(1)
+        ctrl.rootView.layoutSubtreeIfNeeded()
+
+        // Verify 8pt horizontal gap between editBtn and deleteBtn in RuleRowCellView
+        let cell = try #require(ctrl.rulesTableForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        cell.frame = NSRect(x: 0, y: 0, width: 520, height: 52)
+        cell.layoutSubtreeIfNeeded()
+        let editBtn = try #require(
+            cell.subviews.first(where: { $0.identifier == NSUserInterfaceItemIdentifier("autoInbox.ruleCell.edit") })
+        )
+        let deleteBtn = try #require(
+            cell.subviews.first(where: { $0.identifier == NSUserInterfaceItemIdentifier("autoInbox.ruleCell.delete") })
+        )
+        #expect(deleteBtn.frame.minX - editBtn.frame.maxX == 8)
+
+        var confirmCalls = 0
+        var capturedTitle = ""
+        var capturedMessage = ""
+        var capturedStyle: NSAlert.Style?
+        var capturedDestructive: Bool?
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            confirmCalls += 1
+            capturedTitle = title
+            capturedMessage = message
+            capturedStyle = style
+            capturedDestructive = isDestructive
+            return false
+        }
+
+        // Canceling preserves the rule and its pending suggestions
+        await ctrl.triggerDeleteRuleRowForTesting(0)
+        #expect(confirmCalls == 1)
+        #expect(capturedStyle == .warning)
+        #expect(capturedDestructive == true)
+        #expect(capturedTitle.contains("Archive Invoices"))
+        #expect(capturedMessage.contains("Archive Invoices"))
+        #expect(try engine.listRules().count == 1)
+        #expect(engine.pendingCount() == 1)
+
+        // Confirming deletes the rule and its pending suggestions while preserving files on disk
+        var rulesChangedCalls = 0
+        var pendingChangedCalls = 0
+        ctrl.onRulesChanged = { rulesChangedCalls += 1 }
+        ctrl.onPendingChanged = { pendingChangedCalls += 1 }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return true
+        }
+        await ctrl.triggerDeleteRuleRowForTesting(0)
+        #expect(confirmCalls == 2)
+        #expect(try engine.listRules().isEmpty)
+        #expect(engine.pendingCount() == 0)
+        #expect(rulesChangedCalls == 1)
+        #expect(pendingChangedCalls == 1)
+        #expect(FileManager.default.fileExists(atPath: pdfFile.path))
+    }
+
+    @MainActor
+    @Test("Clearing all pending suggestions requires destructive confirmation when non-empty and leaves disk files intact")
+    func clearAllPendingConfirmationCancelConfirmAndEmptyGuard() async throws {
+        let origConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirm }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Downloads", isDirectory: true)
+        let sortedDir = dir.appendingPathComponent("Sorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("clear-pending-confirm.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let ctrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
+
+        var confirmCalls = 0
+        var capturedMessage = ""
+        var capturedStyle: NSAlert.Style?
+        var capturedDestructive: Bool?
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, message, _, _, style, isDestructive in
+            confirmCalls += 1
+            capturedMessage = message
+            capturedStyle = style
+            capturedDestructive = isDestructive
+            return false
+        }
+
+        // Empty pending list does not present a confirmation sheet
+        await ctrl.triggerClearAllPendingForTesting()
+        #expect(confirmCalls == 0)
+
+        let file1 = watchDir.appendingPathComponent("doc1.pdf")
+        let file2 = watchDir.appendingPathComponent("doc2.pdf")
+        try Data("1".utf8).write(to: file1)
+        try Data("2".utf8).write(to: file2)
+
+        let rule = WatchRule(
+            name: "PDF Sorter",
+            naturalPrompt: "Sort PDFs",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(extensions: ["pdf"], actionKind: .moveToFolder, destinationTemplate: sortedDir.path),
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule)
+        _ = await engine.evaluateRule(rule)
+        ctrl.reloadData()
+        #expect(engine.pendingCount() == 2)
+
+        // Canceling preserves all pending suggestions
+        await ctrl.triggerClearAllPendingForTesting()
+        #expect(confirmCalls == 1)
+        #expect(capturedStyle == .warning)
+        #expect(capturedDestructive == true)
+        #expect(capturedMessage.contains("2"))
+        #expect(engine.pendingCount() == 2)
+
+        // Confirming clears pending items while leaving original files on disk untouched
+        var pendingChangedCalls = 0
+        ctrl.onPendingChanged = { pendingChangedCalls += 1 }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return true
+        }
+        await ctrl.triggerClearAllPendingForTesting()
+        #expect(confirmCalls == 2)
+        #expect(engine.pendingCount() == 0)
+        #expect(pendingChangedCalls == 1)
+        #expect(FileManager.default.fileExists(atPath: file1.path))
+        #expect(FileManager.default.fileExists(atPath: file2.path))
     }
 }

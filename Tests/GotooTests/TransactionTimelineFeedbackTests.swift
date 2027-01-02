@@ -476,4 +476,195 @@ struct TransactionTimelineFeedbackTests {
             }
         }
     }
+
+    @MainActor
+    @Test("Rollback requires destructive confirmation showing batch title and operation count (including partial remaining count)")
+    func rollbackConfirmationCancelConfirmAndPartialCount() async throws {
+        let origConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirm }
+
+        let dir = try makeTempDir("gotoo-timeline-confirm")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcA = dir.appendingPathComponent("a.txt")
+        let dstA = dir.appendingPathComponent("a_moved.txt")
+        let srcB = dir.appendingPathComponent("b.txt")
+        let dstB = dir.appendingPathComponent("b_moved.txt")
+        try Data("a".utf8).write(to: dstA)
+        try Data("b".utf8).write(to: dstB)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let batch = try journal.recordTransaction(
+            origin: "AI",
+            title: "Organize Invoices",
+            ops: [
+                TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: srcA.path, dstPath: dstA.path),
+                TransactionOpRecord(txID: UUID(), seq: 1, kind: .move, srcPath: srcB.path, dstPath: dstB.path),
+            ]
+        )
+
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 680, height: 260)
+        ctrl.rootView.layoutSubtreeIfNeeded()
+
+        var confirmCalls = 0
+        var capturedTitle = ""
+        var capturedMessage = ""
+        var capturedStyle: NSAlert.Style?
+        var capturedDestructive: Bool?
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            confirmCalls += 1
+            capturedTitle = title
+            capturedMessage = message
+            capturedStyle = style
+            capturedDestructive = isDestructive
+            return false
+        }
+
+        // 1. Canceling leaves files and journal state untouched
+        await ctrl.triggerRollbackForTesting()
+        #expect(confirmCalls == 1)
+        #expect(capturedStyle == .warning)
+        #expect(capturedDestructive == true)
+        #expect(capturedTitle.contains("Organize Invoices"))
+        #expect(capturedMessage.contains("Organize Invoices"))
+        #expect(capturedMessage.contains("2"))
+        #expect(FileManager.default.fileExists(atPath: dstA.path))
+        #expect(FileManager.default.fileExists(atPath: dstB.path))
+        #expect(!FileManager.default.fileExists(atPath: srcA.path))
+        #expect(try journal.listTransactions(limit: 5).first(where: { $0.id == batch.id })?.status == .committed)
+
+        // 2. Confirming executes rollback and restores files
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return true
+        }
+        await ctrl.triggerRollbackForTesting()
+        for _ in 0..<80 {
+            if !ctrl.isRollingBackForTesting { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(confirmCalls == 2)
+        #expect(!ctrl.isRollingBackForTesting)
+        #expect(FileManager.default.fileExists(atPath: srcA.path))
+        #expect(FileManager.default.fileExists(atPath: srcB.path))
+        #expect(!FileManager.default.fileExists(atPath: dstA.path))
+        #expect(try journal.listTransactions(limit: 5).first(where: { $0.id == batch.id })?.status == .rolledBack)
+
+        // 3. Partial batch confirmation shows remaining unrolled-back operation count
+        let pSrc1 = dir.appendingPathComponent("p1.txt")
+        let pDst1 = dir.appendingPathComponent("p1_moved.txt")
+        let pSrc2 = dir.appendingPathComponent("p2.txt")
+        let pDst2 = dir.appendingPathComponent("p2_moved.txt")
+        let pSrc3 = dir.appendingPathComponent("p3.txt")
+        let pDst3 = dir.appendingPathComponent("p3_moved.txt")
+        try Data("p1".utf8).write(to: pDst1)
+        // pDst2 and pDst3 intentionally missing so 1 op rolls back and 2 remain pending
+        let partialTx = try journal.recordTransaction(
+            origin: "AI",
+            title: "Partial Cleanup",
+            ops: [
+                TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: pSrc1.path, dstPath: pDst1.path),
+                TransactionOpRecord(txID: UUID(), seq: 1, kind: .move, srcPath: pSrc2.path, dstPath: pDst2.path),
+                TransactionOpRecord(txID: UUID(), seq: 2, kind: .move, srcPath: pSrc3.path, dstPath: pDst3.path),
+            ]
+        )
+        _ = journal.rollback(transactionID: partialTx.id)
+        ctrl.reload()
+        ctrl.rootView.layoutSubtreeIfNeeded()
+
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            confirmCalls += 1
+            capturedTitle = title
+            capturedMessage = message
+            capturedStyle = style
+            capturedDestructive = isDestructive
+            return false
+        }
+        await ctrl.triggerRollbackForTesting()
+        #expect(confirmCalls == 3)
+        #expect(capturedStyle == .warning)
+        #expect(capturedDestructive == true)
+        #expect(capturedTitle.contains("Partial Cleanup"))
+        #expect(capturedMessage.contains("2"))
+        #expect(!capturedMessage.contains("3"))
+    }
+
+    @MainActor
+    @Test("Switching txTable rows during an in-flight rollback updates detail view while keeping rollback and refresh buttons disabled")
+    func switchingRowsDuringInFlightRollbackLocksControlsUntilCompletion() async throws {
+        let origConfirm = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirm }
+
+        let dir = try makeTempDir("gotoo-timeline-inflight")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src1 = dir.appendingPathComponent("first.txt")
+        let dst1 = dir.appendingPathComponent("first_moved.txt")
+        let src2 = dir.appendingPathComponent("second.txt")
+        let dst2 = dir.appendingPathComponent("second_moved.txt")
+        try Data("1".utf8).write(to: dst1)
+        try Data("2".utf8).write(to: dst2)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let firstBatch = try journal.recordTransaction(
+            origin: "AI",
+            title: "First Batch",
+            ops: [TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: src1.path, dstPath: dst1.path)]
+        )
+        try await Task.sleep(for: .milliseconds(20))
+        let secondBatch = try journal.recordTransaction(
+            origin: "AI",
+            title: "Second Batch",
+            ops: [TransactionOpRecord(txID: UUID(), seq: 0, kind: .move, srcPath: src2.path, dstPath: dst2.path)]
+        )
+
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 680, height: 260)
+        ctrl.rootView.layoutSubtreeIfNeeded()
+
+        #expect(ctrl.txTableForTesting.numberOfRows == 2)
+        #expect(ctrl.txTableForTesting.selectedRow == 0)
+        #expect(ctrl.opsHeaderTitleForTesting.stringValue == secondBatch.title)
+        #expect(ctrl.rollbackButtonForTesting.isEnabled == true)
+        #expect(ctrl.refreshButtonForTesting.isEnabled == true)
+
+        let releaseRollback = DispatchSemaphore(value: 0)
+        defer { releaseRollback.signal() }
+        ctrl.rollbackExecutorForTesting = { id in
+            releaseRollback.wait()
+            return journal.rollback(transactionID: id)
+        }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+
+        // Start confirmed rollback on row 0 (Second Batch)
+        await ctrl.triggerRollbackForTesting()
+        #expect(ctrl.isRollingBackForTesting == true)
+        #expect(ctrl.rollbackButtonForTesting.isEnabled == false)
+        #expect(ctrl.refreshButtonForTesting.isEnabled == false)
+
+        // Select row 1 (First Batch) while rollback is still in progress
+        ctrl.txTableForTesting.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        #expect(ctrl.opsHeaderTitleForTesting.stringValue == firstBatch.title)
+        #expect(ctrl.rollbackButtonForTesting.isEnabled == false)
+        #expect(ctrl.refreshButtonForTesting.isEnabled == false)
+
+        // Allow rollback to complete and verify controls restore cleanly
+        releaseRollback.signal()
+        for _ in 0..<80 {
+            if !ctrl.isRollingBackForTesting { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(ctrl.isRollingBackForTesting == false)
+        #expect(ctrl.refreshButtonForTesting.isEnabled == true)
+        #expect(FileManager.default.fileExists(atPath: src2.path))
+        #expect(!FileManager.default.fileExists(atPath: dst2.path))
+
+        // Selecting the still-committed First Batch now re-enables rollbackBtn
+        ctrl.txTableForTesting.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        #expect(ctrl.opsHeaderTitleForTesting.stringValue == firstBatch.title)
+        #expect(ctrl.rollbackButtonForTesting.isEnabled == true)
+    }
 }

@@ -157,6 +157,16 @@ public struct SearchQuery: Sendable {
         case lessThan
     }
 
+    public struct RegexError: Equatable, Hashable, Sendable {
+        public let pattern: String
+        public let reason: String
+
+        public init(pattern: String, reason: String) {
+            self.pattern = pattern
+            self.reason = reason
+        }
+    }
+
     public struct FilterChip: Identifiable, Equatable, Hashable, Sendable {
         public let id: String
         public let groupIndex: Int
@@ -180,11 +190,17 @@ public struct SearchQuery: Sendable {
     public let rawQuery: String
     /// Minimal `URLResourceKey` set required for directory traversal and matching this query.
     public let requiredResourceKeys: [URLResourceKey]
-    /// Unique regular expression patterns in this query that failed `NSRegularExpression` compilation.
-    public let invalidRegexPatterns: [String]
+    /// Compilation diagnostics for any invalid `/regex/` terms in this query, in declaration order.
+    public let regexErrors: [RegexError]
     private let evaluationRootGroup: SearchRuleGroup
     private let compiledRegexes: [String: NSRegularExpression]
     private let resolvedTagAliases: [String: [String]]
+
+    /// Returns `true` when at least one `/regex/` term failed to compile.
+    public var hasRegexErrors: Bool { !regexErrors.isEmpty }
+
+    /// Unique regular expression patterns in this query that failed `NSRegularExpression` compilation.
+    public var invalidRegexPatterns: [String] { regexErrors.map(\.pattern) }
 
     internal var evaluationRootGroupForTesting: SearchRuleGroup {
         evaluationRootGroup
@@ -311,9 +327,9 @@ public struct SearchQuery: Sendable {
         self.rootGroup = builtRoot
         self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: builtRoot)
-        let regexCompilation = Self.compileRegexes(in: evaluationRoot)
+        let regexCompilation = Self.compileRegexes(in: builtRoot)
         self.compiledRegexes = regexCompilation.compiled
-        self.invalidRegexPatterns = regexCompilation.invalidPatterns
+        self.regexErrors = regexCompilation.errors
         self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
@@ -324,9 +340,9 @@ public struct SearchQuery: Sendable {
         self.orGroups = Self.extractOrGroups(from: ruleGroup)
         self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: ruleGroup)
-        let regexCompilation = Self.compileRegexes(in: evaluationRoot)
+        let regexCompilation = Self.compileRegexes(in: ruleGroup)
         self.compiledRegexes = regexCompilation.compiled
-        self.invalidRegexPatterns = regexCompilation.invalidPatterns
+        self.regexErrors = regexCompilation.errors
         self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
@@ -413,21 +429,22 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private static func compileRegexes(in group: SearchRuleGroup) -> (compiled: [String: NSRegularExpression], invalidPatterns: [String]) {
+    private static func compileRegexes(
+        in group: SearchRuleGroup
+    ) -> (compiled: [String: NSRegularExpression], errors: [RegexError]) {
         var regexMap: [String: NSRegularExpression] = [:]
-        var invalidPatterns: [String] = []
-        var seenInvalid: Set<String> = []
+        var errors: [RegexError] = []
+        var seenPatterns: Set<String> = []
         for term in group.allTerms() {
-            guard case .regex(let pattern, _) = term else { continue }
-            guard regexMap[pattern] == nil, !seenInvalid.contains(pattern) else { continue }
-            do {
-                regexMap[pattern] = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-            } catch {
-                seenInvalid.insert(pattern)
-                invalidPatterns.append(pattern)
+            if case .regex(let pattern, _) = term, seenPatterns.insert(pattern).inserted {
+                do {
+                    regexMap[pattern] = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+                } catch {
+                    errors.append(RegexError(pattern: pattern, reason: error.localizedDescription))
+                }
             }
         }
-        return (regexMap, invalidPatterns)
+        return (regexMap, errors)
     }
 
     private static func resolveTagAliases(in group: SearchRuleGroup) -> [String: [String]] {
@@ -2131,6 +2148,22 @@ public enum SearchService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?
     ) async -> Result<[FileEntry], FileOpError> {
+        await defaultRemoteDirectoryLister(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            s3SessionToken: nil,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    internal static func defaultRemoteDirectoryLister(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        s3SessionToken: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    ) async -> Result<[FileEntry], FileOpError> {
         switch config.kind {
         case .webdav:
             return await NetworkService.listWebDAV(
@@ -2144,6 +2177,7 @@ public enum SearchService {
                 config: config,
                 remotePath: remotePath,
                 password: password,
+                sessionToken: s3SessionToken,
                 tailscaleRoute: tailscaleRoute
             )
         case .sftp:
@@ -2336,6 +2370,26 @@ public enum SearchService {
         maxBytes: Int,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> Data? {
+        await defaultRemoteFileContentReader(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            s3SessionToken: nil,
+            tailscaleRoute: tailscaleRoute,
+            maxBytes: maxBytes,
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func defaultRemoteFileContentReader(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        s3SessionToken: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxBytes: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> Data? {
         guard maxBytes > 0, !isCancelled(), !Task.isCancelled else { return nil }
 
         switch config.kind {
@@ -2395,7 +2449,11 @@ public enum SearchService {
             return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
 
         case .s3:
-            let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+            let credentials = S3Client.loadCredentials(
+                for: config,
+                passwordOverride: password,
+                sessionTokenOverride: s3SessionToken
+            )
             let (bucketOpt, key) = S3Client.splitBucketAndKey(config: config, remotePath: remotePath)
             guard let bucket = bucketOpt, !bucket.isEmpty, !key.isEmpty else { return nil }
             do {
@@ -2849,6 +2907,7 @@ public enum SearchService {
         rootPath: String,
         query: SearchQuery,
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
@@ -2863,6 +2922,7 @@ public enum SearchService {
             rootPath: rootPath,
             query: query,
             password: password,
+            s3SessionToken: s3SessionToken,
             tailscaleRoute: tailscaleRoute,
             maxDepth: maxDepth,
             limit: limit,
@@ -2880,6 +2940,7 @@ public enum SearchService {
         rootPath: String,
         query: SearchQuery,
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
@@ -2897,6 +2958,7 @@ public enum SearchService {
                 rootPath: rootPath,
                 query: query,
                 password: password,
+                s3SessionToken: s3SessionToken,
                 tailscaleRoute: tailscaleRoute,
                 maxDepth: maxDepth,
                 limit: limit,
@@ -2916,6 +2978,7 @@ public enum SearchService {
         rootPath: String,
         query: SearchQuery,
         password: String?,
+        s3SessionToken: String?,
         tailscaleRoute: TailscaleDialRoute?,
         maxDepth: Int,
         limit: Int,
@@ -2928,8 +2991,30 @@ public enum SearchService {
         sessionState: SFTPPrefixSearchSessionState
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
-        let effectiveListDirectory = listDirectory ?? defaultRemoteDirectoryLister
-        let effectiveReadRemoteFilePrefix = readRemoteFilePrefix ?? defaultRemoteFileContentReader
+        let effectiveListDirectory: RemoteDirectoryLister =
+            listDirectory
+            ?? { cfg, path, pwd, route in
+                await defaultRemoteDirectoryLister(
+                    config: cfg,
+                    remotePath: path,
+                    password: pwd,
+                    s3SessionToken: s3SessionToken,
+                    tailscaleRoute: route
+                )
+            }
+        let effectiveReadRemoteFilePrefix: RemoteFileContentReader =
+            readRemoteFilePrefix
+            ?? { cfg, path, pwd, route, maxBytes, cancel in
+                await defaultRemoteFileContentReader(
+                    config: cfg,
+                    remotePath: path,
+                    password: pwd,
+                    s3SessionToken: s3SessionToken,
+                    tailscaleRoute: route,
+                    maxBytes: maxBytes,
+                    isCancelled: cancel
+                )
+            }
 
         if isCancelled() || Task.isCancelled {
             return .success(
