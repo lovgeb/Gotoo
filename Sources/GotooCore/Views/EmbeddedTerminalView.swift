@@ -3294,7 +3294,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             exitedBanner.isHidden = false
 
         case .launchFailed(let message):
-            let dangerColors = theme.semanticChipColors(for: .danger, showsDefaultHairline: true)
+            let dangerColors = theme.chipColors(for: .danger, on: .surfaceRaised, showsDefaultHairline: true)
             exitedBanner.backgroundColor = dangerColors.background.composited(over: theme.surfaceRaised)
             exitedBanner.borderColor = dangerColors.border ?? theme.danger
             exitedBanner.borderWidth = DesignTokens.strokeRegular
