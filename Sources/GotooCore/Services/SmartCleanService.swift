@@ -1,3 +1,4 @@
+import AppKit
 import CoreServices
 import Foundation
 import GotooAI
@@ -283,9 +284,10 @@ public struct SmartCleanVolumeBreakdown: Sendable, Equatable {
     public let usedBytes: Int64
     public let safeReclaimableBytes: Int64
     public let yourCallReclaimableBytes: Int64
+    public let trashBytes: Int64
 
     public var systemAndAppsBytes: Int64 {
-        max(0, usedBytes - safeReclaimableBytes - yourCallReclaimableBytes)
+        max(0, usedBytes - safeReclaimableBytes - yourCallReclaimableBytes - trashBytes)
     }
 
     public init(
@@ -293,7 +295,8 @@ public struct SmartCleanVolumeBreakdown: Sendable, Equatable {
         totalBytes: Int64,
         availableBytes: Int64,
         safeReclaimableBytes: Int64,
-        yourCallReclaimableBytes: Int64
+        yourCallReclaimableBytes: Int64,
+        trashBytes: Int64 = 0
     ) {
         self.volumeURL = volumeURL
         let clampedTotal = max(0, totalBytes)
@@ -303,6 +306,7 @@ public struct SmartCleanVolumeBreakdown: Sendable, Equatable {
         self.usedBytes = max(0, clampedTotal - clampedAvail)
         self.safeReclaimableBytes = max(0, safeReclaimableBytes)
         self.yourCallReclaimableBytes = max(0, yourCallReclaimableBytes)
+        self.trashBytes = max(0, trashBytes)
     }
 }
 
@@ -428,6 +432,8 @@ public struct SmartCleanEnvironment: Sendable {
     public typealias NowProvider = @Sendable () -> Date
     public typealias SpotlightQueryProvider = @Sendable (SmartCleanSpotlightQueryKind, SmartCleanEnvironment) async -> [SmartCleanSpotlightRecord]?
     public typealias FileDatesProvider = @Sendable (URL) -> SmartCleanFileDates
+    public typealias IsXcodeRunningProvider = @Sendable () -> Bool
+    public typealias TrashSizeProvider = @Sendable () -> Int64
 
     public let homeDirectory: URL
     public let downloadsDirectory: URL
@@ -446,6 +452,8 @@ public struct SmartCleanEnvironment: Sendable {
     public let volumeCapacityProvider: VolumeCapacityProvider
     public let directorySizeCache: DirectorySizeCache
     public let trashExecutor: TrashExecutor
+    public let isXcodeRunningProvider: IsXcodeRunningProvider
+    public let trashSizeProvider: TrashSizeProvider
 
     public static var live: SmartCleanEnvironment {
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
@@ -480,7 +488,11 @@ public struct SmartCleanEnvironment: Sendable {
             fileDatesProvider: { url in SmartCleanService.readLiveFileDates(for: url) },
             volumeCapacityProvider: { url in FileService.volumeCapacityInfo(for: url) },
             directorySizeCache: .shared,
-            trashExecutor: { urls in FileService.trashURLsReturningPartialResult(urls) }
+            trashExecutor: { urls in FileService.trashURLsReturningPartialResult(urls) },
+            isXcodeRunningProvider: {
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dt.Xcode").contains { !$0.isTerminated }
+            },
+            trashSizeProvider: { SmartCleanService.measureLiveTrashSize() }
         )
     }
 
@@ -501,7 +513,9 @@ public struct SmartCleanEnvironment: Sendable {
         fileDatesProvider: @escaping FileDatesProvider = { url in SmartCleanService.readLiveFileDates(for: url) },
         volumeCapacityProvider: @escaping VolumeCapacityProvider = { url in FileService.volumeCapacityInfo(for: url) },
         directorySizeCache: DirectorySizeCache = .shared,
-        trashExecutor: @escaping TrashExecutor = { urls in FileService.trashURLsReturningPartialResult(urls) }
+        trashExecutor: @escaping TrashExecutor = { urls in FileService.trashURLsReturningPartialResult(urls) },
+        isXcodeRunningProvider: @escaping IsXcodeRunningProvider = { false },
+        trashSizeProvider: @escaping TrashSizeProvider = { 0 }
     ) {
         let stdHome = homeDirectory.standardizedFileURL
         let stdDownloads = (downloadsDirectory ?? stdHome.appendingPathComponent("Downloads", isDirectory: true)).standardizedFileURL
@@ -534,6 +548,8 @@ public struct SmartCleanEnvironment: Sendable {
         self.volumeCapacityProvider = volumeCapacityProvider
         self.directorySizeCache = directorySizeCache
         self.trashExecutor = trashExecutor
+        self.isXcodeRunningProvider = isXcodeRunningProvider
+        self.trashSizeProvider = trashSizeProvider
     }
 }
 
@@ -546,6 +562,7 @@ public enum SmartCleanService {
         let displayName: String
         let relativePath: String
         let expandDirectChildren: Bool
+        let requiresXcodeClosed: Bool
     }
 
     private static let developerCacheSpecs: [CacheSpec] = [
@@ -553,63 +570,98 @@ public enum SmartCleanService {
             categoryKind: .xcodeDerivedData,
             displayName: "Xcode DerivedData",
             relativePath: "Library/Developer/Xcode/DerivedData",
-            expandDirectChildren: true
+            expandDirectChildren: true,
+            requiresXcodeClosed: true
+        ),
+        CacheSpec(
+            categoryKind: .xcodeDerivedData,
+            displayName: "iOS DeviceSupport",
+            relativePath: "Library/Developer/Xcode/iOS DeviceSupport",
+            expandDirectChildren: true,
+            requiresXcodeClosed: true
+        ),
+        CacheSpec(
+            categoryKind: .xcodeDerivedData,
+            displayName: "CoreSimulator Caches",
+            relativePath: "Library/Developer/CoreSimulator/Caches",
+            expandDirectChildren: false,
+            requiresXcodeClosed: true
         ),
         CacheSpec(
             categoryKind: .npmCache,
             displayName: "npm Cache",
             relativePath: ".npm",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .homebrewCache,
             displayName: "Homebrew Cache",
             relativePath: "Library/Caches/Homebrew",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "SwiftPM Cache",
             relativePath: "Library/Caches/org.swift.swiftpm",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "CocoaPods Cache",
             relativePath: "Library/Caches/CocoaPods",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "pip Cache",
             relativePath: "Library/Caches/pip",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "Go Build Cache",
             relativePath: "Library/Caches/go-build",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "Yarn Cache",
             relativePath: "Library/Caches/Yarn",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "Cargo Registry Cache",
             relativePath: ".cargo/registry/cache",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
         CacheSpec(
             categoryKind: .developerCaches,
             displayName: "Gradle Caches",
             relativePath: ".gradle/caches",
-            expandDirectChildren: false
+            expandDirectChildren: false,
+            requiresXcodeClosed: false
         ),
     ]
+
+    /// Measures the current user Trash directory size in bytes, returning `0` if empty or unreadable.
+    public static func measureLiveTrashSize() -> Int64 {
+        let trashURL = FileService.defaultTrashURL()
+        guard DirectorySizeCache.isEligibleDirectory(at: trashURL),
+            FileService.hasTrashItems(in: trashURL)
+        else {
+            return 0
+        }
+        return max(0, FileService.calculateDirectorySize(at: trashURL).bytes)
+    }
 
     /// Returns `true` when `url` is a local regular file safe to inspect and move to Trash
     /// (excludes remote/cloud/archive URLs, symlinks, directories, and cloud-only placeholders).
@@ -745,6 +797,7 @@ public enum SmartCleanService {
         let displayName: String
         let categoryKind: SmartCleanCategoryKind
         let allowPackageRoot: Bool
+        let requiresXcodeClosed: Bool
     }
 
     private struct DatedDirectoryCandidate: Sendable {
@@ -839,6 +892,10 @@ public enum SmartCleanService {
 
         progressAggregator.completeVolumeCapacity()
 
+        async let trashBytesTask: Int64 = BlockingIOExecutor.run(qos: .userInitiated) {
+            isCancelled() ? 0 : max(0, environment.trashSizeProvider())
+        }
+
         let stagesTask = Task {
             await runConcurrentStages(
                 environment: environment,
@@ -860,6 +917,8 @@ public enum SmartCleanService {
             internalCancelToken.cancel()
             stagesTask.cancel()
         }
+
+        let trashBytes = await trashBytesTask
 
         if isCancelled() {
             return cancelledResult(
@@ -930,7 +989,8 @@ public enum SmartCleanService {
                 totalBytes: totalBytes,
                 availableBytes: availableBytes,
                 safeReclaimableBytes: safeBytes,
-                yourCallReclaimableBytes: yourCallBytes
+                yourCallReclaimableBytes: yourCallBytes,
+                trashBytes: trashBytes
             ),
             categories: categories,
             wasCancelled: false
@@ -1216,9 +1276,16 @@ public enum SmartCleanService {
 
         // Re-verify eligibility before trashing; never follow symlinks, archive URLs, or cloud-only placeholders.
         let validation: (eligible: [SmartCleanItem], skippedPaths: [String]) = await BlockingIOExecutor.run(qos: .userInitiated) {
+            let isXcodeRunning = environment.isXcodeRunningProvider()
             var eligibleItems: [SmartCleanItem] = []
             var skipped: [String] = []
             for item in selected {
+                if isXcodeRunning
+                    && (item.categoryKind == .xcodeDerivedData || isXcodeGuardedURL(item.url, environment: environment))
+                {
+                    skipped.append(item.url.standardizedFileURL.path)
+                    continue
+                }
                 if isProtectedAppBundle(item.url, environment: environment) {
                     skipped.append(item.url.standardizedFileURL.path)
                     continue
@@ -1405,15 +1472,29 @@ public enum SmartCleanService {
         return items
     }
 
+    private static func isXcodeGuardedURL(_ url: URL, environment: SmartCleanEnvironment) -> Bool {
+        let itemPath = url.standardizedFileURL.path
+        for spec in developerCacheSpecs where spec.requiresXcodeClosed {
+            let rootPath = environment.homeDirectory
+                .appendingPathComponent(spec.relativePath, isDirectory: true)
+                .standardizedFileURL.path
+            if itemPath == rootPath || itemPath.hasPrefix(rootPath + "/") {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func scanDeveloperCaches(
         environment: SmartCleanEnvironment,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> [SmartCleanCategory] {
-        let targets: [CacheSizingTarget] = await BlockingIOExecutor.run(qos: .userInitiated) {
+        let discovery: (targets: [CacheSizingTarget], isXcodeRunning: Bool) = await BlockingIOExecutor.run(qos: .userInitiated) {
+            let isXcodeRunning = environment.isXcodeRunningProvider()
             let fm = FileManager.default
             var collected: [CacheSizingTarget] = []
             for spec in developerCacheSpecs {
-                if isCancelled() { return [] }
+                if isCancelled() { return ([], isXcodeRunning) }
                 let rootURL = environment.homeDirectory.appendingPathComponent(spec.relativePath, isDirectory: true)
                 let allowPackageRoot = !spec.expandDirectChildren
                 guard DirectorySizeCache.isEligibleDirectory(at: rootURL, allowPackageRoot: allowPackageRoot) else {
@@ -1427,14 +1508,15 @@ public enum SmartCleanService {
                             options: [.skipsHiddenFiles]
                         )) ?? []
                     for child in raw {
-                        if isCancelled() { return [] }
+                        if isCancelled() { return ([], isXcodeRunning) }
                         guard DirectorySizeCache.isEligibleDirectory(at: child) else { continue }
                         collected.append(
                             CacheSizingTarget(
                                 url: child,
                                 displayName: child.lastPathComponent,
                                 categoryKind: spec.categoryKind,
-                                allowPackageRoot: false
+                                allowPackageRoot: false,
+                                requiresXcodeClosed: spec.requiresXcodeClosed
                             )
                         )
                     }
@@ -1444,14 +1526,17 @@ public enum SmartCleanService {
                             url: rootURL,
                             displayName: spec.displayName,
                             categoryKind: spec.categoryKind,
-                            allowPackageRoot: true
+                            allowPackageRoot: true,
+                            requiresXcodeClosed: spec.requiresXcodeClosed
                         )
                     )
                 }
             }
-            return collected
+            return (collected, isXcodeRunning)
         }
 
+        let targets = discovery.targets
+        let isXcodeRunning = discovery.isXcodeRunning
         guard !isCancelled(), !targets.isEmpty else { return [] }
 
         let sizedItems = await sizeDirectoriesInParallel(
@@ -1461,17 +1546,28 @@ public enum SmartCleanService {
             urlForCandidate: { $0.url },
             allowPackageRoot: { $0.allowPackageRoot },
             makeItem: { target, sized in
-                SmartCleanItem(
+                let heldForXcode = isXcodeRunning && target.requiresXcodeClosed
+                let heldReason: String? =
+                    heldForXcode
+                    ? GotooL10n.text(
+                        "smartClean.xcode.heldApartReason",
+                        defaultValue: "Xcode is running — quit Xcode to clean safely"
+                    )
+                    : nil
+                let detail = heldReason ?? abbreviatedPath(target.url, home: environment.homeDirectory)
+                return SmartCleanItem(
                     url: target.url,
                     displayName: target.displayName,
-                    detail: abbreviatedPath(target.url, home: environment.homeDirectory),
+                    detail: detail,
                     sizeBytes: sized.bytes,
                     itemCount: max(1, sized.itemCount),
                     isDirectory: true,
                     allowPackageRoot: target.allowPackageRoot,
                     tier: target.categoryKind.tier,
                     categoryKind: target.categoryKind,
-                    isSelected: target.categoryKind.tier.isSelectedByDefault
+                    isSelected: heldForXcode ? false : target.categoryKind.tier.isSelectedByDefault,
+                    isHeldApart: heldForXcode,
+                    heldApartReason: heldReason
                 )
             }
         )
