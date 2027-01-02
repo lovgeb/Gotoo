@@ -3383,6 +3383,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var webURL: String?
     public var webRootPath: String?
     public var conflictPolicyOverride: ConflictPolicyOption?
+    public var transferMetadataOverrideMode: ServerTransferMetadataOverrideMode
+    public var preserveTimestampsOverride: Bool?
+    public var preservePermissionsOverride: Bool?
+    public var uploadFileModeOverride: String?
+    public var uploadFolderModeOverride: String?
     public var s3Region: String?
     public var s3Bucket: String?
     public var s3UsePathStyle: Bool
@@ -3571,6 +3576,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL: String? = nil,
         webRootPath: String? = nil,
         conflictPolicyOverride: ConflictPolicyOption? = nil,
+        transferMetadataOverrideMode: ServerTransferMetadataOverrideMode = .inherit,
+        preserveTimestampsOverride: Bool? = nil,
+        preservePermissionsOverride: Bool? = nil,
+        uploadFileModeOverride: String? = nil,
+        uploadFolderModeOverride: String? = nil,
         s3Region: String? = nil,
         s3Bucket: String? = nil,
         s3UsePathStyle: Bool = false,
@@ -3603,6 +3613,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.webURL = Self.normalizedWebURL(webURL)
         self.webRootPath = Self.normalizedWebRootPath(webRootPath)
         self.conflictPolicyOverride = conflictPolicyOverride
+        self.transferMetadataOverrideMode = transferMetadataOverrideMode
+        self.preserveTimestampsOverride = preserveTimestampsOverride
+        self.preservePermissionsOverride = preservePermissionsOverride
+        self.uploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(uploadFileModeOverride)
+        self.uploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(uploadFolderModeOverride)
         let trimmedRegion = s3Region?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.s3Region = (trimmedRegion?.isEmpty == false) ? trimmedRegion : nil
         let trimmedBucket = s3Bucket?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3631,6 +3646,22 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         conflictPolicyOverride ?? globalDefault
     }
 
+    public func effectiveTransferMetadataPolicy(
+        global: TransferMetadataPolicy = TransferMetadataPolicy.currentGlobal()
+    ) -> TransferMetadataPolicy {
+        switch transferMetadataOverrideMode {
+        case .inherit:
+            return global
+        case .custom:
+            return TransferMetadataPolicy(
+                preserveTimestamps: preserveTimestampsOverride ?? global.preserveTimestamps,
+                preservePermissions: preservePermissionsOverride ?? global.preservePermissions,
+                defaultUploadFileMode: uploadFileModeOverride,
+                defaultUploadFolderMode: uploadFolderModeOverride
+            )
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
@@ -3654,6 +3685,16 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
         webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
         conflictPolicyOverride = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .conflictPolicyOverride)
+        transferMetadataOverrideMode =
+            try c.decodeIfPresent(ServerTransferMetadataOverrideMode.self, forKey: .transferMetadataOverrideMode) ?? .inherit
+        preserveTimestampsOverride = try c.decodeIfPresent(Bool.self, forKey: .preserveTimestampsOverride)
+        preservePermissionsOverride = try c.decodeIfPresent(Bool.self, forKey: .preservePermissionsOverride)
+        uploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(
+            try c.decodeIfPresent(String.self, forKey: .uploadFileModeOverride)
+        )
+        uploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(
+            try c.decodeIfPresent(String.self, forKey: .uploadFolderModeOverride)
+        )
         let decodedRegion = try c.decodeIfPresent(String.self, forKey: .s3Region)?.trimmingCharacters(in: .whitespacesAndNewlines)
         s3Region = (decodedRegion?.isEmpty == false) ? decodedRegion : nil
         let decodedBucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket)?.trimmingCharacters(in: .whitespacesAndNewlines)

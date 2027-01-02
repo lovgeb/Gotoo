@@ -4840,6 +4840,36 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let conflictPolicyPopUp = GotooPopUpButton(frame: .zero)
+    private let metadataOverrideModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.metadataPolicyLabel", defaultValue: "Metadata Policy"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let metadataOverrideModePopUp = GotooPopUpButton(frame: .zero)
+    private let preserveTimestampsLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.preserveTimestampsLabel", defaultValue: "Timestamps"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let preserveTimestampsSwitch = GotooToggleSwitch(isOn: true)
+    private let preservePermissionsLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.preservePermissionsLabel", defaultValue: "Permissions"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let preservePermissionsSwitch = GotooToggleSwitch(isOn: true)
+    private let uploadFileModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.uploadFileModeLabel", defaultValue: "Upload File Mode"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let uploadFileModeField = GotooCapsuleTextField(frame: .zero)
+    private let uploadFolderModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.uploadFolderModeLabel", defaultValue: "Upload Folder Mode"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let uploadFolderModeField = GotooCapsuleTextField(frame: .zero)
     internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
@@ -4974,15 +5004,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
+        metadataOverrideModeLabel.textColor = theme.inkSecondary
+        preserveTimestampsLabel.textColor = theme.inkSecondary
+        preservePermissionsLabel.textColor = theme.inkSecondary
+        uploadFileModeLabel.textColor = theme.inkSecondary
+        uploadFolderModeLabel.textColor = theme.inkSecondary
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
             s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
+            uploadFileModeField, uploadFolderModeField,
         ] {
             field.applyTheme()
         }
+        preserveTimestampsSwitch.applyTheme()
+        preservePermissionsSwitch.applyTheme()
         formCard.needsDisplay = true
         updateSSHPermissionBadge(announce: false)
         if lastValidationError != nil {
@@ -5025,6 +5063,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
+        metadataOverrideModeLabel.font = labelFont
+        preserveTimestampsLabel.font = labelFont
+        preservePermissionsLabel.font = labelFont
+        uploadFileModeLabel.font = labelFont
+        uploadFolderModeLabel.font = labelFont
         sshPermLabel.font = permFont
         statusLabel.font = statusFont
 
@@ -5042,13 +5085,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
             s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
+            uploadFileModeField, uploadFolderModeField,
         ] {
             field.applyTextScale()
         }
+        uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFolderModeField.font = DesignTokens.fontMonoDigits(11.5)
         for popUp in [
             savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp,
             ftpTLSModePopUp, ftpDataModePopUp, ftpTransferTypePopUp, ftpCharsetPopUp,
-            skipModePopUp, conflictPolicyPopUp,
+            skipModePopUp, conflictPolicyPopUp, metadataOverrideModePopUp,
         ] {
             popUp.applyTextScale()
         }
@@ -5097,7 +5143,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + [
                 sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
                 ftpTLSModeLabel, ftpDataModeLabel, ftpTransferTypeLabel, ftpASCIIExtensionsLabel, ftpCharsetLabel,
-                skipModeLabel, skipCustomLabel, conflictPolicyLabel,
+                skipModeLabel, skipCustomLabel, conflictPolicyLabel, metadataOverrideModeLabel,
+                preserveTimestampsLabel, preservePermissionsLabel, uploadFileModeLabel, uploadFolderModeLabel,
             ]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
         let docPadL: CGFloat = 12
@@ -5162,6 +5209,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let showFTPASCIIExtensions = isFTPSelected && (selectedFTPTransferType == .auto)
         let s3ExtraH: CGFloat = isS3Selected ? ((fieldH + rowGap) * 4 + checkH + smallGap) : 0
         let ftpExtraH: CGFloat = isFTPSelected ? ((fieldH + rowGap) * (showFTPASCIIExtensions ? 5 : 4)) : 0
+        let isCustomMetadataSelected =
+            (metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) == .custom)
+        let toggleRowH = max(fieldH, GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize))
+        let metadataExtraH: CGFloat = isCustomMetadataSelected ? ((toggleRowH + smallGap) * 2 + (fieldH + rowGap) * 2) : 0
         let docH =
             docPadV
             + fieldH + rowGap  // saved
@@ -5182,7 +5233,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // proxyJump
             + fieldH + rowGap  // skipMode
             + fieldH + rowGap  // skipCustom
-            + fieldH + smallGap  // conflictPolicy
+            + fieldH + rowGap  // conflictPolicy
+            + fieldH + smallGap  // metadataOverrideMode
+            + metadataExtraH
             + checkH + smallGap  // saveServer
             + statusRowH  // status + transcriptBtn
             + docPadV
@@ -5466,7 +5519,32 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         // 14. Conflict policy override
         conflictPolicyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
         conflictPolicyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 15. Transfer metadata policy override
+        metadataOverrideModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        metadataOverrideModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
+
+        if isCustomMetadataSelected {
+            let switchSize = preserveTimestampsSwitch.intrinsicContentSize
+            let switchOffsetY = floor((toggleRowH - switchSize.height) / 2)
+            preserveTimestampsLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: toggleRowH)
+            preserveTimestampsSwitch.frame = NSRect(x: fieldX, y: y + switchOffsetY, width: switchSize.width, height: switchSize.height)
+            y += toggleRowH + smallGap
+
+            preservePermissionsLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: toggleRowH)
+            preservePermissionsSwitch.frame = NSRect(x: fieldX, y: y + switchOffsetY, width: switchSize.width, height: switchSize.height)
+            y += toggleRowH + smallGap
+
+            uploadFileModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            uploadFileModeField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            uploadFolderModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            uploadFolderModeField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+        }
 
         // 14. Save to Saved Servers
         saveServerCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(saveServerW, 180)), height: checkH)
@@ -5628,6 +5706,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             [GotooL10n.text("connectServer.conflictPolicy.useGlobalDefault", defaultValue: "Use Global Default")]
             + ConflictPolicyOption.allCases.map(\.localizedTitle)
         conflictPolicyPopUp.setItems(conflictTitles, selectedIndex: 0)
+        metadataOverrideModePopUp.setCases(ServerTransferMetadataOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
+        metadataOverrideModePopUp.onSelect = { [weak self] _, _ in self?.updateMetadataOverrideControls() }
+        uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFileModeField.placeholderString = GotooL10n.text(
+            "connectServer.uploadFileModePlaceholder",
+            defaultValue: "Optional octal mode, e.g. 0644"
+        )
+        uploadFolderModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFolderModeField.placeholderString = GotooL10n.text(
+            "connectServer.uploadFolderModePlaceholder",
+            defaultValue: "Optional octal mode, e.g. 0755"
+        )
 
         hostField.onTextChanged = { [weak self] text in
             guard let self else { return }
@@ -5745,6 +5835,25 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         formDocumentView.addSubview(conflictPolicyLabel)
         GotooAccessibilityHelpers.associateLabel(conflictPolicyLabel, with: conflictPolicyPopUp)
         formDocumentView.addSubview(conflictPolicyPopUp)
+
+        metadataOverrideModeLabel.textColor = theme.inkSecondary
+        formDocumentView.addSubview(metadataOverrideModeLabel)
+        GotooAccessibilityHelpers.associateLabel(metadataOverrideModeLabel, with: metadataOverrideModePopUp)
+        formDocumentView.addSubview(metadataOverrideModePopUp)
+
+        for (lbl, ctrl) in [
+            (preserveTimestampsLabel, preserveTimestampsSwitch as NSView),
+            (preservePermissionsLabel, preservePermissionsSwitch as NSView),
+            (uploadFileModeLabel, uploadFileModeField as NSView),
+            (uploadFolderModeLabel, uploadFolderModeField as NSView),
+        ] {
+            lbl.textColor = theme.inkSecondary
+            lbl.isHidden = true
+            ctrl.isHidden = true
+            formDocumentView.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: ctrl)
+            formDocumentView.addSubview(ctrl)
+        }
 
         formDocumentView.addSubview(saveServerCheck)
 
@@ -5986,6 +6095,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         selectConflictPolicyOverride(override)
     }
 
+    internal func setTransferMetadataOverrideForTesting(
+        mode: ServerTransferMetadataOverrideMode,
+        preserveTimestamps: Bool = true,
+        preservePermissions: Bool = true,
+        uploadFileMode: String = "",
+        uploadFolderMode: String = ""
+    ) {
+        metadataOverrideModePopUp.selectCase(mode, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = preserveTimestamps
+        preservePermissionsSwitch.isOn = preservePermissions
+        uploadFileModeField.stringValue = uploadFileMode
+        uploadFolderModeField.stringValue = uploadFolderMode
+        updateMetadataOverrideControls()
+    }
+
     private var selectedConflictPolicyOverride: ConflictPolicyOption? {
         let idx = conflictPolicyPopUp.indexOfSelectedItem
         guard idx > 0 else { return nil }
@@ -6055,6 +6179,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
+        preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
+        uploadFileModeField.stringValue = ""
+        uploadFolderModeField.stringValue = ""
+        updateMetadataOverrideControls(relayout: false)
         tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
         updateProtocolControls()
         refreshLocalityStatusHint()
@@ -6477,6 +6607,37 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let effectiveAllowInsecureTLS =
             ((kind == .webdav && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
             && allowInsecureTLSCheck.isChecked
+        let metadataMode =
+            metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) ?? .inherit
+        let resolvedPreserveTimestampsOverride: Bool?
+        let resolvedPreservePermissionsOverride: Bool?
+        let resolvedUploadFileModeOverride: String?
+        let resolvedUploadFolderModeOverride: String?
+        if metadataMode == .custom {
+            let rawFileMode = uploadFileModeField.stringValue
+            let rawFolderMode = uploadFolderModeField.stringValue
+            guard TransferMetadataPolicy.isValidOptionalOctalInput(rawFileMode),
+                TransferMetadataPolicy.isValidOptionalOctalInput(rawFolderMode)
+            else {
+                return .failure(
+                    FileOpError(
+                        GotooL10n.text(
+                            "connectServer.error.invalidOctalMode",
+                            defaultValue: "Upload permission mode must be a valid 3- or 4-digit octal number (0000–07777), e.g. 0644 or 0755."
+                        )
+                    )
+                )
+            }
+            resolvedPreserveTimestampsOverride = preserveTimestampsSwitch.isOn
+            resolvedPreservePermissionsOverride = preservePermissionsSwitch.isOn
+            resolvedUploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(rawFileMode)
+            resolvedUploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(rawFolderMode)
+        } else {
+            resolvedPreserveTimestampsOverride = nil
+            resolvedPreservePermissionsOverride = nil
+            resolvedUploadFileModeOverride = nil
+            resolvedUploadFolderModeOverride = nil
+        }
         let cfg = ServerConnectionConfig(
             id: serverID,
             name: name.isEmpty ? host : name,
@@ -6497,6 +6658,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             webURL: validatedWebURL,
             webRootPath: normalizedWebRootPath,
             conflictPolicyOverride: selectedConflictPolicyOverride,
+            transferMetadataOverrideMode: metadataMode,
+            preserveTimestampsOverride: resolvedPreserveTimestampsOverride,
+            preservePermissionsOverride: resolvedPreservePermissionsOverride,
+            uploadFileModeOverride: resolvedUploadFileModeOverride,
+            uploadFolderModeOverride: resolvedUploadFolderModeOverride,
             s3Region: kind == .s3 ? (rawS3Region.isEmpty ? "us-east-1" : rawS3Region) : nil,
             s3Bucket: kind == .s3 && !rawS3Bucket.isEmpty ? rawS3Bucket : nil,
             s3UsePathStyle: kind == .s3 && s3PathStyleCheck.isChecked,
@@ -6562,6 +6728,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = ""
         updateSkipOverrideControls()
         selectConflictPolicyOverride(nil)
+        metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
+        preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
+        uploadFileModeField.stringValue = ""
+        uploadFolderModeField.stringValue = ""
+        updateMetadataOverrideControls(relayout: false)
         lastValidationError = nil
         statusLabel.stringValue = ""
         statusLabel.toolTip = nil
@@ -6652,6 +6824,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.alphaValue = enabled ? 1.0 : 0.5
     }
 
+    private func updateMetadataOverrideControls(relayout: Bool = true) {
+        let isCustom =
+            (metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) == .custom)
+        let metadataViews: [NSView] = [
+            preserveTimestampsLabel, preserveTimestampsSwitch,
+            preservePermissionsLabel, preservePermissionsSwitch,
+            uploadFileModeLabel, uploadFileModeField,
+            uploadFolderModeLabel, uploadFolderModeField,
+        ]
+        for view in metadataViews {
+            view.isHidden = !isCustom
+        }
+        if relayout {
+            applyTextScale()
+        }
+    }
+
     @objc private func pickSaved() {
         cancelActiveTestTask()
         let idx = savedPopUp.indexOfSelectedItem
@@ -6688,6 +6877,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
         selectConflictPolicyOverride(cfg.conflictPolicyOverride)
+        metadataOverrideModePopUp.selectCase(cfg.transferMetadataOverrideMode, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = cfg.preserveTimestampsOverride ?? AppState.shared.settings.preserveTransferTimestamps
+        preservePermissionsSwitch.isOn = cfg.preservePermissionsOverride ?? AppState.shared.settings.preserveTransferPermissions
+        uploadFileModeField.stringValue = cfg.uploadFileModeOverride ?? ""
+        uploadFolderModeField.stringValue = cfg.uploadFolderModeOverride ?? ""
+        updateMetadataOverrideControls(relayout: false)
         tlsCheck.isChecked = cfg.useTLS
         allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
         tsSSHCheck.isChecked = cfg.useTailscaleSSH

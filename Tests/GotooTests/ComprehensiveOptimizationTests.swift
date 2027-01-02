@@ -5823,6 +5823,10 @@ struct ComprehensiveOptimizationTests {
             let targetMidY = Double(rep.pixelsHigh - 1) / 2.0
             #expect(abs(center.midY - targetMidY) <= 0.5)
             #expect(abs(center.midX - targetMidX) <= 1.0)
+        }
+    }
+
+    @MainActor
     @Test("PathBarSuggestionPopoverController rows preserve Retina 2x optical centering across icons, labels, and badges")
     func pathBarSuggestionPopoverOpticalAlignment2x() throws {
         func renderComposite2x(_ root: NSView, bgColor: NSColor) throws -> NSBitmapImageRep {

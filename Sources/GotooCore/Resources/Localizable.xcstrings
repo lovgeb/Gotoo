@@ -103738,6 +103738,422 @@
           }
         }
       }
+    },
+    "connectServer.error.invalidOctalMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload permission mode must be a valid 3- or 4-digit octal number (0000–07777), e.g. 0644 or 0755."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传权限掩码必须是有效的 3 位或 4 位八进制数字（0000–07777），例如 0644 或 0755。"
+          }
+        }
+      }
+    },
+    "connectServer.metadataPolicyLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metadata Policy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元数据策略"
+          }
+        }
+      }
+    },
+    "connectServer.preservePermissionsLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留权限"
+          }
+        }
+      }
+    },
+    "connectServer.preserveTimestampsLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timestamps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留时间戳"
+          }
+        }
+      }
+    },
+    "connectServer.uploadFileModeLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload File Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传文件权限"
+          }
+        }
+      }
+    },
+    "connectServer.uploadFileModePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional octal mode, e.g. 0644"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选八进制权限，例如 0644"
+          }
+        }
+      }
+    },
+    "connectServer.uploadFolderModeLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Folder Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传文件夹权限"
+          }
+        }
+      }
+    },
+    "connectServer.uploadFolderModePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional octal mode, e.g. 0755"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选八进制权限，例如 0755"
+          }
+        }
+      }
+    },
+    "enum.serverMetadataMode.custom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Override"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义覆盖"
+          }
+        }
+      }
+    },
+    "enum.serverMetadataMode.inherit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inherit Global Policy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继承全局策略"
+          }
+        }
+      }
+    },
+    "ftp.transcript.optionalMetadataIgnored": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server ignored optional metadata command (MFMT / SITE CHMOD) after uploading %@; transfer succeeded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器在上传 %@ 后忽略了可选元数据命令（MFMT / SITE CHMOD），传输已完成。"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.fileModePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0644 (Leave blank for default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0644（留空则使用默认）"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.fileModeSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional 3- or 4-digit octal mode (e.g. 0644) applied after SFTP/FTP file uploads; leave blank to keep server default or preserved mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SFTP/FTP 文件上传后应用的可选 3 位或 4 位八进制权限（如 0644）；留空则沿用服务器默认或保留源权限"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.fileModeTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Upload File Mode (Octal)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认上传文件权限（八进制）"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.folderModePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0755 (Leave blank for default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0755（留空则使用默认）"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.folderModeSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional 3- or 4-digit octal mode (e.g. 0755) applied after SFTP/FTP folder uploads; leave blank to keep server default or preserved mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SFTP/FTP 文件夹上传后应用的可选 3 位或 4 位八进制权限（如 0755）；留空则沿用服务器默认或保留源权限"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.folderModeTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Upload Folder Mode (Octal)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认上传文件夹权限（八进制）"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.preservePermissionsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep POSIX file modes on SFTP (-p) and FTP (SITE CHMOD) transfers when no custom upload mode is set"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未设置自定义上传权限时，在 SFTP（-p）和 FTP（SITE CHMOD）传输中保留 POSIX 文件权限"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.preservePermissionsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve POSIX Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留 POSIX 权限"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.preserveTimestampsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep original modification times across SFTP (-p), FTP (-R / MFMT), and WebDAV downloads (Last-Modified)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SFTP（-p）、FTP（-R / MFMT）及 WebDAV 下载（Last-Modified）中保留原始修改时间"
+          }
+        }
+      }
+    },
+    "prefs.general.transferMetadata.preserveTimestampsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve Modification Timestamps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留修改时间戳"
+          }
+        }
+      }
+    },
+    "prefs.search.general.transferMetadata.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "timestamp,mtime,permission,chmod,octal,0644,0755,mfmt,sftp,ftp,webdav,metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时间戳,修改时间,权限,chmod,八进制,0644,0755,mfmt,sftp,ftp,webdav,元数据"
+          }
+        }
+      }
+    },
+    "prefs.search.general.transferMetadata.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control modification time and POSIX permission preservation plus default octal upload modes for SFTP, FTP, and WebDAV"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置 SFTP、FTP 和 WebDAV 传输中的修改时间与 POSIX 权限保留策略，以及默认上传八进制权限"
+          }
+        }
+      }
+    },
+    "prefs.search.general.transferMetadata.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve Timestamps, POSIX Permissions & Upload Modes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留时间戳、POSIX 权限与上传模式"
+          }
+        }
+      }
+    },
+    "prefs.section.general.transferMetadata": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Timestamps & Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输时间戳与权限"
+          }
+        }
+      }
+    },
+    "sftp.transcript.postUploadChmodIgnored": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Post-upload chmod was ignored by server for %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器忽略了 %@ 的上传后 chmod 操作：%@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

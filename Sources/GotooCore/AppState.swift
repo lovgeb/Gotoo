@@ -458,6 +458,7 @@ public final class AppState {
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, loaded.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, loaded.downloadBandwidthLimitKBps)
         TransferSkipRuleEngine.configureGlobal(enabled: loaded.transferSkipRulesEnabled, rules: loaded.transferSkipRules)
+        TransferMetadataPolicy.configureGlobal(loaded.transferMetadataPolicy)
         TaskQueue.shared.autoRetryMaxAttempts = max(0, min(10, loaded.autoRetryMaxAttempts))
         TaskQueue.shared.autoRetryBaseDelaySeconds = min(60.0, max(0.5, loaded.autoRetryBaseDelaySeconds))
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = loaded.sshPromptOnUnknownHostKey
@@ -1669,6 +1670,7 @@ public final class AppState {
                 prevSavedServers: prevSavedServers
             )
         TransferSkipRuleEngine.configureGlobal(enabled: settings.transferSkipRulesEnabled, rules: settings.transferSkipRules)
+        TransferMetadataPolicy.configureGlobal(settings.transferMetadataPolicy)
         settings.toolbarActionIDs = ToolbarActionID.deduplicated(settings.toolbarActionIDs)
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = settings.sshPromptOnUnknownHostKey
         scheduleDeferredSettingsSave()
@@ -2090,6 +2092,7 @@ public final class AppState {
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         TransferSkipRuleEngine.configureGlobal(enabled: sanitized.transferSkipRulesEnabled, rules: sanitized.transferSkipRules)
+        TransferMetadataPolicy.configureGlobal(sanitized.transferMetadataPolicy)
         TaskQueue.shared.autoRetryMaxAttempts = max(0, min(10, sanitized.autoRetryMaxAttempts))
         TaskQueue.shared.autoRetryBaseDelaySeconds = min(60.0, max(0.5, sanitized.autoRetryBaseDelaySeconds))
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = sanitized.sshPromptOnUnknownHostKey

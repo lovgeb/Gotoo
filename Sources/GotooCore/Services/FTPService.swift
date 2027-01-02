@@ -336,11 +336,13 @@ public enum FTPService {
         createRemoteDirs: Bool,
         transferFlag: String,
         markerPrefix: String,
-        sizeVariable: String
+        sizeVariable: String,
+        metadataPolicy: TransferMetadataPolicy? = nil
     ) -> Result<[String], FileOpError> {
         guard !entries.isEmpty else {
             return .success([])
         }
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
         var args: [String] = []
         for (offset, entry) in entries.enumerated() {
             let normalizedPath: String
@@ -369,6 +371,23 @@ public enum FTPService {
             }
             if (resume || entry.resumeExisting) && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
+            }
+            if transferFlag == "-o", effectivePolicy.preserveTimestamps {
+                args.append("-R")
+            }
+            if transferFlag == "-T" {
+                switch buildPostUploadMetadataQuoteCommands(
+                    localURL: URL(fileURLWithPath: entry.localPath),
+                    remotePath: normalizedPath,
+                    metadataPolicy: effectivePolicy
+                ) {
+                case .success(let quoteCommands):
+                    for quoteCommand in quoteCommands {
+                        args.append(contentsOf: ["-Q", quoteCommand])
+                    }
+                case .failure(let err):
+                    return .failure(err)
+                }
             }
             args.append(contentsOf: [
                 transferFlag,
@@ -416,7 +435,8 @@ public enum FTPService {
         resume: Bool = true,
         authConfigPath: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil
     ) -> Result<[String], FileOpError> {
         let entries = items.map {
             BatchTransferArgumentEntry(
@@ -436,7 +456,8 @@ public enum FTPService {
             createRemoteDirs: true,
             transferFlag: "-T",
             markerPrefix: batchUploadMarkerPrefix,
-            sizeVariable: "size_upload"
+            sizeVariable: "size_upload",
+            metadataPolicy: metadataPolicy
         )
     }
 
@@ -458,7 +479,8 @@ public enum FTPService {
         resume: Bool = false,
         authConfigPath: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil
     ) -> Result<[String], FileOpError> {
         let entries = items.map {
             BatchTransferArgumentEntry(
@@ -478,7 +500,8 @@ public enum FTPService {
             createRemoteDirs: false,
             transferFlag: "-o",
             markerPrefix: batchDownloadMarkerPrefix,
-            sizeVariable: "size_download"
+            sizeVariable: "size_download",
+            metadataPolicy: metadataPolicy
         )
     }
 
@@ -798,7 +821,10 @@ public enum FTPService {
         operation: CurlOperation,
         authConfigPath: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil,
+        modificationDateOverride: Date? = nil,
+        localPOSIXModeOverride: Int? = nil
     ) -> Result<[String], FileOpError> {
         let normalizedPath: String
         switch validateFTPRemotePath(remotePath) {
@@ -822,6 +848,7 @@ public enum FTPService {
             authConfigPath: authConfigPath,
             tailscaleRoute: tailscaleRoute
         )
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
 
         switch operation {
         case .list:
@@ -838,6 +865,9 @@ public enum FTPService {
             if resume && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
             }
+            if effectivePolicy.preserveTimestamps {
+                args.append("-R")
+            }
             args.append(contentsOf: ["-o", localPath, "--", targetURL.absoluteString])
         case .upload(let localPath, let resume):
             args.append("--ftp-create-dirs")
@@ -850,6 +880,20 @@ public enum FTPService {
             }
             if resume && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
+            }
+            switch buildPostUploadMetadataQuoteCommands(
+                localURL: URL(fileURLWithPath: localPath),
+                remotePath: normalizedPath,
+                metadataPolicy: effectivePolicy,
+                modificationDateOverride: modificationDateOverride,
+                localPOSIXModeOverride: localPOSIXModeOverride
+            ) {
+            case .success(let quoteCommands):
+                for quoteCommand in quoteCommands {
+                    args.append(contentsOf: ["-Q", quoteCommand])
+                }
+            case .failure(let err):
+                return .failure(err)
             }
             args.append(contentsOf: ["-T", localPath, "--", targetURL.absoluteString])
         case .quote(let commands):
@@ -1939,6 +1983,111 @@ public enum FTPService {
             failedCount: failedCount,
             lastError: lastError,
             wasCancelled: false
+        )
+    }
+
+    public static func buildMFMTQuoteCommand(remotePath: String, modificationDate: Date) -> Result<String, FileOpError> {
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid): normalized = valid
+        case .failure(let err): return .failure(err)
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: modificationDate)
+        let timestamp = String(
+            format: "%04d%02d%02d%02d%02d%02d",
+            comps.year ?? 1970,
+            comps.month ?? 1,
+            comps.day ?? 1,
+            comps.hour ?? 0,
+            comps.minute ?? 0,
+            comps.second ?? 0
+        )
+        return .success("MFMT \(timestamp) \(normalized)")
+    }
+
+    public static func buildPostUploadMetadataQuoteCommands(
+        localURL: URL,
+        remotePath: String,
+        metadataPolicy: TransferMetadataPolicy,
+        modificationDateOverride: Date? = nil,
+        localPOSIXModeOverride: Int? = nil
+    ) -> Result<[String], FileOpError> {
+        var commands: [String] = []
+
+        if metadataPolicy.preserveTimestamps {
+            let mtime =
+                modificationDateOverride
+                ?? (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.modificationDate] as? Date)
+            if let mtime {
+                switch buildMFMTQuoteCommand(remotePath: remotePath, modificationDate: mtime) {
+                case .success(let mfmtCommand):
+                    commands.append("-*\(mfmtCommand)")
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+
+        let targetMode: Int?
+        if let customFileMode = metadataPolicy.parsedUploadFileMode {
+            targetMode = customFileMode
+        } else if metadataPolicy.preservePermissions {
+            let rawMode = localPOSIXModeOverride ?? FileService.readPOSIXPermissions(for: localURL)
+            targetMode = rawMode.map { $0 & 0o7777 }
+        } else {
+            targetMode = nil
+        }
+
+        if let targetMode {
+            switch buildChmodQuoteCommand(remotePath: remotePath, mode: targetMode) {
+            case .success(let chmodCommand):
+                commands.append("-*\(chmodCommand)")
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        return .success(commands)
+    }
+
+    internal static func shouldLogOptionalMetadataWarning(in stderrText: String) -> Bool {
+        let lower = stderrText.lowercased()
+        guard !lower.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let mentionsMetadataCommand = lower.contains("mfmt") || lower.contains("chmod") || lower.contains("quote")
+        let mentionsServerRejection =
+            lower.contains("500")
+            || lower.contains("502")
+            || lower.contains("504")
+            || lower.contains("550")
+            || lower.contains("not understood")
+            || lower.contains("not implemented")
+            || lower.contains("not supported")
+            || lower.contains("unknown command")
+            || lower.contains("permission denied")
+        return mentionsMetadataCommand && mentionsServerRejection
+    }
+
+    internal static func recordOptionalMetadataWarningIfNeeded(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        stderrText: String
+    ) {
+        guard shouldLogOptionalMetadataWarning(in: stderrText) else { return }
+        let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
+        let warning = String(
+            format: GotooL10n.text(
+                "ftp.transcript.optionalMetadataIgnored",
+                defaultValue: "Server ignored optional metadata command (MFMT / SITE CHMOD) after uploading %@; transfer succeeded."
+            ),
+            remotePath
+        )
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ftp,
+            direction: .response,
+            host: hostLabel,
+            message: warning
         )
     }
 
@@ -3802,6 +3951,11 @@ public enum FTPService {
                 if status.exitCode == 0 {
                     completedIndices.insert(entry.index)
                     aggregator.markCompleted(index: entry.index)
+                    recordOptionalMetadataWarningIfNeeded(
+                        config: config,
+                        remotePath: entry.item.remotePath,
+                        stderrText: stderrText
+                    )
                 } else if isFTPConnectionLimitError(status.errorMessage, exitCode: status.exitCode)
                     || isFTPConnectionLimitError(stderrText, exitCode: status.exitCode)
                 {
@@ -4079,6 +4233,15 @@ public enum FTPService {
                     executableURL: URL(fileURLWithPath: curlExecutablePath),
                     arguments: args,
                     streamConfiguration: .standardErrorPTY,
+                    onSuccessOutput: isUpload
+                        ? { @Sendable output in
+                            recordOptionalMetadataWarningIfNeeded(
+                                config: config,
+                                remotePath: remotePath,
+                                stderrText: output
+                            )
+                        }
+                        : nil,
                     evaluateFailure: { _, errText in
                         .fail(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 传输失败")))
                     }
