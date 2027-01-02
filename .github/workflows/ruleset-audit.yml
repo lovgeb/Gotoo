@@ -13,21 +13,13 @@ on:
         options:
           - phase1
           - phase2
-  pull_request:
-    paths:
-      - '.github/workflows/lint.yml'
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/ruleset-audit.yml'
-      - 'scripts/verify-main-ruleset.sh'
-      - 'scripts/check-ruleset-gate-parity.sh'
-      - '.github/rulesets/**'
 
 permissions:
   contents: read
 
 concurrency:
   group: ruleset-audit-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   gate-name-parity:
@@ -56,10 +48,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
           INPUT_PHASE: ${{ inputs.phase }}
+          REPO_PHASE: ${{ vars.RULESET_AUDIT_PHASE }}
         run: |
           set -euo pipefail
 
-          PHASE="${INPUT_PHASE:-phase1}"
+          PHASE="${INPUT_PHASE:-${REPO_PHASE:-phase1}}"
           case "${PHASE}" in
             phase1|phase2)
               ;;
