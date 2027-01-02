@@ -90,8 +90,12 @@ internal enum RemoteUploadPipelineExecutor {
         hooks: Hooks? = nil,
         onProgress: @escaping ProgressCallback
     ) async -> OpResult {
-        await Runner(
-            config: config, targets: targets, password: password, s3SessionToken: s3SessionToken, tailscaleRoute: tailscaleRoute,
+        let effectiveTargets: [RemoteUploadTarget] =
+            taskItem.disableResumeOnNextRetry
+            ? targets.map { RemoteUploadTarget(localURL: $0.localURL, remoteTarget: $0.remoteTarget, resumeExisting: false) }
+            : targets
+        return await Runner(
+            config: config, targets: effectiveTargets, password: password, s3SessionToken: s3SessionToken, tailscaleRoute: tailscaleRoute,
             taskItem: taskItem, options: options, hooks: hooks, onProgress: onProgress
         ).run()
     }
@@ -249,13 +253,20 @@ internal enum RemoteUploadPipelineExecutor {
                 if case .failure(let err) = mkRes { return .failure(err) }
             }
 
+            let uploadRes: OpResult
             if let hook = hooks?.uploadWebDAVBatch {
-                return await hook(scan.items, webDAVConcurrency, options.webDAVSessionPool, onProgress)
+                uploadRes = await hook(scan.items, webDAVConcurrency, options.webDAVSessionPool, onProgress)
+            } else {
+                uploadRes = await NetworkService.uploadWebDAVBatch(
+                    items: scan.items, config: config, password: password, tailscaleRoute: tailscaleRoute,
+                    maxConcurrency: webDAVConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool, onProgress: onProgress
+                )
             }
-            return await NetworkService.uploadWebDAVBatch(
-                items: scan.items, config: config, password: password, tailscaleRoute: tailscaleRoute,
-                maxConcurrency: webDAVConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool, onProgress: onProgress
-            )
+            guard case .success = uploadRes else { return uploadRes }
+            let verifyItems = scan.items.map {
+                TransferChecksumVerifier.VerificationItem(localURL: $0.localURL, remotePath: $0.remotePath, byteCount: $0.byteSize)
+            }
+            return await verifyUploadedItems(verifyItems)
         }
 
         private func executeFTP(skipRules: [TransferSkipRule]) async -> OpResult {
@@ -307,16 +318,27 @@ internal enum RemoteUploadPipelineExecutor {
             }
 
             if let fallback = scan.singleItemFallback {
+                let fallbackRes: OpResult
                 if let hook = hooks?.uploadFTP {
-                    return await BlockingIOExecutor.run { hook(fallback.localURL, fallback.remoteTarget, onProgress) }
+                    fallbackRes = await BlockingIOExecutor.run { hook(fallback.localURL, fallback.remoteTarget, onProgress) }
+                } else {
+                    fallbackRes = await PasteRoutingService.runTrackedSubprocess(
+                        processRegistry: options.processRegistry,
+                        taskItem: taskItem
+                    ) { onProcessCreated in
+                        NetworkService.uploadFTP(
+                            localURL: fallback.localURL, config: config, remotePath: fallback.remoteTarget, password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            isCancelled: { taskItem.isCancelled }, isPaused: { taskItem.isPaused }, waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                            onProgress: onProgress, onProcessCreated: onProcessCreated
+                        )
+                    }
                 }
-                return await PasteRoutingService.runTrackedSubprocess(processRegistry: options.processRegistry, taskItem: taskItem) { onProcessCreated in
-                    NetworkService.uploadFTP(
-                        localURL: fallback.localURL, config: config, remotePath: fallback.remoteTarget, password: password, tailscaleRoute: tailscaleRoute,
-                        isCancelled: { taskItem.isCancelled }, isPaused: { taskItem.isPaused }, waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                        onProgress: onProgress, onProcessCreated: onProcessCreated
-                    )
+                guard case .success = fallbackRes else { return fallbackRes }
+                let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    TransferChecksumVerifier.collectVerificationItems(localURL: fallback.localURL, remotePath: fallback.remoteTarget)
                 }
+                return await verifyUploadedItems(verifyItems)
             }
 
             if scan.skippedCount > 0 { taskItem.incrementSkippedCount(by: scan.skippedCount) }
@@ -374,7 +396,10 @@ internal enum RemoteUploadPipelineExecutor {
                 let effectiveTotalBytes = max(Int64(1), scan.totalBytes)
                 onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
             }
-            return .success(())
+            let verifyItems = scan.items.map {
+                TransferChecksumVerifier.VerificationItem(localURL: $0.localURL, remotePath: $0.remotePath, byteCount: $0.byteSize)
+            }
+            return await verifyUploadedItems(verifyItems)
         }
 
         private func executeSFTP(skipRules: [TransferSkipRule]) async -> OpResult {
@@ -384,7 +409,12 @@ internal enum RemoteUploadPipelineExecutor {
                     let sftpItems = await BlockingIOExecutor.run {
                         targets.map { NetworkService.SFTPUploadItem(localURL: $0.localURL, remotePath: $0.remoteTarget) }
                     }
-                    return await runSFTPBatch(items: sftpItems, batchTaskItem: taskItem, skipRules: skipRules, precomputedPlan: nil, onProgress: onProgress)
+                    let batchRes = await runSFTPBatch(
+                        items: sftpItems, batchTaskItem: taskItem, skipRules: skipRules, precomputedPlan: nil, onProgress: onProgress
+                    )
+                    guard case .success = batchRes else { return batchRes }
+                    let verifyItems = await collectSFTPVerificationItems(targets: targets, skipRules: skipRules)
+                    return await verifyUploadedItems(verifyItems)
                 }
                 let sizedItems = await BlockingIOExecutor.run {
                     targets.map { PreparedSFTPItem(target: $0, plan: nil, byteSize: max(0, FileService.totalByteSize(of: [$0.localURL]))) }
@@ -443,9 +473,19 @@ internal enum RemoteUploadPipelineExecutor {
                 return .success(())
             case .success(.filteredBatch(let plan)):
                 let item = NetworkService.SFTPUploadItem(localURL: target.localURL, remotePath: target.remoteTarget, byteSize: plan.totalBytes)
-                return await runSFTPBatch(items: [item], batchTaskItem: taskItem, skipRules: skipRules, precomputedPlan: plan, onProgress: onProgress)
+                let res = await runSFTPBatch(items: [item], batchTaskItem: taskItem, skipRules: skipRules, precomputedPlan: plan, onProgress: onProgress)
+                guard case .success = res else { return res }
+                let verifyItems = plan.files.map {
+                    TransferChecksumVerifier.VerificationItem(localURL: $0.localURL, remotePath: $0.remotePath, byteCount: $0.size)
+                }
+                return await verifyUploadedItems(verifyItems)
             case .success(.directUpload(let knownTotalBytes)):
-                return await runSingleSFTP(target: target, knownTotalBytes: knownTotalBytes, onProgress: onProgress)
+                let res = await runSingleSFTP(target: target, knownTotalBytes: knownTotalBytes, onProgress: onProgress)
+                guard case .success = res else { return res }
+                let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    TransferChecksumVerifier.collectVerificationItems(localURL: target.localURL, remotePath: target.remoteTarget)
+                }
+                return await verifyUploadedItems(verifyItems)
             }
         }
 
@@ -489,7 +529,8 @@ internal enum RemoteUploadPipelineExecutor {
                 return .failure(FileOpError(message: failures.joined(separator: "\n")))
             }
             onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
-            return .success(())
+            let verifyItems = await collectPreparedSFTPVerificationItems(items)
+            return await verifyUploadedItems(verifyItems)
         }
 
         private func runSFTPBatch(
@@ -524,6 +565,71 @@ internal enum RemoteUploadPipelineExecutor {
                     isCancelled: { taskItem.isCancelled }, isPaused: { taskItem.isPaused }, waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress, onProcessCreated: onProcessCreated
                 )
+            }
+        }
+
+        private func verifyUploadedItems(_ items: [TransferChecksumVerifier.VerificationItem]) async -> OpResult {
+            await TransferChecksumVerifier.verify(
+                items: items,
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                direction: .upload,
+                taskItem: taskItem,
+                cancellationMessage: options.cancellationMessage
+            )
+        }
+
+        private func collectSFTPVerificationItems(
+            targets: [RemoteUploadTarget],
+            skipRules: [TransferSkipRule]
+        ) async -> [TransferChecksumVerifier.VerificationItem] {
+            guard TransferChecksumVerifier.shouldVerify(config: config) else { return [] }
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
+                var results: [TransferChecksumVerifier.VerificationItem] = []
+                for target in targets {
+                    if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                        localURL: target.localURL, remoteRootPath: target.remoteTarget, skipRules: skipRules
+                    ) {
+                        results.append(
+                            contentsOf: plan.files.map {
+                                TransferChecksumVerifier.VerificationItem(localURL: $0.localURL, remotePath: $0.remotePath, byteCount: $0.size)
+                            }
+                        )
+                    } else {
+                        results.append(
+                            contentsOf: TransferChecksumVerifier.collectVerificationItems(
+                                localURL: target.localURL, remotePath: target.remoteTarget
+                            )
+                        )
+                    }
+                }
+                return results
+            }
+        }
+
+        private func collectPreparedSFTPVerificationItems(
+            _ items: [PreparedSFTPItem]
+        ) async -> [TransferChecksumVerifier.VerificationItem] {
+            guard TransferChecksumVerifier.shouldVerify(config: config) else { return [] }
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
+                var results: [TransferChecksumVerifier.VerificationItem] = []
+                for entry in items {
+                    if let plan = entry.plan {
+                        results.append(
+                            contentsOf: plan.files.map {
+                                TransferChecksumVerifier.VerificationItem(localURL: $0.localURL, remotePath: $0.remotePath, byteCount: $0.size)
+                            }
+                        )
+                    } else {
+                        results.append(
+                            contentsOf: TransferChecksumVerifier.collectVerificationItems(
+                                localURL: entry.target.localURL, remotePath: entry.target.remoteTarget
+                            )
+                        )
+                    }
+                }
+                return results
             }
         }
 

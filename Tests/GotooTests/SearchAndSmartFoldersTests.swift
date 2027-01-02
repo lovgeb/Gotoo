@@ -3230,4 +3230,132 @@ struct SearchAndSmartFoldersTests {
         #expect(groupQuery.regexErrors.count == 1)
         #expect(groupQuery.regexErrors[0].pattern == "[unclosed")
     }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController validates regex syntax inline for positive and negated rules")
+    func smartFolderPredicateSheetValidatesRegexSyntaxInline() {
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Regex Audit",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let rootID = controller.rootGroupModel.id
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+
+        let emptyRegexID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .name, textValue: "   ", nameOperator: .regex)
+        )
+        let badRegexID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .name, textValue: "[unclosed", nameOperator: .regex)
+        )
+        let badNegatedRegexID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .name, textValue: "(unterminated", nameOperator: .doesNotMatchRegex)
+        )
+
+        let compilation = controller.rootGroupModel.toSearchRuleGroup()
+        guard case .invalid(let report) = compilation else {
+            Issue.record("Expected .invalid compilation result when regex rules are empty or malformed")
+            return
+        }
+        #expect(report.rowErrors[emptyRegexID] == .emptyRegex)
+        #expect(report.rowErrors[badRegexID] == .invalidRegex)
+        #expect(report.rowErrors[badNegatedRegexID] == .invalidRegex)
+        #expect(report.errorCount == 3)
+
+        let expectedInvalidMessage = SmartFolderPredicateSheetController.RuleRowValidationError.invalidRegex.localizedMessage
+        let expectedEmptyMessage = SmartFolderPredicateSheetController.RuleRowValidationError.emptyRegex.localizedMessage
+        #expect(controller.saveButtonForTesting.isEnabled == false)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: emptyRegexID) == expectedEmptyMessage)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: badRegexID) == expectedInvalidMessage)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: badNegatedRegexID) == expectedInvalidMessage)
+
+        controller.saveAction()
+        #expect(controller.decision == .cancel)
+
+        controller.updateRuleRow(id: emptyRegexID) { $0.textValue = "^invoice_\\d+\\.pdf$" }
+        controller.updateRuleRow(id: badRegexID) { $0.textValue = "report-[0-9]{4}" }
+        controller.updateRuleRow(id: badNegatedRegexID) { $0.textValue = "\\.tmp$" }
+
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: emptyRegexID) == nil)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: badRegexID) == nil)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: badNegatedRegexID) == nil)
+
+        controller.saveAction()
+        guard case .save(let draft) = controller.decision else {
+            Issue.record("Expected .save decision after fixing malformed regex rules")
+            return
+        }
+        let savedTerms = draft.ruleGroup?.allTerms() ?? []
+        #expect(savedTerms.contains(.regex("^invoice_\\d+\\.pdf$", negated: false)))
+        #expect(savedTerms.contains(.regex("report-[0-9]{4}", negated: false)))
+        #expect(savedTerms.contains(.regex("\\.tmp$", negated: true)))
+
+        // Opening a legacy saved Smart Folder with a malformed regex immediately surfaces .invalidRegex and blocks Save.
+        let legacyGroup = SearchRuleGroup(match: .all, nodes: [.term(.regex("[legacy-broken", negated: false))])
+        let legacyController = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Legacy Broken Regex",
+            query: "/[legacy-broken/",
+            ruleGroup: legacyGroup,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        #expect(legacyController.saveButtonForTesting.isEnabled == false)
+        if case .rule(let legacyRow) = legacyController.rootGroupModel.nodes.first {
+            #expect(legacyController.renderedRowErrorTextForTesting(rowID: legacyRow.id) == expectedInvalidMessage)
+        } else {
+            Issue.record("Expected legacy Smart Folder to load its malformed regex row")
+        }
+    }
+
+    @Test("SearchQuery records invalid regex patterns for rule groups and raw queries while failing closed")
+    func searchQueryRecordsInvalidRegexPatterns() {
+        #expect(SearchQuery.validateRegexPattern("^invoice_\\d+\\.pdf$") == true)
+        #expect(SearchQuery.validateRegexPattern("[unclosed") == false)
+
+        let sampleEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/invoice_2026.pdf"),
+            name: "invoice_2026.pdf",
+            isDirectory: false
+        )
+
+        let validQuery = SearchQuery(ruleGroup: SearchRuleGroup(match: .all, nodes: [.term(.regex("^invoice_\\d+\\.pdf$", negated: false))]))
+        #expect(validQuery.invalidRegexPatterns.isEmpty)
+        #expect(validQuery.matches(sampleEntry) == true)
+
+        let invalidGroup = SearchRuleGroup(
+            match: .any,
+            nodes: [
+                .term(.regex("[unclosed", negated: false)),
+                .term(.regex("(unterminated", negated: true)),
+                .term(.regex("[unclosed", negated: true)),
+            ]
+        )
+        let invalidGroupQuery = SearchQuery(ruleGroup: invalidGroup)
+        #expect(invalidGroupQuery.invalidRegexPatterns == ["[unclosed", "(unterminated"])
+        #expect(invalidGroupQuery.matches(sampleEntry) == false)
+
+        let rawInvalidQuery = SearchQuery(rawQuery: "/[unclosed/ ext:pdf")
+        #expect(rawInvalidQuery.invalidRegexPatterns == ["[unclosed"])
+        #expect(rawInvalidQuery.matches(sampleEntry) == false)
+
+        let rawNegatedInvalidQuery = SearchQuery(rawQuery: "-/(unterminated/")
+        #expect(rawNegatedInvalidQuery.invalidRegexPatterns == ["(unterminated"])
+        #expect(rawNegatedInvalidQuery.matches(sampleEntry) == false)
+    }
 }
