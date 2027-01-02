@@ -17817,7 +17817,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     recordFTPBatchErrorEntries: true,
                     recordSFTPErrorEntries: true,
                     reportFinalProgressOnFTPSuccess: true,
-                    sftpMode: .perItemPrepared(failOnPlanError: false, wrapItemErrors: true)
+                    sftpMode: .batchWhenNoResume
                 )
                 _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .upload,
