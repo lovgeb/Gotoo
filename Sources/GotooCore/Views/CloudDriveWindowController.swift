@@ -71,7 +71,8 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
     private let googleOAuthGuideLabel = NSTextField(
         wrappingLabelWithString: GotooL10n.text(
             "cloud.drive.google_oauth_guide_label",
-            defaultValue: "This build does not include a built-in Google sign-in config. Create a Desktop App credential in Google Cloud Console and enter the Client ID and Client Secret below:"
+            defaultValue:
+                "This build does not include a built-in Google sign-in config. Create a Desktop App credential in Google Cloud Console and enter the Client ID and Client Secret below:"
         )
     )
     private let googleOAuthGuideBtn = GotooPillButton(
@@ -1737,7 +1738,8 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     private func updateQuotaPreview(_ quota: CloudQuotaInfo) {
         let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
-        let totalStr = quota.totalBytes.map { FileSizeFormatter.formatSystem($0) }
+        let totalStr =
+            quota.totalBytes.map { FileSizeFormatter.formatSystem($0) }
             ?? GotooL10n.text("cloud.drive.quota_unlimited", defaultValue: "Unlimited")
         let who = (quota.accountEmailOrName?.isEmpty == false) ? "\(quota.accountEmailOrName!) · " : ""
         quotaLabel.stringValue = GotooL10n.format(

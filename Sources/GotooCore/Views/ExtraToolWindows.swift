@@ -748,7 +748,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 ? String(format: GotooL10n.text("fileInfo.inspector.titleMultiple", defaultValue: "Inspector (%d Items)"), entries.count)
                 : String(format: GotooL10n.text("fileInfo.inspector.titleSingle", defaultValue: "%@ Inspector"), primary.name)
         } else {
-            title = isMulti
+            title =
+                isMulti
                 ? GotooL10n.format("fileInfo.title.multi", defaultValue: "Multiple Item Info (%lld items)", Int64(entries.count))
                 : GotooL10n.format("fileInfo.title.single", defaultValue: "%@ Info", primary.name)
         }
@@ -1822,7 +1823,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         y -= tagRow1H
         let tagTitleW = layout.labelWidth(isMulti ? 58 : 44)
         let tagStartX = leftX + tagTitleW + layout.dimension(4)
-        tagTitleLabel.stringValue = isMulti
+        tagTitleLabel.stringValue =
+            isMulti
             ? GotooL10n.text("fileInfo.section.batch_tags", defaultValue: "Batch Tags")
             : GotooL10n.text("fileInfo.section.tags", defaultValue: "Tags")
         GotooAccessibilityHelpers.associateLabel(tagTitleLabel, with: tagTokenField)
@@ -1831,7 +1833,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         var tx = tagStartX
         let dotGap = layout.dimension(2)
         for pair in tagDotButtons {
-            let tip = isMulti
+            let tip =
+                isMulti
                 ? GotooL10n.format("fileInfo.tag.batch_tooltip", defaultValue: "Batch tag as “%@”", pair.name)
                 : GotooL10n.format("fileInfo.tag.tooltip", defaultValue: "Tag as “%@”", pair.name)
             pair.button.toolTip = tip
@@ -2233,7 +2236,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         let sizeText: String
         if current.isDirectory {
-            sizeText = current.isRemote
+            sizeText =
+                current.isRemote
                 ? "—"
                 : GotooL10n.text("fileInfo.size.calculating_folder", defaultValue: "Calculating folder size…")
         } else if (current.fileSize ?? 0) < 1000 {
@@ -2283,12 +2287,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         multiSizeValLabel.stringValue = initialSizeText
 
         let parents = Set(entries.map { $0.url.deletingLastPathComponent().standardizedFileURL.path })
-        multiPathValLabel.stringValue = parents.count == 1
+        multiPathValLabel.stringValue =
+            parents.count == 1
             ? (parents.first ?? "—")
             : GotooL10n.format("fileInfo.multi.multiple_locations", defaultValue: "Multiple locations (%lld folders)", Int64(parents.count))
 
         let kindSet = Set(entries.map(\.localizedKind))
-        multiKindValLabel.stringValue = kindSet.count == 1
+        multiKindValLabel.stringValue =
+            kindSet.count == 1
             ? (kindSet.first ?? GotooL10n.text("fileInfo.kind.item", defaultValue: "Item"))
             : GotooL10n.format("fileInfo.multi.kind_count", defaultValue: "%lld kinds", Int64(kindSet.count))
     }
@@ -4438,7 +4444,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                                 hideExtURLs.count
                             )
                     } else {
-                        message = hidden
+                        message =
+                            hidden
                             ? GotooL10n.text("fileInfo.status.extension_hidden", defaultValue: "Extension hidden")
                             : GotooL10n.text("fileInfo.status.extension_shown", defaultValue: "Extension shown")
                     }
@@ -4884,19 +4891,23 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let message: String
         switch report.action {
         case .added(let name):
-            message = entries.count > 1
+            message =
+                entries.count > 1
                 ? GotooL10n.format("fileInfo.status.tag_added_multi", defaultValue: "Added tag “%@” to %lld items", name, Int64(report.affectedCount))
                 : GotooL10n.format("fileInfo.status.tag_added_single", defaultValue: "Added tag “%@”", name)
         case .removed(let name):
-            message = entries.count > 1
+            message =
+                entries.count > 1
                 ? GotooL10n.format("fileInfo.status.tag_removed_multi", defaultValue: "Removed tag “%@” from %lld items", name, Int64(report.affectedCount))
                 : GotooL10n.format("fileInfo.status.tag_removed_single", defaultValue: "Removed tag “%@”", name)
         case .updated:
-            message = entries.count > 1
+            message =
+                entries.count > 1
                 ? GotooL10n.format("fileInfo.status.tags_updated_multi", defaultValue: "Updated tags on %lld items", Int64(report.affectedCount))
                 : GotooL10n.text("fileInfo.status.tags_updated_single", defaultValue: "Tags updated")
         case .cleared:
-            message = entries.count > 1
+            message =
+                entries.count > 1
                 ? GotooL10n.format("fileInfo.status.tags_cleared_multi", defaultValue: "Cleared tags on %lld items", Int64(report.affectedCount))
                 : GotooL10n.text("fileInfo.status.tags_cleared_single", defaultValue: "Tags cleared")
         }

@@ -1580,7 +1580,8 @@ final class RelationMapCanvasView: GotooFocusableView {
         // 2. 绘制外围关联节点
         for (i, entry, edge, _, rect) in computedPositions {
             let isSel = (selectedIndex == i)
-            let rightPart = entry.isDirectory
+            let rightPart =
+                entry.isDirectory
                 ? GotooL10n.text("spatial.canvas.folder", defaultValue: "Folder")
                 : entry.formattedSize
             let subtitleText = GotooL10n.format(
