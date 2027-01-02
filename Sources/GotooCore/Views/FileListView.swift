@@ -10,6 +10,7 @@ public final class FileListView: NSView {
     public var onSortChanged: ((SortKey) -> Void)?
     public var onInlineRename: ((FileEntry, String) -> Void)?
     public var onInlineRenameFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)?
+    public var onInlineRenameFormatCycle: ((Int) -> Bool)?
     public var onInlineRenameTextChanged: ((String) -> Void)?
     public var onInlineRenameEnded: (() -> Void)?
     public var onRequestBatchRename: (() -> Void)?
@@ -2132,6 +2133,9 @@ public final class FileListView: NSView {
                 self?.onInlineRename?(entry, newName)
             }
             if showFormatPicker && !entry.isDirectory {
+                cell.onFormatCycle = { [weak self] delta in
+                    self?.onInlineRenameFormatCycle?(delta) ?? false
+                }
                 onInlineRenameFormatBarStart?(cell.nameField, entry.name) { [weak cell] preset in
                     cell?.applyFormatPreset(preset)
                 }
@@ -3022,6 +3026,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var renameHeightChanged: ((CGFloat) -> Void)?
     private var renameTextChanged: ((String) -> Void)?
     private var renameEnded: (() -> Void)?
+    var onFormatCycle: ((Int) -> Bool)?
     private var lastReportedRenameHeight: CGFloat?
     private var originalName = ""
     static let maxRenameLines: Int = 5
@@ -3048,6 +3053,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         renameCommit = nil
         renameTextChanged = nil
         renameEnded = nil
+        onFormatCycle = nil
         resetInlineRenamePresentation()
         endHandler?()
         folderAppearanceTask?.cancel()
@@ -3747,6 +3753,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         renameHeightChanged = onHeightChange
         renameTextChanged = onTextChanged
         renameEnded = onEnd
+        onFormatCycle = nil
         lastReportedRenameHeight = nil
         originalName = entry.name
         nameField.stringValue = entry.name
@@ -3823,6 +3830,16 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             finishRename(commit: false)
             return true
         }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if onFormatCycle?(1) == true {
+                return true
+            }
+        }
+        if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+            if onFormatCycle?(-1) == true {
+                return true
+            }
+        }
         return false
     }
 
@@ -3839,6 +3856,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         renameCommit = nil
         renameTextChanged = nil
         renameEnded = nil
+        onFormatCycle = nil
         resetInlineRenamePresentation()
         var v: NSView? = superview
         while let cur = v {

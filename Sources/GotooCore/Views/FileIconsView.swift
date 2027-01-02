@@ -78,6 +78,7 @@ public final class FileIconsView: NSView {
     public var onCancelOrClearSelection: (() -> Void)?
     public var onInlineRename: ((FileEntry, String) -> Void)?
     public var onInlineRenameFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)?
+    public var onInlineRenameFormatCycle: ((Int) -> Bool)?
     public var onInlineRenameTextChanged: ((String) -> Void)?
     public var onInlineRenameEnded: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
@@ -881,6 +882,9 @@ public final class FileIconsView: NSView {
             }
         }
         if showFormatPicker && !entry.isDirectory {
+            field.onFormatCycle = { [weak self] delta in
+                self?.onInlineRenameFormatCycle?(delta) ?? false
+            }
             onInlineRenameFormatBarStart?(field, entry.name) { [weak field] preset in
                 field?.applyFormatPreset(preset)
             }
