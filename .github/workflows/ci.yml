@@ -248,10 +248,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          key: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-
-            ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
+            ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}-
+            ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}-${{ runner.arch }}-swift-v2-${{ steps.swift-version.outputs.hash }}-
 
       - name: Build Swift targets and tests
         id: build-swift
@@ -277,7 +277,7 @@ jobs:
   prune-swift-cache:
     name: Prune Old SwiftPM Caches
     needs: swift
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.swift.result == 'success' }}
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.swift.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -294,8 +294,8 @@ jobs:
           CACHES_JSON="$(gh api --paginate --slurp "repos/${REPO}/actions/caches?per_page=100&sort=created_at&direction=desc")"
 
           TO_DELETE="$(jq -r '
-            [.[].actions_caches[] | select(.key | contains("-swift-"))] as $swift
-            | ([$swift[] | select(.ref == "refs/heads/main")] | sort_by(.created_at) | reverse | .[0:2] | map(.id)) as $keep_ids
+            [.[] | (.actions_caches // [])[] | select(.key | contains("-swift-"))] as $swift
+            | ([$swift[] | select(.ref == "refs/heads/main" and (.key | contains("-swift-v2-")))] | sort_by(.created_at) | reverse | .[0:2] | map(.id)) as $keep_ids
             | [$swift[] | select(.id as $id | ($keep_ids | index($id)) == null)]
             | .[]
             | "\(.id)\t\(.ref)\t\(.key)\t\(.created_at)"

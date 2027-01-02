@@ -1,0 +1,95 @@
+name: Cache Cleanup
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cache-cleanup-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup-caches:
+    name: Clean Up Actions Caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Prune closed pull request caches
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid pull request number: '${PR_NUMBER}'." >&2
+            exit 1
+          fi
+
+          PR_REF="refs/pull/${PR_NUMBER}/merge"
+          CACHES_JSON="$(gh api --paginate --slurp "repos/${REPO}/actions/caches?per_page=100&ref=refs%2Fpull%2F${PR_NUMBER}%2Fmerge")"
+
+          TO_DELETE="$(jq -r --arg ref "$PR_REF" '
+            [.[] | (.actions_caches // [])[] | select(.ref == $ref)]
+            | .[]
+            | "\(.id)\t\(.ref)\t\(.key)\t\(.created_at)"
+          ' <<< "$CACHES_JSON")"
+
+          if [ -z "$TO_DELETE" ]; then
+            echo "No Actions caches found for ${PR_REF}."
+            exit 0
+          fi
+
+          DELETED_COUNT=0
+          while IFS=$'\t' read -r cache_id cache_ref cache_key cache_created; do
+            [ -n "$cache_id" ] || continue
+            echo "Deleting PR cache id=${cache_id} ref=${cache_ref} created_at=${cache_created} key=${cache_key}"
+            gh api --method DELETE "repos/${REPO}/actions/caches/${cache_id}"
+            DELETED_COUNT=$((DELETED_COUNT + 1))
+          done <<< "$TO_DELETE"
+
+          echo "Pruned ${DELETED_COUNT} Actions cache(s) for ${PR_REF}."
+
+      - name: Prune superseded SwiftPM caches
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          CACHES_JSON="$(gh api --paginate --slurp "repos/${REPO}/actions/caches?per_page=100&sort=created_at&direction=desc")"
+
+          TO_DELETE="$(jq -r '
+            [.[] | (.actions_caches // [])[] | select(.key | contains("-swift-"))] as $swift
+            | ([$swift[] | select(.ref == "refs/heads/main" and (.key | contains("-swift-v2-")))] | sort_by(.created_at) | reverse | .[0:2] | map(.id)) as $keep_ids
+            | [$swift[] | select(.id as $id | ($keep_ids | index($id)) == null)]
+            | .[]
+            | "\(.id)\t\(.ref)\t\(.key)\t\(.created_at)"
+          ' <<< "$CACHES_JSON")"
+
+          if [ -z "$TO_DELETE" ]; then
+            echo "No older SwiftPM caches to prune."
+            exit 0
+          fi
+
+          DELETED_COUNT=0
+          while IFS=$'\t' read -r cache_id cache_ref cache_key cache_created; do
+            [ -n "$cache_id" ] || continue
+            echo "Deleting SwiftPM cache id=${cache_id} ref=${cache_ref} created_at=${cache_created} key=${cache_key}"
+            gh api --method DELETE "repos/${REPO}/actions/caches/${cache_id}"
+            DELETED_COUNT=$((DELETED_COUNT + 1))
+          done <<< "$TO_DELETE"
+
+          echo "Pruned ${DELETED_COUNT} old SwiftPM cache(s)."

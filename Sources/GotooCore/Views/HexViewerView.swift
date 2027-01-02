@@ -51,6 +51,12 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     public var tableViewForTesting: NSTableView { tableView }
     public var hasHorizontalScrollerForTesting: Bool { scrollView.hasHorizontalScroller }
+    private(set) var metricsRecomputeCountForTesting: Int = 0
+    private(set) var visibleRowReloadCountForTesting: Int = 0
+    private(set) var inPlaceSelectionUpdateCountForTesting: Int = 0
+    private(set) var inPlaceSelectionDisplayCountForTesting: Int = 0
+    var cachedRowMetricsForTesting: HexRowMetrics? { cachedRowMetrics }
+    var cachedRowStyleGenerationForTesting: Int { styleGeneration }
     internal var pageCacheForTesting: HexPageCache { pageCache }
     internal var pasteboardWriterForTesting: ((String) -> Void)?
     internal var accessibleTableViewForTesting: GotooAccessibleTableView { tableView }
@@ -62,7 +68,12 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     internal var statusLabelForTesting: NSTextField { statusLabel }
     internal var toolbarContainerForTesting: NSView { toolbarContainer }
     internal var effectiveMonoFontSizeForTesting: CGFloat {
-        currentRowMetrics(forWidth: max(120, scrollView.contentSize.width)).font.pointSize
+        ensureCachedRowMetricsAndStyle().0.font.pointSize
+    }
+
+    func visibleCellForTesting(row: Int) -> HexRowCellView? {
+        guard tableView.numberOfColumns > 0, row >= 0, row < tableView.numberOfRows else { return nil }
+        return tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? HexRowCellView
     }
 
     public var isByteTableFirstResponder: Bool {
@@ -87,6 +98,9 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     private var baseMonoFontSize: CGFloat = 11.5
     private var offsetHexDigits: Int = 8
     private var totalRowCount: Int = 0
+    private var cachedRowMetrics: HexRowMetrics?
+    private var cachedRowStyle: HexRowTextStyle?
+    private var styleGeneration: Int = 0
     private var loadGeneration: UInt64 = 0
     nonisolated(unsafe) private var searchTask: Task<Void, Never>?
     nonisolated(unsafe) private var loadTask: Task<Void, Never>?
@@ -368,6 +382,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                 self.fileSize = size
                 self.offsetHexDigits = HexInspectionService.offsetHexDigits(forFileSize: size)
                 self.updateEffectiveBytesPerRow(forceReload: false)
+                _ = self.ensureCachedRowMetricsAndStyle()
                 self.recomputeRowCount()
                 self.updateEmptyStateVisibility()
                 self.copyHexBtn.isEnabled = false
@@ -438,26 +453,46 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     }
 
     public func selectByteRange(_ range: Range<Int64>?) {
+        applySelection(range, requestedFocusedByte: nil)
+    }
+
+    private func applySelection(_ range: Range<Int64>?, requestedFocusedByte: Int64?) {
+        let clampedRange: Range<Int64>?
+        let nextFocusedByte: Int64?
         if let range, fileSize > 0 {
             let lower = max(0, min(fileSize - 1, range.lowerBound))
             let upper = max(lower + 1, min(fileSize, range.upperBound))
-            selectedByteRange = lower..<upper
-            if let focused = focusedByteOffset {
+            clampedRange = lower..<upper
+            if let focused = requestedFocusedByte ?? focusedByteOffset {
                 if focused < lower || focused >= upper {
-                    focusedByteOffset = lower
+                    nextFocusedByte = lower
+                } else {
+                    nextFocusedByte = focused
                 }
             } else {
-                focusedByteOffset = lower
+                nextFocusedByte = lower
             }
         } else {
-            selectedByteRange = nil
-            focusedByteOffset = nil
+            clampedRange = nil
+            nextFocusedByte = nil
         }
+
+        let previousRange = selectedByteRange
+        let previousFocusedByte = focusedByteOffset
+        guard clampedRange != previousRange || nextFocusedByte != previousFocusedByte else { return }
+        selectedByteRange = clampedRange
+        focusedByteOffset = nextFocusedByte
+
         let hasSelection = selectedByteRange != nil
         copyHexBtn.isEnabled = hasSelection
         copyASCIIBtn.isEnabled = hasSelection
         syncTableSelectionWithFocusedByte()
-        refreshVisibleRows()
+        updateVisibleCellsInPlace(
+            previousRange: previousRange,
+            newRange: clampedRange,
+            previousFocusedByte: previousFocusedByte,
+            newFocusedByte: nextFocusedByte
+        )
         postSelectionAccessibilityNotifications()
         onSelectionChanged?(selectedByteRange)
     }
@@ -702,16 +737,19 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
             switch result {
             case .success(let matchOffset):
+                let previousMatch = self.highlightedMatchRange
                 if let matchOffset {
-                    self.highlightedMatchRange = matchOffset..<min(self.fileSize, matchOffset + Int64(pattern.count))
+                    let newMatch = matchOffset..<min(self.fileSize, matchOffset + Int64(pattern.count))
+                    self.highlightedMatchRange = newMatch
                     self.lastSearchOffset = min(self.fileSize, matchOffset + 1)
                     self.scrollToByteOffset(matchOffset, highlightLength: pattern.count)
+                    self.updateVisibleCellsInPlace(previousRange: previousMatch, newRange: newMatch)
                     let format = GotooL10n.text("hex.status.foundAtOffset", defaultValue: "Match at 0x%llX")
                     self.setStatusMessage(String(format: format, matchOffset), severity: .success)
                 } else {
                     self.highlightedMatchRange = nil
                     self.lastSearchOffset = 0
-                    self.refreshVisibleRows()
+                    self.updateVisibleCellsInPlace(previousRange: previousMatch, newRange: nil)
                     self.setStatusMessage(
                         GotooL10n.text("hex.status.notFound", defaultValue: "Not found"),
                         severity: .success
@@ -789,22 +827,30 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         let contentRect = NSRect(x: 0, y: 0, width: b.width, height: max(0, topY))
         scrollView.frame = contentRect
 
-        let availableWidth = max(120, scrollView.contentSize.width)
-        let metrics = currentRowMetrics(forWidth: availableWidth)
-        let needsHorizontalScroll = !allowsCompactFontShrink && metrics.requiredWidth > availableWidth + 1
+        let availableWidth = availableViewportWidth()
+        let previousMetrics = cachedRowMetrics
+        let (initialMetrics, initialStyle) = ensureCachedRowMetricsAndStyle(width: availableWidth)
+        let needsHorizontalScroll = !allowsCompactFontShrink && initialMetrics.requiredWidth > availableWidth + 1
         if scrollView.hasHorizontalScroller != needsHorizontalScroll {
             scrollView.hasHorizontalScroller = needsHorizontalScroll
         }
-        if let col = rowColumn {
-            let targetWidth =
-                needsHorizontalScroll
-                ? max(availableWidth, metrics.requiredWidth)
-                : max(120, scrollView.contentSize.width)
-            if abs(col.width - targetWidth) > 0.5 {
-                col.width = targetWidth
-            }
+        let targetColumnWidth =
+            needsHorizontalScroll
+            ? max(availableWidth, initialMetrics.requiredWidth)
+            : availableViewportWidth()
+        if let col = rowColumn, abs(col.width - targetColumnWidth) > 0.5 {
+            col.width = targetColumnWidth
+        }
+        let (metrics, style): (HexRowMetrics, HexRowTextStyle)
+        if abs(initialMetrics.width - targetColumnWidth) > 0.5 {
+            (metrics, style) = ensureCachedRowMetricsAndStyle(width: targetColumnWidth)
+        } else {
+            (metrics, style) = (initialMetrics, initialStyle)
         }
         layoutHeaderLabels(metrics: metrics)
+        if previousMetrics != metrics {
+            propagateMetricsAndStyleToVisibleCells(metrics: metrics, style: style)
+        }
 
         let labelH = DesignTokens.scaledDimension(22)
         emptyStateLabel.frame = NSRect(
@@ -968,7 +1014,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     private func layoutHeaderLabels(metrics: HexRowMetrics? = nil) {
         let hb = headerBar.bounds
-        let resolvedMetrics = metrics ?? currentRowMetrics(forWidth: max(120, scrollView.contentSize.width))
+        let resolvedMetrics = metrics ?? ensureCachedRowMetricsAndStyle().0
         let scrollOriginX = scrollView.contentView.bounds.origin.x
         offsetHeaderLabel.frame = NSRect(
             x: resolvedMetrics.offsetX - scrollOriginX,
@@ -1016,6 +1062,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         copyHexBtn.applyTheme()
         copyASCIIBtn.applyTheme()
         scrollView.applyThemeToScrollers()
+        _ = ensureCachedRowMetricsAndStyle(forceStyle: true)
         refreshVisibleRows()
     }
 
@@ -1035,6 +1082,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             btn.symbolPointSize = DesignTokens.scaledDimension(11.0)
             btn.invalidateIntrinsicContentSize()
         }
+        _ = ensureCachedRowMetricsAndStyle(forceMetrics: true, forceStyle: true)
         needsLayout = true
         refreshVisibleRows()
     }
@@ -1083,6 +1131,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
         let rowOffset = Int64(row) * Int64(activeBytesPerRow)
         let digits = effectiveOffsetDigits()
+        let (metrics, style) = ensureCachedRowMetricsAndStyle()
         if let rowBytes = pageCache.cachedBytes(at: rowOffset, length: activeBytesPerRow) {
             let formatted = HexInspectionService.formatRow(
                 bytes: rowBytes[...],
@@ -1096,6 +1145,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                 row: formatted,
                 offsetHexDigits: digits,
                 baseFontSize: baseMonoFontSize,
+                metrics: metrics,
+                style: style,
                 allowCompactFit: allowsCompactFontShrink,
                 selectedByteRange: selectedByteRange,
                 focusedByteOffset: focusedByteOffset,
@@ -1118,6 +1169,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
                 row: placeholder,
                 offsetHexDigits: digits,
                 baseFontSize: baseMonoFontSize,
+                metrics: metrics,
+                style: style,
                 allowCompactFit: allowsCompactFontShrink,
                 selectedByteRange: selectedByteRange,
                 focusedByteOffset: focusedByteOffset,
@@ -1179,6 +1232,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         if updatedFileSize != fileSize {
             fileSize = updatedFileSize
             offsetHexDigits = HexInspectionService.offsetHexDigits(forFileSize: updatedFileSize)
+            _ = ensureCachedRowMetricsAndStyle()
             recomputeRowCount()
             updateEmptyStateVisibility()
             if let sel = selectedByteRange {
@@ -1214,16 +1268,6 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     private var allowsCompactFontShrink: Bool {
         DesignTokens.activeTextScale <= 1.0 && !showsToolbar && activeBytesPerRow == 8
-    }
-
-    private func currentRowMetrics(forWidth width: CGFloat) -> HexRowMetrics {
-        HexRowMetrics.compute(
-            width: width,
-            bytesPerRow: activeBytesPerRow,
-            offsetHexDigits: effectiveOffsetDigits(),
-            baseFontSize: baseMonoFontSize,
-            allowCompactFit: allowsCompactFontShrink
-        )
     }
 
     private func handleTableKeyboardFocusAcquired() {
@@ -1281,14 +1325,12 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         if extendSelection {
             let anchor = selectionAnchorByte ?? current
             selectionAnchorByte = anchor
-            focusedByteOffset = target
             let low = min(anchor, target)
             let high = max(anchor, target) + 1
-            selectByteRange(low..<high)
+            applySelection(low..<high, requestedFocusedByte: target)
         } else {
             selectionAnchorByte = target
-            focusedByteOffset = target
-            selectByteRange(target..<(target + 1))
+            applySelection(target..<(target + 1), requestedFocusedByte: target)
         }
         return true
     }
@@ -1318,23 +1360,21 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     private func handleBytePointerDown(at byteOffset: Int64, extend: Bool) {
         window?.makeFirstResponder(tableView)
-        focusedByteOffset = byteOffset
         if extend, let anchor = selectionAnchorByte {
             let low = min(anchor, byteOffset)
             let high = max(anchor, byteOffset) + 1
-            selectByteRange(low..<high)
+            applySelection(low..<high, requestedFocusedByte: byteOffset)
         } else {
             selectionAnchorByte = byteOffset
-            selectByteRange(byteOffset..<(byteOffset + 1))
+            applySelection(byteOffset..<(byteOffset + 1), requestedFocusedByte: byteOffset)
         }
     }
 
     private func handleBytePointerDragged(to byteOffset: Int64) {
         let anchor = selectionAnchorByte ?? byteOffset
-        focusedByteOffset = byteOffset
         let low = min(anchor, byteOffset)
         let high = max(anchor, byteOffset) + 1
-        selectByteRange(low..<high)
+        applySelection(low..<high, requestedFocusedByte: byteOffset)
     }
 
     private func updateEffectiveBytesPerRow(forceReload: Bool) {
@@ -1356,10 +1396,222 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
         guard resolved != activeBytesPerRow else { return }
         activeBytesPerRow = resolved
+        _ = ensureCachedRowMetricsAndStyle()
         recomputeRowCount()
         if forceReload {
             tableView.reloadData()
             needsLayout = true
+        }
+    }
+
+    private func availableViewportWidth() -> CGFloat {
+        let contentWidth = scrollView.contentSize.width
+        if contentWidth > 0 {
+            return max(120, contentWidth)
+        }
+        return max(120, bounds.width)
+    }
+
+    private func effectiveRowWidth() -> CGFloat {
+        let viewportWidth = availableViewportWidth()
+        if scrollView.hasHorizontalScroller, let col = rowColumn, col.width > viewportWidth {
+            return col.width
+        }
+        return viewportWidth
+    }
+
+    @discardableResult
+    private func ensureCachedRowMetricsAndStyle(
+        width: CGFloat? = nil,
+        forceMetrics: Bool = false,
+        forceStyle: Bool = false
+    ) -> (HexRowMetrics, HexRowTextStyle) {
+        let resolvedWidth = width ?? effectiveRowWidth()
+        let digits = effectiveOffsetDigits()
+        let allowCompactFit = allowsCompactFontShrink
+
+        let metrics: HexRowMetrics
+        let metricsRecomputed: Bool
+        if !forceMetrics,
+            let existing = cachedRowMetrics,
+            abs(existing.width - resolvedWidth) <= 0.5,
+            existing.bytesPerRow == activeBytesPerRow,
+            existing.offsetHexDigits == digits,
+            existing.baseFontSize == baseMonoFontSize,
+            existing.allowCompactFit == allowCompactFit
+        {
+            metrics = existing
+            metricsRecomputed = false
+        } else {
+            metrics = HexRowMetrics.compute(
+                width: resolvedWidth,
+                bytesPerRow: activeBytesPerRow,
+                offsetHexDigits: digits,
+                baseFontSize: baseMonoFontSize,
+                allowCompactFit: allowCompactFit
+            )
+            cachedRowMetrics = metrics
+            metricsRecomputeCountForTesting += 1
+            metricsRecomputed = true
+        }
+
+        let style: HexRowTextStyle
+        if !forceStyle, !metricsRecomputed, let existingStyle = cachedRowStyle {
+            style = existingStyle
+        } else {
+            styleGeneration += 1
+            style = HexRowTextStyle.make(
+                font: metrics.font,
+                theme: AppState.shared.resolvedTheme,
+                generation: styleGeneration
+            )
+            cachedRowStyle = style
+        }
+
+        return (metrics, style)
+    }
+
+    private func propagateMetricsAndStyleToVisibleCells(metrics: HexRowMetrics, style: HexRowTextStyle) {
+        guard tableView.numberOfColumns > 0, tableView.numberOfRows > 0 else { return }
+        let visibleRange = tableView.rows(in: tableView.visibleRect)
+        guard visibleRange.length > 0 else { return }
+        let start = visibleRange.location
+        let end = min(tableView.numberOfRows, visibleRange.location + visibleRange.length)
+        guard start < end else { return }
+        for row in start..<end {
+            if let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? HexRowCellView {
+                cell.updateMetricsAndStyle(metrics, style: style)
+            }
+        }
+    }
+
+    private func rowRange(for byteRange: Range<Int64>) -> Range<Int>? {
+        guard !byteRange.isEmpty, activeBytesPerRow > 0 else { return nil }
+        let width64 = Int64(activeBytesPerRow)
+        let firstRow = max(0, Int(byteRange.lowerBound / width64))
+        let lastRow = max(firstRow, Int((byteRange.upperBound - 1) / width64))
+        return firstRow..<(lastRow + 1)
+    }
+
+    private func changedByteRanges(from oldRange: Range<Int64>?, to newRange: Range<Int64>?) -> [Range<Int64>] {
+        switch (oldRange, newRange) {
+        case (nil, nil):
+            return []
+        case (let old?, nil):
+            return old.isEmpty ? [] : [old]
+        case (nil, let new?):
+            return new.isEmpty ? [] : [new]
+        case (let old?, let new?):
+            if old == new {
+                return []
+            }
+            if old.upperBound <= new.lowerBound || new.upperBound <= old.lowerBound {
+                var ranges: [Range<Int64>] = []
+                if !old.isEmpty {
+                    ranges.append(old)
+                }
+                if !new.isEmpty {
+                    ranges.append(new)
+                }
+                return ranges
+            }
+            var ranges: [Range<Int64>] = []
+            let leftLow = min(old.lowerBound, new.lowerBound)
+            let leftHigh = max(old.lowerBound, new.lowerBound)
+            if leftLow < leftHigh {
+                ranges.append(leftLow..<leftHigh)
+            }
+            let rightLow = min(old.upperBound, new.upperBound)
+            let rightHigh = max(old.upperBound, new.upperBound)
+            if rightLow < rightHigh {
+                ranges.append(rightLow..<rightHigh)
+            }
+            return ranges
+        }
+    }
+
+    private func updateVisibleCellsInPlace(
+        previousRange: Range<Int64>?,
+        newRange: Range<Int64>?,
+        previousFocusedByte: Int64? = nil,
+        newFocusedByte: Int64? = nil
+    ) {
+        guard tableView.numberOfColumns > 0, tableView.numberOfRows > 0 else { return }
+        let visibleRange = tableView.rows(in: tableView.visibleRect)
+        guard visibleRange.length > 0 else { return }
+        let visibleStart = visibleRange.location
+        let visibleEnd = min(tableView.numberOfRows, visibleRange.location + visibleRange.length)
+        guard visibleStart < visibleEnd else { return }
+
+        var unionRows = IndexSet()
+        if let old = previousRange, let rows = rowRange(for: old) {
+            let lower = max(rows.lowerBound, visibleStart)
+            let upper = min(rows.upperBound, visibleEnd)
+            if lower < upper {
+                unionRows.insert(integersIn: lower..<upper)
+            }
+        }
+        if let new = newRange, let rows = rowRange(for: new) {
+            let lower = max(rows.lowerBound, visibleStart)
+            let upper = min(rows.upperBound, visibleEnd)
+            if lower < upper {
+                unionRows.insert(integersIn: lower..<upper)
+            }
+        }
+        if let prevFocus = previousFocusedByte, activeBytesPerRow > 0 {
+            let row = Int(prevFocus / Int64(activeBytesPerRow))
+            if row >= visibleStart && row < visibleEnd {
+                unionRows.insert(row)
+            }
+        }
+        if let newFocus = newFocusedByte, activeBytesPerRow > 0 {
+            let row = Int(newFocus / Int64(activeBytesPerRow))
+            if row >= visibleStart && row < visibleEnd {
+                unionRows.insert(row)
+            }
+        }
+        guard !unionRows.isEmpty else { return }
+
+        var changedRows = IndexSet()
+        for byteRange in changedByteRanges(from: previousRange, to: newRange) {
+            if let rows = rowRange(for: byteRange) {
+                let lower = max(rows.lowerBound, visibleStart)
+                let upper = min(rows.upperBound, visibleEnd)
+                if lower < upper {
+                    changedRows.insert(integersIn: lower..<upper)
+                }
+            }
+        }
+        if previousFocusedByte != newFocusedByte, activeBytesPerRow > 0 {
+            if let prevFocus = previousFocusedByte {
+                let row = Int(prevFocus / Int64(activeBytesPerRow))
+                if row >= visibleStart && row < visibleEnd {
+                    changedRows.insert(row)
+                }
+            }
+            if let newFocus = newFocusedByte {
+                let row = Int(newFocus / Int64(activeBytesPerRow))
+                if row >= visibleStart && row < visibleEnd {
+                    changedRows.insert(row)
+                }
+            }
+        }
+
+        for row in unionRows {
+            guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? HexRowCellView else {
+                continue
+            }
+            let shouldRedraw = changedRows.contains(row)
+            cell.updateSelection(
+                selectedByteRange: selectedByteRange,
+                focusedByteOffset: focusedByteOffset,
+                highlightedMatchRange: highlightedMatchRange,
+                markNeedsDisplay: shouldRedraw
+            )
+            inPlaceSelectionUpdateCountForTesting += 1
+            if shouldRedraw {
+                inPlaceSelectionDisplayCountForTesting += 1
+            }
         }
     }
 
@@ -1398,6 +1650,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     private func refreshVisibleRows() {
         let visibleRange = tableView.rows(in: tableView.visibleRect)
         guard visibleRange.length > 0 else { return }
+        visibleRowReloadCountForTesting += 1
         let rowIndexes = IndexSet(integersIn: visibleRange.location..<(visibleRange.location + visibleRange.length))
         tableView.reloadData(forRowIndexes: rowIndexes, columnIndexes: IndexSet(integer: 0))
     }
@@ -1463,9 +1716,15 @@ private final class HexNSTableView: GotooAccessibleTableView {
     }
 }
 
-private struct HexRowMetrics {
+struct HexRowMetrics: Equatable {
+    let width: CGFloat
+    let bytesPerRow: Int
+    let offsetHexDigits: Int
+    let baseFontSize: CGFloat
+    let allowCompactFit: Bool
     let font: NSFont
     let charAdvance: CGFloat
+    let lineHeight: CGFloat
     let offsetX: CGFloat
     let offsetWidth: CGFloat
     let hexX: CGFloat
@@ -1473,7 +1732,9 @@ private struct HexRowMetrics {
     let asciiX: CGFloat
     let asciiWidth: CGFloat
     let requiredWidth: CGFloat
-    let bytesPerRow: Int
+
+    @MainActor
+    static var computeCountForTesting: Int = 0
 
     @MainActor
     static func compute(
@@ -1483,11 +1744,13 @@ private struct HexRowMetrics {
         baseFontSize: CGFloat,
         allowCompactFit: Bool = false
     ) -> HexRowMetrics {
+        computeCountForTesting += 1
+        let clampedWidth = max(120, width)
         let padX: CGFloat = bytesPerRow == 8 ? 6 : 10
         let colGap: CGFloat = bytesPerRow == 8 ? 8 : 14
         let hexChars = bytesPerRow == 16 ? (16 * 3) : (8 * 3 - 1)
         let totalChars = CGFloat(offsetHexDigits + hexChars + bytesPerRow)
-        let usableWidth = max(100, width - padX * 2 - colGap * 2)
+        let usableWidth = max(100, clampedWidth - padX * 2 - colGap * 2)
 
         var font = DesignTokens.fontMonospace(baseFontSize)
         var advance = max(4.0, ("0" as NSString).size(withAttributes: [.font: font]).width)
@@ -1498,6 +1761,7 @@ private struct HexRowMetrics {
             advance = max(3.5, ("0" as NSString).size(withAttributes: [.font: font]).width)
         }
 
+        let lineHeight = ceil(font.ascender - font.descender)
         let offsetWidth = ceil(CGFloat(offsetHexDigits) * advance)
         let hexWidth = ceil(CGFloat(hexChars) * advance)
         let asciiWidth = ceil(CGFloat(bytesPerRow) * advance)
@@ -1508,16 +1772,21 @@ private struct HexRowMetrics {
         let requiredWidth = ceil(asciiX + asciiWidth + padX)
 
         return HexRowMetrics(
+            width: clampedWidth,
+            bytesPerRow: bytesPerRow,
+            offsetHexDigits: offsetHexDigits,
+            baseFontSize: baseFontSize,
+            allowCompactFit: allowCompactFit,
             font: font,
             charAdvance: advance,
+            lineHeight: lineHeight,
             offsetX: offsetX,
             offsetWidth: offsetWidth,
             hexX: hexX,
             hexWidth: hexWidth,
             asciiX: asciiX,
             asciiWidth: asciiWidth,
-            requiredWidth: requiredWidth,
-            bytesPerRow: bytesPerRow
+            requiredWidth: requiredWidth
         )
     }
 
@@ -1554,7 +1823,46 @@ private struct HexRowMetrics {
 }
 
 @MainActor
-private final class HexRowCellView: NSTableCellView {
+struct HexRowTextStyle {
+    let generation: Int
+    let font: NSFont
+    let inkPrimary: NSColor
+    let inkTertiary: NSColor
+    let rowSelected: NSColor
+    let searchHit: NSColor
+    let offsetAttributes: [NSAttributedString.Key: Any]
+    let primaryAttributes: [NSAttributedString.Key: Any]
+    let dimAttributes: [NSAttributedString.Key: Any]
+
+    static func make(font: NSFont, theme: ResolvedTheme, generation: Int) -> HexRowTextStyle {
+        let offsetAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.inkTertiary,
+        ]
+        let primaryAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.inkPrimary,
+        ]
+        let dimAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.inkTertiary,
+        ]
+        return HexRowTextStyle(
+            generation: generation,
+            font: font,
+            inkPrimary: theme.inkPrimary,
+            inkTertiary: theme.inkTertiary,
+            rowSelected: theme.rowSelected,
+            searchHit: theme.searchHit,
+            offsetAttributes: offsetAttrs,
+            primaryAttributes: primaryAttrs,
+            dimAttributes: dimAttrs
+        )
+    }
+}
+
+@MainActor
+final class HexRowCellView: NSTableCellView {
 
     var onBytePointerDown: ((Int64, Bool) -> Void)?
     var onBytePointerDragged: ((Int64) -> Void)?
@@ -1562,6 +1870,8 @@ private final class HexRowCellView: NSTableCellView {
     private var rowData: HexInspectionService.FormattedRow?
     private var offsetHexDigits: Int = 8
     private var baseFontSize: CGFloat = 11.5
+    private var cachedMetrics: HexRowMetrics?
+    private var cachedStyle: HexRowTextStyle?
     private var allowCompactFit: Bool = false
     private var selectedByteRange: Range<Int64>?
     private var focusedByteOffset: Int64?
@@ -1569,30 +1879,97 @@ private final class HexRowCellView: NSTableCellView {
     private(set) var isPlaceholder: Bool = false
     private var placeholderByteCount: Int = 0
 
+    private var cachedOffsetAttributedString: NSAttributedString?
+    private var cachedHexAttributedString: NSAttributedString?
+    private var cachedASCIIAttributedString: NSAttributedString?
+    private var cachedStyleGeneration: Int = -1
+    private var cachedFont: NSFont?
+
+    private(set) var textDrawCallCountForTesting: Int = 0
+    private(set) var highlightLoopExecutionCountForTesting: Int = 0
+    private(set) var attributedStringBuildCountForTesting: Int = 0
+    var cachedMetricsForTesting: HexRowMetrics? { cachedMetrics }
+    var selectedByteRangeForTesting: Range<Int64>? { selectedByteRange }
+    var highlightedMatchRangeForTesting: Range<Int64>? { highlightedMatchRange }
+    var offsetAttributedStringForTesting: NSAttributedString? { cachedOffsetAttributedString }
+    var hexAttributedStringForTesting: NSAttributedString? { cachedHexAttributedString }
+    var asciiAttributedStringForTesting: NSAttributedString? { cachedASCIIAttributedString }
+
     override var isFlipped: Bool { true }
 
     func configure(
         row: HexInspectionService.FormattedRow,
         offsetHexDigits: Int,
         baseFontSize: CGFloat,
-        allowCompactFit: Bool,
+        metrics: HexRowMetrics,
+        style: HexRowTextStyle,
+        allowCompactFit: Bool = false,
         selectedByteRange: Range<Int64>?,
-        focusedByteOffset: Int64?,
+        focusedByteOffset: Int64? = nil,
         highlightedMatchRange: Range<Int64>?,
         isPlaceholder: Bool = false,
         placeholderByteCount: Int = 0
     ) {
+        let rowChanged =
+            self.rowData != row
+            || self.isPlaceholder != isPlaceholder
+            || self.placeholderByteCount != placeholderByteCount
+        let styleChanged = self.cachedStyleGeneration != style.generation || self.cachedFont != style.font
         self.rowData = row
         self.offsetHexDigits = offsetHexDigits
         self.baseFontSize = baseFontSize
+        self.cachedMetrics = metrics
+        self.cachedStyle = style
         self.allowCompactFit = allowCompactFit
         self.selectedByteRange = selectedByteRange
         self.focusedByteOffset = focusedByteOffset
         self.highlightedMatchRange = highlightedMatchRange
         self.isPlaceholder = isPlaceholder
         self.placeholderByteCount = placeholderByteCount
+        if rowChanged || styleChanged {
+            invalidateAttributedStringCache()
+        }
         updateAccessibilityMetadata(row: row, selectedByteRange: selectedByteRange)
         needsDisplay = true
+    }
+
+    func updateMetricsAndStyle(_ metrics: HexRowMetrics, style: HexRowTextStyle) {
+        let fontOrStyleChanged = self.cachedStyleGeneration != style.generation || self.cachedFont != style.font
+        let metricsChanged = self.cachedMetrics != metrics
+        self.cachedMetrics = metrics
+        self.cachedStyle = style
+        self.allowCompactFit = metrics.allowCompactFit
+        if fontOrStyleChanged {
+            invalidateAttributedStringCache()
+        }
+        if metricsChanged || fontOrStyleChanged {
+            needsDisplay = true
+        }
+    }
+
+    func updateSelection(
+        selectedByteRange: Range<Int64>?,
+        focusedByteOffset: Int64? = nil,
+        highlightedMatchRange: Range<Int64>?,
+        markNeedsDisplay: Bool
+    ) {
+        let previousFocused = self.focusedByteOffset
+        self.selectedByteRange = selectedByteRange
+        self.focusedByteOffset = focusedByteOffset
+        self.highlightedMatchRange = highlightedMatchRange
+        var focusChangedInRow = false
+        if let rowData {
+            updateAccessibilityMetadata(row: rowData, selectedByteRange: selectedByteRange)
+            if previousFocused != focusedByteOffset, !rowData.bytes.isEmpty {
+                let rowRange = rowData.offset..<(rowData.offset + Int64(rowData.bytes.count))
+                let wasInRow = previousFocused.map { rowRange.contains($0) } ?? false
+                let isInRow = focusedByteOffset.map { rowRange.contains($0) } ?? false
+                focusChangedInRow = wasInRow || isInRow
+            }
+        }
+        if markNeedsDisplay || focusChangedInRow {
+            needsDisplay = true
+        }
     }
 
     private func updateAccessibilityMetadata(
@@ -1634,19 +2011,156 @@ private final class HexRowCellView: NSTableCellView {
         }
     }
 
+    private func invalidateAttributedStringCache() {
+        cachedOffsetAttributedString = nil
+        cachedHexAttributedString = nil
+        cachedASCIIAttributedString = nil
+        cachedStyleGeneration = -1
+        cachedFont = nil
+    }
+
+    private func resolvedMetricsAndStyle(
+        for rowData: HexInspectionService.FormattedRow
+    ) -> (HexRowMetrics, HexRowTextStyle) {
+        let targetWidth = max(120, bounds.width)
+        if let metrics = cachedMetrics,
+            let style = cachedStyle,
+            abs(metrics.width - targetWidth) <= 0.5,
+            metrics.bytesPerRow == rowData.bytesPerRow,
+            metrics.offsetHexDigits == offsetHexDigits,
+            metrics.allowCompactFit == allowCompactFit
+        {
+            return (metrics, style)
+        }
+
+        let computed = HexRowMetrics.compute(
+            width: targetWidth,
+            bytesPerRow: rowData.bytesPerRow,
+            offsetHexDigits: offsetHexDigits,
+            baseFontSize: baseFontSize,
+            allowCompactFit: allowCompactFit
+        )
+        let nextGeneration = (cachedStyle?.generation ?? 0) + 1
+        let style = HexRowTextStyle.make(
+            font: computed.font,
+            theme: AppState.shared.resolvedTheme,
+            generation: nextGeneration
+        )
+        cachedMetrics = computed
+        cachedStyle = style
+        invalidateAttributedStringCache()
+        return (computed, style)
+    }
+
+    private func attributedStrings(
+        for rowData: HexInspectionService.FormattedRow,
+        style: HexRowTextStyle
+    ) -> (offset: NSAttributedString, hex: NSAttributedString, ascii: NSAttributedString) {
+        if let offset = cachedOffsetAttributedString,
+            let hex = cachedHexAttributedString,
+            let ascii = cachedASCIIAttributedString,
+            cachedStyleGeneration == style.generation,
+            cachedFont == style.font
+        {
+            return (offset, hex, ascii)
+        }
+
+        let offsetAttr = NSAttributedString(string: rowData.offsetText, attributes: style.offsetAttributes)
+
+        let hexAttr: NSAttributedString
+        let asciiAttr: NSAttributedString
+        if isPlaceholder {
+            let count = max(0, placeholderByteCount)
+            var placeholderHex = ""
+            if count > 0 {
+                placeholderHex.reserveCapacity(count * 3)
+                let hasGroupGap = rowData.bytesPerRow == 16
+                for idx in 0..<count {
+                    if idx > 0 {
+                        placeholderHex.append(hasGroupGap && idx == 8 ? "  " : " ")
+                    }
+                    placeholderHex.append("··")
+                }
+            }
+            hexAttr = NSAttributedString(string: placeholderHex, attributes: style.dimAttributes)
+            asciiAttr = NSAttributedString(
+                string: String(repeating: "·", count: count),
+                attributes: style.dimAttributes
+            )
+        } else {
+            if rowData.bytes.contains(0) {
+                let hexMutable = NSMutableAttributedString(string: rowData.hexText, attributes: style.primaryAttributes)
+                let hexLength = hexMutable.length
+                let hasGroupGap = rowData.bytesPerRow == 16
+                for idx in 0..<rowData.bytes.count {
+                    if rowData.bytes[idx] == 0 {
+                        let charOffset = idx * 3 + (hasGroupGap && idx >= 8 ? 1 : 0)
+                        if charOffset + 2 <= hexLength {
+                            hexMutable.addAttribute(
+                                .foregroundColor,
+                                value: style.inkTertiary,
+                                range: NSRange(location: charOffset, length: 2)
+                            )
+                        }
+                    }
+                }
+                hexAttr = hexMutable
+            } else {
+                hexAttr = NSAttributedString(string: rowData.hexText, attributes: style.primaryAttributes)
+            }
+
+            let hasNonPrintable = rowData.bytes.contains { $0 < 0x20 || $0 > 0x7E }
+            if hasNonPrintable {
+                let asciiMutable = NSMutableAttributedString(
+                    string: rowData.asciiText,
+                    attributes: style.primaryAttributes
+                )
+                let asciiLength = asciiMutable.length
+                var idx = 0
+                while idx < rowData.bytes.count && idx < asciiLength {
+                    let b = rowData.bytes[idx]
+                    if b < 0x20 || b > 0x7E {
+                        let runStart = idx
+                        idx += 1
+                        while idx < rowData.bytes.count && idx < asciiLength {
+                            let nextByte = rowData.bytes[idx]
+                            if nextByte < 0x20 || nextByte > 0x7E {
+                                idx += 1
+                            } else {
+                                break
+                            }
+                        }
+                        asciiMutable.addAttribute(
+                            .foregroundColor,
+                            value: style.inkTertiary,
+                            range: NSRange(location: runStart, length: idx - runStart)
+                        )
+                    } else {
+                        idx += 1
+                    }
+                }
+                asciiAttr = asciiMutable
+            } else {
+                asciiAttr = NSAttributedString(string: rowData.asciiText, attributes: style.primaryAttributes)
+            }
+        }
+
+        cachedOffsetAttributedString = offsetAttr
+        cachedHexAttributedString = hexAttr
+        cachedASCIIAttributedString = asciiAttr
+        cachedStyleGeneration = style.generation
+        cachedFont = style.font
+        attributedStringBuildCountForTesting += 1
+        return (offsetAttr, hexAttr, asciiAttr)
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard !isPlaceholder, let rowData else {
             super.mouseDown(with: event)
             return
         }
         let point = convert(event.locationInWindow, from: nil)
-        let metrics = HexRowMetrics.compute(
-            width: bounds.width,
-            bytesPerRow: rowData.bytesPerRow,
-            offsetHexDigits: offsetHexDigits,
-            baseFontSize: baseFontSize,
-            allowCompactFit: allowCompactFit
-        )
+        let (metrics, _) = resolvedMetricsAndStyle(for: rowData)
         if let idx = metrics.byteIndex(at: point.x, byteCount: rowData.bytes.count) {
             let extend = event.modifierFlags.contains(.shift)
             onBytePointerDown?(rowData.offset + Int64(idx), extend)
@@ -1659,13 +2173,7 @@ private final class HexRowCellView: NSTableCellView {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
-        let metrics = HexRowMetrics.compute(
-            width: bounds.width,
-            bytesPerRow: rowData.bytesPerRow,
-            offsetHexDigits: offsetHexDigits,
-            baseFontSize: baseFontSize,
-            allowCompactFit: allowCompactFit
-        )
+        let (metrics, _) = resolvedMetricsAndStyle(for: rowData)
         if let idx = metrics.byteIndex(at: point.x, byteCount: rowData.bytes.count) {
             onBytePointerDragged?(rowData.offset + Int64(idx))
         }
@@ -1675,31 +2183,30 @@ private final class HexRowCellView: NSTableCellView {
         super.draw(dirtyRect)
         guard let rowData else { return }
 
-        let theme = AppState.shared.resolvedTheme
-        let metrics = HexRowMetrics.compute(
-            width: bounds.width,
-            bytesPerRow: rowData.bytesPerRow,
-            offsetHexDigits: offsetHexDigits,
-            baseFontSize: baseFontSize,
-            allowCompactFit: allowCompactFit
-        )
-
-        let lineHeight = ceil(metrics.font.ascender - metrics.font.descender)
-        let textY = floor((bounds.height - lineHeight) / 2)
+        let (metrics, style) = resolvedMetricsAndStyle(for: rowData)
+        let textY = floor((bounds.height - metrics.lineHeight) / 2)
 
         // Draw synchronized highlights for match range and selection range in both Hex and ASCII columns
-        for idx in 0..<rowData.bytes.count {
-            let byteOffset = rowData.offset + Int64(idx)
-            let isSelected = selectedByteRange?.contains(byteOffset) == true
-            let isMatch = highlightedMatchRange?.contains(byteOffset) == true
-            guard isSelected || isMatch else { continue }
+        if !rowData.bytes.isEmpty {
+            let rowByteRange = rowData.offset..<(rowData.offset + Int64(rowData.bytes.count))
+            let hasSelectionOverlap = selectedByteRange?.overlaps(rowByteRange) == true
+            let hasMatchOverlap = highlightedMatchRange?.overlaps(rowByteRange) == true
+            if hasSelectionOverlap || hasMatchOverlap {
+                highlightLoopExecutionCountForTesting += 1
+                for idx in 0..<rowData.bytes.count {
+                    let byteOffset = rowData.offset + Int64(idx)
+                    let isSelected = hasSelectionOverlap && (selectedByteRange?.contains(byteOffset) == true)
+                    let isMatch = hasMatchOverlap && (highlightedMatchRange?.contains(byteOffset) == true)
+                    guard isSelected || isMatch else { continue }
 
-            let fillColor = isSelected ? theme.rowSelected : theme.searchHit
-            fillColor.setFill()
-            let hexRect = metrics.hexByteRect(index: idx, rowHeight: bounds.height)
-            NSBezierPath(roundedRect: hexRect, xRadius: 2.5, yRadius: 2.5).fill()
-            let asciiRect = metrics.asciiCharRect(index: idx, rowHeight: bounds.height)
-            NSBezierPath(roundedRect: asciiRect, xRadius: 2.0, yRadius: 2.0).fill()
+                    let fillColor = isSelected ? style.rowSelected : style.searchHit
+                    fillColor.setFill()
+                    let hexRect = metrics.hexByteRect(index: idx, rowHeight: bounds.height)
+                    NSBezierPath(roundedRect: hexRect, xRadius: 2.5, yRadius: 2.5).fill()
+                    let asciiRect = metrics.asciiCharRect(index: idx, rowHeight: bounds.height)
+                    NSBezierPath(roundedRect: asciiRect, xRadius: 2.0, yRadius: 2.0).fill()
+                }
+            }
         }
 
         // Draw visible focus border around the active byte in both Hex and ASCII columns during keyboard focus
@@ -1717,59 +2224,11 @@ private final class HexRowCellView: NSTableCellView {
             }
         }
 
-        // Offset column
-        let offsetAttrs: [NSAttributedString.Key: Any] = [
-            .font: metrics.font,
-            .foregroundColor: theme.inkTertiary,
-        ]
-        (rowData.offsetText as NSString).draw(
-            at: NSPoint(x: metrics.offsetX, y: textY),
-            withAttributes: offsetAttrs
-        )
-
-        // Hex bytes & ASCII columns
-        let primaryAttrs: [NSAttributedString.Key: Any] = [
-            .font: metrics.font,
-            .foregroundColor: theme.inkPrimary,
-        ]
-        let dimAttrs: [NSAttributedString.Key: Any] = [
-            .font: metrics.font,
-            .foregroundColor: theme.inkTertiary,
-        ]
-        if isPlaceholder {
-            for idx in 0..<placeholderByteCount {
-                let hexRect = metrics.hexByteRect(index: idx, rowHeight: bounds.height)
-                ("··" as NSString).draw(
-                    at: NSPoint(x: hexRect.minX, y: textY),
-                    withAttributes: dimAttrs
-                )
-                let asciiRect = metrics.asciiCharRect(index: idx, rowHeight: bounds.height)
-                ("·" as NSString).draw(
-                    at: NSPoint(x: asciiRect.minX, y: textY),
-                    withAttributes: dimAttrs
-                )
-            }
-            return
-        }
-        let asciiChars = Array(rowData.asciiText)
-        for idx in 0..<rowData.bytes.count {
-            let b = rowData.bytes[idx]
-            let hexPair = String(format: "%02X", b)
-            let hexRect = metrics.hexByteRect(index: idx, rowHeight: bounds.height)
-            (hexPair as NSString).draw(
-                at: NSPoint(x: hexRect.minX, y: textY),
-                withAttributes: b == 0 ? dimAttrs : primaryAttrs
-            )
-
-            if idx < asciiChars.count {
-                let ch = String(asciiChars[idx])
-                let isPrintable = (b >= 0x20 && b <= 0x7E)
-                let asciiRect = metrics.asciiCharRect(index: idx, rowHeight: bounds.height)
-                (ch as NSString).draw(
-                    at: NSPoint(x: asciiRect.minX, y: textY),
-                    withAttributes: isPrintable ? primaryAttrs : dimAttrs
-                )
-            }
-        }
+        // Batched 3-draw rendering: Offset, Hex, and ASCII (including placeholder rows)
+        let strings = attributedStrings(for: rowData, style: style)
+        strings.offset.draw(at: NSPoint(x: metrics.offsetX, y: textY))
+        strings.hex.draw(at: NSPoint(x: metrics.hexX, y: textY))
+        strings.ascii.draw(at: NSPoint(x: metrics.asciiX, y: textY))
+        textDrawCallCountForTesting += 3
     }
 }

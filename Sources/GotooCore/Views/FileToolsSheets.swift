@@ -3973,6 +3973,92 @@ public final class SyncSelectWindowController: GotooAccessibleWindowController, 
     }
 }
 
+// MARK: - Shared File Tool Sheet Chrome & Validation Helpers
+
+@MainActor
+internal struct FileToolSheetChrome {
+    static func makeWindow(title: String, size: NSSize) -> NSWindow {
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        win.title = title
+        win.isReleasedWhenClosed = false
+        return win
+    }
+
+    @discardableResult
+    static func configureWindow(_ window: NSWindow, theme: ResolvedTheme = AppState.shared.resolvedTheme) -> NSView? {
+        guard let content = window.contentView else { return nil }
+        window.appearance = theme.appearance
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+        return content
+    }
+
+    static func installFormContainer(
+        in content: NSView, card: GotooCardView, scrollView: NSScrollView, documentView: NSView, labels: [NSTextField], theme: ResolvedTheme
+    ) {
+        card.showsShadow = false
+        content.addSubview(card)
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = documentView
+        content.addSubview(scrollView)
+        for label in labels {
+            label.textColor = theme.inkSecondary
+            documentView.addSubview(label)
+        }
+    }
+
+    @discardableResult
+    static func applyTheme(
+        to window: NSWindow?,
+        secondaryLabels: [NSTextField],
+        primaryLabels: [NSTextField] = [],
+        errorLabel: NSTextField? = nil,
+        fields: [GotooCapsuleTextField] = [],
+        redrawViews: [NSView] = []
+    ) -> ResolvedTheme {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        secondaryLabels.forEach { $0.textColor = theme.inkSecondary }
+        primaryLabels.forEach { $0.textColor = theme.inkPrimary }
+        errorLabel?.textColor = theme.danger
+        fields.forEach { $0.applyTheme() }
+        redrawViews.forEach { $0.needsDisplay = true }
+        return theme
+    }
+}
+
+@MainActor
+internal struct FileToolValidationBanner {
+    let label: NSTextField
+    private(set) var lastValidationError: String?
+
+    init(label: NSTextField = NSTextField(wrappingLabelWithString: "")) {
+        self.label = label
+    }
+
+    mutating func showValidationError(_ message: String, announce: Bool, service: AccessibilityAnnouncementService, element: Any?) {
+        lastValidationError = message
+        label.isHidden = false
+        label.toolTip = message
+        label.setAccessibleStatus(message, priority: .high, channel: .fileTools, service: service, element: element, announce: announce)
+    }
+
+    mutating func clearValidationError() {
+        lastValidationError = nil
+        label.stringValue = ""
+        label.toolTip = nil
+        label.isHidden = true
+    }
+}
+
 // MARK: - 4. 压缩选项窗口
 
 @MainActor
@@ -4123,39 +4209,14 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         self.sevenZZAvailabilityProvider = provider
         self.isSevenZZAvailable = provider()
 
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 472, height: 356),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = GotooL10n.text("fileTools.compress.title", defaultValue: "Archive Options")
-        win.isReleasedWhenClosed = false
+        let win = FileToolSheetChrome.makeWindow(
+            title: GotooL10n.text("fileTools.compress.title", defaultValue: "Archive Options"), size: NSSize(width: 472, height: 356))
         super.init(window: win)
         win.delegate = self
-        guard let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
-        win.appearance = theme.appearance
-        win.titlebarAppearsTransparent = true
-        win.backgroundColor = theme.windowBackground
-        content.wantsLayer = true
-        content.layer?.backgroundColor = theme.windowBackground.cgColor
-
-        formCard.showsShadow = false
-        content.addSubview(formCard)
-
-        formScrollView.drawsBackground = false
-        formScrollView.borderType = .noBorder
-        formScrollView.hasVerticalScroller = true
-        formScrollView.hasHorizontalScroller = false
-        formScrollView.autohidesScrollers = true
-        formScrollView.documentView = formDocumentView
-        content.addSubview(formScrollView)
-
-        for label in formLabels {
-            label.textColor = theme.inkSecondary
-            formDocumentView.addSubview(label)
-        }
+        guard let content = FileToolSheetChrome.configureWindow(win, theme: theme) else { return }
+        FileToolSheetChrome.installFormContainer(
+            in: content, card: formCard, scrollView: formScrollView, documentView: formDocumentView, labels: formLabels, theme: theme)
 
         nameField.stringValue = defaultName
         formatPopUp.setCases(ArchiveFormat.allCases, selected: .zip, title: \.rawValue)
@@ -4486,27 +4547,17 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
     }
 
     public func applyTheme() {
-        let theme = AppState.shared.resolvedTheme
-        window?.appearance = theme.appearance
-        window?.backgroundColor = theme.windowBackground
-        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
-        for label in formLabels {
-            label.textColor = theme.inkSecondary
-        }
-        customSplitUnitLabel.textColor = theme.inkSecondary
+        let theme = FileToolSheetChrome.applyTheme(
+            to: window,
+            secondaryLabels: formLabels + [customSplitUnitLabel],
+            errorLabel: validationErrorLabel,
+            fields: [nameField, passwordField, customSplitField],
+            redrawViews: [
+                formCard, formatPopUp, levelPopUp, encryptionPopUp, splitPopUp,
+                encryptFileNamesCheck, ignoreMetaCheck, recheckSevenZZBtn,
+            ]
+        )
         sevenZZHintLabel.textColor = theme.warning
-        validationErrorLabel.textColor = theme.danger
-        nameField.applyTheme()
-        passwordField.applyTheme()
-        customSplitField.applyTheme()
-        formCard.needsDisplay = true
-        formatPopUp.needsDisplay = true
-        levelPopUp.needsDisplay = true
-        encryptionPopUp.needsDisplay = true
-        splitPopUp.needsDisplay = true
-        encryptFileNamesCheck.needsDisplay = true
-        ignoreMetaCheck.needsDisplay = true
-        recheckSevenZZBtn.needsDisplay = true
         applyTextScale()
         formDocumentView.subviews.forEach { $0.needsDisplay = true }
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
@@ -4981,6 +5032,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let conflictPolicyPopUp = GotooPopUpButton(frame: .zero)
+    private let checksumVerifyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.checksumVerifyLabel", defaultValue: "Verify Checksums"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let checksumVerifyPopUp = GotooPopUpButton(frame: .zero)
     private let metadataOverrideModeLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("connectServer.metadataPolicyLabel", defaultValue: "Metadata Policy"),
         font: DesignTokens.fontSmall(11.5),
@@ -5242,6 +5299,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
+        checksumVerifyLabel.textColor = theme.inkSecondary
         metadataOverrideModeLabel.textColor = theme.inkSecondary
         preserveTimestampsLabel.textColor = theme.inkSecondary
         preservePermissionsLabel.textColor = theme.inkSecondary
@@ -5309,6 +5367,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
+        checksumVerifyLabel.font = labelFont
         metadataOverrideModeLabel.font = labelFont
         preserveTimestampsLabel.font = labelFont
         preservePermissionsLabel.font = labelFont
@@ -5349,7 +5408,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         for popUp in [
             savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp,
             ftpTLSModePopUp, ftpDataModePopUp, ftpTransferTypePopUp, ftpCharsetPopUp,
-            skipModePopUp, conflictPolicyPopUp, metadataOverrideModePopUp, proxyModePopUp,
+            skipModePopUp, conflictPolicyPopUp, checksumVerifyPopUp, metadataOverrideModePopUp, proxyModePopUp,
         ] {
             popUp.applyTextScale()
         }
@@ -5398,7 +5457,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + [
                 sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
                 ftpTLSModeLabel, ftpDataModeLabel, ftpTransferTypeLabel, ftpASCIIExtensionsLabel, ftpCharsetLabel,
-                skipModeLabel, skipCustomLabel, conflictPolicyLabel, metadataOverrideModeLabel,
+                skipModeLabel, skipCustomLabel, conflictPolicyLabel, checksumVerifyLabel, metadataOverrideModeLabel,
                 preserveTimestampsLabel, preservePermissionsLabel, uploadFileModeLabel, uploadFolderModeLabel,
                 maxConcurrentLabel, connectTimeoutLabel, keepAliveLabel, controlPersistLabel,
                 proxyModeLabel, proxyHostLabel, proxyUserLabel, proxyPassLabel,
@@ -5512,6 +5571,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // skipMode
             + fieldH + rowGap  // skipCustom
             + fieldH + rowGap  // conflictPolicy
+            + fieldH + rowGap  // checksumVerify
             + fieldH + smallGap  // metadataOverrideMode
             + metadataExtraH
             + advancedExtraH
@@ -5800,7 +5860,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         conflictPolicyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + rowGap
 
-        // 15. Transfer metadata policy override
+        // 15. Checksum verification override
+        checksumVerifyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        checksumVerifyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 16. Transfer metadata policy override
         metadataOverrideModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
         metadataOverrideModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
@@ -6053,6 +6118,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             [GotooL10n.text("connectServer.conflictPolicy.useGlobalDefault", defaultValue: "Use Global Default")]
             + ConflictPolicyOption.allCases.map(\.localizedTitle)
         conflictPolicyPopUp.setItems(conflictTitles, selectedIndex: 0)
+        checksumVerifyPopUp.setCases(ServerChecksumVerificationOverride.allCases, selected: .inherit, title: \.localizedTitle)
         metadataOverrideModePopUp.setCases(ServerTransferMetadataOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
         metadataOverrideModePopUp.onSelect = { [weak self] _, _ in self?.updateMetadataOverrideControls() }
         uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
@@ -6229,6 +6295,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         GotooAccessibilityHelpers.associateLabel(conflictPolicyLabel, with: conflictPolicyPopUp)
         formDocumentView.addSubview(conflictPolicyPopUp)
 
+        checksumVerifyLabel.textColor = theme.inkSecondary
+        formDocumentView.addSubview(checksumVerifyLabel)
+        GotooAccessibilityHelpers.associateLabel(checksumVerifyLabel, with: checksumVerifyPopUp)
+        formDocumentView.addSubview(checksumVerifyPopUp)
+
         metadataOverrideModeLabel.textColor = theme.inkSecondary
         formDocumentView.addSubview(metadataOverrideModeLabel)
         GotooAccessibilityHelpers.associateLabel(metadataOverrideModeLabel, with: metadataOverrideModePopUp)
@@ -6377,6 +6448,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         resetAdvancedFields()
         updateProtocolControls(announce: false)
         refreshLocalityStatusHint(announce: false)
@@ -6423,6 +6495,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
+    internal var currentChecksumVerificationOverrideForTesting: ServerChecksumVerificationOverride {
+        selectedChecksumVerificationOverride
+    }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
     internal var isFTPTLSModeVisibleForTesting: Bool { !ftpTLSModePopUp.isHidden && !ftpTLSModeLabel.isHidden }
@@ -6502,6 +6577,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectCase(mode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = custom
         updateSkipOverrideControls()
+    }
+
+    internal func setChecksumVerificationOverrideForTesting(_ override: ServerChecksumVerificationOverride) {
+        checksumVerifyPopUp.selectCase(override, in: ServerChecksumVerificationOverride.allCases)
+    }
+
+    private var selectedChecksumVerificationOverride: ServerChecksumVerificationOverride {
+        checksumVerifyPopUp.selectedCase(from: ServerChecksumVerificationOverride.allCases) ?? .inherit
     }
 
     internal func setTransferMetadataOverrideForTesting(
@@ -6709,6 +6792,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
         preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
         preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
@@ -7485,6 +7569,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             webURL: validatedWebURL,
             webRootPath: normalizedWebRootPath,
             conflictPolicyOverride: selectedConflictPolicyOverride,
+            checksumVerificationOverride: selectedChecksumVerificationOverride,
             transferMetadataOverrideMode: metadataMode,
             preserveTimestampsOverride: resolvedPreserveTimestampsOverride,
             preservePermissionsOverride: resolvedPreservePermissionsOverride,
@@ -7560,6 +7645,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = ""
         updateSkipOverrideControls()
         selectConflictPolicyOverride(nil)
+        checksumVerifyPopUp.selectCase(.inherit, in: ServerChecksumVerificationOverride.allCases)
         metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
         preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
         preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
@@ -7593,7 +7679,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         )
     }
 
-    @objc private func testConnectionClicked() {
+    private func verifyServerConnection(
+        statusMessage: @escaping @MainActor (ServerConnectionConfig) -> String,
+        onSuccess: @escaping @MainActor (ServerConnectionConfig, String?, String?, String) -> Void
+    ) {
         let theme = AppState.shared.resolvedTheme
         switch buildValidatedConfig() {
         case .failure(let err):
@@ -7605,11 +7694,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             isTestingConnection = true
             testConnectionBtn.isEnabled = false
             connectBtn.isEnabled = false
-            showStatus(
-                GotooL10n.format("connectServer.testingConnectionFormat", defaultValue: "Testing %@ connection…", cfg.kind.rawValue),
-                color: theme.inkSecondary,
-                priority: .low
-            )
+            showStatus(statusMessage(cfg), color: theme.inkSecondary, priority: .low)
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
@@ -7639,12 +7724,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 self.isTestingConnection = false
                 self.testConnectionBtn.isEnabled = true
                 self.connectBtn.isEnabled = true
-                let t = AppState.shared.resolvedTheme
                 switch res {
                 case .success(let summary):
-                    self.showStatus("✓ \(summary)", color: t.success, priority: .medium)
+                    onSuccess(cfg, pwd, s3SessionToken, summary)
                 case .failure(let err):
-                    self.showStatus("✗ \(err.message)", color: t.danger, isError: true)
+                    self.showStatus("✗ \(err.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
                     if let mismatch = err.sshHostKeyMismatch {
                         let outcome = await self.runHostKeyRecovery(mismatch: mismatch)
                         guard !Task.isCancelled, self.testGeneration == generation else { return }
@@ -7652,7 +7736,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                         case .cancelled:
                             break
                         case .succeeded:
-                            self.testConnectionClicked()
+                            self.verifyServerConnection(statusMessage: statusMessage, onSuccess: onSuccess)
                         case .failed(let recoveryErr):
                             self.showStatus("✗ \(recoveryErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
                         }
@@ -7660,6 +7744,13 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 }
             }
         }
+    }
+
+    @objc private func testConnectionClicked() {
+        verifyServerConnection(
+            statusMessage: { String(format: GotooL10n.text("connectServer.status.testing", defaultValue: "Testing %@ connection…"), $0.kind.rawValue) },
+            onSuccess: { [weak self] _, _, _, summary in self?.showStatus("✓ \(summary)", color: AppState.shared.resolvedTheme.success, priority: .medium) }
+        )
     }
 
     private func updateSkipOverrideControls() {
@@ -7724,6 +7815,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
         selectConflictPolicyOverride(cfg.conflictPolicyOverride)
+        checksumVerifyPopUp.selectCase(cfg.checksumVerificationOverride, in: ServerChecksumVerificationOverride.allCases)
         metadataOverrideModePopUp.selectCase(cfg.transferMetadataOverrideMode, in: ServerTransferMetadataOverrideMode.allCases)
         preserveTimestampsSwitch.isOn = cfg.preserveTimestampsOverride ?? AppState.shared.settings.preserveTransferTimestamps
         preservePermissionsSwitch.isOn = cfg.preservePermissionsOverride ?? AppState.shared.settings.preserveTransferPermissions
@@ -7977,67 +8069,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
     }
     @objc private func connect() {
-        let theme = AppState.shared.resolvedTheme
-        switch buildValidatedConfig() {
-        case .failure(let err):
-            showStatus(err.message, color: theme.danger, isError: true)
-            return
-        case .success(let (cfg, pwd)):
-            cancelActiveTestTask()
-            let generation = testGeneration
-            isTestingConnection = true
-            testConnectionBtn.isEnabled = false
-            connectBtn.isEnabled = false
-            showStatus("Verifying \(cfg.kind.rawValue) connection…", color: theme.inkSecondary, priority: .low)
-            let tsStatus = AppState.shared.tailscaleStatus
-            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
-            let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
-            let s3SessionToken: String? =
-                cfg.kind == .s3
-                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                : nil
-            let testerWithToken = connectionTesterWithSessionTokenForTesting
-            let tester = connectionTesterForTesting
-            activeTestTask = Task { @MainActor [weak self] in
-                let res: Result<String, FileOpError>
-                if let testerWithToken {
-                    res = await testerWithToken(cfg, pwd, s3SessionToken, route, localIdentity)
-                } else if let tester {
-                    res = await tester(cfg, pwd, route, localIdentity)
-                } else {
-                    res = await NetworkService.testConnection(
-                        config: cfg,
-                        password: pwd,
-                        s3SessionToken: s3SessionToken,
-                        tailscaleRoute: route,
-                        localIdentity: localIdentity
-                    )
-                }
-                guard let self, !Task.isCancelled, self.testGeneration == generation else { return }
-                self.activeTestTask = nil
-                self.isTestingConnection = false
-                self.testConnectionBtn.isEnabled = true
-                self.connectBtn.isEnabled = true
-                switch res {
-                case .success:
-                    self.completeConnect(config: cfg, password: pwd, sessionToken: s3SessionToken)
-                case .failure(let err):
-                    self.showStatus("✗ \(err.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
-                    if let mismatch = err.sshHostKeyMismatch {
-                        let outcome = await self.runHostKeyRecovery(mismatch: mismatch)
-                        guard !Task.isCancelled, self.testGeneration == generation else { return }
-                        switch outcome {
-                        case .cancelled:
-                            break
-                        case .succeeded:
-                            self.connect()
-                        case .failed(let recoveryErr):
-                            self.showStatus("✗ \(recoveryErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
-                        }
-                    }
-                }
-            }
-        }
+        verifyServerConnection(
+            statusMessage: { String(format: GotooL10n.text("connectServer.status.verifying", defaultValue: "Verifying %@ connection…"), $0.kind.rawValue) },
+            onSuccess: { [weak self] cfg, pwd, sessionToken, _ in self?.completeConnect(config: cfg, password: pwd, sessionToken: sessionToken) }
+        )
     }
 }
 
@@ -9108,7 +9143,8 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
 
     public var onConfirm: ((FileSplitCombineService.SplitOptions) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
-    public private(set) var lastValidationError: String?
+    private var validationBanner = FileToolValidationBanner()
+    public var lastValidationError: String? { validationBanner.lastValidationError }
 
     public let sourceURL: URL
     public let sourceSize: Int64
@@ -9165,7 +9201,7 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
     )
 
     internal let summaryLabel = NSTextField(wrappingLabelWithString: "")
-    internal let validationErrorLabel = NSTextField(wrappingLabelWithString: "")
+    internal var validationErrorLabel: NSTextField { validationBanner.label }
 
     private let cancelBtn = GotooPillButton(
         title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
@@ -9193,40 +9229,15 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         self.sourceSize = max(0, sourceSize)
         self.destinationDirectory = defaultDestination
 
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 492, height: 320),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = GotooL10n.text("fileTools.split.title", defaultValue: "Split File")
-        win.isReleasedWhenClosed = false
+        let win = FileToolSheetChrome.makeWindow(
+            title: GotooL10n.text("fileTools.split.title", defaultValue: "Split File"), size: NSSize(width: 492, height: 320))
         super.init(window: win)
         win.delegate = self
 
-        guard let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
-        win.appearance = theme.appearance
-        win.titlebarAppearsTransparent = true
-        win.backgroundColor = theme.windowBackground
-        content.wantsLayer = true
-        content.layer?.backgroundColor = theme.windowBackground.cgColor
-
-        formCard.showsShadow = false
-        content.addSubview(formCard)
-
-        formScrollView.drawsBackground = false
-        formScrollView.borderType = .noBorder
-        formScrollView.hasVerticalScroller = true
-        formScrollView.hasHorizontalScroller = false
-        formScrollView.autohidesScrollers = true
-        formScrollView.documentView = formDocumentView
-        content.addSubview(formScrollView)
-
-        for label in formLabels {
-            label.textColor = theme.inkSecondary
-            formDocumentView.addSubview(label)
-        }
+        guard let content = FileToolSheetChrome.configureWindow(win, theme: theme) else { return }
+        FileToolSheetChrome.installFormContainer(
+            in: content, card: formCard, scrollView: formScrollView, documentView: formDocumentView, labels: formLabels, theme: theme)
 
         sourceValueLabel.stringValue = "\(sourceURL.lastPathComponent) (\(FileSizeFormatter.formatCompact(self.sourceSize)))"
         sourceValueLabel.lineBreakMode = .byTruncatingMiddle
@@ -9525,49 +9536,25 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
     }
 
     private func showValidationError(_ message: String, announce: Bool) {
-        lastValidationError = message
-        validationErrorLabel.isHidden = false
-        validationErrorLabel.toolTip = message
-        validationErrorLabel.setAccessibleStatus(
-            message,
-            priority: .high,
-            channel: .fileTools,
-            service: announcementService,
-            element: window,
-            announce: announce
-        )
+        validationBanner.showValidationError(message, announce: announce, service: announcementService, element: window)
     }
 
     private func clearValidationError() {
-        lastValidationError = nil
-        validationErrorLabel.stringValue = ""
-        validationErrorLabel.toolTip = nil
-        validationErrorLabel.isHidden = true
+        validationBanner.clearValidationError()
     }
 
     public func applyTheme() {
-        let theme = AppState.shared.resolvedTheme
-        window?.appearance = theme.appearance
-        window?.backgroundColor = theme.windowBackground
-        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
-        for label in formLabels {
-            label.textColor = theme.inkSecondary
-        }
-        sourceValueLabel.textColor = theme.inkPrimary
-        summaryLabel.textColor = theme.inkSecondary
-        validationErrorLabel.textColor = theme.danger
-        customSizeField.applyTheme()
-        partCountField.applyTheme()
-        destinationField.applyTheme()
-        formCard.needsDisplay = true
-        modePopUp.needsDisplay = true
-        presetPopUp.needsDisplay = true
-        unitPopUp.needsDisplay = true
-        browseBtn.needsDisplay = true
-        generateCRCCheck.needsDisplay = true
-        overwriteCheck.needsDisplay = true
-        cancelBtn.needsDisplay = true
-        okBtn.needsDisplay = true
+        FileToolSheetChrome.applyTheme(
+            to: window,
+            secondaryLabels: formLabels + [summaryLabel],
+            primaryLabels: [sourceValueLabel],
+            errorLabel: validationErrorLabel,
+            fields: [customSizeField, partCountField, destinationField],
+            redrawViews: [
+                formCard, modePopUp, presetPopUp, unitPopUp, browseBtn,
+                generateCRCCheck, overwriteCheck, cancelBtn, okBtn,
+            ]
+        )
         applyTextScale()
     }
 
@@ -9809,7 +9796,8 @@ public final class CombineFilesWindowController:
 
     public var onConfirm: ((FileSplitCombineService.CombineOptions) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
-    public private(set) var lastValidationError: String?
+    private var validationBanner = FileToolValidationBanner()
+    public var lastValidationError: String? { validationBanner.lastValidationError }
 
     public private(set) var partURLs: [URL]
     public private(set) var crcFileURL: URL?
@@ -9880,7 +9868,7 @@ public final class CombineFilesWindowController:
     )
 
     internal let summaryLabel = NSTextField(wrappingLabelWithString: "")
-    internal let validationErrorLabel = NSTextField(wrappingLabelWithString: "")
+    internal var validationErrorLabel: NSTextField { validationBanner.label }
 
     private let cancelBtn = GotooPillButton(
         title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
@@ -9913,24 +9901,13 @@ public final class CombineFilesWindowController:
         self.crcManifest = discovery.crcManifest
         self.destinationDirectory = defaultDestination
 
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 470),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = GotooL10n.text("fileTools.combine.title", defaultValue: "Combine Files")
-        win.isReleasedWhenClosed = false
+        let win = FileToolSheetChrome.makeWindow(
+            title: GotooL10n.text("fileTools.combine.title", defaultValue: "Combine Files"), size: NSSize(width: 540, height: 470))
         super.init(window: win)
         win.delegate = self
 
-        guard let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
-        win.appearance = theme.appearance
-        win.titlebarAppearsTransparent = true
-        win.backgroundColor = theme.windowBackground
-        content.wantsLayer = true
-        content.layer?.backgroundColor = theme.windowBackground.cgColor
+        guard let content = FileToolSheetChrome.configureWindow(win, theme: theme) else { return }
 
         listCard.showsShadow = false
         content.addSubview(listCard)
@@ -9986,21 +9963,8 @@ public final class CombineFilesWindowController:
             content.addSubview(btn)
         }
 
-        formCard.showsShadow = false
-        content.addSubview(formCard)
-
-        formScrollView.drawsBackground = false
-        formScrollView.borderType = .noBorder
-        formScrollView.hasVerticalScroller = true
-        formScrollView.hasHorizontalScroller = false
-        formScrollView.autohidesScrollers = true
-        formScrollView.documentView = formDocumentView
-        content.addSubview(formScrollView)
-
-        for label in formLabels {
-            label.textColor = theme.inkSecondary
-            formDocumentView.addSubview(label)
-        }
+        FileToolSheetChrome.installFormContainer(
+            in: content, card: formCard, scrollView: formScrollView, documentView: formDocumentView, labels: formLabels, theme: theme)
 
         outputNameField.stringValue = discovery.suggestedOutputName
         outputNameField.onTextChanged = { [weak self] _ in
@@ -10343,47 +10307,26 @@ public final class CombineFilesWindowController:
     }
 
     private func showValidationError(_ message: String, announce: Bool) {
-        lastValidationError = message
-        validationErrorLabel.isHidden = false
-        validationErrorLabel.toolTip = message
-        validationErrorLabel.setAccessibleStatus(
-            message,
-            priority: .high,
-            channel: .fileTools,
-            service: announcementService,
-            element: window,
-            announce: announce
-        )
+        validationBanner.showValidationError(message, announce: announce, service: announcementService, element: window)
     }
 
     private func clearValidationError() {
-        lastValidationError = nil
-        validationErrorLabel.stringValue = ""
-        validationErrorLabel.toolTip = nil
-        validationErrorLabel.isHidden = true
+        validationBanner.clearValidationError()
     }
 
     public func applyTheme() {
-        let theme = AppState.shared.resolvedTheme
-        window?.appearance = theme.appearance
-        window?.backgroundColor = theme.windowBackground
-        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
-        for label in formLabels {
-            label.textColor = theme.inkSecondary
-        }
-        crcStatusLabel.textColor = theme.inkPrimary
-        summaryLabel.textColor = theme.inkSecondary
-        validationErrorLabel.textColor = theme.danger
-        outputNameField.applyTheme()
-        destinationField.applyTheme()
-        listCard.needsDisplay = true
-        formCard.needsDisplay = true
+        FileToolSheetChrome.applyTheme(
+            to: window,
+            secondaryLabels: formLabels + [summaryLabel],
+            primaryLabels: [crcStatusLabel],
+            errorLabel: validationErrorLabel,
+            fields: [outputNameField, destinationField],
+            redrawViews: [
+                listCard, formCard, moveUpBtn, moveDownBtn, addPartsBtn, removePartBtn,
+                browseBtn, chooseCRCBtn, cancelBtn, okBtn, verifyCRCCheck, overwriteCheck,
+            ]
+        )
         tableView.reloadData()
-        for btn in [moveUpBtn, moveDownBtn, addPartsBtn, removePartBtn, browseBtn, chooseCRCBtn, cancelBtn, okBtn] {
-            btn.needsDisplay = true
-        }
-        verifyCRCCheck.needsDisplay = true
-        overwriteCheck.needsDisplay = true
         applyTextScale()
     }
 

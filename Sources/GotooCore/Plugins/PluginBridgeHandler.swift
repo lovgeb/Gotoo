@@ -351,6 +351,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         let borderHex = cssHexString(from: theme.hairline, appearance: theme.appearance)
         let dangerHex = cssHexString(from: theme.danger, appearance: theme.appearance)
         let successHex = cssHexString(from: theme.success, appearance: theme.appearance)
+        let controlBorderAccessibleHex = cssHexString(
+            from: accessibleControlBorderColor(for: theme),
+            appearance: theme.appearance
+        )
+        let accentChip = resolvedChipTokenPair(for: .accent, theme: theme)
+        let dangerChip = resolvedChipTokenPair(for: .danger, theme: theme)
+        let warningChip = resolvedChipTokenPair(for: .warning, theme: theme)
+        let successChip = resolvedChipTokenPair(for: .success, theme: theme)
 
         let colors: [String: String] = [
             "windowBackground": cssHexString(from: theme.windowBackground, appearance: theme.appearance),
@@ -373,6 +381,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "controlHover": cssHexString(from: theme.controlHover, appearance: theme.appearance),
             "controlPressed": cssHexString(from: theme.controlPressed, appearance: theme.appearance),
             "controlBorder": cssHexString(from: theme.controlBorder, appearance: theme.appearance),
+            "controlBorderAccessible": controlBorderAccessibleHex,
             "rowHover": cssHexString(from: theme.rowHover, appearance: theme.appearance),
             "rowSelected": cssHexString(from: theme.rowSelected, appearance: theme.appearance),
             "danger": dangerHex,
@@ -380,6 +389,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "success": successHex,
             "warning": cssHexString(from: theme.warning, appearance: theme.appearance),
             "searchHit": cssHexString(from: theme.searchHit, appearance: theme.appearance),
+            "chipAccentFg": accentChip.foreground,
+            "chipAccentBg": accentChip.background,
+            "chipDangerFg": dangerChip.foreground,
+            "chipDangerBg": dangerChip.background,
+            "chipWarningFg": warningChip.foreground,
+            "chipWarningBg": warningChip.background,
+            "chipSuccessFg": successChip.foreground,
+            "chipSuccessBg": successChip.background,
         ]
 
         let uiFontFamily = buildCSSFontStack(
@@ -413,6 +430,79 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
             "successHex": successHex,
             "colors": colors,
         ]
+    }
+
+    private static func accessibleControlBorderColor(for theme: ResolvedTheme) -> NSColor {
+        if theme.isDark {
+            return NSColor(srgbRed: 1, green: 1, blue: 1, alpha: theme.isIncreasedContrast ? 0.56 : 0.42)
+        }
+        return NSColor(srgbRed: 0, green: 0, blue: 0, alpha: theme.isIncreasedContrast ? 0.48 : 0.44)
+    }
+
+    private static func quantizedSRGBColor(_ color: NSColor, appearance: NSAppearance? = nil) -> NSColor {
+        var resolved: NSColor?
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = color.usingColorSpace(.sRGB)
+            }
+        } else {
+            resolved = color.usingColorSpace(.sRGB)
+        }
+        let srgb = resolved ?? color.usingColorSpace(.sRGB) ?? color
+        let r = round(max(0, min(1, srgb.redComponent)) * 255.0) / 255.0
+        let g = round(max(0, min(1, srgb.greenComponent)) * 255.0) / 255.0
+        let b = round(max(0, min(1, srgb.blueComponent)) * 255.0) / 255.0
+        let a = round(max(0, min(1, srgb.alphaComponent)) * 255.0) / 255.0
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+
+    private static func resolvedChipTokenPair(
+        for tone: SemanticChipTone,
+        theme: ResolvedTheme
+    ) -> (foreground: String, background: String) {
+        let raisedChip = theme.chipColors(for: tone, on: .surfaceRaised)
+        let surfaceChip = theme.chipColors(for: tone, on: .surfaceBackground)
+        let background = raisedChip.background
+        let quantizedBg = quantizedSRGBColor(background, appearance: theme.appearance)
+        let surfaces = [theme.surfaceRaised, theme.surfaceBackground, theme.canvasBackground]
+        let minimumRatio: Double = theme.isIncreasedContrast ? 7.0 : 4.5
+
+        func worstCaseContrast(for candidate: NSColor) -> Double {
+            let quantizedFg = quantizedSRGBColor(candidate, appearance: theme.appearance)
+            let ratios = surfaces.map { surface in
+                let effectiveSurface = quantizedBg.composited(over: surface)
+                return quantizedFg.wcagContrastRatio(over: effectiveSurface)
+            }
+            return ratios.min() ?? 0
+        }
+
+        var foreground =
+            worstCaseContrast(for: raisedChip.foreground) >= worstCaseContrast(for: surfaceChip.foreground)
+            ? raisedChip.foreground
+            : surfaceChip.foreground
+
+        if worstCaseContrast(for: foreground) < minimumRatio {
+            let extremeTarget =
+                theme.isDark
+                ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+                : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            let worstSurface =
+                surfaces.min { lhs, rhs in
+                    foreground.wcagContrastRatio(over: quantizedBg.composited(over: lhs))
+                        < foreground.wcagContrastRatio(over: quantizedBg.composited(over: rhs))
+                } ?? theme.surfaceRaised
+            let effectiveWorst = quantizedBg.composited(over: worstSurface)
+            foreground = foreground.blendedToEnsureContrast(
+                over: effectiveWorst,
+                minimumRatio: minimumRatio + 0.1,
+                target: extremeTarget
+            )
+        }
+
+        return (
+            foreground: cssHexString(from: foreground, appearance: theme.appearance),
+            background: cssHexString(from: background, appearance: theme.appearance)
+        )
     }
 
     public static func cssHexString(from color: NSColor, appearance: NSAppearance? = nil) -> String {
@@ -586,12 +676,21 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   "--gotoo-control-hover": colors.controlHover || "",
                   "--gotoo-control-pressed": colors.controlPressed || "",
                   "--gotoo-control-border": colors.controlBorder || "",
+                  "--gotoo-control-border-accessible": colors.controlBorderAccessible || "",
                   "--gotoo-row-hover": colors.rowHover || "",
                   "--gotoo-row-selected": colors.rowSelected || "",
                   "--gotoo-danger": theme.dangerHex || colors.danger || "",
                   "--gotoo-danger-foreground": colors.dangerForeground || "",
                   "--gotoo-success": theme.successHex || colors.success || "",
                   "--gotoo-warning": colors.warning || "",
+                  "--gotoo-chip-accent-fg": colors.chipAccentFg || "",
+                  "--gotoo-chip-accent-bg": colors.chipAccentBg || "",
+                  "--gotoo-chip-danger-fg": colors.chipDangerFg || "",
+                  "--gotoo-chip-danger-bg": colors.chipDangerBg || "",
+                  "--gotoo-chip-warning-fg": colors.chipWarningFg || "",
+                  "--gotoo-chip-warning-bg": colors.chipWarningBg || "",
+                  "--gotoo-chip-success-fg": colors.chipSuccessFg || "",
+                  "--gotoo-chip-success-bg": colors.chipSuccessBg || "",
                   "--gotoo-font-ui": theme.uiFontFamily || "",
                   "--gotoo-font-mono": theme.monoFontFamily || "",
                   "--gotoo-text-scale": String(theme.textScale || 1)
