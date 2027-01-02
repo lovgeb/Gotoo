@@ -12,6 +12,17 @@ public enum ProjectHubActivityRailState: Equatable, Hashable, Sendable {
     case noLocalFolders
 }
 
+/// Standard file/folder actions available from a `ProjectHubItemCardView` context menu.
+public enum ProjectHubItemAction: Equatable, Hashable, Sendable {
+    case openInOtherPane
+    case openInTerminal
+    case openInEditor
+    case quickLook
+    case showInFolder
+    case showInFinder
+    case copy
+}
+
 /// Native AppKit virtual project hub view hosted inside `FileBrowserView` for `gotoo-hub://<uuid>` locations.
 @MainActor
 public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegate, GotooThemeable, TextScaleResponsive {
@@ -26,7 +37,9 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
     public var onSetPinnedSlot: ((UUID, UUID, Int?) -> Void)?
     public var onPinItemToNextSlot: ((UUID, UUID) -> Void)?
     public var onRevealActivityItem: ((ProjectHubActivityItem) -> Void)?
+    public var onAddItemsRequested: ((UUID) -> Void)?
     public var onPasteLinkRequested: ((UUID) -> Void)?
+    public var onPerformItemAction: ((ProjectHubItem, ProjectHubItemAction) -> Void)?
     public var onFocused: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
@@ -50,6 +63,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
     internal var headerContainerForTesting: NSView { headerContainer }
     internal var filterContainerForTesting: NSView { filterContainer }
     internal var filterFieldForTesting: NSTextField { filterField }
+    internal var addItemsButtonForTesting: GotooPillButton { addItemsBtn }
     internal var pasteLinkButtonForTesting: GotooPillButton { pasteLinkBtn }
     internal var categoryBarForTesting: NSView { categoryBar }
     internal var activityToggleButtonForTesting: GotooPillButton { activityToggleBtn }
@@ -98,6 +112,12 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         accessibilityLabel: GotooL10n.text("hub.filter.accessibility", defaultValue: "Filter project hub items")
     )
     private let filterField = GotooFocusAwareTextField(frame: .zero)
+    private let addItemsBtn = GotooPillButton(
+        title: GotooL10n.text("hub.action.add", defaultValue: "Add"),
+        symbol: "plus",
+        style: .neutral,
+        tooltip: GotooL10n.text("hub.action.add.tooltip", defaultValue: "Add local files or folders to this hub")
+    )
     private let pasteLinkBtn = GotooPillButton(
         title: GotooL10n.text("hub.action.pasteLink", defaultValue: "Paste Link"),
         symbol: "link.badge.plus",
@@ -183,6 +203,11 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         }
         filterContainer.addSubview(filterField)
         headerContainer.addSubview(filterContainer)
+
+        addItemsBtn.target = self
+        addItemsBtn.action = #selector(handleAddItemsClicked)
+        addItemsBtn.setAccessibilityLabel(GotooL10n.text("hub.action.add", defaultValue: "Add"))
+        headerContainer.addSubview(addItemsBtn)
 
         pasteLinkBtn.target = self
         pasteLinkBtn.action = #selector(handlePasteLinkClicked)
@@ -349,6 +374,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         emptyTitleLabel.font = DesignTokens.fontTitle(14)
         emptyHintLabel.font = scale.listMetaFont
         let pillFont = DesignTokens.fontSmall(11.5)
+        addItemsBtn.font = pillFont
         pasteLinkBtn.font = pillFont
         activityToggleBtn.font = pillFont
         for pair in categoryButtons {
@@ -688,6 +714,10 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
                 self.onFocused?()
                 self.onSetPinnedSlot?(targetItem.id, hubID, slot)
             }
+            card.onPerformAction = { [weak self] targetItem, action in
+                self?.onFocused?()
+                self?.onPerformItemAction?(targetItem, action)
+            }
             documentView.addSubview(card)
             itemCardViews.append(card)
         }
@@ -778,11 +808,24 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         let filterH = max(DesignTokens.minPointerTarget, max(DesignTokens.scaledDimension(26), Self.measuredLineHeight(for: filterFont) + 4))
         let row1H = max(DesignTokens.scaledDimension(46), max(titleLineH, max(pasteH, filterH)) + 12)
 
+        let actionGap: CGFloat = 6
         let pasteTitleW = ceil((pasteLinkBtn.title as NSString).size(withAttributes: [.font: pillFont]).width)
         let desiredPasteW = max(DesignTokens.scaledDimension(88), pasteTitleW + DesignTokens.scaledDimension(34))
         let pasteW = min(desiredPasteW, max(DesignTokens.minPointerTarget, bounds.width - pad * 2))
         let pasteX = max(pad, bounds.width - pad - pasteW)
         pasteLinkBtn.frame = NSRect(x: pasteX, y: floor((row1H - pasteH) / 2), width: pasteW, height: pasteH)
+
+        let compactAdd = bounds.width < 340
+        addItemsBtn.compactIconOnly = compactAdd
+        let addTitleW = ceil((addItemsBtn.title as NSString).size(withAttributes: [.font: pillFont]).width)
+        let desiredAddW =
+            compactAdd
+            ? max(DesignTokens.minPointerTarget, pasteH)
+            : max(DesignTokens.scaledDimension(68), addTitleW + DesignTokens.scaledDimension(34))
+        let maxAddW = max(DesignTokens.minPointerTarget, pasteX - actionGap - pad)
+        let addW = min(desiredAddW, maxAddW)
+        let addX = max(pad, pasteX - actionGap - addW)
+        addItemsBtn.frame = NSRect(x: addX, y: floor((row1H - pasteH) / 2), width: addW, height: pasteH)
 
         let countTextW = ceil((countBadgeLabel.stringValue as NSString).size(withAttributes: [.font: countFont]).width)
         let countW = max(DesignTokens.scaledDimension(28), countTextW + 10)
@@ -790,7 +833,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         let titleStartX = pad + iconW + 6
 
         let inlineFilterW = min(DesignTokens.scaledDimension(210), max(DesignTokens.scaledDimension(120), bounds.width * 0.28))
-        let inlineFilterX = pasteX - 8 - inlineFilterW
+        let inlineFilterX = addX - 8 - inlineFilterW
         let minInlineTitleW = DesignTokens.scaledDimension(84)
         let canPlaceFilterInline =
             bounds.width >= 420
@@ -802,7 +845,8 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
             if isFilterReflowed {
                 headerContainer.addSubview(filterContainer, positioned: .above, relativeTo: pasteLinkBtn)
             } else {
-                headerContainer.addSubview(pasteLinkBtn, positioned: .above, relativeTo: filterContainer)
+                headerContainer.addSubview(addItemsBtn, positioned: .above, relativeTo: filterContainer)
+                headerContainer.addSubview(pasteLinkBtn, positioned: .above, relativeTo: addItemsBtn)
             }
             keyViewOrderOrVisibilityChanged = true
         }
@@ -825,7 +869,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         headerContainer.frame = NSRect(x: 0, y: 0, width: bounds.width, height: headerH)
 
         hubIconView.frame = NSRect(x: pad, y: 0, width: iconW, height: row1H)
-        let rightLimit = canPlaceFilterInline ? inlineFilterX - 10 : pasteX - 10
+        let rightLimit = canPlaceFilterInline ? inlineFilterX - 10 : addX - 10
         let titleMaxW = max(48, rightLimit - titleStartX - countW - 6)
         titleLabel.frame = NSRect(x: titleStartX, y: 0, width: titleMaxW, height: row1H)
         countBadgeLabel.frame = NSRect(x: titleLabel.frame.maxX + 4, y: 0, width: countW, height: row1H)
@@ -1019,6 +1063,12 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         let all = ProjectHubCategoryFilter.allCases
         guard all.indices.contains(sender.tag) else { return }
         setCategoryFilter(all[sender.tag])
+    }
+
+    @objc private func handleAddItemsClicked() {
+        guard let hubID = currentHub?.id else { return }
+        onFocused?()
+        onAddItemsRequested?(hubID)
     }
 
     @objc private func handlePasteLinkClicked() {
@@ -1749,6 +1799,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable,
     var onLocate: ((ProjectHubItem) -> Void)?
     var onTogglePin: ((ProjectHubItem) -> Void)?
     var onSetPinnedSlot: ((ProjectHubItem, Int?) -> Void)?
+    var onPerformAction: ((ProjectHubItem, ProjectHubItemAction) -> Void)?
 
     private let iconBox = BackgroundView(frame: .zero)
     private let symbolView: GotooCenteredSymbolView
@@ -2167,6 +2218,66 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable,
             locateItem.target = self
             menu.addItem(locateItem)
             menu.addItem(.separator())
+        } else if availability == .available, item.isLocalDiskReference, item.resolvedURL?.isFileURL == true {
+            let openInOtherPaneItem = NSMenuItem(
+                title: GotooL10n.text("hub.menu.openInOtherPane", defaultValue: "Open in Other Pane"),
+                action: #selector(handleMenuOpenInOtherPane),
+                keyEquivalent: ""
+            )
+            openInOtherPaneItem.target = self
+            menu.addItem(openInOtherPaneItem)
+
+            let openInTerminalItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInTerminal", defaultValue: "Open in Terminal"),
+                action: #selector(handleMenuOpenInTerminal),
+                keyEquivalent: ""
+            )
+            openInTerminalItem.target = self
+            menu.addItem(openInTerminalItem)
+
+            let openInEditorItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor"),
+                action: #selector(handleMenuOpenInEditor),
+                keyEquivalent: ""
+            )
+            openInEditorItem.target = self
+            menu.addItem(openInEditorItem)
+
+            let quickLookItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"),
+                action: #selector(handleMenuQuickLook),
+                keyEquivalent: ""
+            )
+            quickLookItem.target = self
+            menu.addItem(quickLookItem)
+
+            menu.addItem(.separator())
+
+            let showInFolderItem = NSMenuItem(
+                title: GotooL10n.text("hub.menu.showInFolder", defaultValue: "Show in Folder"),
+                action: #selector(handleMenuShowInFolder),
+                keyEquivalent: ""
+            )
+            showInFolderItem.target = self
+            menu.addItem(showInFolderItem)
+
+            let showInFinderItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Show in Finder"),
+                action: #selector(handleMenuShowInFinder),
+                keyEquivalent: ""
+            )
+            showInFinderItem.target = self
+            menu.addItem(showInFinderItem)
+
+            let copyItem = NSMenuItem(
+                title: GotooL10n.text("contextMenu.copy", defaultValue: "Copy"),
+                action: #selector(handleMenuCopy),
+                keyEquivalent: ""
+            )
+            copyItem.target = self
+            menu.addItem(copyItem)
+
+            menu.addItem(.separator())
         }
 
         let pinSubmenu = NSMenu()
@@ -2245,5 +2356,33 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable,
 
     @objc private func handleRemoveClicked() {
         onRemove?(item)
+    }
+
+    @objc private func handleMenuOpenInOtherPane() {
+        onPerformAction?(item, .openInOtherPane)
+    }
+
+    @objc private func handleMenuOpenInTerminal() {
+        onPerformAction?(item, .openInTerminal)
+    }
+
+    @objc private func handleMenuOpenInEditor() {
+        onPerformAction?(item, .openInEditor)
+    }
+
+    @objc private func handleMenuQuickLook() {
+        onPerformAction?(item, .quickLook)
+    }
+
+    @objc private func handleMenuShowInFolder() {
+        onPerformAction?(item, .showInFolder)
+    }
+
+    @objc private func handleMenuShowInFinder() {
+        onPerformAction?(item, .showInFinder)
+    }
+
+    @objc private func handleMenuCopy() {
+        onPerformAction?(item, .copy)
     }
 }

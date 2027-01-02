@@ -537,7 +537,9 @@ public final class PaneView: GotooFocusableView {
     public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
     public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
     public var onRevealHubActivityItem: ((UUID, ProjectHubActivityItem) -> Void)?
+    public var onAddItemsToHub: ((UUID) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onPerformHubItemAction: ((UUID, ProjectHubItem, ProjectHubItemAction) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
@@ -836,8 +838,15 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onRevealHubActivityItem?(self.paneID, item)
         }
+        browserView.onAddItemsToHub = { [weak self] hubID in
+            self?.onAddItemsToHub?(hubID)
+        }
         browserView.onPasteLinkToHub = { [weak self] hubID in
             self?.onPasteLinkToHub?(hubID)
+        }
+        browserView.onPerformHubItemAction = { [weak self] item, action in
+            guard let self else { return }
+            self.onPerformHubItemAction?(self.paneID, item, action)
         }
         browserView.onEmptyStateAction = { [weak self] action in
             guard let self else { return }
@@ -3729,7 +3738,11 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onSetHubItemPinnedSlot = { [weak self] hubID, itemID, slot in self?.paneActionProxy?.onSetHubItemPinnedSlot?(hubID, itemID, slot) }
         pv.onPinHubItemToNextSlot = { [weak self] hubID, itemID in self?.paneActionProxy?.onPinHubItemToNextSlot?(hubID, itemID) }
         pv.onRevealHubActivityItem = { [weak self] pid, item in self?.paneActionProxy?.onRevealHubActivityItem?(pid, item) }
+        pv.onAddItemsToHub = { [weak self] hubID in self?.paneActionProxy?.onAddItemsToHub?(hubID) }
         pv.onPasteLinkToHub = { [weak self] hubID in self?.paneActionProxy?.onPasteLinkToHub?(hubID) }
+        pv.onPerformHubItemAction = { [weak self] pid, item, action in
+            self?.paneActionProxy?.onPerformHubItemAction?(pid, item, action)
+        }
         pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
         pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
         pv.onHomePerformSearch = { [weak self] pid, query in self?.paneActionProxy?.onHomePerformSearch?(pid, query) }
@@ -3896,7 +3909,9 @@ public final class PaneViewActionProxy {
     public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
     public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
     public var onRevealHubActivityItem: ((UUID, ProjectHubActivityItem) -> Void)?
+    public var onAddItemsToHub: ((UUID) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onPerformHubItemAction: ((UUID, ProjectHubItem, ProjectHubItemAction) -> Void)?
 
     public init() {}
 }
