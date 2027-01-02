@@ -85137,6 +85137,22 @@
         }
       }
     },
+    "statusBar.tasks.clearFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Failed Tasks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除失败记录"
+          }
+        }
+      }
+    },
     "statusBar.tasks.clearFinished": {
       "localizations": {
         "en": {
@@ -86321,6 +86337,22 @@
         }
       }
     },
+    "taskQueue.button.clearFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除失败"
+          }
+        }
+      }
+    },
     "taskQueue.button.clearFinished": {
       "localizations": {
         "en": {
@@ -86445,6 +86477,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部停止"
+          }
+        }
+      }
+    },
+    "taskQueue.clearFailed.confirmButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除失败"
+          }
+        }
+      }
+    },
+    "taskQueue.clearFailed.confirmMessageFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will remove %lld failed transfer(s) and discard their error logs and retry state."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将移除 %lld 个失败的传输任务，并丢弃其错误日志与重试状态。"
+          }
+        }
+      }
+    },
+    "taskQueue.clearFailed.confirmMessageWithRetryFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will remove %lld failed transfer(s), discard their error logs, and cancel %lld pending auto-retry(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将移除 %lld 个失败的传输任务，丢弃其错误日志，并取消 %lld 个待执行的自动重试。"
+          }
+        }
+      }
+    },
+    "taskQueue.clearFailed.confirmTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Failed Transfers?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除失败的传输任务？"
           }
         }
       }
