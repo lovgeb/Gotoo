@@ -14,7 +14,7 @@
   --agent-control-bg: var(--gotoo-control-bg, rgba(0, 0, 0, 0.04));
   --agent-control-hover: var(--gotoo-control-hover, rgba(0, 0, 0, 0.08));
   --agent-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
-  --agent-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.44));
+  --agent-control-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
   --agent-stroke-strong: var(--gotoo-stroke-strong, rgba(0, 0, 0, 0.42));
   --agent-ink-primary: var(--gotoo-ink-primary, #1f242c);
   --agent-ink-secondary: var(--gotoo-ink-secondary, #646d7a);
@@ -34,7 +34,7 @@
   --agent-chip-success-fg: var(--gotoo-chip-success-fg, #0f6b43);
   --agent-chip-success-bg: var(--gotoo-chip-success-bg, rgba(22, 132, 85, 0.12));
   --agent-border-width: 0.5px;
-  --agent-control-border-width: 1px;
+  --agent-control-border-width: 0.5px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -45,7 +45,7 @@
     --agent-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
     --agent-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
     --agent-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
-    --agent-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.42));
+    --agent-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
     --agent-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
     --agent-ink-primary: var(--gotoo-ink-primary, #eef3fa);
     --agent-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
@@ -74,7 +74,7 @@
   --agent-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
   --agent-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
   --agent-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
-  --agent-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.42));
+  --agent-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
   --agent-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
   --agent-ink-primary: var(--gotoo-ink-primary, #eef3fa);
   --agent-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
@@ -98,6 +98,7 @@
 :root[data-gotoo-contrast="high"] {
   --agent-border-width: 1px;
   --agent-border: var(--agent-stroke-strong);
+  --agent-control-border-width: 1px;
   --agent-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
   --agent-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
   --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
@@ -130,6 +131,7 @@
   :root:not([data-gotoo-contrast="normal"]) {
     --agent-border-width: 1px;
     --agent-border: var(--agent-stroke-strong);
+    --agent-control-border-width: 1px;
     --agent-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
     --agent-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
     --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
@@ -475,7 +477,6 @@ body {
 .mini-btn.is-danger {
   color: var(--agent-chip-danger-fg);
   background: var(--agent-chip-danger-bg);
-  border-color: var(--agent-chip-danger-fg);
 }
 
 .mini-btn.is-danger:hover {
@@ -926,7 +927,6 @@ body {
 .group-tab.is-active {
   color: var(--agent-chip-accent-fg);
   background: var(--agent-chip-accent-bg);
-  border-color: var(--agent-chip-accent-fg);
   font-weight: 600;
 }
 

@@ -4095,6 +4095,9 @@ struct PluginSystemTests {
                     }
                     #expect(colors["hairline"]?.hasPrefix("#") == true)
                     #expect(colors["controlBorder"]?.hasPrefix("#") == true)
+                    if !increasedContrast {
+                        #expect(colors["hairline"] != colors["controlBorderAccessible"])
+                    }
                 }
             }
         }

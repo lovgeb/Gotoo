@@ -1162,9 +1162,13 @@ struct AccessibilityTargetSizeTests {
                         }
                     }
 
-                    let accessibleBorder = try parseCSSColor(try #require(colors["controlBorderAccessible"]))
-                    for surface in surfaces {
-                        #expect(accessibleBorder.contrastRatio(over: surface) >= 3.0)
+                    if increasedContrast {
+                        let accessibleBorder = try parseCSSColor(try #require(colors["controlBorderAccessible"]))
+                        for surface in surfaces {
+                            #expect(accessibleBorder.contrastRatio(over: surface) >= 3.0)
+                        }
+                    } else {
+                        #expect(colors["controlBorderAccessible"]?.isEmpty == false)
                     }
                 }
             }
@@ -1226,7 +1230,12 @@ struct AccessibilityTargetSizeTests {
             #expect(prefersContrastLightVars == hcLightVars)
             #expect(prefersContrastDarkVars == hcDarkVars)
             #expect(lightVars["--\(spec.prefix)-border-width"] == "0.5px")
-            #expect(lightVars["--\(spec.prefix)-control-border-width"] == "1px")
+            #expect(lightVars["--\(spec.prefix)-control-border-width"] == "0.5px")
+            #expect(lightVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-hairline") == true)
+            #expect(attrDarkVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-hairline") == true)
+            #expect(hcLightVars["--\(spec.prefix)-control-border-width"] == "1px")
+            #expect(hcLightVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-control-border-accessible") == true)
+            #expect(hcDarkVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-control-border-accessible") == true)
 
             let lightTertiary = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-ink-tertiary"]))
             let darkTertiary = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-ink-tertiary"]))
@@ -1237,13 +1246,17 @@ struct AccessibilityTargetSizeTests {
                 #expect(darkTertiary.contrastRatio(over: surface) >= 4.5)
             }
 
-            let lightBorder = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-control-border"]))
-            let darkBorder = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-control-border"]))
+            let defaultLightBorder = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-control-border"]))
+            let defaultDarkBorder = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-control-border"]))
+            let hcLightBorder = try parseCSSColor(try #require(hcLightVars["--\(spec.prefix)-control-border"]))
+            let hcDarkBorder = try parseCSSColor(try #require(hcDarkVars["--\(spec.prefix)-control-border"]))
             for surface in lightSurfaces {
-                #expect(lightBorder.contrastRatio(over: surface) >= 3.0)
+                #expect(defaultLightBorder.contrastRatio(over: surface) < 3.0)
+                #expect(hcLightBorder.contrastRatio(over: surface) >= 3.0)
             }
             for surface in darkSurfaces {
-                #expect(darkBorder.contrastRatio(over: surface) >= 3.0)
+                #expect(defaultDarkBorder.contrastRatio(over: surface) < 3.0)
+                #expect(hcDarkBorder.contrastRatio(over: surface) >= 3.0)
             }
 
             for tone in tones {

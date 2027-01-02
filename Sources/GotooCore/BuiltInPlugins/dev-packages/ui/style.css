@@ -14,7 +14,7 @@
   --pkg-control-bg: var(--gotoo-control-bg, rgba(0, 0, 0, 0.04));
   --pkg-control-hover: var(--gotoo-control-hover, rgba(0, 0, 0, 0.08));
   --pkg-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
-  --pkg-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.44));
+  --pkg-control-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
   --pkg-stroke-strong: var(--gotoo-stroke-strong, rgba(0, 0, 0, 0.42));
   --pkg-ink-primary: var(--gotoo-ink-primary, #1f242c);
   --pkg-ink-secondary: var(--gotoo-ink-secondary, #646d7a);
@@ -36,7 +36,7 @@
   --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #0f6b43);
   --pkg-chip-success-bg: var(--gotoo-chip-success-bg, rgba(22, 132, 85, 0.12));
   --pkg-border-width: 0.5px;
-  --pkg-control-border-width: 1px;
+  --pkg-control-border-width: 0.5px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -47,7 +47,7 @@
     --pkg-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
     --pkg-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
     --pkg-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
-    --pkg-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.42));
+    --pkg-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
     --pkg-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
     --pkg-ink-primary: var(--gotoo-ink-primary, #eef3fa);
     --pkg-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
@@ -78,7 +78,7 @@
   --pkg-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
   --pkg-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
   --pkg-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
-  --pkg-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.42));
+  --pkg-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
   --pkg-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
   --pkg-ink-primary: var(--gotoo-ink-primary, #eef3fa);
   --pkg-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
@@ -104,6 +104,7 @@
 :root[data-gotoo-contrast="high"] {
   --pkg-border-width: 1px;
   --pkg-border: var(--pkg-stroke-strong);
+  --pkg-control-border-width: 1px;
   --pkg-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
   --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
   --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
@@ -136,6 +137,7 @@
   :root:not([data-gotoo-contrast="normal"]) {
     --pkg-border-width: 1px;
     --pkg-border: var(--pkg-stroke-strong);
+    --pkg-control-border-width: 1px;
     --pkg-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
     --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
     --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
@@ -395,14 +397,14 @@ body {
 .chip-btn.is-active {
   background: var(--pkg-chip-accent-bg);
   color: var(--pkg-chip-accent-fg);
-  border-color: var(--pkg-chip-accent-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-accent-fg) 32%, transparent);
   font-weight: 600;
 }
 
 .chip-btn.is-error {
   background: var(--pkg-chip-danger-bg);
   color: var(--pkg-chip-danger-fg);
-  border-color: var(--pkg-chip-danger-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-danger-fg) 35%, transparent);
 }
 
 .chip-btn.is-error:hover {
@@ -413,8 +415,7 @@ body {
 .chip-btn.is-error.is-active {
   background: var(--pkg-chip-danger-bg);
   color: var(--pkg-chip-danger-fg);
-  border-color: var(--pkg-chip-danger-fg);
-  box-shadow: inset 0 0 0 1px var(--pkg-chip-danger-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-danger-fg) 50%, transparent);
   font-weight: 600;
 }
 
@@ -703,7 +704,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 2px 7px;
   border-radius: 5px;
-  border: var(--pkg-control-border-width) solid var(--pkg-chip-danger-fg);
+  border: var(--pkg-control-border-width) solid color-mix(in srgb, var(--pkg-chip-danger-fg) 40%, transparent);
   background: var(--pkg-surface-raised);
   color: var(--pkg-chip-danger-fg);
   font-family: var(--pkg-font-ui);

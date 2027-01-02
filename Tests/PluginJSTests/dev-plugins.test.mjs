@@ -1136,16 +1136,22 @@ test("ai-agents and dev-packages stylesheets bind WCAG chip/control-border token
     assert.deepEqual(pcLight, hcLight, `${spec.dir}: @media (prefers-contrast: more) light must match data-gotoo-contrast="high"`);
     assert.deepEqual(pcDark, hcDark, `${spec.dir}: @media (prefers-contrast: more) dark must match dark data-gotoo-contrast="high"`);
     assert.equal(light[`--${spec.prefix}-border-width`], "0.5px");
-    assert.equal(light[`--${spec.prefix}-control-border-width`], "1px");
-    assert.match(light[`--${spec.prefix}-control-border`], /var\(--gotoo-control-border-accessible,/);
+    assert.equal(light[`--${spec.prefix}-control-border-width`], "0.5px");
+    assert.match(light[`--${spec.prefix}-control-border`], /var\(--gotoo-hairline,/);
+    assert.match(dark[`--${spec.prefix}-control-border`], /var\(--gotoo-hairline,/);
+    assert.equal(hcLight[`--${spec.prefix}-control-border-width`], "1px");
+    assert.match(hcLight[`--${spec.prefix}-control-border`], /var\(--gotoo-control-border-accessible,/);
+    assert.match(hcDark[`--${spec.prefix}-control-border`], /var\(--gotoo-control-border-accessible,/);
 
     for (const s of lightSurfaces) {
       assert.ok(contrastRatio(parseColor(light[`--${spec.prefix}-ink-tertiary`]), s) >= 4.5);
-      assert.ok(contrastRatio(parseColor(light[`--${spec.prefix}-control-border`]), s) >= 3.0);
+      assert.ok(contrastRatio(parseColor(light[`--${spec.prefix}-control-border`]), s) < 3.0);
+      assert.ok(contrastRatio(parseColor(hcLight[`--${spec.prefix}-control-border`]), s) >= 3.0);
     }
     for (const s of darkSurfaces) {
       assert.ok(contrastRatio(parseColor(dark[`--${spec.prefix}-ink-tertiary`]), s) >= 4.5);
-      assert.ok(contrastRatio(parseColor(dark[`--${spec.prefix}-control-border`]), s) >= 3.0);
+      assert.ok(contrastRatio(parseColor(dark[`--${spec.prefix}-control-border`]), s) < 3.0);
+      assert.ok(contrastRatio(parseColor(hcDark[`--${spec.prefix}-control-border`]), s) >= 3.0);
     }
 
     for (const tone of tones) {
