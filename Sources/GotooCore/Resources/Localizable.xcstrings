@@ -15032,6 +15032,182 @@
         }
       }
     },
+    "connectServer.ftpASCIIExtensionsLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII Extensions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII 扩展名"
+          }
+        }
+      }
+    },
+    "connectServer.ftpASCIIExtensionsPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. txt, csv, html, sh, py"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：txt, csv, html, sh, py"
+          }
+        }
+      }
+    },
+    "connectServer.ftpASCIIExtensionsTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comma-separated file extensions transferred in ASCII mode when Transfer Type is Auto"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输类型为自动时，按逗号分隔的扩展名列表将使用 ASCII 模式传输"
+          }
+        }
+      }
+    },
+    "connectServer.ftpCharsetLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Charset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字符编码"
+          }
+        }
+      }
+    },
+    "connectServer.ftpCharsetTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Character encoding used by the FTP server for filenames and path commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 服务器用于文件名与路径命令的字符编码"
+          }
+        }
+      }
+    },
+    "connectServer.ftpDataModeLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据模式"
+          }
+        }
+      }
+    },
+    "connectServer.ftpDataModeTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Passive (EPSV/PASV), IPv4 PASV fallback (--disable-epsv), or Active (PORT) mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择被动模式（EPSV/PASV）、IPv4 PASV 回退（--disable-epsv）或主动模式（PORT）"
+          }
+        }
+      }
+    },
+    "connectServer.ftpTLSModeLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encryption"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密方式"
+          }
+        }
+      }
+    },
+    "connectServer.ftpTLSModeTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Plain FTP, Explicit FTPS (AUTH TLS), or Implicit FTPS independently of the port number"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立于端口号选择明文 FTP、显式 FTPS（AUTH TLS）或隐式 FTPS"
+          }
+        }
+      }
+    },
+    "connectServer.ftpTransferTypeLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Type"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输类型"
+          }
+        }
+      }
+    },
+    "connectServer.ftpTransferTypeTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Binary, ASCII text conversion, or Auto by file extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择二进制、ASCII 文本换行转换，或按文件扩展名自动判断"
+          }
+        }
+      }
+    },
     "connectServer.groupLabel": {
       "localizations": {
         "en": {
@@ -23451,6 +23627,246 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新右侧"
+          }
+        }
+      }
+    },
+    "enum.ftpCharset.big5": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Big5 (Traditional Chinese)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Big5（繁体中文）"
+          }
+        }
+      }
+    },
+    "enum.ftpCharset.gb18030": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GB18030 (Simplified Chinese)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GB18030（简体中文）"
+          }
+        }
+      }
+    },
+    "enum.ftpCharset.isoLatin1": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ISO-8859-1 (Western European)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ISO-8859-1（西欧）"
+          }
+        }
+      }
+    },
+    "enum.ftpCharset.shiftJIS": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shift_JIS (Japanese)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shift_JIS（日文）"
+          }
+        }
+      }
+    },
+    "enum.ftpCharset.utf8": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UTF-8 (Default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UTF-8（默认）"
+          }
+        }
+      }
+    },
+    "enum.ftpCharset.windows1252": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows-1252 (Western)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows-1252（西文）"
+          }
+        }
+      }
+    },
+    "enum.ftpDataMode.active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active (PORT)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主动模式（PORT）"
+          }
+        }
+      }
+    },
+    "enum.ftpDataMode.passive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passive (EPSV / PASV)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被动模式（EPSV / PASV）"
+          }
+        }
+      }
+    },
+    "enum.ftpDataMode.passiveIPv4": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passive (IPv4 PASV Fallback)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被动模式（IPv4 PASV 回退）"
+          }
+        }
+      }
+    },
+    "enum.ftpTLSMode.explicit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit FTPS (AUTH TLS)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显式 FTPS（AUTH TLS）"
+          }
+        }
+      }
+    },
+    "enum.ftpTLSMode.implicit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Implicit FTPS (TLS)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐式 FTPS（TLS）"
+          }
+        }
+      }
+    },
+    "enum.ftpTLSMode.plain": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plain FTP (No Encryption)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "明文 FTP（不加密）"
+          }
+        }
+      }
+    },
+    "enum.ftpTransferType.ascii": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII (TYPE A)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ASCII 文本（TYPE A）"
+          }
+        }
+      }
+    },
+    "enum.ftpTransferType.auto": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto by Extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按扩展名自动判断"
+          }
+        }
+      }
+    },
+    "enum.ftpTransferType.binary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binary (TYPE I)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二进制（TYPE I）"
           }
         }
       }

@@ -363,7 +363,11 @@ public enum FTPService {
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume || entry.resumeExisting {
+            let useASCII = shouldUseASCIITransfer(config: config, remotePath: normalizedPath)
+            if useASCII {
+                args.append("--use-ascii")
+            }
+            if (resume || entry.resumeExisting) && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: [
@@ -619,13 +623,26 @@ public enum FTPService {
             "--connect-timeout",
             "15",
         ]
-        if config.useTLS {
-            if config.port != 990 {
-                args.append("--ssl-reqd")
-            }
+        switch config.ftpTLSMode {
+        case .plain:
+            break
+        case .explicit:
+            args.append("--ssl-reqd")
             if config.allowInsecureTLS {
                 args.append("--insecure")
             }
+        case .implicit:
+            if config.allowInsecureTLS {
+                args.append("--insecure")
+            }
+        }
+        switch config.ftpDataMode {
+        case .passive:
+            break
+        case .passiveIPv4:
+            args.append("--disable-epsv")
+        case .active:
+            args.append(contentsOf: ["--ftp-port", "-"])
         }
         if let route = tailscaleRoute,
             let socksHost = route.socksProxyHost,
@@ -637,6 +654,63 @@ public enum FTPService {
             args.append(contentsOf: ["-K", authConfigPath])
         }
         return args
+    }
+
+    // MARK: - 字符集编解码与 ASCII 模式判断
+
+    private static let percentEncodingHexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    public static func decodeServerData(_ data: Data, encoding: FTPCharacterEncoding) -> String {
+        guard !data.isEmpty else { return "" }
+        if encoding != .utf8, let decoded = String(data: data, encoding: encoding.stringEncoding) {
+            return decoded
+        }
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public static func shouldUseASCIITransfer(config: ServerConnectionConfig, remotePath: String) -> Bool {
+        switch config.ftpTransferType {
+        case .binary:
+            return false
+        case .ascii:
+            return true
+        case .auto:
+            let ext = URL(fileURLWithPath: remotePath).pathExtension.lowercased()
+            guard !ext.isEmpty else { return false }
+            return config.ftpASCIIExtensions.contains { $0.lowercased() == ext }
+        }
+    }
+
+    private static func isAllowedFTPPathSegmentByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0x30...0x39,  // 0-9
+            0x41...0x5A,  // A-Z
+            0x61...0x7A,  // a-z
+            0x2D, 0x2E, 0x5F, 0x7E,  // - . _ ~
+            0x21, 0x24, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x3B, 0x3D, 0x3A, 0x40:  // sub-delims : @
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func percentEncodePathSegment(_ segment: String, encoding: FTPCharacterEncoding) -> String {
+        let rawBytes = segment.data(using: encoding.stringEncoding) ?? Data(segment.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(rawBytes.count)
+        for byte in rawBytes {
+            if isAllowedFTPPathSegmentByte(byte) {
+                out.append(byte)
+            } else {
+                out.append(0x25)  // '%'
+                out.append(percentEncodingHexDigits[Int(byte >> 4)])
+                out.append(percentEncodingHexDigits[Int(byte & 0x0F)])
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     // MARK: - URL 与参数构造
@@ -656,20 +730,29 @@ public enum FTPService {
             return nil
         }
 
-        let isImplicitFTPS = config.useTLS && config.port == 990
+        let validatedPath: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            validatedPath = valid
+        case .failure:
+            return nil
+        }
+
+        let isImplicitFTPS = (config.ftpTLSMode == .implicit)
         let scheme = isImplicitFTPS ? "ftps" : "ftp"
-        var normalized = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        while normalized.contains("//") {
-            normalized = normalized.replacingOccurrences(of: "//", with: "/")
-        }
-        if normalized.isEmpty {
-            normalized = "/"
-        }
-        if !normalized.hasPrefix("/") {
-            normalized = "/\(normalized)"
-        }
-        if ensureTrailingSlash && !normalized.hasSuffix("/") {
-            normalized += "/"
+        let hasTrailingSlash = ensureTrailingSlash || (validatedPath.count > 1 && validatedPath.hasSuffix("/"))
+        let segments = validatedPath.split(separator: "/", omittingEmptySubsequences: true)
+        var encodedPath: String
+        if segments.isEmpty {
+            encodedPath = "/"
+        } else {
+            let encodedSegments = segments.map {
+                percentEncodePathSegment(String($0), encoding: config.ftpCharacterEncoding)
+            }
+            encodedPath = "/" + encodedSegments.joined(separator: "/")
+            if hasTrailingSlash {
+                encodedPath += "/"
+            }
         }
 
         var comps = URLComponents()
@@ -677,7 +760,7 @@ public enum FTPService {
         comps.host = host
         let isDefaultPort = (isImplicitFTPS && config.port == 990) || (!isImplicitFTPS && config.port == 21)
         comps.port = isDefaultPort ? nil : config.port
-        comps.path = normalized
+        comps.percentEncodedPath = encodedPath
         return comps.url
     }
 
@@ -748,7 +831,11 @@ public enum FTPService {
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume {
+            let useASCII = shouldUseASCIITransfer(config: config, remotePath: normalizedPath)
+            if useASCII {
+                args.append("--use-ascii")
+            }
+            if resume && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: ["-o", localPath, "--", targetURL.absoluteString])
@@ -757,7 +844,11 @@ public enum FTPService {
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume {
+            let useASCII = shouldUseASCIITransfer(config: config, remotePath: normalizedPath)
+            if useASCII {
+                args.append("--use-ascii")
+            }
+            if resume && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: ["-T", localPath, "--", targetURL.absoluteString])
@@ -1085,7 +1176,7 @@ public enum FTPService {
             return .failure(FileOpError(message: "FTP prefix read timed out"))
         }
         if result.terminationStatus != 0 {
-            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+            let errText = decodeServerData(result.stderr, encoding: config.ftpCharacterEncoding)
             return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP prefix read failed")))
         }
         let bounded = result.stdout.count > maxBytes ? Data(result.stdout.prefix(maxBytes)) : result.stdout
@@ -2729,6 +2820,7 @@ public enum FTPService {
         let res = runRawCurlProcess(
             arguments: prepared.arguments,
             timeoutSeconds: timeoutSeconds,
+            encoding: config.ftpCharacterEncoding,
             onProcessCreated: onProcessCreated
         )
         recordCurlCommandResult(res, prepared: prepared)
@@ -2739,6 +2831,7 @@ public enum FTPService {
         arguments: [String],
         timeoutSeconds: TimeInterval,
         allowNonZeroExit: Bool = false,
+        encoding: FTPCharacterEncoding = .utf8,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> Result<String, FileOpError> {
         let process = Process()
@@ -2763,7 +2856,8 @@ public enum FTPService {
                 stdout: result.stdout,
                 stderr: result.stderr,
                 terminationStatus: result.terminationStatus,
-                allowNonZeroExit: allowNonZeroExit
+                allowNonZeroExit: allowNonZeroExit,
+                encoding: encoding
             )
         } catch {
             return .failure(mapRawCurlLaunchError(error))
@@ -2775,14 +2869,15 @@ public enum FTPService {
         stdout: Data,
         stderr: Data,
         terminationStatus: Int32,
-        allowNonZeroExit: Bool
+        allowNonZeroExit: Bool,
+        encoding: FTPCharacterEncoding = .utf8
     ) -> Result<String, FileOpError> {
         if timedOut {
             return .failure(FileOpError(message: "FTP 操作超时，请检查网络连接或服务器响应"))
         }
 
-        let output = String(data: stdout, encoding: .utf8) ?? ""
-        let errText = String(data: stderr, encoding: .utf8) ?? ""
+        let output = decodeServerData(stdout, encoding: encoding)
+        let errText = decodeServerData(stderr, encoding: encoding)
         if terminationStatus != 0 && !allowNonZeroExit {
             return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 操作失败")))
         }
@@ -2820,6 +2915,7 @@ public enum FTPService {
         let res = await runRawCurlProcessAsync(
             arguments: prepared.arguments,
             timeoutSeconds: timeoutSeconds,
+            encoding: config.ftpCharacterEncoding,
             cancellationMessage: cancellationMessage
         )
         recordCurlCommandResult(res, prepared: prepared)
@@ -2885,8 +2981,8 @@ public enum FTPService {
         if let launchError = result.launchError {
             return .failure(mapRawCurlLaunchError(launchError))
         }
-        let stdout = String(data: result.stdout, encoding: .utf8) ?? ""
-        let stderr = String(data: result.stderr, encoding: .utf8) ?? ""
+        let stdout = decodeServerData(result.stdout, encoding: config.ftpCharacterEncoding)
+        let stderr = decodeServerData(result.stderr, encoding: config.ftpCharacterEncoding)
         ProtocolTranscriptStore.shared.record(
             protocolKind: .ftp,
             direction: result.timedOut ? .error : .response,
@@ -2908,6 +3004,7 @@ public enum FTPService {
         arguments: [String],
         timeoutSeconds: TimeInterval,
         allowNonZeroExit: Bool = false,
+        encoding: FTPCharacterEncoding = .utf8,
         cancellationMessage: String? = nil
     ) async -> Result<String, FileOpError> {
         let result = await AsyncProcessRunner.run(
@@ -2932,7 +3029,8 @@ public enum FTPService {
             stdout: result.stdout,
             stderr: result.stderr,
             terminationStatus: result.terminationStatus,
-            allowNonZeroExit: allowNonZeroExit
+            allowNonZeroExit: allowNonZeroExit,
+            encoding: encoding
         )
     }
 
@@ -3031,6 +3129,7 @@ public enum FTPService {
             arguments: args,
             timeoutSeconds: timeout,
             allowNonZeroExit: true,
+            encoding: config.ftpCharacterEncoding,
             cancellationMessage: cancellationMessage
         )
         switch rawRes {
@@ -3058,7 +3157,12 @@ public enum FTPService {
         case .failure(let err): return Array(repeating: .failure(err), count: paths.count)
         }
         let timeout = TimeInterval(min(180, max(30, paths.count * 15 + 15)))
-        let rawRes = runRawCurlProcess(arguments: args, timeoutSeconds: timeout, allowNonZeroExit: true)
+        let rawRes = runRawCurlProcess(
+            arguments: args,
+            timeoutSeconds: timeout,
+            allowNonZeroExit: true,
+            encoding: config.ftpCharacterEncoding
+        )
         switch rawRes {
         case .success(let output):
             return parseBatchListOutput(output, paths: paths, config: config)
@@ -3092,6 +3196,7 @@ public enum FTPService {
         isUpload: Bool,
         items: [BatchCurlItemDescriptor],
         inactivityTimeout: TimeInterval,
+        encoding: FTPCharacterEncoding = .utf8,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
         registry: ActiveTransferRegistry<ObjectIdentifier, Process>,
@@ -3155,12 +3260,12 @@ public enum FTPService {
                 while let nl = pending.firstIndex(of: 0x0A) {
                     let lineData = pending[..<nl]
                     pending.removeSubrange(...nl)
-                    if let line = String(data: lineData, encoding: .utf8) {
-                        handleMarkerLine(line)
-                    }
+                    let line = decodeServerData(Data(lineData), encoding: encoding)
+                    handleMarkerLine(line)
                 }
             }
-            if !pending.isEmpty, let tail = String(data: pending, encoding: .utf8) {
+            if !pending.isEmpty {
+                let tail = decodeServerData(pending, encoding: encoding)
                 handleMarkerLine(tail)
             }
             readOutSem.signal()
@@ -3177,9 +3282,8 @@ public enum FTPService {
                 let chunk = Data(bytes: buffer, count: n)
                 errBox.append(chunk)
                 let curPos = cursorBox.value
-                if curPos >= 0 && curPos < items.count,
-                    let text = String(data: chunk, encoding: .utf8)
-                {
+                if curPos >= 0 && curPos < items.count {
+                    let text = decodeServerData(chunk, encoding: encoding)
                     let currentEntry = items[curPos]
                     if let sample = parseCurlProgress(from: text, isUpload: isUpload, knownTotalBytes: currentEntry.byteSize) {
                         watchdog.recordBytes(chunkBytesBox.value + sample.transferredBytes)
@@ -3271,7 +3375,7 @@ public enum FTPService {
         let wasCancelled = isCancelled()
         let wasPaused = !wasCancelled && (sawPaused || (pausedProcessIDs?.contains(processKey) == true) || isPaused())
         let terminationStatus: Int32 = process.isRunning ? -1 : process.terminationStatus
-        let stderrText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+        let stderrText = decodeServerData(errBox.snapshot(), encoding: encoding)
         return BatchCurlChunkResult(
             wasCancelled: wasCancelled,
             wasPaused: wasPaused,
@@ -3348,6 +3452,7 @@ public enum FTPService {
             isUpload: true,
             items: descriptors,
             inactivityTimeout: inactivityTimeout,
+            encoding: config.ftpCharacterEncoding,
             isCancelled: isCancelled,
             isPaused: isPaused,
             registry: registry,
@@ -3505,6 +3610,7 @@ public enum FTPService {
             isUpload: false,
             items: descriptors,
             inactivityTimeout: inactivityTimeout,
+            encoding: config.ftpCharacterEncoding,
             isCancelled: isCancelled,
             isPaused: isPaused,
             registry: registry,

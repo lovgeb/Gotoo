@@ -4746,6 +4746,36 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         title: GotooL10n.text("connectServer.s3PathStyleCheck", defaultValue: "Use Path-Style Addressing"),
         isChecked: false
     )
+    private let ftpTLSModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpTLSModeLabel", defaultValue: "Encryption"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpTLSModePopUp = GotooPopUpButton(frame: .zero)
+    private let ftpDataModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpDataModeLabel", defaultValue: "Data Mode"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpDataModePopUp = GotooPopUpButton(frame: .zero)
+    private let ftpTransferTypeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpTransferTypeLabel", defaultValue: "Transfer Type"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpTransferTypePopUp = GotooPopUpButton(frame: .zero)
+    private let ftpASCIIExtensionsLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpASCIIExtensionsLabel", defaultValue: "ASCII Extensions"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpASCIIExtensionsField = GotooCapsuleTextField(frame: .zero)
+    private let ftpCharsetLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpCharsetLabel", defaultValue: "Charset"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpCharsetPopUp = GotooPopUpButton(frame: .zero)
     private let skipModeLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("connectServer.skipRulesLabel", defaultValue: "Skip Rules"),
         font: DesignTokens.fontSmall(11.5),
@@ -4890,6 +4920,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3RegionLabel.textColor = theme.inkSecondary
         s3BucketLabel.textColor = theme.inkSecondary
         s3SessionTokenLabel.textColor = theme.inkSecondary
+        ftpTLSModeLabel.textColor = theme.inkSecondary
+        ftpDataModeLabel.textColor = theme.inkSecondary
+        ftpTransferTypeLabel.textColor = theme.inkSecondary
+        ftpASCIIExtensionsLabel.textColor = theme.inkSecondary
+        ftpCharsetLabel.textColor = theme.inkSecondary
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
@@ -4898,7 +4933,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         footerDivider.lineColor = dividerColor
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
-            s3RegionField, s3BucketField, s3SessionTokenField, skipCustomField,
+            s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
         ] {
             field.applyTheme()
         }
@@ -4936,6 +4971,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3RegionLabel.font = labelFont
         s3BucketLabel.font = labelFont
         s3SessionTokenLabel.font = labelFont
+        ftpTLSModeLabel.font = labelFont
+        ftpDataModeLabel.font = labelFont
+        ftpTransferTypeLabel.font = labelFont
+        ftpASCIIExtensionsLabel.font = labelFont
+        ftpCharsetLabel.font = labelFont
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
@@ -4955,11 +4995,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
-            s3RegionField, s3BucketField, s3SessionTokenField, skipCustomField,
+            s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
         ] {
             field.applyTextScale()
         }
-        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp, skipModePopUp, conflictPolicyPopUp] {
+        for popUp in [
+            savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp,
+            ftpTLSModePopUp, ftpDataModePopUp, ftpTransferTypePopUp, ftpCharsetPopUp,
+            skipModePopUp, conflictPolicyPopUp,
+        ] {
             popUp.applyTextScale()
         }
         for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, s3PathStyleCheck, saveServerCheck] {
@@ -5006,6 +5050,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             primaryRowLabels
             + [
                 sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
+                ftpTLSModeLabel, ftpDataModeLabel, ftpTransferTypeLabel, ftpASCIIExtensionsLabel, ftpCharsetLabel,
                 skipModeLabel, skipCustomLabel, conflictPolicyLabel,
             ]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
@@ -5065,8 +5110,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let headerBottomPad: CGFloat = 10
         let headerAreaH = headerTopPad + headerTitleH + headerGap + headerSubH + headerBottomPad
 
-        let isS3Selected = (kindPopUp.selectedCase(from: ServerProtocolKind.allCases) == .s3)
+        let selectedKind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        let isS3Selected = (selectedKind == .s3)
+        let isFTPSelected = (selectedKind == .ftp)
+        let showFTPASCIIExtensions = isFTPSelected && (selectedFTPTransferType == .auto)
         let s3ExtraH: CGFloat = isS3Selected ? ((fieldH + rowGap) * 4 + checkH + smallGap) : 0
+        let ftpExtraH: CGFloat = isFTPSelected ? ((fieldH + rowGap) * (showFTPASCIIExtensions ? 5 : 4)) : 0
         let docH =
             docPadV
             + fieldH + rowGap  // saved
@@ -5081,6 +5130,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // webURL
             + fieldH + rowGap  // webRootPath
             + s3ExtraH
+            + ftpExtraH
             + sshRowH + smallGap  // sshKey / allowInsecureTLS
             + permRowH + rowGap  // sshPerm + fixBtn
             + fieldH + rowGap  // proxyJump
@@ -5314,6 +5364,30 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             y += checkH + smallGap
         }
 
+        if isFTPSelected {
+            ftpTLSModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpTLSModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            ftpDataModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpDataModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            ftpTransferTypeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpTransferTypePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            if showFTPASCIIExtensions {
+                ftpASCIIExtensionsLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                ftpASCIIExtensionsField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                y += fieldH + rowGap
+            }
+
+            ftpCharsetLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpCharsetPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+        }
+
         // 11. SSH key / Allow insecure TLS
         let sshControlY = y + floor((sshRowH - fieldH) / 2)
         sshKeyLabel.frame = NSRect(x: docPadL, y: sshControlY, width: labelW, height: fieldH)
@@ -5467,6 +5541,37 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             "connectServer.s3SessionTokenPlaceholder",
             defaultValue: "Optional STS temporary session token"
         )
+        ftpTLSModePopUp.setCases(FTPTLSMode.allCases, selected: .plain, title: \.localizedTitle)
+        ftpTLSModePopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpTLSModeTip",
+            defaultValue: "Choose Plain FTP, Explicit FTPS (AUTH TLS), or Implicit FTPS independently of the port number"
+        )
+        ftpTLSModePopUp.onSelect = { [weak self] _, _ in self?.updateProtocolControls() }
+        ftpDataModePopUp.setCases(FTPDataMode.allCases, selected: .passive, title: \.localizedTitle)
+        ftpDataModePopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpDataModeTip",
+            defaultValue: "Choose Passive (EPSV/PASV), IPv4 PASV fallback (--disable-epsv), or Active (PORT) mode"
+        )
+        ftpTransferTypePopUp.setCases(FTPTransferType.allCases, selected: .binary, title: \.localizedTitle)
+        ftpTransferTypePopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpTransferTypeTip",
+            defaultValue: "Choose Binary, ASCII text conversion, or Auto by file extension"
+        )
+        ftpTransferTypePopUp.onSelect = { [weak self] _, _ in self?.updateProtocolControls() }
+        ftpASCIIExtensionsField.stringValue = ServerConnectionConfig.defaultFTPASCIIExtensions.joined(separator: ", ")
+        ftpASCIIExtensionsField.placeholderString = GotooL10n.text(
+            "connectServer.ftpASCIIExtensionsPlaceholder",
+            defaultValue: "e.g. txt, csv, html, sh, py"
+        )
+        ftpASCIIExtensionsField.toolTip = GotooL10n.text(
+            "connectServer.ftpASCIIExtensionsTip",
+            defaultValue: "Comma-separated file extensions transferred in ASCII mode when Transfer Type is Auto"
+        )
+        ftpCharsetPopUp.setCases(FTPCharacterEncoding.allCases, selected: .utf8, title: \.localizedTitle)
+        ftpCharsetPopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpCharsetTip",
+            defaultValue: "Character encoding used by the FTP server for filenames and path commands"
+        )
         skipModePopUp.setCases(ServerSkipRuleOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
         skipModePopUp.onSelect = { [weak self] _, _ in self?.updateSkipOverrideControls() }
         skipCustomField.placeholderString = GotooL10n.text(
@@ -5564,6 +5669,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
         s3PathStyleCheck.isHidden = true
         formDocumentView.addSubview(s3PathStyleCheck)
+
+        for (lbl, ctrl) in [
+            (ftpTLSModeLabel, ftpTLSModePopUp as NSView),
+            (ftpDataModeLabel, ftpDataModePopUp as NSView),
+            (ftpTransferTypeLabel, ftpTransferTypePopUp as NSView),
+            (ftpASCIIExtensionsLabel, ftpASCIIExtensionsField as NSView),
+            (ftpCharsetLabel, ftpCharsetPopUp as NSView),
+        ] {
+            lbl.textColor = theme.inkSecondary
+            lbl.isHidden = true
+            ctrl.isHidden = true
+            formDocumentView.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: ctrl)
+            formDocumentView.addSubview(ctrl)
+        }
 
         skipModeLabel.textColor = theme.inkSecondary
         formDocumentView.addSubview(skipModeLabel)
@@ -5672,6 +5792,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         deleteServerBtn.isEnabled = false
         kindPopUp.selectCase(parsed.kind, in: ServerProtocolKind.allCases)
         tlsCheck.isChecked = parsed.useTLS
+        let parsedFTPTLSMode =
+            parsed.kind == .ftp
+            ? ServerConnectionConfig.legacyFTPTLSMode(useTLS: parsed.useTLS, port: parsed.port)
+            : .plain
+        ftpTLSModePopUp.selectCase(parsedFTPTLSMode, in: FTPTLSMode.allCases)
+        ftpDataModePopUp.selectCase(.passive, in: FTPDataMode.allCases)
+        ftpTransferTypePopUp.selectCase(.binary, in: FTPTransferType.allCases)
+        ftpASCIIExtensionsField.stringValue = ServerConnectionConfig.defaultFTPASCIIExtensions.joined(separator: ", ")
+        ftpCharsetPopUp.selectCase(.utf8, in: FTPCharacterEncoding.allCases)
         hostField.stringValue = parsed.host
         portField.stringValue = "\(parsed.port)"
         userField.stringValue = parsed.username ?? ""
@@ -5728,6 +5857,54 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     internal var currentConflictPolicyOverrideForTesting: ConflictPolicyOption? { selectedConflictPolicyOverride }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
+    internal var isFTPTLSModeVisibleForTesting: Bool { !ftpTLSModePopUp.isHidden && !ftpTLSModeLabel.isHidden }
+    internal var isFTPDataModeVisibleForTesting: Bool { !ftpDataModePopUp.isHidden && !ftpDataModeLabel.isHidden }
+    internal var isFTPTransferTypeVisibleForTesting: Bool { !ftpTransferTypePopUp.isHidden && !ftpTransferTypeLabel.isHidden }
+    internal var isFTPASCIIExtensionsVisibleForTesting: Bool { !ftpASCIIExtensionsField.isHidden && !ftpASCIIExtensionsLabel.isHidden }
+    internal var isFTPCharsetVisibleForTesting: Bool { !ftpCharsetPopUp.isHidden && !ftpCharsetLabel.isHidden }
+    internal var currentFTPTLSModeForTesting: FTPTLSMode { selectedFTPTLSMode }
+    internal var currentFTPDataModeForTesting: FTPDataMode { selectedFTPDataMode }
+    internal var currentFTPTransferTypeForTesting: FTPTransferType { selectedFTPTransferType }
+    internal var currentFTPASCIIExtensionsInputForTesting: String { ftpASCIIExtensionsField.stringValue }
+    internal var currentFTPCharacterEncodingForTesting: FTPCharacterEncoding { selectedFTPCharacterEncoding }
+
+    private var selectedFTPTLSMode: FTPTLSMode {
+        ftpTLSModePopUp.selectedCase(from: FTPTLSMode.allCases) ?? .plain
+    }
+
+    private var selectedFTPDataMode: FTPDataMode {
+        ftpDataModePopUp.selectedCase(from: FTPDataMode.allCases) ?? .passive
+    }
+
+    private var selectedFTPTransferType: FTPTransferType {
+        ftpTransferTypePopUp.selectedCase(from: FTPTransferType.allCases) ?? .binary
+    }
+
+    private var selectedFTPCharacterEncoding: FTPCharacterEncoding {
+        ftpCharsetPopUp.selectedCase(from: FTPCharacterEncoding.allCases) ?? .utf8
+    }
+
+    internal func setFTPTLSModeForTesting(_ mode: FTPTLSMode) {
+        ftpTLSModePopUp.selectCase(mode, in: FTPTLSMode.allCases)
+        updateProtocolControls(announce: false)
+    }
+
+    internal func setFTPDataModeForTesting(_ mode: FTPDataMode) {
+        ftpDataModePopUp.selectCase(mode, in: FTPDataMode.allCases)
+    }
+
+    internal func setFTPTransferTypeForTesting(_ type: FTPTransferType) {
+        ftpTransferTypePopUp.selectCase(type, in: FTPTransferType.allCases)
+        updateProtocolControls(announce: false)
+    }
+
+    internal func setFTPASCIIExtensionsInputForTesting(_ extensions: String) {
+        ftpASCIIExtensionsField.stringValue = extensions
+    }
+
+    internal func setFTPCharacterEncodingForTesting(_ encoding: FTPCharacterEncoding) {
+        ftpCharsetPopUp.selectCase(encoding, in: FTPCharacterEncoding.allCases)
+    }
 
     internal func setNameInputForTesting(_ name: String) {
         nameField.stringValue = name
@@ -6036,9 +6213,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private func updateProtocolControls(announce: Bool = true) {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         let isS3 = (k == .s3)
-        let supportsTLS = (k == .webdav || k == .ftp || isS3)
-        tlsCheck.isHidden = !supportsTLS
-        allowInsecureTLSCheck.isHidden = !((k == .webdav || k == .ftp) && tlsCheck.isChecked)
+        let isFTP = (k == .ftp)
+        let supportsSimpleTLS = (k == .webdav || isS3)
+        tlsCheck.isHidden = !supportsSimpleTLS
+        allowInsecureTLSCheck.isHidden = !((k == .webdav && tlsCheck.isChecked) || (isFTP && selectedFTPTLSMode.usesTLS))
         tsSSHCheck.isHidden = (k != .ssh)
         let usesSSH = (k == .sftp || k == .ssh)
         sshKeyLabel.isHidden = !usesSSH
@@ -6057,6 +6235,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3SessionTokenLabel.isHidden = !isS3
         s3SessionTokenField.isHidden = !isS3
         s3PathStyleCheck.isHidden = !isS3
+        let showFTPASCIIExtensions = isFTP && (selectedFTPTransferType == .auto)
+        ftpTLSModeLabel.isHidden = !isFTP
+        ftpTLSModePopUp.isHidden = !isFTP
+        ftpDataModeLabel.isHidden = !isFTP
+        ftpDataModePopUp.isHidden = !isFTP
+        ftpTransferTypeLabel.isHidden = !isFTP
+        ftpTransferTypePopUp.isHidden = !isFTP
+        ftpASCIIExtensionsLabel.isHidden = !showFTPASCIIExtensions
+        ftpASCIIExtensionsField.isHidden = !showFTPASCIIExtensions
+        ftpCharsetLabel.isHidden = !isFTP
+        ftpCharsetPopUp.isHidden = !isFTP
         if isS3 {
             userField.placeholderString = GotooL10n.text("connectServer.s3AccessKeyPlaceholder", defaultValue: "Access Key ID")
             passField.placeholderString = GotooL10n.text("connectServer.s3SecretKeyPlaceholder", defaultValue: "Secret Access Key")
@@ -6237,6 +6426,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let rawS3Region = s3RegionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawS3Bucket = s3BucketField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawS3Token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ftpTLSMode = selectedFTPTLSMode
+        let effectiveUseTLS = (kind == .ftp) ? ftpTLSMode.usesTLS : tlsCheck.isChecked
+        let effectiveAllowInsecureTLS =
+            ((kind == .webdav && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
+            && allowInsecureTLSCheck.isChecked
         let cfg = ServerConnectionConfig(
             id: serverID,
             name: name.isEmpty ? host : name,
@@ -6245,8 +6439,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             port: port,
             username: userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
             basePath: basePath,
-            useTLS: tlsCheck.isChecked,
-            allowInsecureTLS: ((kind == .webdav || kind == .ftp) && tlsCheck.isChecked) && allowInsecureTLSCheck.isChecked,
+            useTLS: effectiveUseTLS,
+            allowInsecureTLS: effectiveAllowInsecureTLS,
             sshIdentityFile: usesSSH ? selectedSSHKeyPath : nil,
             proxyJump: (usesSSH && !cleanJump.isEmpty) ? cleanJump : nil,
             useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked,
@@ -6260,7 +6454,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             s3Region: kind == .s3 ? (rawS3Region.isEmpty ? "us-east-1" : rawS3Region) : nil,
             s3Bucket: kind == .s3 && !rawS3Bucket.isEmpty ? rawS3Bucket : nil,
             s3UsePathStyle: kind == .s3 && s3PathStyleCheck.isChecked,
-            s3SessionTokenKeychainKey: (kind == .s3 && !rawS3Token.isEmpty) ? "\(serverID.uuidString).s3-session-token" : nil
+            s3SessionTokenKeychainKey: (kind == .s3 && !rawS3Token.isEmpty) ? "\(serverID.uuidString).s3-session-token" : nil,
+            ftpTLSMode: kind == .ftp ? ftpTLSMode : nil,
+            ftpDataMode: kind == .ftp ? selectedFTPDataMode : .passive,
+            ftpTransferType: kind == .ftp ? selectedFTPTransferType : .binary,
+            ftpASCIIExtensions: kind == .ftp
+                ? ServerConnectionConfig.parseFTPASCIIExtensions(ftpASCIIExtensionsField.stringValue)
+                : ServerConnectionConfig.defaultFTPASCIIExtensions,
+            ftpCharacterEncoding: kind == .ftp ? selectedFTPCharacterEncoding : .utf8
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -6300,6 +6501,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3BucketField.stringValue = ""
         s3SessionTokenField.stringValue = ""
         s3PathStyleCheck.isChecked = false
+        ftpTLSModePopUp.selectCase(.plain, in: FTPTLSMode.allCases)
+        ftpDataModePopUp.selectCase(.passive, in: FTPDataMode.allCases)
+        ftpTransferTypePopUp.selectCase(.binary, in: FTPTransferType.allCases)
+        ftpASCIIExtensionsField.stringValue = ServerConnectionConfig.defaultFTPASCIIExtensions.joined(separator: ", ")
+        ftpCharsetPopUp.selectCase(.utf8, in: FTPCharacterEncoding.allCases)
         selectedSSHKeyPath = nil
         reloadSSHKeys(selecting: nil, announce: false)
         tlsCheck.isChecked = true
@@ -6427,6 +6633,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3BucketField.stringValue = cfg.s3Bucket ?? ""
         s3SessionTokenField.stringValue = (cfg.kind == .s3 ? S3Client.loadSessionToken(for: cfg) : nil) ?? ""
         s3PathStyleCheck.isChecked = cfg.s3UsePathStyle
+        ftpTLSModePopUp.selectCase(cfg.ftpTLSMode, in: FTPTLSMode.allCases)
+        ftpDataModePopUp.selectCase(cfg.ftpDataMode, in: FTPDataMode.allCases)
+        ftpTransferTypePopUp.selectCase(cfg.ftpTransferType, in: FTPTransferType.allCases)
+        ftpASCIIExtensionsField.stringValue = cfg.ftpASCIIExtensionsDisplayString
+        ftpCharsetPopUp.selectCase(cfg.ftpCharacterEncoding, in: FTPCharacterEncoding.allCases)
         skipModePopUp.selectCase(cfg.skipRuleOverrideMode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
@@ -6515,6 +6726,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             tlsCheck.isChecked = true
         } else if k == .ftp {
             tlsCheck.isChecked = false
+            ftpTLSModePopUp.selectCase(.plain, in: FTPTLSMode.allCases)
         }
         if k == .ssh && pathField.stringValue == "/" {
             pathField.stringValue = ""
