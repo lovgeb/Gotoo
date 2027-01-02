@@ -178,8 +178,8 @@ struct TransferMetadataPolicyTests {
         )
 
         let uploadPlanResult = NetworkService.buildSFTPBatchUploadPlan(
-            items: [(localURL: subDir, remotePath: "/var/www/site", isDirectory: true)],
-            config: customConfig
+            items: [NetworkService.SFTPUploadItem(localURL: subDir, remotePath: "/var/www/site")],
+            metadataPolicy: customConfig.effectiveTransferMetadataPolicy(global: TransferMetadataPolicy())
         )
         guard case .success(let uploadPlan) = uploadPlanResult else {
             Issue.record("Expected SFTP batch upload plan to succeed")
@@ -201,8 +201,8 @@ struct TransferMetadataPolicyTests {
             preservePermissionsOverride: false
         )
         let downloadPlanResult = NetworkService.buildSFTPBatchDownloadPlan(
-            items: [(remotePath: "/var/www/index.html", localURL: tempDir.appendingPathComponent("index.html"), isDirectory: false)],
-            config: noMetaConfig
+            items: [NetworkService.SFTPDownloadItem(remotePath: "/var/www/index.html", localURL: tempDir.appendingPathComponent("index.html"))],
+            preserveMetadata: noMetaConfig.effectiveTransferMetadataPolicy(global: TransferMetadataPolicy()).preserveTimestamps
         )
         guard case .success(let downloadPlan) = downloadPlanResult else {
             Issue.record("Expected SFTP batch download plan to succeed")
@@ -284,12 +284,11 @@ struct TransferMetadataPolicyTests {
             preserveTimestampsOverride: true,
             preservePermissionsOverride: true
         )
-        let dlArgsPreserve = FTPService.buildCurlFTPArguments(
+        let dlArgsPreserve = try FTPService.buildCurlFTPArguments(
             config: ftpConfigPreserve,
-            remoteURL: "ftp://ftp.example.com:21/www/index.html",
-            mode: .download(localPath: fileURL.path, resumeOffset: nil),
-            password: nil
-        )
+            remotePath: "/www/index.html",
+            operation: .download(localPath: fileURL.path, resume: false)
+        ).get()
         #expect(dlArgsPreserve.contains("-R"))
 
         let ftpConfigNoPreserve = ServerConnectionConfig(
@@ -302,21 +301,20 @@ struct TransferMetadataPolicyTests {
             preserveTimestampsOverride: false,
             preservePermissionsOverride: false
         )
-        let dlArgsNoPreserve = FTPService.buildCurlFTPArguments(
+        let dlArgsNoPreserve = try FTPService.buildCurlFTPArguments(
             config: ftpConfigNoPreserve,
-            remoteURL: "ftp://ftp.example.com:21/www/index.html",
-            mode: .download(localPath: fileURL.path, resumeOffset: nil),
-            password: nil
-        )
+            remotePath: "/www/index.html",
+            operation: .download(localPath: fileURL.path, resume: false)
+        ).get()
         #expect(!dlArgsNoPreserve.contains("-R"))
 
-        let ulArgsPreserve = FTPService.buildCurlFTPArguments(
+        let ulArgsPreserve = try FTPService.buildCurlFTPArguments(
             config: ftpConfigPreserve,
-            remoteURL: "ftp://ftp.example.com:21/www/index.html",
-            mode: .upload(localPath: fileURL.path, resumeOffset: nil),
-            password: nil,
-            postTransferQuotes: preservedQuotes
-        )
+            remotePath: "/www/index.html",
+            operation: .upload(localPath: fileURL.path, resume: false),
+            modificationDateOverride: fixedDate,
+            localPOSIXModeOverride: 0o600
+        ).get()
         #expect(ulArgsPreserve.contains("-Q"))
         #expect(ulArgsPreserve.contains("-*MFMT 20231114221320 /www/index.html"))
         #expect(ulArgsPreserve.contains("-*SITE CHMOD 0600 /www/index.html"))

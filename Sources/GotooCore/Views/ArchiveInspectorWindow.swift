@@ -794,7 +794,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             : "当前目录 \(displayedEntries.count) 项"
     }
 
-    private func configureEditBar(theme: GotooTheme) {
+    private func configureEditBar(theme: ResolvedTheme) {
         editBarDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
 
         let addLabel = GotooL10n.text("archiveInspector.edit.addFiles", defaultValue: "Add Files")
@@ -1328,7 +1328,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     private func filterSafeAddURLs(_ urls: [URL]) -> [URL] {
         urls.map(\.standardizedFileURL).filter { url in
-            url.isFileURL && !FileService.isSelfOrDescendant(archiveURL, of: url)
+            url.isFileURL && !FileService.isSelfOrDescendant(source: archiveURL, destination: url)
         }
     }
 

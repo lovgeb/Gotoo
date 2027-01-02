@@ -6621,7 +6621,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             else {
                 return .failure(
                     FileOpError(
-                        GotooL10n.text(
+                        message: GotooL10n.text(
                             "connectServer.error.invalidOctalMode",
                             defaultValue: "Upload permission mode must be a valid 3- or 4-digit octal number (0000–07777), e.g. 0644 or 0755."
                         )

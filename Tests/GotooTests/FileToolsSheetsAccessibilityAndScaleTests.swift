@@ -844,7 +844,7 @@ struct FileToolsSheetsScaleAccessibilityTests {
         root.addSubview(disabledPop)
         root.addSubview(emptyPop)
 
-        let focusable = GotooKeyViewLoop.focusableViews(in: [root])
+        let focusable = GotooKeyViewLoop.focusableViews(in: root)
         #expect(focusable.contains { $0 === enabledPop })
         #expect(!focusable.contains { $0 === disabledPop })
         #expect(!focusable.contains { $0 === emptyPop })

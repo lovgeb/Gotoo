@@ -532,7 +532,7 @@ struct SpotlightRoutingAndAppIntentsTests {
 
     @Test("PreferencesCatalog search finds all four Spotlight category toggles under General")
     func preferencesCatalogFindsAllFourSpotlightToggles() {
-        let spotlightResults = PreferencesCatalog.search("Spotlight")
+        let spotlightResults = PreferenceSearchIndex.search("Spotlight")
         let titles = Set(spotlightResults.map(\.itemTitle))
 
         let expectedTitles = [

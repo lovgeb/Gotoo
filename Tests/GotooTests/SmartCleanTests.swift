@@ -2851,7 +2851,7 @@ struct SmartCleanTests {
         let scanResult = await SmartCleanService.scan(environment: env)
         let allItems = scanResult.categories.flatMap(\.items)
         #expect(allItems.count == 4)
-        #expect(allItems.allSatisfy(\.isSelected))
+        #expect(allItems.allSatisfy { $0.isSelected })
 
         // Xcode launches after scan completes, before clean runs.
         xcodeRunningBox.set(true)

@@ -413,7 +413,7 @@ public final class MCPServerBridge: @unchecked Sendable {
             scopeDirectory: scopeURL,
             limit: Self.maxSemanticSearchLimit
         )
-        var hits: [SemanticIndexStore.SearchHit] = []
+        var hits: [SearchHit] = []
         hits.reserveCapacity(min(limit, rawHits.count))
         for hit in rawHits {
             if privacyContext.isWithinAllowedRoots(hit.url),

@@ -1991,7 +1991,7 @@ public final class FileDiffWindowController:
         textField.delegate = self
         textField.wantsLayer = true
         textField.layer?.cornerRadius = 3
-        textField.layer?.borderWidth = DesignTokens.strokeFocus
+        textField.layer?.borderWidth = DesignTokens.strokeRegular
         textField.layer?.borderColor = theme.accent.cgColor
         textField.setAccessibilityLabel(
             String(

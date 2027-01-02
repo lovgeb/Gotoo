@@ -6112,7 +6112,7 @@ struct CloudAndDrivesTests {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "Multi-slice Pan123 Upload")
+        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "Multi-slice Pan123 Upload", destination: URL(string: "https://upload-node.123pan.com/upload/v2/")!)
         let onTaskCreated = CloudDriveService.makeTaskCancelBridge(for: taskItem)
 
         let t1 = session.dataTask(with: URL(string: "https://upload-node.123pan.com/upload/v2/file/slice?n=1")!)
@@ -6124,15 +6124,15 @@ struct CloudAndDrivesTests {
             onTaskCreated(task)
         }
 
-        taskItem.pause()
+        taskItem.pauseHook?()
         let allSuspended = activeTasks.allSatisfy { $0.state == .suspended }
         #expect(allSuspended)
 
-        taskItem.resume()
+        taskItem.resumeHook?()
         let allRunning = activeTasks.allSatisfy { $0.state == .running }
         #expect(allRunning)
 
-        taskItem.cancel()
+        taskItem.cancelHook?()
         let allCancelled = activeTasks.allSatisfy { $0.state == .canceling || $0.state == .completed }
         #expect(allCancelled)
 

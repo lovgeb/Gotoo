@@ -38,7 +38,7 @@ public actor FolderDirectCountCache: BoundedScanCaching {
         maxConcurrentScans: Int = 4,
         maxCachedEntries: Int = 2048,
         counter: @escaping Counter = { url, includeHidden, isCancelled in
-            Self.defaultDirectCount(at: url, includeHidden: includeHidden, isCancelled: isCancelled)
+            FolderDirectCountCache.defaultDirectCount(at: url, includeHidden: includeHidden, isCancelled: isCancelled)
         }
     ) {
         let clampedConcurrent = max(1, maxConcurrentScans)
@@ -52,7 +52,7 @@ public actor FolderDirectCountCache: BoundedScanCaching {
         )
     }
 
-    private static func defaultDirectCount(
+    public static func defaultDirectCount(
         at url: URL,
         includeHidden: Bool,
         isCancelled: @escaping @Sendable () -> Bool

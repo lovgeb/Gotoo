@@ -7929,7 +7929,7 @@ public final class LinkCreationWindowController: GotooAccessibleWindowController
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let chosen = await WindowSheetCoordinator.presentOpenPanelSingle(panel, in: self.window) else {
+            guard let chosen = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) else {
                 return
             }
             self.primaryPathField.stringValue = chosen.path

@@ -37,7 +37,7 @@ public enum Reuse {
 }
 
 /// 可配置背景色、圆角与描边的轻量自绘容器（用于卡片、图标项、状态条、分割线）。
-public final class BackgroundView: NSView {
+public class BackgroundView: NSView {
 
     public var backgroundColor: NSColor = .clear { didSet { needsDisplay = true } }
     public var cornerRadius: CGFloat = 0 { didSet { needsDisplay = true } }

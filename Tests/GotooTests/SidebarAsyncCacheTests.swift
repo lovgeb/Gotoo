@@ -834,8 +834,8 @@ struct SidebarAsyncCacheTests {
 }
 
 @MainActor
-private final class MockSidebarDraggingInfo: NSObject, NSDraggingInfo {
-    private let ownedPasteboard: NSPasteboard
+private final class MockSidebarDraggingInfo: NSObject, @preconcurrency NSDraggingInfo {
+    nonisolated(unsafe) private let ownedPasteboard: NSPasteboard
     private let operationMask: NSDragOperation
     private let location: NSPoint
 

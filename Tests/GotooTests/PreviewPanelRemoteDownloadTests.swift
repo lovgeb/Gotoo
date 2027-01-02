@@ -364,7 +364,7 @@ struct PreviewPanelRemoteDownloadTests {
         let destURL = cache.allocateDestinationURL(for: key, filename: "sample.bin", sessionID: sessionID)
 
         // Verify prepareDestinationDirectoryAsync creates parent directory off MainActor
-        #expect(Thread.isMainThread == true)
+        #expect(await MainActor.run { Thread.isMainThread } == true)
         await cache.prepareDestinationDirectoryAsync(for: destURL)
         #expect(fm.fileExists(atPath: destURL.deletingLastPathComponent().path) == true)
 
