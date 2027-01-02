@@ -21,7 +21,29 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var currentDirPath: String = ""
     private var searchQuery: String = ""
 
-    private var isLoadingEntries = false
+    internal enum LoadState: Equatable, Sendable {
+        case loading
+        case loaded
+        case failed(String)
+        case cancelled(String)
+    }
+
+    internal enum ForegroundOperation: Equatable, Sendable {
+        case none
+        case loading
+        case testing
+        case extracting
+        case mutating
+    }
+
+    private var loadState: LoadState = .loading
+    private var activeOperation: ForegroundOperation = .none
+
+    private var isLoadingEntries: Bool { activeOperation == .loading }
+    private var isExtracting: Bool { activeOperation == .extracting }
+    private var isTesting: Bool { activeOperation == .testing }
+    private var isMutating: Bool { activeOperation == .mutating }
+
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     private var pendingSelectEntryName: String?
@@ -31,18 +53,19 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     private var extractTask: Task<Void, Never>?
     private var extractGeneration: UInt64 = 0
-    private var isExtracting = false
     private var extractAllTask: Task<Void, Never>?
     private var extractAllGeneration: UInt64 = 0
     private var testTask: Task<Void, Never>?
     private var testGeneration: UInt64 = 0
-    private var isTesting = false
     private var mutationTask: Task<Void, Never>?
     private var mutationGeneration: UInt64 = 0
-    private var isMutating = false
 
     private let mainCard = GotooCardView(frame: .zero)
-    private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
+    private let upBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.up", defaultValue: "Up"),
+        symbol: "chevron.up",
+        style: .neutral
+    )
     private let pathLabel = NSTextField(labelWithString: "")
     private let statsLabel = NSTextField(labelWithString: "")
     private let searchField = GotooCapsuleSearchField(frame: .zero)
@@ -72,6 +95,20 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private let editModeStatusLabel = NSTextField(labelWithString: "")
 
     private let tableView = ArchiveInspectorTableView(frame: .zero)
+    private let tableScroll = GotooScrollView(frame: .zero)
+    private let inlineStateContainer = NSView(frame: .zero)
+    private let inlineStateCard = NSView(frame: .zero)
+    private let inlineStateStack = NSStackView(frame: .zero)
+    private let inlineStateIconView = NSImageView(frame: .zero)
+    private let inlineStateTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let inlineStateMessageLabel = NSTextField(wrappingLabelWithString: "")
+    private let retryLoadBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.action.retry", defaultValue: "Retry"),
+        symbol: "arrow.clockwise",
+        style: .accent
+    )
+    private var inlineStateIconWidthConstraint: NSLayoutConstraint?
+    private var inlineStateIconHeightConstraint: NSLayoutConstraint?
     private var searchFieldHeightConstraint: NSLayoutConstraint?
     private var standardLayoutConstraints: [NSLayoutConstraint] = []
     private var wrappedLayoutConstraints: [NSLayoutConstraint] = []
@@ -93,8 +130,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         symbol: "checkmark.shield",
         style: .neutral
     )
-    private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
-    private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
+    private let extractPrimaryBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.extractAll", defaultValue: "Extract All"),
+        symbol: "archivebox",
+        style: .accent
+    )
+    private let extractToBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.extractTo", defaultValue: "Extract To…"),
+        symbol: "folder.badge.plus",
+        style: .neutral
+    )
 
     public init(
         archiveURL: URL,
@@ -132,11 +177,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testTask?.cancel()
         testTask = nil
         testGeneration &+= 1
-        isTesting = false
+        if activeOperation == .testing {
+            activeOperation = .none
+        }
         mutationTask?.cancel()
         mutationTask = nil
         mutationGeneration &+= 1
-        isMutating = false
+        if activeOperation == .mutating {
+            activeOperation = .none
+        }
         passwordStore.clearSession(passwordSessionID)
         super.close()
     }
@@ -153,11 +202,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testTask?.cancel()
         testTask = nil
         testGeneration &+= 1
-        isTesting = false
+        if activeOperation == .testing {
+            activeOperation = .none
+        }
         mutationTask?.cancel()
         mutationTask = nil
         mutationGeneration &+= 1
-        isMutating = false
+        if activeOperation == .mutating {
+            activeOperation = .none
+        }
         passwordStore.clearSession(passwordSessionID)
     }
 
@@ -193,71 +246,88 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 passwordStore.setPassword(entered, for: archiveURL, sessionID: passwordSessionID)
             }
         }
-        return .failure(FileOpError(message: "操作已取消"))
+        return .failure(
+            FileOpError(
+                message: GotooL10n.text(
+                    "archiveInspector.status.operationCancelled",
+                    defaultValue: "Operation was cancelled"
+                )
+            )
+        )
     }
 
     private func cancelReadOnlyTasks() {
+        let wasLoading = activeOperation == .loading || loadTask != nil
         loadTask?.cancel()
         loadTask = nil
         loadGeneration &+= 1
-        isLoadingEntries = false
+        if activeOperation == .loading {
+            activeOperation = .none
+        }
+        if wasLoading, loadState == .loading {
+            loadState = .cancelled(
+                GotooL10n.text(
+                    "archiveInspector.status.loadCancelled",
+                    defaultValue: "Archive loading was cancelled"
+                )
+            )
+        }
         previewTask?.cancel()
         previewTask = nil
         previewGeneration &+= 1
-        if !isExtracting && !isTesting && !isMutating {
+        if activeOperation == .none {
             operationBar.stop(hide: true)
             selectionSummaryLabel.isHidden = false
         }
     }
 
     public func cancelActiveOperation() {
-        if isMutating || mutationTask != nil {
+        switch activeOperation {
+        case .none:
+            return
+        case .mutating:
             mutationTask?.cancel()
             mutationTask = nil
             mutationGeneration &+= 1
-            isMutating = false
+            activeOperation = .none
             let cancelMsg = GotooL10n.text("archiveInspector.mutation.cancelled", defaultValue: "Archive modification was cancelled")
             operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
             selectionSummaryLabel.isHidden = false
             updateActionButtons()
             statsLabel.stringValue = cancelMsg
-            return
-        }
-        if isTesting || testTask != nil {
+        case .testing:
             testTask?.cancel()
             testTask = nil
             testGeneration &+= 1
-            isTesting = false
+            activeOperation = .none
             let cancelMsg = GotooL10n.text("archive.test.cancelled", defaultValue: "Archive integrity test was cancelled")
             operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
             selectionSummaryLabel.isHidden = false
             updateActionButtons()
             statsLabel.stringValue = cancelMsg
-            return
-        }
-        if isExtracting || extractTask != nil {
+        case .extracting:
             extractTask?.cancel()
             extractTask = nil
             extractGeneration &+= 1
-            isExtracting = false
-            let cancelMsg = "已取消提取"
+            activeOperation = .none
+            let cancelMsg = GotooL10n.text("archiveInspector.status.extractCancelled", defaultValue: "Extraction was cancelled")
             operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
             selectionSummaryLabel.isHidden = false
             updateActionButtons()
             statsLabel.stringValue = cancelMsg
-            return
-        }
-        if isLoadingEntries || loadTask != nil {
+        case .loading:
             loadTask?.cancel()
             loadTask = nil
             loadGeneration &+= 1
-            isLoadingEntries = false
             previewTask?.cancel()
             previewTask = nil
             previewGeneration &+= 1
-            let cancelMsg = "已取消读取归档"
+            activeOperation = .none
+            let cancelMsg = GotooL10n.text("archiveInspector.status.loadCancelled", defaultValue: "Archive loading was cancelled")
+            loadState = .cancelled(cancelMsg)
             operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
             selectionSummaryLabel.isHidden = false
+            updateTableEmptyOrRecoveryState()
             updateActionButtons()
             statsLabel.stringValue = cancelMsg
             showPreviewMessage(cancelMsg)
@@ -265,6 +335,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     public func loadArchive() {
+        guard activeOperation == .none || activeOperation == .loading else { return }
         loadTask?.cancel()
         loadTask = nil
         previewTask?.cancel()
@@ -273,19 +344,22 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         loadGeneration &+= 1
         let generation = loadGeneration
-        isLoadingEntries = true
+        loadState = .loading
+        activeOperation = .loading
         pendingSelectEntryName = nil
         allEntries = []
         displayedEntries = []
         currentDirPath = ""
         upBtn.isEnabled = false
         pathLabel.stringValue = archiveURL.lastPathComponent
-        statsLabel.stringValue = "正在读取归档目录…"
+        let loadingStatus = GotooL10n.text("archiveInspector.status.loadingEntries", defaultValue: "Reading archive contents…")
+        statsLabel.stringValue = loadingStatus
         tableView.reloadData()
+        updateTableEmptyOrRecoveryState()
         updateActionButtons()
-        showPreviewMessage("正在读取归档目录…")
+        showPreviewMessage(loadingStatus)
         selectionSummaryLabel.isHidden = true
-        operationBar.startIndeterminate(status: "正在读取归档目录…")
+        operationBar.startIndeterminate(status: loadingStatus)
 
         let url = archiveURL
         loadTask = Task { [weak self] in
@@ -294,14 +368,18 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 await ArchiveBrowseService.listEntriesAsync(in: url, password: password)
             }
             guard !Task.isCancelled, self.loadGeneration == generation else { return }
-            self.isLoadingEntries = false
             self.loadTask = nil
+            if self.activeOperation == .loading {
+                self.activeOperation = .none
+            }
             switch result {
             case .success(let list):
+                self.loadState = .loaded
                 self.allEntries = list
                 self.currentDirPath = ""
                 self.reloadDisplayedEntries()
-                if !self.isExtracting {
+                self.updateTableEmptyOrRecoveryState()
+                if self.activeOperation == .none {
                     self.operationBar.stop(hide: true, finalStatus: self.statsLabel.stringValue, priority: .medium)
                     self.selectionSummaryLabel.isHidden = false
                 }
@@ -310,14 +388,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     _ = self.selectEntry(named: pending)
                 }
             case .failure(let err):
+                self.loadState = .failed(err.message)
                 self.allEntries = []
                 self.displayedEntries = []
                 self.pendingSelectEntryName = nil
                 self.tableView.reloadData()
+                self.updateTableEmptyOrRecoveryState()
                 self.updateActionButtons()
                 self.statsLabel.stringValue = err.message
                 self.showPreviewMessage(err.message)
-                if !self.isExtracting {
+                if self.activeOperation == .none {
                     self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
                     self.selectionSummaryLabel.isHidden = false
                 }
@@ -364,8 +444,17 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let formatted = FileSizeFormatter.formatCompact(totalBytes)
         let statsText =
             trimmed.isEmpty
-            ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
-            : "匹配 \(displayedEntries.count) 项"
+            ? GotooL10n.format(
+                "archiveInspector.stats.summaryFormat",
+                defaultValue: "%lld files · %@ uncompressed",
+                Int64(fileCount),
+                formatted
+            )
+            : GotooL10n.format(
+                "archiveInspector.stats.matchCountFormat",
+                defaultValue: "%lld matches",
+                Int64(displayedEntries.count)
+            )
         statsLabel.stringValue = statsText
         if !trimmed.isEmpty {
             announcementService.announce(
@@ -397,6 +486,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testIntegrityBtn.font = DesignTokens.fontMedium(11)
         extractPrimaryBtn.font = DesignTokens.fontMedium(11)
         extractToBtn.font = DesignTokens.fontMedium(11)
+        inlineStateTitleLabel.font = DesignTokens.fontMedium(12.5)
+        inlineStateMessageLabel.font = DesignTokens.fontSmall(11)
+        retryLoadBtn.font = DesignTokens.fontMedium(11)
+        let compactInlineState = DesignTokens.activeTextScale >= 1.5
+        inlineStateIconView.isHidden = compactInlineState
+        let iconSide = compactInlineState ? 16 : DesignTokens.scaledDimension(20)
+        inlineStateIconWidthConstraint?.constant = iconSide
+        inlineStateIconHeightConstraint?.constant = iconSide
+        inlineStateStack.spacing = compactInlineState ? 4 : 8
+        inlineStateMessageLabel.maximumNumberOfLines = compactInlineState ? 2 : 4
         searchField.applyTextScale()
         searchFieldHeightConstraint?.constant = searchField.intrinsicContentSize.height
         operationBar.applyTextScale()
@@ -447,7 +546,107 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testIntegrityBtn.needsDisplay = true
         extractPrimaryBtn.needsDisplay = true
         extractToBtn.needsDisplay = true
+        retryLoadBtn.needsDisplay = true
+        applyInlineStateTheme(theme)
         applyTextScale()
+    }
+
+    private func applyInlineStateTheme(_ theme: ResolvedTheme) {
+        inlineStateCard.layer?.backgroundColor = theme.surfaceRaised.cgColor
+        inlineStateCard.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        inlineStateCard.layer?.borderColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
+        inlineStateTitleLabel.textColor = theme.inkPrimary
+        inlineStateMessageLabel.textColor = theme.inkSecondary
+        switch loadState {
+        case .failed:
+            inlineStateIconView.contentTintColor = theme.danger
+        case .cancelled:
+            inlineStateIconView.contentTintColor = theme.inkSecondary
+        case .loading, .loaded:
+            inlineStateIconView.contentTintColor = theme.inkTertiary
+        }
+    }
+
+    private func updateTableEmptyOrRecoveryState() {
+        let wasContainerHidden = inlineStateContainer.isHidden
+        let wasRetryHidden = retryLoadBtn.isHidden
+        let wasTableHidden = tableScroll.isHidden
+        let theme = AppState.shared.resolvedTheme
+
+        switch loadState {
+        case .loading:
+            tableScroll.isHidden = false
+            inlineStateContainer.isHidden = true
+            retryLoadBtn.isHidden = true
+        case .loaded:
+            tableScroll.isHidden = false
+            if allEntries.isEmpty {
+                inlineStateContainer.isHidden = false
+                retryLoadBtn.isHidden = true
+                configureInlineStateSymbol("archivebox", tint: theme.inkTertiary)
+                inlineStateTitleLabel.stringValue = GotooL10n.text(
+                    "archiveInspector.state.emptyTitle",
+                    defaultValue: "Archive is Empty"
+                )
+                inlineStateMessageLabel.stringValue = GotooL10n.text(
+                    "archiveInspector.state.emptyMessage",
+                    defaultValue: "This archive does not contain any files or folders."
+                )
+            } else {
+                inlineStateContainer.isHidden = true
+                retryLoadBtn.isHidden = true
+            }
+        case .failed(let message):
+            tableScroll.isHidden = true
+            inlineStateContainer.isHidden = false
+            retryLoadBtn.isHidden = false
+            retryLoadBtn.isEnabled = true
+            retryLoadBtn.title = GotooL10n.text("archiveInspector.action.retry", defaultValue: "Retry")
+            retryLoadBtn.setAccessibilityLabel(retryLoadBtn.title)
+            retryLoadBtn.invalidateIntrinsicContentSize()
+            configureInlineStateSymbol("exclamationmark.triangle", tint: theme.danger)
+            inlineStateTitleLabel.stringValue = GotooL10n.text(
+                "archiveInspector.state.loadFailedTitle",
+                defaultValue: "Unable to Load Archive"
+            )
+            inlineStateMessageLabel.stringValue = message
+        case .cancelled(let message):
+            tableScroll.isHidden = true
+            inlineStateContainer.isHidden = false
+            retryLoadBtn.isHidden = false
+            retryLoadBtn.isEnabled = true
+            retryLoadBtn.title = GotooL10n.text("archiveInspector.action.reload", defaultValue: "Reload")
+            retryLoadBtn.setAccessibilityLabel(retryLoadBtn.title)
+            retryLoadBtn.invalidateIntrinsicContentSize()
+            configureInlineStateSymbol("arrow.clockwise.circle", tint: theme.inkSecondary)
+            inlineStateTitleLabel.stringValue = GotooL10n.text(
+                "archiveInspector.state.loadCancelledTitle",
+                defaultValue: "Archive Loading Cancelled"
+            )
+            inlineStateMessageLabel.stringValue = message
+        }
+
+        if wasContainerHidden != inlineStateContainer.isHidden
+            || wasRetryHidden != retryLoadBtn.isHidden
+            || wasTableHidden != tableScroll.isHidden
+        {
+            let fallback: NSView = retryLoadBtn.isHidden ? tableView : retryLoadBtn
+            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: fallback)
+        }
+    }
+
+    private func configureInlineStateSymbol(_ symbolName: String, tint: NSColor) {
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            inlineStateIconView.image = styled
+        }
+        inlineStateIconView.contentTintColor = tint
+    }
+
+    @objc private func retryLoadClicked() {
+        loadArchive()
     }
 
     private func buildUI() {
@@ -544,11 +743,72 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         configureEditBar(theme: theme)
 
-        let tableScroll = GotooScrollView(frame: .zero)
         tableScroll.documentView = tableView
         tableScroll.hasVerticalScroller = true
         tableScroll.drawsBackground = false
         tableScroll.borderType = .noBorder
+
+        inlineStateContainer.isHidden = true
+        inlineStateCard.wantsLayer = true
+        inlineStateCard.layer?.cornerRadius = DesignTokens.radiusPanel
+        inlineStateCard.layer?.masksToBounds = true
+        inlineStateCard.translatesAutoresizingMaskIntoConstraints = false
+
+        inlineStateIconView.imageScaling = .scaleProportionallyUpOrDown
+        inlineStateIconView.setAccessibilityElement(false)
+        inlineStateIconView.translatesAutoresizingMaskIntoConstraints = false
+        let iconW = inlineStateIconView.widthAnchor.constraint(equalToConstant: 20)
+        let iconH = inlineStateIconView.heightAnchor.constraint(equalToConstant: 20)
+        inlineStateIconWidthConstraint = iconW
+        inlineStateIconHeightConstraint = iconH
+
+        inlineStateTitleLabel.font = DesignTokens.fontMedium(12.5)
+        inlineStateTitleLabel.textColor = theme.inkPrimary
+        inlineStateTitleLabel.alignment = .center
+        inlineStateTitleLabel.lineBreakMode = .byTruncatingTail
+        inlineStateTitleLabel.maximumNumberOfLines = 2
+        inlineStateTitleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
+
+        inlineStateMessageLabel.font = DesignTokens.fontSmall(11)
+        inlineStateMessageLabel.textColor = theme.inkSecondary
+        inlineStateMessageLabel.alignment = .center
+        inlineStateMessageLabel.lineBreakMode = .byTruncatingTail
+        inlineStateMessageLabel.maximumNumberOfLines = 4
+        inlineStateMessageLabel.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        retryLoadBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        retryLoadBtn.setContentCompressionResistancePriority(.required, for: .vertical)
+        retryLoadBtn.target = self
+        retryLoadBtn.action = #selector(retryLoadClicked)
+        retryLoadBtn.isHidden = true
+
+        inlineStateStack.orientation = .vertical
+        inlineStateStack.alignment = .centerX
+        inlineStateStack.spacing = 8
+        inlineStateStack.translatesAutoresizingMaskIntoConstraints = false
+        for arranged: NSView in [inlineStateIconView, inlineStateTitleLabel, inlineStateMessageLabel, retryLoadBtn] {
+            inlineStateStack.addArrangedSubview(arranged)
+        }
+        inlineStateCard.addSubview(inlineStateStack)
+        inlineStateContainer.addSubview(inlineStateCard)
+        NSLayoutConstraint.activate([
+            iconW,
+            iconH,
+            inlineStateStack.topAnchor.constraint(equalTo: inlineStateCard.topAnchor, constant: 12),
+            inlineStateStack.bottomAnchor.constraint(equalTo: inlineStateCard.bottomAnchor, constant: -12),
+            inlineStateStack.leadingAnchor.constraint(equalTo: inlineStateCard.leadingAnchor, constant: 14),
+            inlineStateStack.trailingAnchor.constraint(equalTo: inlineStateCard.trailingAnchor, constant: -14),
+            inlineStateTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: inlineStateCard.widthAnchor, constant: -28),
+            inlineStateMessageLabel.widthAnchor.constraint(lessThanOrEqualTo: inlineStateCard.widthAnchor, constant: -28),
+            inlineStateCard.centerXAnchor.constraint(equalTo: inlineStateContainer.centerXAnchor),
+            inlineStateCard.centerYAnchor.constraint(equalTo: inlineStateContainer.centerYAnchor),
+            inlineStateCard.leadingAnchor.constraint(greaterThanOrEqualTo: inlineStateContainer.leadingAnchor, constant: 12),
+            inlineStateCard.trailingAnchor.constraint(lessThanOrEqualTo: inlineStateContainer.trailingAnchor, constant: -12),
+            inlineStateCard.topAnchor.constraint(greaterThanOrEqualTo: inlineStateContainer.topAnchor, constant: 8),
+            inlineStateCard.bottomAnchor.constraint(lessThanOrEqualTo: inlineStateContainer.bottomAnchor, constant: -8),
+            inlineStateCard.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+        ])
+        applyInlineStateTheme(theme)
 
         previewTitleLabel.font = DesignTokens.fontMedium(12.5)
         previewTitleLabel.textColor = theme.inkPrimary
@@ -592,7 +852,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
         let mc = mainCard.contentContainer
         for v: NSView in [
-            editBarContainer, editBarDivider, tableScroll, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextContainer, previewImageView,
+            editBarContainer, editBarDivider, tableScroll, inlineStateContainer, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextContainer,
+            previewImageView,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             mc.addSubview(v)
@@ -673,6 +934,11 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             tableScroll.topAnchor.constraint(equalTo: editBarDivider.bottomAnchor, constant: 2),
             tableScroll.leadingAnchor.constraint(equalTo: mc.leadingAnchor, constant: 2),
             tableScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -4),
+
+            inlineStateContainer.topAnchor.constraint(equalTo: tableScroll.topAnchor),
+            inlineStateContainer.leadingAnchor.constraint(equalTo: tableScroll.leadingAnchor),
+            inlineStateContainer.trailingAnchor.constraint(equalTo: tableScroll.trailingAnchor),
+            inlineStateContainer.bottomAnchor.constraint(equalTo: tableScroll.bottomAnchor),
 
             dividerLine.topAnchor.constraint(equalTo: mc.topAnchor),
             dividerLine.bottomAnchor.constraint(equalTo: mc.bottomAnchor),
@@ -772,26 +1038,45 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let selCount = tableView.selectedRowIndexes.count
         let hasSel = selCount > 0
         if hasSel {
-            extractPrimaryBtn.title = "解压所选 (\(selCount))"
+            extractPrimaryBtn.title = GotooL10n.format(
+                "archiveInspector.extractSelectedFormat",
+                defaultValue: "Extract Selected (%lld)",
+                Int64(selCount)
+            )
             extractPrimaryBtn.symbolName = "tray.and.arrow.down"
         } else {
-            extractPrimaryBtn.title = "全部解压"
+            extractPrimaryBtn.title = GotooL10n.text(
+                "archiveInspector.extractAll",
+                defaultValue: "Extract All"
+            )
             extractPrimaryBtn.symbolName = "archivebox"
         }
         extractPrimaryBtn.invalidateIntrinsicContentSize()
-        let busy = isExtracting || isTesting || isMutating
-        extractPrimaryBtn.isEnabled = hasSel ? !busy : !(isTesting || isMutating)
-        extractToBtn.isEnabled = hasSel && !busy
-        testIntegrityBtn.isEnabled = !busy
-        let canWrite = isWritableArchive && !busy && !isLoadingEntries
+        let canOperate = activeOperation == .none && loadState == .loaded
+        let hasLoadedEntries = !allEntries.isEmpty
+        extractPrimaryBtn.isEnabled = canOperate && (hasSel || hasLoadedEntries)
+        extractToBtn.isEnabled = canOperate && hasSel
+        testIntegrityBtn.isEnabled = canOperate
+        let canWrite = isWritableArchive && canOperate
         addFilesBtn.isEnabled = canWrite
         newFolderBtn.isEnabled = canWrite
         renameEntryBtn.isEnabled = canWrite && selCount == 1
         deleteEntryBtn.isEnabled = canWrite && hasSel
+        let trimmedSearch = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        upBtn.isEnabled = canOperate && !currentDirPath.isEmpty && trimmedSearch.isEmpty
         selectionSummaryLabel.stringValue =
             hasSel
-            ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
-            : "当前目录 \(displayedEntries.count) 项"
+            ? GotooL10n.format(
+                "archiveInspector.selectionSummary.selectedFormat",
+                defaultValue: "%lld selected · %lld total",
+                Int64(selCount),
+                Int64(displayedEntries.count)
+            )
+            : GotooL10n.format(
+                "archiveInspector.selectionSummary.directoryCountFormat",
+                defaultValue: "%lld items in current folder",
+                Int64(displayedEntries.count)
+            )
     }
 
     private func configureEditBar(theme: ResolvedTheme) {
@@ -1052,10 +1337,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func testIntegrityClicked() {
-        guard !isTesting && !isExtracting && !isMutating else { return }
+        guard activeOperation == .none, loadState == .loaded else { return }
         testGeneration &+= 1
         let generation = testGeneration
-        isTesting = true
+        activeOperation = .testing
         updateActionButtons()
         let testingStatus = GotooL10n.text("archiveInspector.testingIntegrity", defaultValue: "Testing archive integrity…")
         statsLabel.stringValue = testingStatus
@@ -1069,7 +1354,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 await ArchiveBrowseService.testArchiveAsync(at: url, password: password)
             }
             guard !Task.isCancelled, self.testGeneration == generation else { return }
-            self.isTesting = false
+            if self.activeOperation == .testing {
+                self.activeOperation = .none
+            }
             self.testTask = nil
             self.selectionSummaryLabel.isHidden = false
             self.updateActionButtons()
@@ -1102,6 +1389,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func extractSelectedTo() {
+        guard activeOperation == .none, loadState == .loaded, !selectedArchiveEntries().isEmpty else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -1118,16 +1406,27 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func performSelectiveExtract(to destination: URL) {
-        guard !isExtracting && !isMutating else { return }
+        guard activeOperation == .none, loadState == .loaded else { return }
         let paths = selectedArchiveEntries().map(\.path)
         guard !paths.isEmpty else { return }
         extractGeneration &+= 1
         let generation = extractGeneration
-        isExtracting = true
+        activeOperation = .extracting
         updateActionButtons()
-        statsLabel.stringValue = "正在提取 \(paths.count) 项至 \(destination.lastPathComponent)…"
+        statsLabel.stringValue = GotooL10n.format(
+            "archiveInspector.status.extractingToFormat",
+            defaultValue: "Extracting %lld item(s) to %@…",
+            Int64(paths.count),
+            destination.lastPathComponent
+        )
         selectionSummaryLabel.isHidden = true
-        operationBar.startIndeterminate(status: "正在提取 \(paths.count) 项…")
+        operationBar.startIndeterminate(
+            status: GotooL10n.format(
+                "archiveInspector.status.extractingFormat",
+                defaultValue: "Extracting %lld item(s)…",
+                Int64(paths.count)
+            )
+        )
 
         let url = archiveURL
         extractTask = Task { [weak self] in
@@ -1141,13 +1440,20 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 )
             }
             guard !Task.isCancelled, self.extractGeneration == generation else { return }
-            self.isExtracting = false
+            if self.activeOperation == .extracting {
+                self.activeOperation = .none
+            }
             self.extractTask = nil
             self.selectionSummaryLabel.isHidden = false
             self.updateActionButtons()
             switch result {
             case .success(let count):
-                let msg = "已按需提取 \(count) 项至 \(destination.lastPathComponent)"
+                let msg = GotooL10n.format(
+                    "archiveInspector.status.extractedToFormat",
+                    defaultValue: "Extracted %lld item(s) to %@",
+                    Int64(count),
+                    destination.lastPathComponent
+                )
                 self.statsLabel.stringValue = msg
                 self.operationBar.stop(hide: true, finalStatus: msg, priority: .medium)
                 self.onExtracted?(msg)
@@ -1159,6 +1465,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func extractAllHere() {
+        guard activeOperation == .none, loadState == .loaded, !allEntries.isEmpty, extractAllTask == nil else { return }
         let targetArchiveURL = archiveURL
         let entry = FileService.makeEntry(for: targetArchiveURL)
         let dest = targetArchiveURL.deletingLastPathComponent()
@@ -1177,6 +1484,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                         self.extractAllTask = nil
                     }
                 }
+                guard self.activeOperation == .none, self.loadState == .loaded, !self.allEntries.isEmpty else { return }
                 let password: String?
                 if isEncrypted {
                     guard
@@ -1195,7 +1503,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     password = nil
                 }
                 TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: password)
-                let msg = "已将全量解压加入任务队列"
+                let msg = GotooL10n.text(
+                    "archiveInspector.status.queuedExtractAll",
+                    defaultValue: "Queued full archive extraction"
+                )
                 self.statsLabel.stringValue = msg
                 self.announcementService.announce(
                     msg,
@@ -1208,7 +1519,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             return
         }
         TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: storedPassword)
-        let msg = "已将全量解压加入任务队列"
+        let msg = GotooL10n.text(
+            "archiveInspector.status.queuedExtractAll",
+            defaultValue: "Queued full archive extraction"
+        )
         statsLabel.stringValue = msg
         announcementService.announce(
             msg,
@@ -1222,7 +1536,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     // MARK: - Writable Archive Mutations
 
     @objc private func addFilesClicked() {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -1243,7 +1557,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func newFolderClicked() {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let hostWindow = window
         let targetDir = currentDirPath
         Task { @MainActor [weak self] in
@@ -1267,7 +1581,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func renameEntryClicked() {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let selected = selectedArchiveEntries()
         guard selected.count == 1, let entry = selected.first else { return }
         let hostWindow = window
@@ -1293,7 +1607,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func deleteEntryClicked() {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let selected = selectedArchiveEntries()
         guard !selected.isEmpty else { return }
         let paths = selected.map(\.path)
@@ -1333,7 +1647,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func performAddFiles(_ urls: [URL], intoDirectory targetDir: String? = nil) {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let safeURLs = filterSafeAddURLs(urls)
         guard !safeURLs.isEmpty else {
             let errMsg = GotooL10n.text(
@@ -1375,7 +1689,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func performCreateFolder(named folderName: String, inDirectory targetDir: String? = nil) {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let destDir = targetDir ?? currentDirPath
         let status = GotooL10n.format(
             "archiveInspector.edit.newFolder.progressFormat",
@@ -1404,7 +1718,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func performRenameEntry(at internalPath: String, to newName: String) {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return }
         let status = GotooL10n.format(
             "archiveInspector.edit.rename.progressFormat",
             defaultValue: "Renaming to “%@”…",
@@ -1432,7 +1746,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func performDeleteEntries(_ internalPaths: [String]) {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting, !internalPaths.isEmpty else { return }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded, !internalPaths.isEmpty else { return }
         let deletedCount = internalPaths.count
         let status = GotooL10n.format(
             "archiveInspector.edit.delete.progressFormat",
@@ -1471,7 +1785,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         mutationTask?.cancel()
         mutationGeneration &+= 1
         let generation = mutationGeneration
-        isMutating = true
+        activeOperation = .mutating
         updateActionButtons()
         statsLabel.stringValue = progressStatus
         selectionSummaryLabel.isHidden = true
@@ -1490,10 +1804,14 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     await ArchiveBrowseService.listEntriesAsync(in: url, password: password)
                 }
                 guard !Task.isCancelled, self.mutationGeneration == generation else { return }
-                self.isMutating = false
+                if self.activeOperation == .mutating {
+                    self.activeOperation = .none
+                }
                 self.mutationTask = nil
                 self.selectionSummaryLabel.isHidden = false
-                if case .success(let updatedEntries) = reloadResult {
+                switch reloadResult {
+                case .success(let updatedEntries):
+                    self.loadState = .loaded
                     self.allEntries = updatedEntries
                     if !targetDir.isEmpty {
                         let dirStillExists = updatedEntries.contains {
@@ -1504,10 +1822,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                         self.currentDirPath = ""
                     }
                     self.reloadDisplayedEntries()
+                    self.updateTableEmptyOrRecoveryState()
                     if let nameToSelect = selectingEntryName {
                         _ = self.selectEntry(named: nameToSelect)
                     }
-                } else {
+                case .failure(let reloadErr):
+                    self.loadState = .failed(reloadErr.message)
+                    self.allEntries = []
+                    self.displayedEntries = []
+                    self.tableView.reloadData()
+                    self.updateTableEmptyOrRecoveryState()
                     self.updateActionButtons()
                 }
                 let msg = successMessage(value)
@@ -1515,7 +1839,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 self.operationBar.stop(hide: true, finalStatus: msg, priority: .medium)
                 self.onArchiveModified?(url, msg)
             case .failure(let err):
-                self.isMutating = false
+                if self.activeOperation == .mutating {
+                    self.activeOperation = .none
+                }
                 self.mutationTask = nil
                 self.selectionSummaryLabel.isHidden = false
                 self.updateActionButtons()
@@ -1526,6 +1852,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     // MARK: - Testing Hooks
+
+    internal var loadStateForTesting: LoadState { loadState }
+    internal var activeOperationForTesting: ForegroundOperation { activeOperation }
+    internal var inlineStateContainerForTesting: NSView { inlineStateContainer }
+    internal var inlineStateCardForTesting: NSView { inlineStateCard }
+    internal var inlineStateTitleLabelForTesting: NSTextField { inlineStateTitleLabel }
+    internal var inlineStateMessageLabelForTesting: NSTextField { inlineStateMessageLabel }
+    internal var retryLoadButtonForTesting: GotooPillButton { retryLoadBtn }
+    internal var hasActiveTestTaskForTesting: Bool { testTask != nil }
 
     internal var isWritableArchiveForTesting: Bool { isWritableArchive }
     internal var isMutatingForTesting: Bool { isMutating }
@@ -1638,7 +1973,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
             tableView.selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
         }
         let selected = selectedArchiveEntries()
-        let busy = isMutating || isExtracting || isTesting || isLoadingEntries
+        let canInteract = activeOperation == .none && loadState == .loaded
 
         if isWritableArchive {
             let addItem = NSMenuItem(
@@ -1647,7 +1982,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
                 keyEquivalent: ""
             )
             addItem.target = self
-            addItem.isEnabled = !busy
+            addItem.isEnabled = canInteract
             menu.addItem(addItem)
 
             let folderItem = NSMenuItem(
@@ -1657,7 +1992,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
             )
             folderItem.keyEquivalentModifierMask = [.command, .shift]
             folderItem.target = self
-            folderItem.isEnabled = !busy
+            folderItem.isEnabled = canInteract
             menu.addItem(folderItem)
 
             let renameItem = NSMenuItem(
@@ -1667,7 +2002,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
             )
             renameItem.keyEquivalentModifierMask = [.command]
             renameItem.target = self
-            renameItem.isEnabled = !busy && selected.count == 1
+            renameItem.isEnabled = canInteract && selected.count == 1
             menu.addItem(renameItem)
 
             let deleteItem = NSMenuItem(
@@ -1677,7 +2012,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
             )
             deleteItem.keyEquivalentModifierMask = [.command]
             deleteItem.target = self
-            deleteItem.isEnabled = !busy && !selected.isEmpty
+            deleteItem.isEnabled = canInteract && !selected.isEmpty
             menu.addItem(deleteItem)
 
             menu.addItem(.separator())
@@ -1689,7 +2024,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
             keyEquivalent: ""
         )
         extractItem.target = self
-        extractItem.isEnabled = !busy && !selected.isEmpty
+        extractItem.isEnabled = canInteract && !selected.isEmpty
         menu.addItem(extractItem)
     }
 
@@ -1711,7 +2046,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
         proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return [] }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return [] }
         let urls = droppedLocalFileURLs(from: info)
         guard !urls.isEmpty else { return [] }
         if dropOperation == .on, let target = displayedEntries[safe: row], target.isDirectory {
@@ -1727,7 +2062,7 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
         row: Int,
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
-        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return false }
+        guard isWritableArchive, activeOperation == .none, loadState == .loaded else { return false }
         let urls = droppedLocalFileURLs(from: info)
         guard !urls.isEmpty else { return false }
         let targetDir: String
