@@ -40342,6 +40342,22 @@
         }
       }
     },
+    "hex.action.cancelSearch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
     "hex.action.copyASCII": {
       "localizations": {
         "en": {
@@ -40774,6 +40790,22 @@
         }
       }
     },
+    "hex.status.searchCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消搜索"
+          }
+        }
+      }
+    },
     "hex.status.searchFailed": {
       "localizations": {
         "en": {
@@ -40802,6 +40834,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在搜索…"
+          }
+        }
+      }
+    },
+    "hex.status.wrappedFoundAtOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match at 0x%llX (wrapped)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配位置 0x%llX（已回绕）"
+          }
+        }
+      }
+    },
+    "hex.tooltip.cancelSearch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel active byte search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消当前字节搜索"
           }
         }
       }
@@ -105714,6 +105778,1142 @@
         }
       }
     },
+    "cloud.accessibility.selected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选"
+          }
+        }
+      }
+    },
+    "cloud.accessibility.unselected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选"
+          }
+        }
+      }
+    },
+    "cloud.advanced.baseURLLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器地址"
+          }
+        }
+      }
+    },
+    "cloud.advanced.baseURLPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional custom server URL (leave blank for official default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选自定义服务器地址（留空使用官方默认地址）"
+          }
+        }
+      }
+    },
+    "cloud.advanced.baseURLPurpose": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom server URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义服务器地址"
+          }
+        }
+      }
+    },
+    "cloud.advanced.invalidBaseURLFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid custom server URL: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义服务器地址无效：%@"
+          }
+        }
+      }
+    },
+    "cloud.advanced.toggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Options (Custom Server URL)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级选项（自定义服务器地址）"
+          }
+        }
+      }
+    },
+    "cloud.advanced.validateBaseURLAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Validate custom server URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验自定义服务器地址"
+          }
+        }
+      }
+    },
+    "cloud.color.defaultOption": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认"
+          }
+        }
+      }
+    },
+    "cloud.color.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Location Color"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置颜色"
+          }
+        }
+      }
+    },
+    "cloud.dropbox.setupHintEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter your Dropbox App Key above to enable Sign In with Browser. Register this exact Redirect URI in the Dropbox App Console:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在上方填写 Dropbox App Key 以启用浏览器登录，并在 Dropbox 开发者控制台中注册以下精确回调地址："
+          }
+        }
+      }
+    },
+    "cloud.dropbox.setupHintReady": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make sure this exact Redirect URI is registered in your Dropbox App Console before signing in:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录前请确认已在 Dropbox 开发者控制台中注册以下精确回调地址："
+          }
+        }
+      }
+    },
+    "cloud.field.displayName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display Name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示名称"
+          }
+        }
+      }
+    },
+    "cloud.footer.cancelBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "cloud.footer.saveBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save & Connect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存并连接"
+          }
+        }
+      }
+    },
+    "cloud.footer.testQuotaBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test Connection & Quota"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试连接并读取配额"
+          }
+        }
+      }
+    },
+    "cloud.google.clientIDPlaceholderOptional": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional custom Client ID (leave blank for bundled default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选自定义 Client ID（留空使用内置配置）"
+          }
+        }
+      }
+    },
+    "cloud.google.clientIDPlaceholderRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required: Google Desktop App Client ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必填：Google 桌面应用 Client ID"
+          }
+        }
+      }
+    },
+    "cloud.google.clientSecretPlaceholderOptional": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional Client Secret (stored in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选 Client Secret（存系统钥匙串）"
+          }
+        }
+      }
+    },
+    "cloud.google.clientSecretPlaceholderRecommended": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recommended: Google Desktop App Client Secret (stored in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建议填写：Google 桌面应用 Client Secret（存系统钥匙串）"
+          }
+        }
+      }
+    },
+    "cloud.google.customOAuthToggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom OAuth Credentials (Optional, Uses Bundled Default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义登录凭据（可选，默认使用内置配置）"
+          }
+        }
+      }
+    },
+    "cloud.google.customOAuthToggleRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Google OAuth Credentials (Manual Setup Required)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 Google 登录凭据（当前构建需手动配置）"
+          }
+        }
+      }
+    },
+    "cloud.google.defaultName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My Google Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 Google Drive"
+          }
+        }
+      }
+    },
+    "cloud.google.guideMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build does not include bundled Google sign-in credentials. Create a Desktop App credential in Google Cloud Console and enter the Client ID and Client Secret below:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前构建未内置 Google 登录配置。请前往 Google Cloud Console 创建「桌面应用」凭据，并填入下方应用 ID 与密钥："
+          }
+        }
+      }
+    },
+    "cloud.google.namePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. My Google Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：我的 Google Drive"
+          }
+        }
+      }
+    },
+    "cloud.google.setupGuideBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Google Cloud Console ↗"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Google Cloud Console 创建凭据 ↗"
+          }
+        }
+      }
+    },
+    "cloud.google.status.authFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google authorization failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 授权失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.google.status.fetchingQuota": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorized. Fetching Google Drive storage quota…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权成功，正在读取 Google Drive 配额…"
+          }
+        }
+      }
+    },
+    "cloud.google.status.missingClientID": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a custom Google OAuth Client ID (Desktop App credential) first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先填写自定义 Google OAuth Client ID（桌面应用凭据）"
+          }
+        }
+      }
+    },
+    "cloud.google.status.openingBrowser": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opening browser to sign in to Google…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打开浏览器登录 Google 账号…"
+          }
+        }
+      }
+    },
+    "cloud.google.status.quotaWarningFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Authorization token received, but quota check failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已获取授权令牌，但读取配额失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.google.status.signInOrTokenRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please sign in with Google in your browser or enter an access token first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在浏览器中完成 Google 登录，或在备用选项中填写访问凭证"
+          }
+        }
+      }
+    },
+    "cloud.google.status.verifiedSuccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Google Drive authorized and verified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Google Drive 授权并验证成功"
+          }
+        }
+      }
+    },
+    "cloud.oauth.cancelAuthorization": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Authorization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消授权"
+          }
+        }
+      }
+    },
+    "cloud.oauth.copiedRedirectURIFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied Redirect URI: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制回调地址：%@"
+          }
+        }
+      }
+    },
+    "cloud.oauth.copyRedirectURI": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
+    "cloud.oauth.copyRedirectURIA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Redirect URI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制回调地址"
+          }
+        }
+      }
+    },
+    "cloud.oauth.error.portInUseFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local OAuth callback port %lld is already in use. Close any other app or sign-in using port %lld and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 OAuth 回调端口 %lld 已被占用。请关闭占用端口 %lld 的其他应用或登录流程后重试。"
+          }
+        }
+      }
+    },
+    "cloud.oauth.redirectURILabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redirect URI:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回调地址："
+          }
+        }
+      }
+    },
+    "cloud.oauth.requiredScopesFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required permissions: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所需权限：%@"
+          }
+        }
+      }
+    },
+    "cloud.oauth.status.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authorization cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消授权"
+          }
+        }
+      }
+    },
+    "cloud.onedrive.setupHintEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter your Application (Client) ID above to enable Sign In with Browser. Register this exact Redirect URI in Microsoft Entra:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在上方填写应用程序（客户端）ID 以启用浏览器登录，并在 Microsoft Entra 中注册以下精确回调地址："
+          }
+        }
+      }
+    },
+    "cloud.onedrive.setupHintReady": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make sure this exact Redirect URI is registered in Microsoft Entra before signing in:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录前请确认已在 Microsoft Entra 中注册以下精确回调地址："
+          }
+        }
+      }
+    },
+    "cloud.pan123.accessTokenPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional: paste access token directly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选：直接粘贴访问凭证"
+          }
+        }
+      }
+    },
+    "cloud.pan123.clientIDPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "123Pan Open Platform App ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "123云盘开放平台应用 ID"
+          }
+        }
+      }
+    },
+    "cloud.pan123.clientSecretPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "123Pan Open Platform App Secret (stored in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "123云盘开放平台应用密钥（安全保存在系统钥匙串）"
+          }
+        }
+      }
+    },
+    "cloud.pan123.defaultName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My 123Pan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的 123云盘"
+          }
+        }
+      }
+    },
+    "cloud.pan123.manualTokenToggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter Access Token Manually (Advanced)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动填写访问凭证（高级）"
+          }
+        }
+      }
+    },
+    "cloud.pan123.namePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. My 123Pan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：我的 123云盘"
+          }
+        }
+      }
+    },
+    "cloud.pan123.setupGuideBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How to Get 123Pan Open Platform Credentials ↗"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如何获取 123云盘开放平台凭据 ↗"
+          }
+        }
+      }
+    },
+    "cloud.pan123.signInAndTestBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign In & Test Connection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录并测试连接"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.authBeforeSaveFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authentication before saving failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存前认证失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.authFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "123Pan authentication failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "123云盘认证失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.credentialsOrTokenRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter 123Pan App ID and Secret, or provide an access token"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先填写 123云盘应用 ID 与密钥，或填写访问凭证"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.fetchingQuota": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed in. Fetching storage quota…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录成功，正在读取云盘空间配额…"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.missingCredentials": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter 123Pan Client ID and Client Secret first (see guide above)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先填写 123云盘 Client ID 与 Client Secret（可点击上方指南前往 123云盘开放平台申请）"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.quotaWarningFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Credentials valid, but quota check failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 登录凭证有效，但读取空间配额失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.verifiedSuccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 123Pan connected and verified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 123云盘连接并验证成功"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.verifying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying 123Pan account credentials…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在验证 123云盘账号信息…"
+          }
+        }
+      }
+    },
+    "cloud.pan123.status.verifyingBeforeSave": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying 123Pan credentials and saving…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在验证 123云盘凭据并保存…"
+          }
+        }
+      }
+    },
+    "cloud.quota.summaryFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@Used %@ / Total %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@已用 %@ / 总计 %@"
+          }
+        }
+      }
+    },
+    "cloud.quota.unlimited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlimited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未限制"
+          }
+        }
+      }
+    },
+    "cloud.status.connectedAccountFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected cloud drive: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接云盘：%@"
+          }
+        }
+      }
+    },
+    "cloud.status.googleUnconfiguredWarning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This build has no bundled Google OAuth config. Enter custom credentials first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前构建未内置 Google 登录配置，请先填写自定义凭据"
+          }
+        }
+      }
+    },
+    "cloud.status.loadedAccountFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loaded account \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加载账号「%@」"
+          }
+        }
+      }
+    },
+    "cloud.status.loadedCredentialsPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account credentials loaded. You can test the connection or re-authorize."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加载账号凭据，可测试连接或重新授权"
+          }
+        }
+      }
+    },
+    "cloud.status.missingCredentialsWarning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account credentials are missing. Please re-authorize."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号凭据缺失，请重新授权"
+          }
+        }
+      }
+    },
+    "cloud.status.quotaFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection test failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接测试失败：%@"
+          }
+        }
+      }
+    },
+    "cloud.status.quotaSuccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Connection verified and quota loaded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 连接正常，配额读取成功"
+          }
+        }
+      }
+    },
+    "cloud.status.selectProviderPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a cloud drive provider and complete authorization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择云盘服务并完成授权连接"
+          }
+        }
+      }
+    },
+    "cloud.status.testingQuota": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testing connection and fetching quota…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测试连接并读取配额…"
+          }
+        }
+      }
+    },
     "archiveInspector.a11y.directoryCountFormat": {
       "localizations": {
         "en": {
@@ -105922,1014 +107122,6 @@
         }
       }
     },
-    "cloud.drive.advanced_toggle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced Options (Custom Server URL)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高级选项（自定义服务器地址）"
-          }
-        }
-      }
-    },
-    "cloud.drive.custom_base_url_purpose": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Custom server URL"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义服务器地址"
-          }
-        }
-      }
-    },
-    "cloud.drive.default_name.google": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "My Google Drive"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "我的 Google Drive"
-          }
-        }
-      }
-    },
-    "cloud.drive.default_name.pan123": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "My 123Pan"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "我的 123云盘"
-          }
-        }
-      }
-    },
-    "cloud.drive.display_name_label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Display Name"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示名称"
-          }
-        }
-      }
-    },
-    "cloud.drive.google_custom_oauth_toggle_manual": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Custom Google OAuth Credentials (manual setup required for this build)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义 Google 登录凭据（当前构建需手动配置）"
-          }
-        }
-      }
-    },
-    "cloud.drive.google_custom_oauth_toggle_optional": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Custom OAuth Credentials (Optional, uses built-in config by default)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义登录凭据（可选，默认使用内置配置）"
-          }
-        }
-      }
-    },
-    "cloud.drive.google_manual_toggle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter Access Token Manually (Fallback)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "手动填写访问凭证（备用）"
-          }
-        }
-      }
-    },
-    "cloud.drive.google_oauth_btn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign In & Authorize in Browser"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用浏览器登录并授权"
-          }
-        }
-      }
-    },
-    "cloud.drive.google_oauth_guide_btn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Google Cloud Console to Create Credentials ↗"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 Google Cloud Console 创建凭据 ↗"
-          }
-        }
-      }
-    },
-    "cloud.drive.google_oauth_guide_label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This build does not include a built-in Google sign-in config. Create a Desktop App credential in Google Cloud Console and enter the Client ID and Client Secret below:"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前构建未内置 Google 登录配置。请前往 Google Cloud Console 创建「桌面应用」凭据，并填入下方应用 ID 与密钥："
-          }
-        }
-      }
-    },
-    "cloud.drive.label.access_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Access Token"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.label.refresh_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refresh Token"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刷新凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.label.server_url": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Server URL"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "服务器地址"
-          }
-        }
-      }
-    },
-    "cloud.drive.location_color": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Location Color"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "位置颜色"
-          }
-        }
-      }
-    },
-    "cloud.drive.pan_auth_btn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign In & Test Connection"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录并测试连接"
-          }
-        }
-      }
-    },
-    "cloud.drive.pan_guide_btn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "How to Get 123Pan Open Platform Credentials ↗"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "如何获取 123云盘开放平台凭据 ↗"
-          }
-        }
-      }
-    },
-    "cloud.drive.pan_manual_toggle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter Access Token Manually (Advanced)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "手动填写访问凭证（高级）"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.access_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paste access token directly"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "直接粘贴访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.custom_base_url": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional custom server URL (leave blank for official default)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选自定义服务器地址（留空使用官方默认地址）"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.google_client_id_optional": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional custom Client ID (leave blank for built-in config)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选自定义 Client ID（留空使用内置配置）"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.google_client_id_required": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Required: Google Desktop App Client ID"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "必填：Google 桌面应用 Client ID"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.google_client_secret_optional": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional Client Secret (stored in Keychain)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选 Client Secret（存系统钥匙串）"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.google_client_secret_recommended": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recommended: Google Desktop App Client Secret (stored in Keychain)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "建议填写：Google 桌面应用 Client Secret（存系统钥匙串）"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.google_name": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g. My Google Drive"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如：我的 Google Drive"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.pan123_access_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional: paste access token directly"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选：直接粘贴访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.pan123_client_id": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "123Pan Open Platform App ID"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "123云盘开放平台应用 ID"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.pan123_client_secret": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "123Pan Open Platform App Secret (stored securely in Keychain)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "123云盘开放平台应用密钥（安全保存在系统钥匙串）"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.pan123_name": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e.g. My 123Pan"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "例如：我的 123云盘"
-          }
-        }
-      }
-    },
-    "cloud.drive.placeholder.refresh_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Optional: long-lived refresh token"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可选：长期刷新凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.quota_unlimited": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlimited"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未限制"
-          }
-        }
-      }
-    },
-    "cloud.drive.quota_usage": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@Used %@ / Total %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@已用 %@ / 总计 %@"
-          }
-        }
-      }
-    },
-    "cloud.drive.save_connect_btn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save & Connect"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存并连接"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.connected": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected cloud drive: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已连接云盘：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.connection_ok": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Connected and quota fetched"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 连接正常，配额读取成功"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.connection_test_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connection test failed: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接测试失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_auth_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google authorization failed: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google 授权失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_auth_verified": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Google Drive authorized and verified"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Google Drive 授权并验证成功"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_click_login_or_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Click “Sign In & Authorize in Browser” first, or enter an access token under Advanced Options"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先点击「在浏览器中登录 Google」，或在高级选项中填写访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_client_id_missing": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter a custom Google OAuth Client ID (Desktop App credential) first"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先填写自定义 Google OAuth Client ID（桌面应用凭据）"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_fetching_quota": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Authorized; fetching Google Drive quota…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "授权成功，正在读取 Google Drive 配额…"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_login_or_token_required": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in via browser first, or enter an access token under Advanced Options"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先在浏览器中完成登录，或在高级选项中填写访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_opening_browser": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Opening browser to sign in to Google…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在打开浏览器登录 Google 账号…"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.google_quota_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Access token acquired, but failed to fetch quota: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 已获取授权令牌，但读取配额失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.invalid_custom_url": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid custom server URL: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义服务器地址无效：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.loaded_account": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loaded account “%@”"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已加载账号「%@」"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.loaded_credentials": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Account credentials loaded; test connection or re-authorize"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已加载账号凭据，可测试连接或重新授权"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.missing_bundled_google": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No built-in Google sign-in config in this build; enter custom credentials first"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前构建未内置 Google 登录配置，请先填写自定义凭据"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.missing_credentials": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Account credentials missing; please re-authorize"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "账号凭据缺失，请重新授权"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_auth_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "123Pan authentication failed: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "123云盘认证失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_auth_verified": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 123Pan connected and verified"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 123云盘连接并验证成功"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_credentials_missing": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter your 123Pan Client ID and Client Secret first (see the guide above to apply on 123Pan Open Platform)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先填写 123云盘 Client ID 与 Client Secret（可点击上方指南前往 123云盘开放平台申请）"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_enter_id_or_token": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter 123Pan App ID and Secret, or enter an access token"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请填写 123云盘应用 ID 与密钥，或填写访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_fetching_quota": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Signed in; fetching cloud storage quota…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录成功，正在读取云盘空间配额…"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_id_or_token_required": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter 123Pan App ID and Secret first, or enter an access token"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先填写 123云盘应用 ID 与密钥，或填写访问凭证"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_quota_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Credentials valid, but failed to fetch quota: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 登录凭证有效，但读取空间配额失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_verifying": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verifying 123Pan account…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在验证 123云盘账号信息…"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.pan123_verifying_and_saving": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verifying 123Pan credentials and saving…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在验证 123云盘凭据并保存…"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.save_auth_failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Authentication failed before saving: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存前认证失败：%@"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.select_provider": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select a cloud service and complete authorization"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请选择云盘服务并完成授权连接"
-          }
-        }
-      }
-    },
-    "cloud.drive.status.testing_connection": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Testing connection and fetching quota…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在测试连接并读取配额…"
-          }
-        }
-      }
-    },
-    "cloud.drive.test_quota_btn": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Test Connection & Fetch Quota"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "测试连接并读取配额"
-          }
-        }
-      }
-    },
-    "cloud.drive.validate_custom_base_url_action": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Validate custom server URL"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "校验自定义服务器地址"
-          }
-        }
-      }
-    },
     "common.accessibility.partially_selected": {
       "localizations": {
         "en": {
@@ -106974,22 +107166,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "未选"
-          }
-        }
-      }
-    },
-    "common.default": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Default"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "默认"
           }
         }
       }

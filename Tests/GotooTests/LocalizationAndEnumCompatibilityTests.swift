@@ -747,8 +747,8 @@ struct LocalizationAndEnumCompatibilityTests {
             ("archiveInspector.extractAll", "Extract All", "全部解压"),
             ("archiveInspector.status.queuedExtractAll", "Queued full archive extraction", "已将全量解压加入任务队列"),
             // Wave 6B: CloudDriveWindowController
-            ("cloud.drive.location_color", "Location Color", "位置颜色"),
-            ("cloud.drive.save_connect_btn", "Save & Connect", "保存并连接"),
+            ("cloud.color.label", "Location Color", "位置颜色"),
+            ("cloud.footer.saveBtn", "Save & Connect", "保存并连接"),
             // Wave 6B: ExtraToolWindows (FileInfoWindowController)
             ("fileInfo.section.permissions", "Permissions", "读写权限"),
             ("fileInfo.action.calculate_hash", "Calculate Hash…", "计算哈希…"),
@@ -774,7 +774,7 @@ struct LocalizationAndEnumCompatibilityTests {
             ("timeline.summary.batchesFormat", ["%lld"]),
             ("fileTools.hash.completedSummaryFormat", ["%@"]),
             ("archiveInspector.status.extractedToFormat", ["%lld", "%@"]),
-            ("cloud.drive.quota_usage", ["%@", "%@", "%@"]),
+            ("cloud.quota.summaryFormat", ["%@", "%@", "%@"]),
             ("fileInfo.size.multi_total", ["%@", "%lld", "%lld"]),
             ("fontPicker.count.matchedFormat", ["%lld", "%lld"]),
             ("spatial.canvas.relation_subtitle", ["%lld", "%%", "%@"]),

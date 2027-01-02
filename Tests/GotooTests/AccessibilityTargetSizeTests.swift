@@ -440,10 +440,21 @@ struct AccessibilityTargetSizeTests {
         googleContent.layoutSubtreeIfNeeded()
         assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
 
+        // 3b. Dropbox OAuth provider targets
+        googleWC.selectProviderForTesting(.dropbox)
+        googleContent.layoutSubtreeIfNeeded()
+        assertStackedButtonsNonOverlapping(googleWC.disclosureAndGuideButtonsForTesting, in: googleContent)
+        let copyRect = googleWC.oauthCopyRedirectURIButtonForTesting.convert(
+            googleWC.oauthCopyRedirectURIButtonForTesting.bounds,
+            to: googleContent
+        )
+        #expect(copyRect.width >= DesignTokens.minPointerTarget)
+        #expect(copyRect.height >= DesignTokens.minPointerTarget)
+
         // 4. Color picker radio group & 24x24pt GotooHoverButton swatches
         let stack = googleWC.colorPickerStackForTesting
         #expect(stack.accessibilityRole() == .radioGroup)
-        #expect(stack.accessibilityLabel() == GotooL10n.text("cloud.drive.location_color", defaultValue: "Location Color"))
+        #expect(stack.accessibilityLabel() == GotooL10n.text("cloud.color.label", defaultValue: "Location Color"))
         #expect(stack.spacing >= DesignTokens.compactControlGap)
         #expect(stack.frame.height >= DesignTokens.minPointerTarget)
 
@@ -459,6 +470,8 @@ struct AccessibilityTargetSizeTests {
             #expect(swatchFrames[i].minX >= swatchFrames[i - 1].maxX - 0.5)
         }
 
+        let selectedValue = GotooL10n.text("cloud.accessibility.selected", defaultValue: "Selected")
+        let unselectedValue = GotooL10n.text("cloud.accessibility.unselected", defaultValue: "Not Selected")
         let firstHex = try #require(LocationColorPalette.options.first?.hex)
         googleWC.selectColorForTesting(firstHex)
         for item in colorItems {
@@ -469,8 +482,6 @@ struct AccessibilityTargetSizeTests {
                 let expectedMatch = (hex.caseInsensitiveCompare(firstHex) == .orderedSame)
                 #expect(hoverBtn.state == (expectedMatch ? .on : .off))
                 #expect(hoverBtn.tagSelectionState == (expectedMatch ? .on : .off))
-                let selectedValue = GotooL10n.text("common.accessibility.selected", defaultValue: "Selected")
-                let unselectedValue = GotooL10n.text("common.accessibility.unselected", defaultValue: "Not selected")
                 #expect((hoverBtn.accessibilityValue() as? String) == (expectedMatch ? selectedValue : unselectedValue))
             }
         }

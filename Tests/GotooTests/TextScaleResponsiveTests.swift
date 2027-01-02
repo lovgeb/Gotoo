@@ -310,6 +310,8 @@ struct TextScaleResponsiveTests {
         assertNoVerticalOverlap(cloudWC.disclosureAndGuideButtonsForTesting)
 
         // Verify color swatches remain accessible and update selected value
+        let selectedValue = GotooL10n.text("cloud.accessibility.selected", defaultValue: "Selected")
+        let unselectedValue = GotooL10n.text("cloud.accessibility.unselected", defaultValue: "Not Selected")
         let targetHex = try #require(LocationColorPalette.options.last?.hex)
         cloudWC.selectColorForTesting(targetHex)
         for item in cloudWC.colorPickerButtonsForTesting {
@@ -317,8 +319,6 @@ struct TextScaleResponsiveTests {
             #expect(!label.isEmpty)
             if let hex = item.hex {
                 let isSelected = (hex.caseInsensitiveCompare(targetHex) == .orderedSame)
-                let selectedValue = GotooL10n.text("common.accessibility.selected", defaultValue: "Selected")
-                let unselectedValue = GotooL10n.text("common.accessibility.unselected", defaultValue: "Not selected")
                 #expect((item.button.accessibilityValue() as? String) == (isSelected ? selectedValue : unselectedValue))
             }
         }

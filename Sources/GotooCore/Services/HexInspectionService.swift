@@ -290,17 +290,20 @@ public enum HexInspectionService {
 
     /// Streams chunks of a local regular file on `BlockingIOExecutor` using a single opened
     /// file descriptor (`POSIXRegularFileIO.withOpenedRegularFileNoFollow`) and returns the
-    /// first byte offset >= `startingAt` matching `pattern`, or `nil` if not found.
+    /// first byte offset `>= startingAt` (and `< endingBefore` when specified) matching `pattern`,
+    /// or `nil` if not found.
     public static func searchBytes(
         in url: URL,
         pattern: [UInt8],
         startingAt startOffset: Int64 = 0,
+        endingBefore endOffset: Int64? = nil,
         chunkSize: Int = defaultSearchChunkSize
     ) async throws -> Int64? {
         try await searchBytes(
             in: url,
             pattern: pattern,
             startingAt: startOffset,
+            endingBefore: endOffset,
             chunkSize: chunkSize,
             onChunkReadForTesting: nil
         )
@@ -310,6 +313,7 @@ public enum HexInspectionService {
         in url: URL,
         pattern: [UInt8],
         startingAt startOffset: Int64 = 0,
+        endingBefore endOffset: Int64? = nil,
         chunkSize: Int = defaultSearchChunkSize,
         onChunkReadForTesting: (@Sendable () -> Void)?
     ) async throws -> Int64? {
@@ -327,6 +331,7 @@ public enum HexInspectionService {
                     in: url,
                     pattern: pattern,
                     startingAt: startOffset,
+                    endingBefore: endOffset,
                     effectiveChunkSize: effectiveChunkSize,
                     isCancelled: { taskCancelled.withLock { $0 } },
                     onChunkReadForTesting: onChunkReadForTesting
@@ -341,6 +346,7 @@ public enum HexInspectionService {
         in url: URL,
         pattern: [UInt8],
         startingAt startOffset: Int64,
+        endingBefore endOffset: Int64?,
         effectiveChunkSize: Int,
         isCancelled: () -> Bool,
         onChunkReadForTesting: (() -> Void)?
@@ -355,25 +361,36 @@ public enum HexInspectionService {
             guard startOffset <= fileSize else {
                 throw POSIXRegularFileIO.ReadError.invalidRange
             }
-            if startOffset == fileSize {
+            let effectiveEndOffset = endOffset.map { min(fileSize, $0) } ?? fileSize
+            if startOffset >= effectiveEndOffset {
                 return nil
+            }
+
+            let readLimit: Int64
+            if endOffset != nil {
+                let remainingAfterEnd = fileSize - effectiveEndOffset
+                readLimit = effectiveEndOffset + min(remainingAfterEnd, Int64(overlap))
+            } else {
+                readLimit = fileSize
             }
 
             var buffer = [UInt8](repeating: 0, count: overlap + effectiveChunkSize)
             var currentOffset = startOffset
             var validPrefixCount = 0
 
-            while currentOffset < fileSize {
+            while currentOffset < readLimit {
                 if isCancelled() {
                     throw CancellationError()
                 }
                 onChunkReadForTesting?()
 
+                let remaining = readLimit - currentOffset
+                let readLength = Int(min(Int64(effectiveChunkSize), remaining))
                 let bytesRead = try buffer.withUnsafeMutableBytes { rawBuffer -> Int in
                     guard let base = rawBuffer.baseAddress else { return 0 }
                     let slice = UnsafeMutableRawBufferPointer(
                         start: base.advanced(by: validPrefixCount),
-                        count: effectiveChunkSize
+                        count: readLength
                     )
                     return try file.pread(at: currentOffset, into: slice)
                 }
@@ -386,11 +403,12 @@ public enum HexInspectionService {
                 let windowStartOffset = currentOffset - Int64(validPrefixCount)
 
                 if let matchIndex = indexOfSubsequence(pattern, in: buffer[0..<windowCount]) {
-                    return windowStartOffset + Int64(matchIndex)
+                    let matchOffset = windowStartOffset + Int64(matchIndex)
+                    return matchOffset < effectiveEndOffset ? matchOffset : nil
                 }
 
                 currentOffset += Int64(bytesRead)
-                if currentOffset >= fileSize {
+                if currentOffset >= readLimit {
                     return nil
                 }
 
@@ -420,10 +438,17 @@ public enum HexInspectionService {
         query: String,
         mode: SearchMode,
         startingAt startOffset: Int64 = 0,
+        endingBefore endOffset: Int64? = nil,
         chunkSize: Int = defaultSearchChunkSize
     ) async throws -> Int64? {
         guard let pattern = targetBytes(for: query, mode: mode) else { return nil }
-        return try await searchBytes(in: url, pattern: pattern, startingAt: startOffset, chunkSize: chunkSize)
+        return try await searchBytes(
+            in: url,
+            pattern: pattern,
+            startingAt: startOffset,
+            endingBefore: endOffset,
+            chunkSize: chunkSize
+        )
     }
 
     private static func indexOfSubsequence(_ needle: [UInt8], in haystack: ArraySlice<UInt8>) -> Int? {
