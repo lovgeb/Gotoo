@@ -311,8 +311,19 @@ public enum InWindowPeekPolicy {
     }
 
     /// Returns whether the top action bar should collapse labeled buttons into icon-only controls.
-    public static func shouldCollapseActionBar(cardWidth: CGFloat) -> Bool {
-        cardWidth < narrowActionBarThreshold
+    public static func shouldCollapseActionBar(
+        cardWidth: CGFloat,
+        textScale: CGFloat = 1.0,
+        requiredExpandedWidth: CGFloat? = nil
+    ) -> Bool {
+        let scaledThreshold = ceil(narrowActionBarThreshold * DesignTokens.clampedTextScale(textScale))
+        if cardWidth < scaledThreshold {
+            return true
+        }
+        if let requiredExpandedWidth {
+            return requiredExpandedWidth > cardWidth
+        }
+        return false
     }
 
     /// Formats the bottom counter (`N of M`).
@@ -623,7 +634,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     private let filmstripDivider = HairlineView(frame: .zero)
     private let filmstripContainer = NSView(frame: .zero)
     private let filmstripScrollView = NSScrollView(frame: .zero)
-    private let filmstripCollectionView = NSCollectionView(frame: .zero)
+    private let filmstripCollectionView = PeekFilmstripCollectionView(frame: .zero)
 
     // Bottom stepping bar
     private let bottomDivider = HairlineView(frame: .zero)
@@ -665,8 +676,14 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         [openBtn, openWithBtn, shareBtn, addToHubBtn, revealBtn, infoBtn]
     }
     internal var sizingModeButtonForTesting: GotooPillButton { sizingModeBtn }
+    internal var closeButtonForTesting: GotooPillButton { closeBtn }
+    internal var visibleTopBarButtonsInVisualOrderForTesting: [GotooPillButton] {
+        trailingTopBarButtons.reversed().filter { !$0.isHidden }
+    }
     internal var filmstripContainerForTesting: NSView { filmstripContainer }
     internal var filmstripCollectionViewForTesting: NSCollectionView { filmstripCollectionView }
+    internal var isFilmstripKeyboardFocusedForTesting: Bool { filmstripCollectionView.isKeyboardFocused }
+    internal var filmstripShowsKeyboardFocusRingForTesting: Bool { filmstripCollectionView.showsKeyboardFocusRing }
     internal var filmstripEntriesForTesting: [FileEntry] { filmstripEntries }
     internal var stepPreviousButtonForTesting: GotooPillButton { stepPrevBtn }
     internal var stepNextButtonForTesting: GotooPillButton { stepNextBtn }
@@ -795,17 +812,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         hexToggleBtn.isHidden = true
 
         topBar.addSubview(titleLabel)
-        topBar.addSubview(sizingModeBtn)
-        topBar.addSubview(hexToggleBtn)
-        topBar.addSubview(markdownSourceBtn)
-        topBar.addSubview(markdownEditBtn)
-        topBar.addSubview(openBtn)
-        topBar.addSubview(openWithBtn)
-        topBar.addSubview(shareBtn)
-        topBar.addSubview(addToHubBtn)
-        topBar.addSubview(revealBtn)
-        topBar.addSubview(infoBtn)
-        topBar.addSubview(closeBtn)
+        for button in trailingTopBarButtons.reversed() {
+            topBar.addSubview(button)
+        }
 
         // Content host
         quickLookSurface.onNavigationKeyDown = { [weak self] event in
@@ -896,6 +905,9 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             PeekFilmstripItem.self,
             forItemWithIdentifier: PeekFilmstripItem.reuseIdentifier
         )
+        filmstripCollectionView.onKeyboardFocusChanged = { [weak self] _ in
+            self?.updateFilmstripKeyboardFocusIndicators()
+        }
 
         filmstripScrollView.documentView = filmstripCollectionView
         filmstripScrollView.hasHorizontalScroller = true
@@ -941,11 +953,16 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
 
     // MARK: - Key-View Loop & Announcements
 
+    internal var keyViewLoopRootsForContainer: [NSView] {
+        [topBar, contentHost, infoDrawerScroll, filmstripContainer, bottomBar]
+    }
+
     @discardableResult
     public func rebuildKeyViewLoop() -> [NSView] {
         let loop = GotooKeyViewLoop.rebuild(
             in: window,
-            orderedRoots: [self],
+            orderedRoots: keyViewLoopRootsForContainer,
+            allowZeroAlphaSubtrees: [topBar],
             preferredInitialFirstResponder: self
         )
         if let firstControl = loop.first, firstControl !== self {
@@ -1023,15 +1040,27 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         isSyncingFilmstripSelection = true
         filmstripCollectionView.selectionIndexPaths = [ip]
         isSyncingFilmstripSelection = false
+        let showFocusRing = filmstripCollectionView.showsKeyboardFocusRing
         for visibleIP in filmstripCollectionView.indexPathsForVisibleItems() {
             if let cell = filmstripCollectionView.item(at: visibleIP) as? PeekFilmstripItem,
                 let entry = filmstripEntries[safe: visibleIP.item]
             {
-                cell.updateSelected(visibleIP == ip, entry: entry)
+                let isSelectedItem = visibleIP == ip
+                cell.updateSelected(isSelectedItem, entry: entry, keyboardFocused: showFocusRing && isSelectedItem)
             }
         }
         if scrollIntoView {
             filmstripCollectionView.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
+        }
+    }
+
+    private func updateFilmstripKeyboardFocusIndicators() {
+        let showFocusRing = filmstripCollectionView.showsKeyboardFocusRing
+        let selectedIPs = filmstripCollectionView.selectionIndexPaths
+        for visibleIP in filmstripCollectionView.indexPathsForVisibleItems() {
+            if let cell = filmstripCollectionView.item(at: visibleIP) as? PeekFilmstripItem {
+                cell.setKeyboardFocused(showFocusRing && selectedIPs.contains(visibleIP))
+            }
         }
     }
 
@@ -1861,25 +1890,147 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         return NSSize(width: side, height: side)
     }
 
-    internal var currentChromeHeight: CGFloat {
-        let topBtnH = scaledTopBarButtonHeight()
+    private var collapsibleTopBarButtons: [GotooPillButton] {
+        [
+            hexToggleBtn,
+            markdownSourceBtn,
+            markdownEditBtn,
+            openBtn,
+            openWithBtn,
+            shareBtn,
+            addToHubBtn,
+            revealBtn,
+            sizingModeBtn,
+            infoBtn,
+        ]
+    }
+
+    private struct TopBarLayoutMetrics {
+        let shouldCollapse: Bool
+        let wrapsButtons: Bool
+        let buttonHeight: CGFloat
+        let titleRowHeight: CGFloat
+        let totalHeight: CGFloat
+        let buttonRows: [[(button: GotooPillButton, width: CGFloat)]]
+    }
+
+    private func measuredTopBarButtonSize(for button: GotooPillButton, compactIconOnly: Bool) -> NSSize {
+        let effectiveCompact = (button === closeBtn) ? true : compactIconOnly
+        if button.compactIconOnly == effectiveCompact {
+            return button.intrinsicContentSize
+        }
+        let previous = button.compactIconOnly
+        button.compactIconOnly = effectiveCompact
+        let size = button.intrinsicContentSize
+        button.compactIconOnly = previous
+        return size
+    }
+
+    private func resolvedTopBarLayoutMetrics(forWidth width: CGFloat, applyCompactState: Bool) -> TopBarLayoutMetrics {
+        let visibleTrailing = trailingTopBarButtons.filter { !$0.isHidden }
+        let gap: CGFloat = 6
+        let horizontalPad: CGFloat = 12
+        let titleX: CGFloat = 14
+        let titleGap: CGFloat = 8
+        let minTitleWidth: CGFloat = max(100, DesignTokens.scaledDimension(80))
+        let baseBtnH = DesignTokens.scaledDimension(24)
+
+        let expandedIntrinsicSizes = visibleTrailing.map { measuredTopBarButtonSize(for: $0, compactIconOnly: false) }
+        let expandedBtnH = max(baseBtnH, expandedIntrinsicSizes.map { ceil($0.height) }.max() ?? baseBtnH)
+        let expandedButtonsWidth: CGFloat =
+            expandedIntrinsicSizes.reduce(0) { partial, size in
+                partial + max(DesignTokens.minPointerTargetSize, max(expandedBtnH, ceil(size.width)))
+            } + gap * CGFloat(max(0, visibleTrailing.count - 1))
+        let requiredExpandedWidth = titleX + minTitleWidth + titleGap + expandedButtonsWidth + horizontalPad
+
+        let shouldCollapse = InWindowPeekPolicy.shouldCollapseActionBar(
+            cardWidth: width,
+            textScale: DesignTokens.activeTextScale,
+            requiredExpandedWidth: requiredExpandedWidth
+        )
+        if applyCompactState {
+            if isActionBarCompactIconOnly != shouldCollapse {
+                isActionBarCompactIconOnly = shouldCollapse
+            }
+            for btn in collapsibleTopBarButtons {
+                btn.compactIconOnly = shouldCollapse
+            }
+        }
+
+        let resolvedSizes = visibleTrailing.map { measuredTopBarButtonSize(for: $0, compactIconOnly: shouldCollapse) }
+        let btnH = max(baseBtnH, resolvedSizes.map { ceil($0.height) }.max() ?? baseBtnH)
+        let resolvedWidths: [(button: GotooPillButton, width: CGFloat)] = zip(visibleTrailing, resolvedSizes).map { button, size in
+            (button, max(DesignTokens.minPointerTargetSize, max(btnH, ceil(size.width))))
+        }
+        let totalButtonsWidth: CGFloat =
+            resolvedWidths.reduce(0) { $0 + $1.width } + gap * CGFloat(max(0, resolvedWidths.count - 1))
+        let singleRowNeededWidth = titleX + minTitleWidth + titleGap + totalButtonsWidth + horizontalPad
+        let wrapsButtons = !resolvedWidths.isEmpty && singleRowNeededWidth > width
+
         let titleFloor = Self.lineHeightFloor(for: titleLabel, fallbackFont: DesignTokens.fontTitle(13.0), extraPadding: 8)
-        let topH = max(DesignTokens.scaledDimension(40), max(titleFloor, topBtnH + 12))
+        let singleRowHeight = max(DesignTokens.scaledDimension(40), max(titleFloor, btnH + 12))
+
+        if !wrapsButtons {
+            return TopBarLayoutMetrics(
+                shouldCollapse: shouldCollapse,
+                wrapsButtons: false,
+                buttonHeight: btnH,
+                titleRowHeight: singleRowHeight,
+                totalHeight: singleRowHeight,
+                buttonRows: [resolvedWidths]
+            )
+        }
+
+        let maxRowWidth = max(btnH, width - horizontalPad * 2)
+        var rows: [[(button: GotooPillButton, width: CGFloat)]] = []
+        var currentRow: [(button: GotooPillButton, width: CGFloat)] = []
+        var currentRowWidth: CGFloat = 0
+
+        for item in resolvedWidths.reversed() {
+            let nextWidth = currentRow.isEmpty ? item.width : (currentRowWidth + gap + item.width)
+            if !currentRow.isEmpty && nextWidth > maxRowWidth {
+                rows.append(currentRow)
+                currentRow = [item]
+                currentRowWidth = item.width
+            } else {
+                currentRow.append(item)
+                currentRowWidth = nextWidth
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        let titleRowH = max(DesignTokens.scaledDimension(26), titleFloor)
+        let verticalPad: CGFloat = 6
+        let rowGap: CGFloat = 6
+        let buttonRowsH = CGFloat(rows.count) * btnH + CGFloat(max(0, rows.count - 1)) * rowGap
+        let totalHeight = max(singleRowHeight, verticalPad + titleRowH + rowGap + buttonRowsH + verticalPad)
+        return TopBarLayoutMetrics(
+            shouldCollapse: shouldCollapse,
+            wrapsButtons: true,
+            buttonHeight: btnH,
+            titleRowHeight: titleRowH,
+            totalHeight: totalHeight,
+            buttonRows: rows
+        )
+    }
+
+    internal var currentChromeHeight: CGFloat {
+        let referenceWidth: CGFloat
+        if mainCard.contentContainer.bounds.width > 40 {
+            referenceWidth = mainCard.contentContainer.bounds.width
+        } else if bounds.width > 40 {
+            referenceWidth = bounds.width
+        } else {
+            referenceWidth = InWindowPeekPolicy.defaultWindowSize.width
+        }
+        let topH = resolvedTopBarLayoutMetrics(forWidth: referenceWidth, applyCompactState: false).totalHeight
         let bottomBtnH = scaledBottomBarButtonHeight()
         let counterFloor = Self.lineHeightFloor(for: counterLabel, fallbackFont: DesignTokens.fontMonoDigits(12.0), extraPadding: 8)
         let bottomH = max(DesignTokens.scaledDimension(36), max(counterFloor, bottomBtnH + 12))
         let filmstripH: CGFloat = filmstripContainer.isHidden ? 0 : (resolvedFilmstripItemSize().height + 12 + DesignTokens.strokeHairline)
         return (isStandaloneWindowMode ? 0 : topH + DesignTokens.strokeHairline) + bottomH + DesignTokens.strokeHairline + filmstripH
-    }
-
-    private func scaledTopBarButtonHeight() -> CGFloat {
-        let baseH = DesignTokens.scaledDimension(24)
-        let intrinsicMax =
-            trailingTopBarButtons
-            .filter { !$0.isHidden }
-            .map { ceil($0.intrinsicContentSize.height) }
-            .max() ?? baseH
-        return max(baseH, intrinsicMax)
     }
 
     private func scaledBottomBarButtonHeight() -> CGFloat {
@@ -1911,9 +2062,8 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         let cardBounds = mainCard.contentContainer.bounds
         let cw = cardBounds.width
         let ch = cardBounds.height
-        let topBtnH = scaledTopBarButtonHeight()
-        let titleFloor = Self.lineHeightFloor(for: titleLabel, fallbackFont: DesignTokens.fontTitle(13.0), extraPadding: 8)
-        let topH = max(DesignTokens.scaledDimension(40), max(titleFloor, topBtnH + 12))
+        let topMetrics = resolvedTopBarLayoutMetrics(forWidth: cw, applyCompactState: true)
+        let topH = topMetrics.totalHeight
         let bottomBtnH = scaledBottomBarButtonHeight()
         let counterFloor = Self.lineHeightFloor(for: counterLabel, fallbackFont: DesignTokens.fontMonoDigits(12.0), extraPadding: 8)
         let bottomH = max(DesignTokens.scaledDimension(36), max(counterFloor, bottomBtnH + 12))
@@ -1942,7 +2092,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             filmstripDivider.frame = .zero
         }
 
-        layoutTopBar(width: cw, height: topH, buttonHeight: topBtnH)
+        layoutTopBar(width: cw, height: topH, metrics: topMetrics)
         layoutBottomBar(width: cw, height: bottomH, buttonHeight: bottomBtnH)
 
         let bodyY = bottomH + hairline + (showFilmstrip ? filmstripH + hairline : 0)
@@ -1975,44 +2125,41 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         layoutContentHost()
     }
 
-    private func layoutTopBar(width: CGFloat, height: CGFloat, buttonHeight: CGFloat) {
-        let shouldCollapse = InWindowPeekPolicy.shouldCollapseActionBar(cardWidth: width)
-        if isActionBarCompactIconOnly != shouldCollapse {
-            isActionBarCompactIconOnly = shouldCollapse
-        }
-
-        let collapsibleButtons = [
-            hexToggleBtn,
-            markdownSourceBtn,
-            markdownEditBtn,
-            openBtn,
-            openWithBtn,
-            shareBtn,
-            addToHubBtn,
-            revealBtn,
-            sizingModeBtn,
-            infoBtn,
-        ]
-        for btn in collapsibleButtons {
-            btn.compactIconOnly = shouldCollapse
-        }
-
-        let btnH = buttonHeight
-        let btnY = round((height - btnH) / 2)
+    private func layoutTopBar(width: CGFloat, height: CGFloat, metrics: TopBarLayoutMetrics) {
+        let btnH = metrics.buttonHeight
         let gap: CGFloat = 6
-        var cursorX = width - 12
+        let horizontalPad: CGFloat = 12
+        let titleX: CGFloat = 14
 
-        for btn in trailingTopBarButtons where !btn.isHidden {
-            let intrinsic = btn.intrinsicContentSize
-            let btnW = max(DesignTokens.minPointerTargetSize, max(btnH, ceil(intrinsic.width)))
-            cursorX -= btnW
-            btn.frame = NSRect(x: cursorX, y: btnY, width: btnW, height: btnH)
-            cursorX -= gap
+        if !metrics.wrapsButtons {
+            let btnY = round((height - btnH) / 2)
+            var cursorX = width - horizontalPad
+            for item in metrics.buttonRows.first ?? [] {
+                cursorX -= item.width
+                item.button.frame = NSRect(x: cursorX, y: btnY, width: item.width, height: btnH)
+                cursorX -= gap
+            }
+            let titleW = max(40, cursorX - titleX - 4)
+            titleLabel.frame = NSRect(x: titleX, y: 0, width: titleW, height: height)
+            return
         }
 
-        let titleX: CGFloat = 14
-        let titleW = max(40, cursorX - titleX - 4)
-        titleLabel.frame = NSRect(x: titleX, y: 0, width: titleW, height: height)
+        let verticalPad: CGFloat = 6
+        let rowGap: CGFloat = 6
+        let titleY = height - verticalPad - metrics.titleRowHeight
+        let titleW = max(40, width - titleX - horizontalPad)
+        titleLabel.frame = NSRect(x: titleX, y: titleY, width: titleW, height: metrics.titleRowHeight)
+
+        var rowTopY = titleY - rowGap
+        for row in metrics.buttonRows {
+            let btnY = rowTopY - btnH
+            var cursorX = horizontalPad
+            for item in row {
+                item.button.frame = NSRect(x: cursorX, y: btnY, width: item.width, height: btnH)
+                cursorX += item.width + gap
+            }
+            rowTopY = btnY - rowGap
+        }
     }
 
     private func layoutBottomBar(width: CGFloat, height: CGFloat, buttonHeight: CGFloat) {
@@ -2289,6 +2436,16 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         onDismiss?()
     }
 
+    private var isFocusableControlFocused: Bool {
+        guard let responder = window?.firstResponder as? NSView,
+            responder !== self,
+            responder.isDescendant(of: self)
+        else {
+            return false
+        }
+        return responder is NSControl || responder is GotooFocusableView
+    }
+
     @discardableResult
     internal func handleKeyEvent(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -2299,7 +2456,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
                 onDismiss?()
                 return true
             case 49:  // Space
-                if editingHexInput { return false }
+                if editingHexInput || isFocusableControlFocused { return false }
                 onDismiss?()
                 return true
             case 123:  // Left arrow
@@ -2388,8 +2545,14 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
         else {
             return
         }
+        let changed = mode != currentSizingMode
         setSizingMode(mode)
         onSizingModeChanged?(mode)
+        if changed {
+            let prefix = GotooL10n.text("peek.sizingMode.tooltip", defaultValue: "Window Sizing Mode")
+            let modeTitle = InWindowPeekPolicy.sizingModeTitle(for: mode)
+            postAnnouncement("\(prefix): \(modeTitle)")
+        }
     }
 
     @objc private func actToggleInfoDrawer() {
@@ -2537,7 +2700,12 @@ extension InWindowPeekOverlayView: NSCollectionViewDataSource, NSCollectionViewD
         else {
             return item
         }
-        cell.configure(entry: entry, selected: indexPath.item == currentIndex)
+        let isSelectedItem = indexPath.item == currentIndex
+        cell.configure(
+            entry: entry,
+            selected: isSelectedItem,
+            keyboardFocused: filmstripCollectionView.showsKeyboardFocusRing && isSelectedItem
+        )
         return cell
     }
 
@@ -2554,15 +2722,123 @@ extension InWindowPeekOverlayView: NSCollectionViewDataSource, NSCollectionViewD
 }
 
 @MainActor
+internal final class PeekFilmstripCollectionView: NSCollectionView {
+    private(set) var showsKeyboardFocusRing: Bool = false
+    var onKeyboardFocusChanged: ((Bool) -> Void)?
+
+    var isKeyboardFocused: Bool {
+        showsKeyboardFocusRing
+            && window?.isKeyWindow == true
+            && window?.firstResponder === self
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            needsDisplay = true
+            onKeyboardFocusChanged?(showsKeyboardFocusRing)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            needsDisplay = true
+            onKeyboardFocusChanged?(false)
+        }
+        return resigned
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if showsKeyboardFocusRing {
+            showsKeyboardFocusRing = false
+            needsDisplay = true
+            onKeyboardFocusChanged?(false)
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if isKeyboardFocused && selectionIndexPaths.isEmpty {
+            let rect = bounds.insetBy(dx: 1.5, dy: 1.5)
+            if rect.width > 1, rect.height > 1 {
+                GotooFocusableView.drawFocusRing(in: rect, cornerRadius: DesignTokens.radiusControl)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class PeekFilmstripCardView: NSView {
+    var backgroundColor: NSColor = .clear { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat = 0 { didSet { needsDisplay = true } }
+    var borderColor: NSColor = .clear { didSet { needsDisplay = true } }
+    var borderWidth: CGFloat = 0 { didSet { needsDisplay = true } }
+    var showsKeyboardFocusRing: Bool = false {
+        didSet {
+            if showsKeyboardFocusRing != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if backgroundColor.alphaComponent > 0 {
+            backgroundColor.setFill()
+            if cornerRadius > 0 {
+                NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            } else {
+                bounds.fill()
+            }
+        }
+        if showsKeyboardFocusRing {
+            let focusRect = bounds.insetBy(dx: 1.5, dy: 1.5)
+            if focusRect.width > 1, focusRect.height > 1 {
+                GotooFocusableView.drawFocusRing(
+                    in: focusRect,
+                    cornerRadius: max(1, cornerRadius - 0.5),
+                    lineWidth: 2.0
+                )
+            }
+        } else if borderWidth > 0 && borderColor.alphaComponent > 0 {
+            let inset = borderWidth / 2
+            let rect = bounds.insetBy(dx: inset, dy: inset)
+            let path =
+                cornerRadius > 0
+                ? NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+                : NSBezierPath(rect: rect)
+            path.lineWidth = borderWidth
+            borderColor.setStroke()
+            path.stroke()
+        }
+    }
+}
+
+@MainActor
 public final class PeekFilmstripItem: NSCollectionViewItem {
     public static let reuseIdentifier = NSUserInterfaceItemIdentifier("PeekFilmstripItem")
 
-    private let card = BackgroundView(frame: .zero)
+    private let card = PeekFilmstripCardView(frame: .zero)
     private let thumb = NSImageView(frame: .zero)
     private var currentEntryID: String = ""
     private var currentEntry: FileEntry?
 
     internal var thumbViewForTesting: NSImageView { thumb }
+    internal var showsKeyboardFocusRingForTesting: Bool { card.showsKeyboardFocusRing }
 
     public override var isSelected: Bool {
         didSet {
@@ -2597,7 +2873,7 @@ public final class PeekFilmstripItem: NSCollectionViewItem {
         ])
     }
 
-    public func configure(entry: FileEntry, selected: Bool) {
+    public func configure(entry: FileEntry, selected: Bool, keyboardFocused: Bool = false) {
         currentEntryID = entry.id
         currentEntry = entry
         let targetID = entry.id
@@ -2609,11 +2885,12 @@ public final class PeekFilmstripItem: NSCollectionViewItem {
             }
         }
         card.toolTip = entry.name
-        updateSelected(selected, entry: entry)
+        updateSelected(selected, entry: entry, keyboardFocused: keyboardFocused)
     }
 
-    public func updateSelected(_ selected: Bool, entry: FileEntry) {
+    public func updateSelected(_ selected: Bool, entry: FileEntry, keyboardFocused: Bool = false) {
         currentEntry = entry
+        card.showsKeyboardFocusRing = keyboardFocused && selected
         if isSelected != selected {
             isSelected = selected
         } else {
@@ -2622,11 +2899,18 @@ public final class PeekFilmstripItem: NSCollectionViewItem {
         updateAccessibilitySemantics()
     }
 
+    public func setKeyboardFocused(_ focused: Bool) {
+        card.showsKeyboardFocusRing = focused && isSelected
+    }
+
     private func applySelectionAppearance() {
         let theme = AppState.shared.resolvedTheme
         card.backgroundColor = isSelected ? theme.rowSelected : .clear
         card.borderWidth = isSelected ? DesignTokens.strokeHairline : 0
         card.borderColor = isSelected ? theme.accent : .clear
+        if !isSelected {
+            card.showsKeyboardFocusRing = false
+        }
         card.setAccessibilitySelected(isSelected)
     }
 
