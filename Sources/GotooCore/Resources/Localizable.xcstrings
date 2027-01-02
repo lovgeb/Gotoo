@@ -15015,6 +15015,182 @@
         }
       }
     },
+    "conflict.conditional.preview.applyAllFolderNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Any remaining folder conflicts will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其余文件夹冲突将被跳过。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.overwriteDifferentSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will overwrite — file sizes differ."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将覆盖已有文件——文件大小不同。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.overwriteLarger": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will overwrite — source is larger."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将覆盖已有文件——源文件更大。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.overwriteNewer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will overwrite — source is newer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将覆盖已有文件——源文件较新。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipDirectory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — conditional rules do not apply to folders."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此项目——条件规则不适用于文件夹。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipMissingDate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — modification date is unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此文件——缺少修改时间。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipMissingSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — file size is unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此文件——缺少文件大小。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipOlder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — source is older."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此文件——源文件较旧。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipSameDate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — modification dates are equal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此文件——修改时间相同。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipSameSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — file sizes are equal."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此文件——文件大小相同。"
+          }
+        }
+      }
+    },
+    "conflict.conditional.preview.skipSmaller": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview: Will skip — source is smaller."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览：将跳过此文件——源文件更小。"
+          }
+        }
+      }
+    },
     "conflict.header.format": {
       "localizations": {
         "en": {
