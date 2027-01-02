@@ -20,6 +20,59 @@ public enum KeychainHelper {
     public static func deletePassword(account: String) {
         KeychainStore.delete(service: service, account: account)
     }
+
+    public static func proxyPasswordAccount(for serverID: UUID) -> String {
+        "\(serverID.uuidString):proxy-password"
+    }
+
+    @discardableResult
+    public static func saveProxyPassword(_ password: String, for serverID: UUID) -> Bool {
+        saveProxyPassword(password, for: serverID, backend: .live)
+    }
+
+    public static func loadProxyPassword(for serverID: UUID) -> String? {
+        loadProxyPassword(for: serverID, backend: .live)
+    }
+
+    public static func deleteProxyPassword(for serverID: UUID) {
+        deleteProxyPassword(for: serverID, backend: .live)
+    }
+
+    @discardableResult
+    internal static func saveProxyPassword(
+        _ password: String,
+        for serverID: UUID,
+        backend: KeychainStore.Backend
+    ) -> Bool {
+        KeychainStore.save(
+            password,
+            service: service,
+            account: proxyPasswordAccount(for: serverID),
+            backend: backend
+        )
+    }
+
+    internal static func loadProxyPassword(
+        for serverID: UUID,
+        backend: KeychainStore.Backend
+    ) -> String? {
+        KeychainStore.load(
+            service: service,
+            account: proxyPasswordAccount(for: serverID),
+            backend: backend
+        )
+    }
+
+    internal static func deleteProxyPassword(
+        for serverID: UUID,
+        backend: KeychainStore.Backend
+    ) {
+        KeychainStore.delete(
+            service: service,
+            account: proxyPasswordAccount(for: serverID),
+            backend: backend
+        )
+    }
 }
 
 /// Target scope for recursive remote permission and ownership operations.
@@ -82,14 +135,24 @@ public enum NetworkService {
     }
 
     internal static func makeWebDAVConfiguration(
+        config: ServerConnectionConfig? = nil,
         tailscaleRoute: TailscaleDialRoute?,
         timeoutInterval: TimeInterval,
-        maxConnectionsPerHost: Int = 6
+        maxConnectionsPerHost: Int = 6,
+        proxyPassword: String? = nil
     ) -> URLSessionConfiguration {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeoutInterval
-        cfg.timeoutIntervalForResource = max(60, timeoutInterval * 4)
-        cfg.httpMaximumConnectionsPerHost = max(1, maxConnectionsPerHost)
+        let effectiveTimeout =
+            config?.connectTimeoutSeconds.map { TimeInterval(max(1, min(300, $0))) } ?? timeoutInterval
+        cfg.timeoutIntervalForRequest = effectiveTimeout
+        cfg.timeoutIntervalForResource = max(60, effectiveTimeout * 4)
+        let effectiveMaxConnections: Int
+        if let serverCap = config?.effectiveMaxConcurrentTransfers {
+            effectiveMaxConnections = max(1, min(maxConnectionsPerHost, serverCap))
+        } else {
+            effectiveMaxConnections = max(1, maxConnectionsPerHost)
+        }
+        cfg.httpMaximumConnectionsPerHost = effectiveMaxConnections
         if let route = tailscaleRoute,
             let proxyHost = route.httpProxyHost,
             let proxyPort = route.httpProxyPort
@@ -109,6 +172,34 @@ public enum NetworkService {
                 proxyDict[kCFProxyPasswordKey as String] = proxyPassword
             }
             cfg.connectionProxyDictionary = proxyDict
+        } else if let customProxy = config?.activeCustomProxy,
+            case .success(let validProxy) = customProxy.validated()
+        {
+            var proxyDict: [AnyHashable: Any] = [:]
+            switch validProxy.mode {
+            case .none:
+                break
+            case .http:
+                proxyDict[kCFNetworkProxiesHTTPEnable as String] = 1
+                proxyDict[kCFNetworkProxiesHTTPProxy as String] = validProxy.host
+                proxyDict[kCFNetworkProxiesHTTPPort as String] = validProxy.port
+                proxyDict[kCFNetworkProxiesHTTPSEnable as String] = 1
+                proxyDict[kCFNetworkProxiesHTTPSProxy as String] = validProxy.host
+                proxyDict[kCFNetworkProxiesHTTPSPort as String] = validProxy.port
+            case .socks5:
+                proxyDict[kCFNetworkProxiesSOCKSEnable as String] = 1
+                proxyDict[kCFNetworkProxiesSOCKSProxy as String] = validProxy.host
+                proxyDict[kCFNetworkProxiesSOCKSPort as String] = validProxy.port
+            }
+            if !proxyDict.isEmpty {
+                if let user = validProxy.username, !user.isEmpty {
+                    proxyDict[kCFProxyUsernameKey as String] = user
+                    if let pwd = proxyPassword, !pwd.isEmpty {
+                        proxyDict[kCFProxyPasswordKey as String] = pwd
+                    }
+                }
+                cfg.connectionProxyDictionary = proxyDict
+            }
         }
         return cfg
     }
@@ -922,7 +1013,8 @@ public enum NetworkService {
         }
         let items = filteredItems
 
-        let concurrencyLimit = max(1, min(maxConcurrency, items.count))
+        let serverCappedMax = config.effectiveMaxConcurrentTransfers.map { min(maxConcurrency, $0) } ?? maxConcurrency
+        let concurrencyLimit = max(1, min(serverCappedMax, items.count))
         let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
         let activeTasks = ActiveTransferRegistry<Int, URLSessionTask>(
             retainOnPause: true,
@@ -1147,7 +1239,8 @@ public enum NetworkService {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
 
-        let effectiveConcurrency = max(1, min(maxConcurrency, 6))
+        let serverCappedMax = config.effectiveMaxConcurrentTransfers.map { min(maxConcurrency, $0) } ?? maxConcurrency
+        let effectiveConcurrency = max(1, min(serverCappedMax, 6))
 
         for level in levels {
             guard await waitWhilePaused() else {
@@ -1624,6 +1717,23 @@ public enum NetworkService {
         return comps.url
     }
 
+    public static func buildOpenSSHProxyCommand(for proxy: ServerProxyConfig) -> Result<String?, FileOpError> {
+        guard proxy.mode != .none else { return .success(nil) }
+        switch proxy.validated() {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let valid):
+            switch valid.mode {
+            case .none:
+                return .success(nil)
+            case .http:
+                return .success("/usr/bin/nc -X connect -x \(valid.formattedEndpoint) %h %p")
+            case .socks5:
+                return .success("/usr/bin/nc -X 5 -x \(valid.formattedEndpoint) %h %p")
+            }
+        }
+    }
+
     public static func buildSFTPArguments(
         for config: ServerConnectionConfig,
         usePasswordAuth: Bool = false,
@@ -1639,11 +1749,18 @@ public enum NetworkService {
         }
 
         let hostKeyCheckingValue = promptOnUnknownHostKey ? "yes" : "accept-new"
+        let connectTimeout = config.effectiveConnectTimeoutSeconds(default: 8)
         var args = [
             "-P", "\(config.port)",
             "-o", "StrictHostKeyChecking=\(hostKeyCheckingValue)",
-            "-o", "ConnectTimeout=8",
+            "-o", "ConnectTimeout=\(connectTimeout)",
         ]
+        if let keepAlive = config.effectiveKeepAliveIntervalSeconds {
+            args.append(contentsOf: [
+                "-o", "ServerAliveInterval=\(keepAlive)",
+                "-o", "ServerAliveCountMax=3",
+            ])
+        }
         if usePasswordAuth {
             args.append(contentsOf: [
                 "-o", "PreferredAuthentications=publickey,keyboard-interactive,password",
@@ -1674,9 +1791,24 @@ public enum NetworkService {
             }
         } else if let tailscaleRoute {
             args.append(contentsOf: ["-o", "ProxyCommand=\(tailscaleRoute.openSSHProxyCommand)"])
+        } else if let customProxy = config.activeCustomProxy {
+            switch buildOpenSSHProxyCommand(for: customProxy) {
+            case .success(let proxyCommand?):
+                args.append(contentsOf: ["-o", "ProxyCommand=\(proxyCommand)"])
+            case .success(nil):
+                break
+            case .failure(let err):
+                return .failure(err)
+            }
         }
         if let controlSocketPath, !controlSocketPath.isEmpty {
-            args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+            let persistSeconds = config.effectiveControlPersistSeconds ?? SSHControlMasterPool.defaultControlPersistSeconds
+            args.append(
+                contentsOf: SSHControlMasterPool.controlMasterArguments(
+                    socketPath: controlSocketPath,
+                    persistSeconds: persistSeconds
+                )
+            )
         }
         if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
             let limitKbps = limitKBps <= (Int.max / 8) ? (limitKBps * 8) : Int.max
@@ -4896,7 +5028,13 @@ public enum NetworkService {
             args.append(contentsOf: ["-o", "BatchMode=yes"])
         }
         if let controlSocketPath, !controlSocketPath.isEmpty {
-            args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+            let persistSeconds = config.effectiveControlPersistSeconds ?? SSHControlMasterPool.defaultControlPersistSeconds
+            args.append(
+                contentsOf: SSHControlMasterPool.controlMasterArguments(
+                    socketPath: controlSocketPath,
+                    persistSeconds: persistSeconds
+                )
+            )
         }
         args.append(contentsOf: spec.arguments)
         args.append(remoteCommand)
@@ -7835,25 +7973,44 @@ internal struct WebDAVSessionPoolKey: Hashable, Sendable {
     let port: Int
     let useTLS: Bool
     let allowInsecureTLS: Bool
+    let proxyMode: ServerProxyMode
     let httpProxyHost: String?
     let httpProxyPort: Int?
     let proxyUsername: String?
     let proxyPassword: String?
+    let connectTimeoutSeconds: Int?
+    let maxConcurrentTransfers: Int?
 
-    init(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute?) {
+    init(
+        config: ServerConnectionConfig,
+        tailscaleRoute: TailscaleDialRoute?,
+        proxyPassword: String? = nil
+    ) {
         self.host = config.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.port = config.port
         self.useTLS = config.useTLS
         self.allowInsecureTLS = config.useTLS && config.allowInsecureTLS
+        self.connectTimeoutSeconds = config.connectTimeoutSeconds
+        self.maxConcurrentTransfers = config.effectiveMaxConcurrentTransfers
         if let route = tailscaleRoute,
             let proxyHost = route.httpProxyHost,
             let proxyPort = route.httpProxyPort
         {
+            self.proxyMode = .http
             self.httpProxyHost = proxyHost.lowercased()
             self.httpProxyPort = proxyPort
             self.proxyUsername = route.proxyUsername
             self.proxyPassword = route.proxyPassword
+        } else if let customProxy = config.activeCustomProxy,
+            case .success(let validProxy) = customProxy.validated()
+        {
+            self.proxyMode = validProxy.mode
+            self.httpProxyHost = validProxy.host.lowercased()
+            self.httpProxyPort = validProxy.port
+            self.proxyUsername = validProxy.username
+            self.proxyPassword = proxyPassword
         } else {
+            self.proxyMode = .none
             self.httpProxyHost = nil
             self.httpProxyPort = nil
             self.proxyUsername = nil
@@ -7895,20 +8052,35 @@ internal final class WebDAVSessionPool: @unchecked Sendable {
         self.nowProvider = nowProvider
         self.sessionFactory =
             sessionFactory
-            ?? { _, tailscaleRoute, delegate in
+            ?? { config, tailscaleRoute, delegate in
                 let queue = OperationQueue()
-                queue.maxConcurrentOperationCount = 4
+                let effectiveOps = config.effectiveMaxConcurrentTransfers.map { max(1, min(4, $0)) } ?? 4
+                queue.maxConcurrentOperationCount = effectiveOps
+                let customProxyPassword =
+                    (tailscaleRoute == nil && config.activeCustomProxy != nil)
+                    ? KeychainHelper.loadProxyPassword(for: config.id)
+                    : nil
                 let cfg = NetworkService.makeWebDAVConfiguration(
+                    config: config,
                     tailscaleRoute: tailscaleRoute,
                     timeoutInterval: 120,
-                    maxConnectionsPerHost: 6
+                    maxConnectionsPerHost: 6,
+                    proxyPassword: customProxyPassword
                 )
                 return URLSession(configuration: cfg, delegate: delegate, delegateQueue: queue)
             }
     }
 
     func acquire(config: ServerConnectionConfig, tailscaleRoute: TailscaleDialRoute?) -> WebDAVSessionLease {
-        let key = WebDAVSessionPoolKey(config: config, tailscaleRoute: tailscaleRoute)
+        let customProxyPassword =
+            (tailscaleRoute == nil && config.activeCustomProxy != nil)
+            ? KeychainHelper.loadProxyPassword(for: config.id)
+            : nil
+        let key = WebDAVSessionPoolKey(
+            config: config,
+            tailscaleRoute: tailscaleRoute,
+            proxyPassword: customProxyPassword
+        )
         let currentTime = nowProvider()
         var evicted: [URLSession] = []
 
@@ -7928,7 +8100,9 @@ internal final class WebDAVSessionPool: @unchecked Sendable {
             let delegate = WebDAVSessionDelegate(
                 host: config.host,
                 allowInsecureTLS: config.allowInsecureTLS,
-                tailscaleRoute: tailscaleRoute
+                tailscaleRoute: tailscaleRoute,
+                customProxy: tailscaleRoute == nil ? config.activeCustomProxy : nil,
+                customProxyPassword: customProxyPassword
             )
             let session = sessionFactory(config, tailscaleRoute, delegate)
             let sessionID = ObjectIdentifier(session)
@@ -8042,14 +8216,30 @@ internal struct WebDAVSessionPolicy: Sendable {
     init(
         host: String,
         allowInsecureTLS: Bool,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        customProxy: ServerProxyConfig? = nil,
+        customProxyPassword: String? = nil
     ) {
         self.host = host
         self.allowInsecureTLS = allowInsecureTLS
-        self.proxyHost = tailscaleRoute?.httpProxyHost
-        self.proxyPort = tailscaleRoute?.httpProxyPort
-        self.proxyUsername = tailscaleRoute?.proxyUsername
-        self.proxyPassword = tailscaleRoute?.proxyPassword
+        if let route = tailscaleRoute, route.httpProxyHost != nil {
+            self.proxyHost = route.httpProxyHost
+            self.proxyPort = route.httpProxyPort
+            self.proxyUsername = route.proxyUsername
+            self.proxyPassword = route.proxyPassword
+        } else if let customProxy, customProxy.mode != .none,
+            case .success(let validProxy) = customProxy.validated()
+        {
+            self.proxyHost = validProxy.host
+            self.proxyPort = validProxy.port
+            self.proxyUsername = validProxy.username
+            self.proxyPassword = customProxyPassword
+        } else {
+            self.proxyHost = nil
+            self.proxyPort = nil
+            self.proxyUsername = nil
+            self.proxyPassword = nil
+        }
     }
 
     internal func proxyAuthenticationResponse(
@@ -8250,8 +8440,20 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     private let policy: WebDAVSessionPolicy
     private let handlersByTaskID = OSAllocatedUnfairLock(initialState: [Int: TaskHandler]())
 
-    init(host: String, allowInsecureTLS: Bool, tailscaleRoute: TailscaleDialRoute? = nil) {
-        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
+    init(
+        host: String,
+        allowInsecureTLS: Bool,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        customProxy: ServerProxyConfig? = nil,
+        customProxyPassword: String? = nil
+    ) {
+        self.policy = WebDAVSessionPolicy(
+            host: host,
+            allowInsecureTLS: allowInsecureTLS,
+            tailscaleRoute: tailscaleRoute,
+            customProxy: customProxy,
+            customProxyPassword: customProxyPassword
+        )
     }
 
     func registerDownloadTask(

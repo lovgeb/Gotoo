@@ -104205,6 +104205,470 @@
           }
         }
       }
+    },
+    "connectServer.advancedSectionTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Connection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级连接设置"
+          }
+        }
+      }
+    },
+    "connectServer.advancedSectionTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure per-server concurrency limits, timeouts, keep-alive, and custom proxy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置单服务器并发限制、超时、保活探测及自定义代理"
+          }
+        }
+      }
+    },
+    "connectServer.connectTimeoutLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Timeout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接超时（秒）"
+          }
+        }
+      }
+    },
+    "connectServer.connectTimeoutPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default (1–300 s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认（1–300 秒）"
+          }
+        }
+      }
+    },
+    "connectServer.controlPersistLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ControlPersist"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接复用保持"
+          }
+        }
+      }
+    },
+    "connectServer.controlPersistPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default 300 s (10–3600 s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认 300 秒（10–3600 秒）"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidConnectTimeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect timeout must be a whole number between 1 and 300 seconds."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接超时必须是 1 到 300 秒之间的整数。"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidControlPersist": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ControlPersist must be a whole number between 10 and 3600 seconds."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接复用保持时间必须是 10 到 3600 秒之间的整数。"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidKeepAlive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep-alive interval must be a whole number between 0 and 600 seconds."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保活间隔必须是 0 到 600 秒之间的整数。"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidMaxConcurrent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Max connections must be a whole number between 1 and 16."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大并发连接数必须是 1 到 16 之间的整数。"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidProxyHost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy host contains unsupported characters."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代理主机地址包含不支持的字符。"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidProxyPort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy port must be a number between 1 and 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代理端口必须是 1 到 65535 之间的数字。"
+          }
+        }
+      }
+    },
+    "connectServer.error.invalidProxyUsername": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy username contains unsupported control or delimiter characters."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代理用户名包含不支持的控制字符或分隔符。"
+          }
+        }
+      }
+    },
+    "connectServer.error.proxyHostRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy host is required when a custom proxy is enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用自定义代理时必须填写代理主机地址。"
+          }
+        }
+      }
+    },
+    "connectServer.keepAliveLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep-Alive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保活间隔（秒）"
+          }
+        }
+      }
+    },
+    "connectServer.keepAlivePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default (0 to disable, 1–600 s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认（0 为禁用，1–600 秒）"
+          }
+        }
+      }
+    },
+    "connectServer.maxConcurrentLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Max Connections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大并发连接"
+          }
+        }
+      }
+    },
+    "connectServer.maxConcurrentPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default (1–16, e.g. 2)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认（1–16，例如 2）"
+          }
+        }
+      }
+    },
+    "connectServer.proxyHostLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy Host"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代理主机"
+          }
+        }
+      }
+    },
+    "connectServer.proxyHostPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "proxy.example.com or 127.0.0.1"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "proxy.example.com 或 127.0.0.1"
+          }
+        }
+      }
+    },
+    "connectServer.proxyMode.http": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP CONNECT"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP CONNECT 代理"
+          }
+        }
+      }
+    },
+    "connectServer.proxyMode.none": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct (System Default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连（跟随系统）"
+          }
+        }
+      }
+    },
+    "connectServer.proxyMode.socks5": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS5"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOCKS5 代理"
+          }
+        }
+      }
+    },
+    "connectServer.proxyModeLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义代理"
+          }
+        }
+      }
+    },
+    "connectServer.proxyPassLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy Password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代理密码"
+          }
+        }
+      }
+    },
+    "connectServer.proxyPassPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional proxy password (stored in Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选代理密码（安全存储在钥匙串中）"
+          }
+        }
+      }
+    },
+    "connectServer.proxyPortLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Port"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端口"
+          }
+        }
+      }
+    },
+    "connectServer.proxyUserLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Proxy User"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代理用户名"
+          }
+        }
+      }
+    },
+    "connectServer.proxyUserPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional proxy username"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选代理用户名"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
