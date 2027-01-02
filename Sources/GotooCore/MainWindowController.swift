@@ -22081,7 +22081,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if entry.hasTarget, state.activeTab?.layout == .single {
-            state.setActiveTabLayout(.dualHorizontal)
+            state.setActiveTabLayout(.vertical)
             syncWorkspace()
             syncToolbarAndStatus()
         }
