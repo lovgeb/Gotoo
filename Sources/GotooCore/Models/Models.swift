@@ -3932,7 +3932,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         keepAliveIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .keepAliveIntervalSeconds).map { max(0, min(600, $0)) }
         controlPersistSeconds = try c.decodeIfPresent(Int.self, forKey: .controlPersistSeconds).map { max(10, min(3600, $0)) }
         let decodedProxy = try c.decodeIfPresent(ServerProxyConfig.self, forKey: .customProxy)
-        customProxy = (decodedProxy?.mode != .none) ? decodedProxy : nil
+        customProxy = (decodedProxy != nil && decodedProxy?.mode != ServerProxyMode.none) ? decodedProxy : nil
     }
 
     public var displayURL: String {

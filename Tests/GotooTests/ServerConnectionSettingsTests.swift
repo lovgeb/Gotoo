@@ -332,7 +332,6 @@ struct ServerConnectionSettingsTests {
         let trackerA = LockedConcurrencyTracker()
         let trackerB = LockedConcurrencyTracker()
 
-        let serverAStartedFirst = DispatchSemaphore(value: 0)
         let releaseServerA = DispatchSemaphore(value: 0)
         let serverBCompletedWhileABlocked = LockedIntRecorder()
 
@@ -347,7 +346,6 @@ struct ServerConnectionSettingsTests {
             ) { _, _ in
                 _ = trackerA.enter()
                 if idx == 0 {
-                    serverAStartedFirst.signal()
                     _ = releaseServerA.wait(timeout: .now() + 3.0)
                 } else {
                     Thread.sleep(forTimeInterval: 0.02)
@@ -358,9 +356,15 @@ struct ServerConnectionSettingsTests {
             itemsA.append(item)
         }
 
-        let startedA = await Task.detached {
-            serverAStartedFirst.wait(timeout: .now() + 3.0) == .success
-        }.value
+        let startDeadline = Date().addingTimeInterval(3.0)
+        var startedA = false
+        while Date() < startDeadline {
+            if trackerA.totalValue >= 1 {
+                startedA = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(startedA)
 
         // Enqueue a task for Server B while Server A holds its single allowed slot.
@@ -584,7 +588,7 @@ struct ServerConnectionSettingsTests {
         let args = try FTPService.buildCurlFTPArguments(
             config: ftpConfig,
             remotePath: "/incoming",
-            operation: .listDirectory,
+            operation: .list,
             authConfigPath: "/tmp/auth.cfg"
         ).get()
         #expect(args.contains("--connect-timeout"))
@@ -604,7 +608,7 @@ struct ServerConnectionSettingsTests {
         let socksArgs = try FTPService.buildCurlFTPArguments(
             config: socksConfig,
             remotePath: "/",
-            operation: .listDirectory
+            operation: .list
         ).get()
         #expect(!socksArgs.contains("--keepalive-time"))
         #expect(socksArgs.contains("--socks5-hostname"))
@@ -615,7 +619,7 @@ struct ServerConnectionSettingsTests {
         let tsArgs = try FTPService.buildCurlFTPArguments(
             config: ftpConfig,
             remotePath: "/",
-            operation: .listDirectory,
+            operation: .list,
             tailscaleRoute: tsRoute
         ).get()
         #expect(tsArgs.contains("--socks5-hostname"))
@@ -678,8 +682,8 @@ struct ServerConnectionSettingsTests {
         #expect(socksDict[kCFNetworkProxiesSOCKSEnable as String] as? Int == 1)
         #expect(socksDict[kCFNetworkProxiesSOCKSProxy as String] as? String == "127.0.0.1")
         #expect(socksDict[kCFNetworkProxiesSOCKSPort as String] as? Int == 1080)
-        #expect(socksDict[kCFNetworkProxiesSOCKSUser as String] as? String == "socksuser")
-        #expect(socksDict[kCFNetworkProxiesSOCKSPassword as String] as? String == "sockspassword")
+        #expect(socksDict[kCFProxyUsernameKey as String] as? String == "socksuser")
+        #expect(socksDict[kCFProxyPasswordKey as String] as? String == "sockspassword")
 
         // Tailscale route takes precedence over customProxy
         let tsRoute = makeTailscaleRoute(proxyPort: 1055)

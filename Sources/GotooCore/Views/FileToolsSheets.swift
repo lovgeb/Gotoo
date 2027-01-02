@@ -6736,7 +6736,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     private func proxyModeChanged() {
         let mode = proxyModePopUp.selectedCase(from: ServerProxyMode.allCases) ?? .none
-        proxyPortField.placeholderString = "\(mode.defaultPort ?? 8080)"
+        proxyPortField.placeholderString = "\(mode.defaultPort > 0 ? mode.defaultPort : 8080)"
         updateAdvancedControlsVisibility()
         applyTextScale()
         rebuildKeyViewLoopPreservingFirstResponder()
@@ -7368,7 +7368,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             proxyModePopUp.selectCase(proxy.mode, in: ServerProxyMode.allCases)
             proxyHostField.stringValue = proxy.host
             proxyPortField.stringValue = "\(proxy.port)"
-            proxyPortField.placeholderString = "\(proxy.mode.defaultPort ?? 8080)"
+            proxyPortField.placeholderString = "\(proxy.mode.defaultPort > 0 ? proxy.mode.defaultPort : 8080)"
             proxyUserField.stringValue = proxy.username ?? ""
             proxyPassField.stringValue = KeychainHelper.loadProxyPassword(for: cfg.id) ?? ""
         } else {
