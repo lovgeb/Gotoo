@@ -1752,7 +1752,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive && !isWritableArchive
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
         refreshStatsDisplay()
         needsLayout = true
         needsDisplay = true
@@ -1840,16 +1840,11 @@ public final class PaneHeaderBar: GotooFocusableView {
                 : GotooL10n.text("paneHeader.tooltip.copyToOtherPane", defaultValue: "Copy to Other Pane"),
             action: .copyToOtherPane
         )
-        moveOtherBtn.isEnabled = hasSelection && !isArchive
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
         if isReadOnlyArchive {
             moveOtherBtn.toolTip = GotooL10n.text(
                 "paneHeader.tooltip.archiveReadOnlyMove",
                 defaultValue: "Archive is read-only and cannot be moved"
-            )
-        } else if isWritableArchive {
-            moveOtherBtn.toolTip = GotooL10n.text(
-                "archive.header.moveDisabledWritableTooltip",
-                defaultValue: "Direct move from a ZIP archive is not supported; extract or delete entries instead"
             )
         } else {
             moveOtherBtn.toolTip = GotooTooltipController.tooltipText(

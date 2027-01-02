@@ -193,7 +193,7 @@ struct InlineArchiveBrowsingTests {
         #expect(titles.contains(GotooL10n.text("contextMenu.archiveExtractSelectedHere", defaultValue: "Extract Selected Here")))
         #expect(titles.contains(GotooL10n.text("contextMenu.archiveExtractToOtherPane", defaultValue: "Extract to Other Pane")))
         #expect(titles.contains(GotooL10n.text("contextMenu.archiveExtractToFolder", defaultValue: "Extract to Folder…")))
-        #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.rename", defaultValue: "Rename") })?.isEnabled == false)
+        #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.rename", defaultValue: "Rename") })?.isEnabled == true)
         #expect(selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash") })?.isEnabled == false)
         #expect(
             selMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…") })?.isEnabled == true
@@ -212,6 +212,7 @@ struct InlineArchiveBrowsingTests {
             hasOtherPane: true,
             isArchiveDirectory: true
         )
+        #expect(tarSelMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.rename", defaultValue: "Rename") })?.isEnabled == false)
         #expect(
             tarSelMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…") })?.isEnabled
                 == false
@@ -224,7 +225,15 @@ struct InlineArchiveBrowsingTests {
             hasOtherPane: true,
             isArchiveDirectory: true
         )
-        #expect(bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder") })?.isEnabled == false)
+        #expect(bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder") })?.isEnabled == true)
+        let tarBgMenu = helper.buildMenu(
+            for: [],
+            directory: tarDirURL,
+            hasClipboard: true,
+            hasOtherPane: true,
+            isArchiveDirectory: true
+        )
+        #expect(tarBgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder") })?.isEnabled == false)
         #expect(bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.paste", defaultValue: "Paste") })?.isEnabled == false)
         #expect(
             bgMenu.items.first(where: { $0.title == GotooL10n.text("contextMenu.archiveExtractAllHere", defaultValue: "Extract All Here") })?.isEnabled == true)
@@ -255,11 +264,20 @@ struct InlineArchiveBrowsingTests {
         let selfDropOp = FileDragDrop.resolveDropOperation(urls: [zipArchiveURL], destination: zipArchiveDir, forceCopy: true)
         #expect(selfDropOp.isEmpty)
 
-        for readOnlyName in ["release-assets.tar.gz", "release-assets.7z", "release-assets.rar"] {
+        for readOnlyName in ["release-assets.tar.gz", "release-assets.rar"] {
             let roURL = URL(fileURLWithPath: "/tmp/\(readOnlyName)")
             let roDir = ArchiveLocationURL.make(archiveURL: roURL, internalPath: "docs")
             let roOp = FileDragDrop.resolveDropOperation(urls: [localFile], destination: roDir, forceCopy: true)
             #expect(roOp.isEmpty)
+        }
+
+        let sevenZURL = URL(fileURLWithPath: "/tmp/release-assets.7z")
+        let sevenZDir = ArchiveLocationURL.make(archiveURL: sevenZURL, internalPath: "docs")
+        let sevenZOp = FileDragDrop.resolveDropOperation(urls: [localFile], destination: sevenZDir, forceCopy: true)
+        if ArchiveBrowseService.availableSevenZZTool() != nil {
+            #expect(sevenZOp == .copy)
+        } else {
+            #expect(sevenZOp.isEmpty)
         }
 
         let member = FileEntry.fromArchiveEntry(

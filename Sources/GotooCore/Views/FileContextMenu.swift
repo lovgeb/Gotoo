@@ -594,7 +594,12 @@ public final class FileContextMenu: NSObject {
                 menu.addItem(copyPathItem)
                 addListingExportItems(to: menu)
                 menu.addItem(.separator())
-                add(menu, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: false)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.rename", defaultValue: "Rename"),
+                    #selector(actRename),
+                    enabled: isWritableArchive && entries.count == 1
+                )
                 add(menu, GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"), #selector(actTrash), enabled: false, actionID: .moveToTrash)
                 add(
                     menu,
@@ -604,7 +609,13 @@ public final class FileContextMenu: NSObject {
                     actionID: .deleteDirectly
                 )
             } else {
-                add(menu, GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"), #selector(actNewFolder), enabled: false, actionID: .newFolder)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"),
+                    #selector(actNewFolder),
+                    enabled: isWritableArchive,
+                    actionID: .newFolder
+                )
                 add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: false, actionID: .paste)
                 menu.addItem(.separator())
                 add(

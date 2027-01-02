@@ -3972,15 +3972,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func makeToolbarSelectionState(entries: [FileEntry]? = nil) -> ToolbarSelectionState {
+    internal func makeToolbarSelectionState(entries: [FileEntry]? = nil) -> ToolbarSelectionState {
         let pane = state.activePane
         let selection = entries ?? pane?.selectedEntries ?? []
-        let isReadOnly = (pane == nil) || (pane?.isShowingHome == true) || (pane?.isBrowsingArchive == true)
+        let isBrowsingArchive = pane?.isBrowsingArchive == true
+        let isWritableArchive =
+            isBrowsingArchive && (pane?.activeArchiveURL.map(ArchiveBrowseService.isWritableArchive) == true)
+        let isBlocked = (pane == nil) || (pane?.isShowingHome == true)
+        let canMutateCurrentLocation = !isBlocked && (!isBrowsingArchive || isWritableArchive)
         return ToolbarSelectionState(
-            canCreateFolder: !isReadOnly,
-            canTrashSelection: !isReadOnly && !selection.isEmpty,
-            canRenameSelection: !isReadOnly && selection.count == 1,
-            canCompressSelection: !isReadOnly && !selection.isEmpty,
+            canCreateFolder: canMutateCurrentLocation,
+            canTrashSelection: canMutateCurrentLocation && !selection.isEmpty,
+            canRenameSelection: canMutateCurrentLocation && selection.count == 1,
+            canCompressSelection: !isBlocked && !isBrowsingArchive && !selection.isEmpty,
             canQuickLookSelection: !selection.isEmpty,
             canGetInfoSelection: !selection.isEmpty || (pane != nil && pane?.isShowingHome == false),
             canShareSelection: !QuickActionsService.localMaterializedURLs(from: selection).isEmpty,
@@ -5978,12 +5982,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let src = panes[srcIdx]
         let dst = panes[(srcIdx + 1) % panes.count]
-        guard !src.selectedEntries.isEmpty, !dst.isBrowsingArchive else {
+        guard !src.selectedEntries.isEmpty else {
             return false
         }
+        if dst.isBrowsingArchive {
+            guard let dstArchiveURL = dst.activeArchiveURL,
+                ArchiveBrowseService.isWritableArchive(dstArchiveURL)
+            else {
+                return false
+            }
+            let srcIsLocal =
+                !src.isBrowsingArchive
+                && src.activeServerID == nil
+                && src.activeCloudAccountID == nil
+                && src.currentURL.isFileURL
+            return srcIsLocal && src.selectedEntries.allSatisfy(\.url.isFileURL)
+        }
         if src.isBrowsingArchive {
-            if isMove { return false }
-            return dst.activeServerID == nil && dst.activeCloudAccountID == nil && dst.currentURL.isFileURL
+            guard dst.activeServerID == nil && dst.activeCloudAccountID == nil && dst.currentURL.isFileURL else {
+                return false
+            }
+            if isMove {
+                guard let srcArchiveURL = src.activeArchiveURL else { return false }
+                return ArchiveBrowseService.isWritableArchive(srcArchiveURL)
+            }
+            return true
         }
         return true
     }
@@ -10020,13 +10043,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func newFolder() {
         guard let pane = state.activePane else { return }
         if pane.isBrowsingArchive {
-            state.setStatus(
-                GotooL10n.text(
-                    "workspace.status.archiveCannotCreateFolder",
-                    defaultValue: "Archives are read-only and cannot create new folders"
-                ),
-                severity: .info
-            )
+            guard let archiveURL = pane.activeArchiveURL,
+                ArchiveBrowseService.isWritableArchive(archiveURL)
+            else {
+                state.setStatus(
+                    unwritableArchiveReason(
+                        for: pane.activeArchiveURL,
+                        fallback: GotooL10n.text(
+                            "workspace.status.archiveCannotCreateFolder",
+                            defaultValue: "Archives are read-only and cannot create new folders"
+                        )
+                    ),
+                    severity: .info
+                )
+                return
+            }
+            let defaultFolderName = GotooL10n.text("workspace.newFolder.defaultName", defaultValue: "Untitled Folder")
+            let internalDir = pane.archiveInternalPath
+            let paneID = pane.id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard
+                    let name = await self.promptTextSheet(
+                        title: GotooL10n.text("workspace.newFolder.title", defaultValue: "New Folder"),
+                        message: GotooL10n.text("workspace.newFolder.message", defaultValue: "Enter folder name"),
+                        initial: defaultFolderName
+                    )
+                else { return }
+                let task = self.createArchiveFolder(
+                    named: name,
+                    in: archiveURL,
+                    internalDirectory: internalDir,
+                    paneID: paneID
+                )
+                await task.value
+            }
             return
         }
         let defaultFolderName = GotooL10n.text("workspace.newFolder.defaultName", defaultValue: "Untitled Folder")
@@ -10283,14 +10334,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func renameSelected() {
         if let pane = state.activePane, pane.isBrowsingArchive {
-            state.setStatus(
-                GotooL10n.text(
-                    "workspace.status.archiveCannotRename",
-                    defaultValue: "Archives are read-only and items cannot be renamed"
-                ),
-                severity: .info
-            )
-            return
+            guard let archiveURL = pane.activeArchiveURL,
+                ArchiveBrowseService.isWritableArchive(archiveURL)
+            else {
+                state.setStatus(
+                    unwritableArchiveReason(
+                        for: pane.activeArchiveURL,
+                        fallback: GotooL10n.text(
+                            "workspace.status.archiveCannotRename",
+                            defaultValue: "Archives are read-only and items cannot be renamed"
+                        )
+                    ),
+                    severity: .info
+                )
+                return
+            }
         }
         if let pane = state.activePane,
             pane.activeCloudAccountID == nil,
@@ -10354,12 +10412,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
+    internal func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
         if entry.isArchiveMember || (paneID.flatMap { pid in state.activeTab?.panes.first(where: { $0.id == pid })?.isBrowsingArchive } == true) {
+            if let parsed = ArchiveLocationURL.parse(entry.url),
+                ArchiveBrowseService.isWritableArchive(parsed.archiveURL)
+            {
+                _ = renameArchiveEntry(entry, parsed: parsed, to: newName, paneID: paneID)
+                return
+            }
+            let archiveURL =
+                ArchiveLocationURL.parse(entry.url)?.archiveURL
+                ?? paneID.flatMap { pid in state.activeTab?.panes.first(where: { $0.id == pid })?.activeArchiveURL }
             state.setStatus(
-                GotooL10n.text(
-                    "workspace.status.archiveCannotRename",
-                    defaultValue: "Archives are read-only and items cannot be renamed"
+                unwritableArchiveReason(
+                    for: archiveURL,
+                    fallback: GotooL10n.text(
+                        "workspace.status.archiveCannotRename",
+                        defaultValue: "Archives are read-only and items cannot be renamed"
+                    )
                 ),
                 severity: .info
             )
@@ -10400,13 +10470,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func commitInlineRenameInColumn(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) {
         if entry.isArchiveMember {
-            state.setStatus(
-                GotooL10n.text(
-                    "workspace.status.archiveCannotRename",
-                    defaultValue: "Archives are read-only and items cannot be renamed"
-                ),
-                severity: .info
-            )
+            commitInlineRename(entry: entry, to: newName, paneID: paneID)
             return
         }
         if depth == 0 {
@@ -14035,34 +14099,87 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func transferToOtherPane(from paneID: UUID, isMove: Bool) {
-        guard let tab = state.activeTab, tab.isMultiPane else { return }
+    @discardableResult
+    internal func transferToOtherPane(from paneID: UUID, isMove: Bool) -> Task<Void, Never>? {
+        guard let tab = state.activeTab, tab.isMultiPane else { return nil }
         let panes = tab.visiblePanes
-        guard let srcIdx = panes.firstIndex(where: { $0.id == paneID }) else { return }
+        guard let srcIdx = panes.firstIndex(where: { $0.id == paneID }) else { return nil }
         let src = panes[srcIdx]
         let dst = panes[(srcIdx + 1) % panes.count]
         let entries = src.selectedEntries
         guard !entries.isEmpty else {
             state.setStatus("请先选择要传输的项目", severity: .error)
-            return
+            return nil
         }
 
         if dst.isBrowsingArchive {
-            state.setStatus("目标窗格为只读压缩包，无法写入", severity: .info)
-            return
+            guard let dstArchiveURL = dst.activeArchiveURL,
+                ArchiveBrowseService.isWritableArchive(dstArchiveURL)
+            else {
+                state.setStatus(
+                    unwritableArchiveReason(
+                        for: dst.activeArchiveURL,
+                        fallback: GotooL10n.text(
+                            "archive.transfer.error.readOnlyTarget",
+                            defaultValue: "Target pane is a read-only archive and cannot be modified"
+                        )
+                    ),
+                    severity: .info
+                )
+                return nil
+            }
+            guard !src.isBrowsingArchive,
+                src.activeServerID == nil,
+                src.activeCloudAccountID == nil,
+                src.currentURL.isFileURL
+            else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "archive.transfer.error.localSourcesOnly",
+                        defaultValue: "Only local files can be copied or moved into an archive"
+                    ),
+                    severity: .info
+                )
+                return nil
+            }
+            let localEntries = entries.filter(\.url.isFileURL)
+            guard !localEntries.isEmpty else { return nil }
+            return transferLocalEntriesToArchive(
+                localEntries,
+                isMove: isMove,
+                archiveURL: dstArchiveURL,
+                internalDirectory: dst.archiveInternalPath,
+                sourcePaneID: src.id,
+                destinationPaneID: dst.id
+            )
         }
 
         if let archiveURL = src.activeArchiveURL {
-            if isMove {
-                state.setStatus("压缩包为只读虚拟目录，无法移动（请使用解压到另一窗格）", severity: .info)
-                return
+            if isMove, !ArchiveBrowseService.isWritableArchive(archiveURL) {
+                state.setStatus(
+                    unwritableArchiveReason(
+                        for: archiveURL,
+                        fallback: GotooL10n.text(
+                            "archive.transfer.error.readOnlyMoveOut",
+                            defaultValue: "Archive is read-only and entries cannot be moved out (use Copy to extract)"
+                        )
+                    ),
+                    severity: .info
+                )
+                return nil
             }
             guard dst.activeServerID == nil && dst.activeCloudAccountID == nil && dst.currentURL.isFileURL else {
                 state.setStatus("目标窗格不是本地目录，无法解压", severity: .error)
-                return
+                return nil
             }
-            extractArchiveEntries(entries, from: archiveURL, allEntries: src.archiveAllEntries, to: dst.currentURL)
-            return
+            return extractArchiveEntries(
+                entries,
+                from: archiveURL,
+                allEntries: src.archiveAllEntries,
+                to: dst.currentURL,
+                deleteAfterExtract: isMove,
+                sourcePaneID: src.id
+            )
         }
 
         // 云端目标：本地 -> 云端上传 或 同账号云端移动/复制
@@ -14072,7 +14189,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let dstFolderID = dst.cloudFolderID ?? dstAccount.rootFolderID
             if src.activeCloudAccountID == nil && src.activeServerID == nil {
                 uploadLocalURLsToCloud(entries.map(\.url), account: dstAccount, folderID: dstFolderID, paneID: dst.id)
-                return
+                return nil
             }
             if src.activeCloudAccountID == dstCloudID {
                 if isMove {
@@ -14103,10 +14220,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         appendCopySuffix: (src.cloudFolderID ?? dstAccount.rootFolderID) == dstFolderID
                     )
                 }
-                return
+                return nil
             }
             state.setStatus("暂不支持跨云端账号直接传输，请先下载到本地", severity: .info)
-            return
+            return nil
         }
 
         // 云端源 -> 本地目标下载（支持递归文件夹）
@@ -14115,18 +14232,215 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         {
             guard dst.activeServerID == nil && dst.currentURL.isFileURL else {
                 state.setStatus("目标窗格不支持接收云端下载", severity: .error)
-                return
+                return nil
             }
             downloadCloudEntriesToLocal(entries, account: srcAccount, destination: dst.currentURL)
-            return
+            return nil
         }
 
         guard dst.activeServerID == nil, dst.currentURL.isFileURL else {
             state.setStatus("目标窗格不是本地目录", severity: .error)
-            return
+            return nil
         }
         enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dst.currentURL)
         state.setStatus("已加入任务队列：\(isMove ? "移动" : "复制")到 \(dst.currentURL.lastPathComponent)", severity: .info)
+        return nil
+    }
+
+    @discardableResult
+    internal func transferLocalEntriesToArchive(
+        _ entries: [FileEntry],
+        isMove: Bool,
+        archiveURL: URL,
+        internalDirectory: String,
+        sourcePaneID: UUID,
+        destinationPaneID: UUID
+    ) -> Task<Void, Never> {
+        let stdArchive = archiveURL.standardizedFileURL
+        let localURLs = entries.map(\.url)
+        let targetLabel =
+            internalDirectory.isEmpty
+            ? stdArchive.lastPathComponent
+            : "\(stdArchive.lastPathComponent)/\(internalDirectory)"
+        let sourceParentDirs = Set(localURLs.map { $0.deletingLastPathComponent().standardizedFileURL })
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let progressMessage: String =
+                if isMove {
+                    GotooL10n.format(
+                        "archive.transfer.status.movingInFormat",
+                        defaultValue: "Moving %lld item(s) into %@…",
+                        Int64(localURLs.count),
+                        targetLabel
+                    )
+                } else {
+                    GotooL10n.format(
+                        "archive.transfer.status.copyingInFormat",
+                        defaultValue: "Copying %lld item(s) into %@…",
+                        Int64(localURLs.count),
+                        targetLabel
+                    )
+                }
+            self.state.setStatus(progressMessage, severity: .info)
+            let addResult = await self.runArchiveOperationWithPassword(
+                archiveURL: stdArchive,
+                sessionID: destinationPaneID
+            ) { password in
+                await ArchiveBrowseService.addEntriesAsync(
+                    localURLs,
+                    toArchive: stdArchive,
+                    inInternalDirectory: internalDirectory,
+                    password: password
+                )
+            }
+            switch addResult {
+            case .failure(let err):
+                self.state.setStatus(
+                    GotooL10n.format(
+                        "archive.transfer.error.addFailedFormat",
+                        defaultValue: "Failed to add items to archive: %@",
+                        err.message
+                    ),
+                    severity: .error
+                )
+                return
+            case .success:
+                if isMove {
+                    let deleteResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+                        FileService.delete(entries, directly: true)
+                    }
+                    self.reloadVisibleArchivePanes(for: stdArchive)
+                    self.reloadVisiblePanesMatching(url: stdArchive.deletingLastPathComponent())
+                    for dir in sourceParentDirs {
+                        self.reloadVisiblePanesMatching(url: dir)
+                    }
+                    if self.paneExists(id: sourcePaneID) {
+                        self.state.updatePane(id: sourcePaneID) {
+                            $0.selection = []
+                            $0.resolvedSelectedEntries = []
+                        }
+                        self.reloadPane(sourcePaneID)
+                    }
+                    switch deleteResult {
+                    case .success:
+                        self.state.setStatus(
+                            GotooL10n.format(
+                                "archive.transfer.status.movedInFormat",
+                                defaultValue: "Moved %lld item(s) into %@",
+                                Int64(localURLs.count),
+                                targetLabel
+                            ),
+                            severity: .success
+                        )
+                    case .failure(let delErr):
+                        self.state.setStatus(
+                            GotooL10n.format(
+                                "archive.transfer.error.moveCleanupFailedFormat",
+                                defaultValue: "Added items to %@, but failed to remove local sources: %@",
+                                targetLabel,
+                                delErr.message
+                            ),
+                            severity: .error
+                        )
+                    }
+                } else {
+                    self.reloadVisibleArchivePanes(for: stdArchive)
+                    self.reloadVisiblePanesMatching(url: stdArchive.deletingLastPathComponent())
+                    self.state.setStatus(
+                        GotooL10n.format(
+                            "archive.transfer.status.copiedInFormat",
+                            defaultValue: "Copied %lld item(s) into %@",
+                            Int64(localURLs.count),
+                            targetLabel
+                        ),
+                        severity: .success
+                    )
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    internal func createArchiveFolder(
+        named folderName: String,
+        in archiveURL: URL,
+        internalDirectory: String,
+        paneID: UUID
+    ) -> Task<Void, Never> {
+        let stdArchive = archiveURL.standardizedFileURL
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.runArchiveOperationWithPassword(
+                archiveURL: stdArchive,
+                sessionID: paneID
+            ) { password in
+                await ArchiveBrowseService.createDirectoryAsync(
+                    named: folderName,
+                    inArchive: stdArchive,
+                    inInternalDirectory: internalDirectory,
+                    password: password
+                )
+            }
+            switch result {
+            case .success(let createdPath):
+                let createdURL = ArchiveLocationURL.make(archiveURL: stdArchive, internalPath: createdPath)
+                let createdName = (createdPath as NSString).lastPathComponent
+                self.reloadVisibleArchivePanes(for: stdArchive, selectingURL: createdURL, inPane: paneID)
+                self.reloadVisiblePanesMatching(url: stdArchive.deletingLastPathComponent())
+                self.state.setStatus(
+                    GotooL10n.format(
+                        "workspace.status.createdFolder",
+                        defaultValue: "Created folder: %@",
+                        createdName
+                    ),
+                    severity: .success
+                )
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    @discardableResult
+    internal func renameArchiveEntry(
+        _ entry: FileEntry,
+        parsed: (archiveURL: URL, internalPath: String),
+        to newName: String,
+        paneID: UUID?
+    ) -> Task<Void, Never> {
+        let stdArchive = parsed.archiveURL.standardizedFileURL
+        let resolvedPaneID = paneID ?? state.activePane?.id
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.runArchiveOperationWithPassword(
+                archiveURL: stdArchive,
+                sessionID: resolvedPaneID
+            ) { password in
+                await ArchiveBrowseService.renameEntryAsync(
+                    at: parsed.internalPath,
+                    to: newName,
+                    inArchive: stdArchive,
+                    password: password
+                )
+            }
+            switch result {
+            case .success(let renamedPath):
+                let renamedURL = ArchiveLocationURL.make(archiveURL: stdArchive, internalPath: renamedPath)
+                let renamedName = (renamedPath as NSString).lastPathComponent
+                self.reloadVisibleArchivePanes(for: stdArchive, selectingURL: renamedURL, inPane: resolvedPaneID)
+                self.reloadVisiblePanesMatching(url: stdArchive.deletingLastPathComponent())
+                self.state.setStatus(
+                    GotooL10n.format(
+                        "workspace.status.renamed",
+                        defaultValue: "Renamed: %@",
+                        renamedName
+                    ),
+                    severity: .success
+                )
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
     }
 
     private func transferStashHere(isMove: Bool) {
@@ -15430,6 +15744,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.state.setStatus(msg, severity: .success)
             self?.refresh()
         }
+        ctrl.onArchiveModified = { [weak self] modifiedArchiveURL, msg in
+            self?.state.setStatus(msg, severity: .success)
+            self?.reloadVisibleArchivePanes(for: modifiedArchiveURL)
+            self?.reloadVisiblePanesMatching(url: modifiedArchiveURL.deletingLastPathComponent())
+        }
         archiveInspectorWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
@@ -15443,6 +15762,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case chooseFolder
     }
 
+    internal static func archiveModeTag(for archiveURL: URL) -> String {
+        guard ArchiveBrowseService.isWritableArchive(archiveURL) else {
+            return GotooL10n.text("archive.mode.readOnly", defaultValue: "Read-Only Archive")
+        }
+        switch ArchiveBrowseService.archiveKind(for: archiveURL) {
+        case .zip:
+            return GotooL10n.text("archive.mode.writableZip", defaultValue: "Writable ZIP")
+        case .sevenZ:
+            return GotooL10n.text("archive.mode.writable7z", defaultValue: "Writable 7z")
+        default:
+            return GotooL10n.text("archive.mode.readOnly", defaultValue: "Read-Only Archive")
+        }
+    }
+
+    private func unwritableArchiveReason(for archiveURL: URL?, fallback: String) -> String {
+        if let archiveURL,
+            ArchiveBrowseService.archiveKind(for: archiveURL) == .sevenZ,
+            ArchiveBrowseService.availableSevenZZTool() == nil
+        {
+            return GotooL10n.text(
+                "archive.write.error.sevenZZMissing",
+                defaultValue: "Modifying .7z archives requires 7zz (install with: brew install 7zip)"
+            )
+        }
+        return fallback
+    }
+
     private func loadArchiveDirectory(
         paneID: UUID,
         archiveURL: URL,
@@ -15450,7 +15796,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         recordHistory: Bool,
         fromSync: Bool = false,
         forceReload: Bool = false,
-        preserveSearchUIState: Bool = false
+        preserveSearchUIState: Bool = false,
+        selectingURL: URL? = nil
     ) {
         let stdArchive = archiveURL.standardizedFileURL
         let trimmedInternal = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -15565,7 +15912,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncWorkspace()
             syncToolbarAndStatus()
             let suffix = normalizedInternal.isEmpty ? stdArchive.lastPathComponent : "\(stdArchive.lastPathComponent)/\(normalizedInternal)"
-            let modeTag = ArchiveBrowseService.isWritableArchive(stdArchive) ? "可写 ZIP" : "只读归档"
+            let modeTag = Self.archiveModeTag(for: stdArchive)
             state.setStatus("\(sorted.count) 个项目 · \(suffix)（\(modeTag)）", severity: .info)
             return
         }
@@ -15644,15 +15991,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     ascending: currentPane.sortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
+                let matchedSelection: [FileEntry] = {
+                    guard let selectingURL,
+                        let found = sorted.first(where: { $0.url == selectingURL })
+                    else { return [] }
+                    return [found]
+                }()
                 self.state.updatePane(id: paneID) { p in
                     p.archiveAllEntries = allEntries
                     p.entries = sorted
+                    if !matchedSelection.isEmpty {
+                        p.selection = Set(matchedSelection.map(\.url))
+                        p.resolvedSelectedEntries = matchedSelection
+                    }
                     p.loadState = .idle
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 if paneID == self.state.activePane?.id {
-                    let modeTag = ArchiveBrowseService.isWritableArchive(stdArchive) ? "可写 ZIP" : "只读归档"
+                    let modeTag = Self.archiveModeTag(for: stdArchive)
                     self.state.setStatus("\(sorted.count) 个项目 · \(stdArchive.lastPathComponent)（\(modeTag)）", severity: .info)
                 }
             case .failure(let err):
@@ -15719,7 +16076,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return .failure(FileOpError(message: "操作已取消"))
     }
 
-    private func reloadVisibleArchivePanes(for archiveURL: URL) {
+    private func reloadVisibleArchivePanes(
+        for archiveURL: URL,
+        selectingURL: URL? = nil,
+        inPane targetPaneID: UUID? = nil
+    ) {
         let stdPath = archiveURL.standardizedFileURL.path
         let matchingPanes = (state.activeTab?.panes ?? []).filter {
             $0.activeArchiveURL?.standardizedFileURL.path == stdPath
@@ -15730,7 +16091,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 archiveURL: archiveURL,
                 internalPath: pane.archiveInternalPath,
                 recordHistory: false,
-                forceReload: true
+                forceReload: true,
+                selectingURL: (targetPaneID == nil || pane.id == targetPaneID) ? selectingURL : nil
             )
         }
     }
@@ -16713,22 +17075,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         extractArchiveEntries(entries, from: archiveURL, allEntries: pane.archiveAllEntries, to: destination)
     }
 
+    @discardableResult
     private func extractArchiveEntries(
         _ entries: [FileEntry],
         from archiveURL: URL,
         allEntries: [ArchiveEntry],
-        to destination: URL
-    ) {
+        to destination: URL,
+        deleteAfterExtract: Bool = false,
+        sourcePaneID: UUID? = nil
+    ) -> Task<Void, Never> {
+        let selectedRootPaths = entries.compactMap { ArchiveLocationURL.parse($0.url)?.internalPath }.filter { !$0.isEmpty }
         let internalPaths: [String]
         if entries.isEmpty {
             internalPaths = []
         } else {
-            let selectedPaths = entries.compactMap { ArchiveLocationURL.parse($0.url)?.internalPath }.filter { !$0.isEmpty }
             if allEntries.isEmpty {
-                internalPaths = selectedPaths
+                internalPaths = selectedRootPaths
             } else {
                 var expanded: [String] = []
-                for path in selectedPaths {
+                for path in selectedRootPaths {
                     let prefix = path.hasSuffix("/") ? path : path + "/"
                     let children = allEntries.filter { !$0.isDirectory && ($0.path == path || $0.path.hasPrefix(prefix)) }
                     if children.isEmpty {
@@ -16742,9 +17107,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let label = internalPaths.isEmpty ? "全部内容" : "\(entries.count) 个项目"
-        let sessionID = state.activePane?.id
+        let sessionID = sourcePaneID ?? state.activePane?.id
         state.setStatus("正在从 \(archiveURL.lastPathComponent) 解压 \(label) → \(destination.lastPathComponent)…", severity: .info)
-        Task { @MainActor [weak self] in
+        return Task { @MainActor [weak self] in
             guard let self else { return }
             let result = await self.runArchiveOperationWithPassword(archiveURL: archiveURL, sessionID: sessionID) { password in
                 await ArchiveBrowseService.extractSelectedAsync(
@@ -16756,8 +17121,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             switch result {
             case .success(let count):
-                self.state.setStatus("已解压 \(count) 项到 \(destination.lastPathComponent)", severity: .success)
-                self.reloadVisiblePanesMatching(url: destination)
+                if deleteAfterExtract, !selectedRootPaths.isEmpty {
+                    let deleteResult = await self.runArchiveOperationWithPassword(
+                        archiveURL: archiveURL,
+                        sessionID: sessionID
+                    ) { password in
+                        await ArchiveBrowseService.deleteEntriesAsync(
+                            selectedRootPaths,
+                            fromArchive: archiveURL,
+                            password: password
+                        )
+                    }
+                    self.reloadVisiblePanesMatching(url: destination)
+                    self.reloadVisibleArchivePanes(for: archiveURL)
+                    self.reloadVisiblePanesMatching(url: archiveURL.deletingLastPathComponent())
+                    switch deleteResult {
+                    case .success:
+                        if let pid = sourcePaneID, self.paneExists(id: pid) {
+                            self.state.updatePane(id: pid) {
+                                $0.selection = []
+                                $0.resolvedSelectedEntries = []
+                            }
+                        }
+                        self.state.setStatus(
+                            GotooL10n.format(
+                                "archive.transfer.status.movedOutFormat",
+                                defaultValue: "Moved %lld item(s) out of archive to %@",
+                                Int64(count),
+                                destination.lastPathComponent
+                            ),
+                            severity: .success
+                        )
+                    case .failure(let delErr):
+                        self.state.setStatus(
+                            GotooL10n.format(
+                                "archive.transfer.error.moveOutDeleteFailedFormat",
+                                defaultValue: "Extracted %lld item(s) to %@, but failed to delete archive members: %@",
+                                Int64(count),
+                                destination.lastPathComponent,
+                                delErr.message
+                            ),
+                            severity: .error
+                        )
+                    }
+                } else {
+                    self.state.setStatus("已解压 \(count) 项到 \(destination.lastPathComponent)", severity: .success)
+                    self.reloadVisiblePanesMatching(url: destination)
+                }
             case .failure(let err):
                 self.state.setStatus("解压失败：\(err.message)", severity: .error)
             }

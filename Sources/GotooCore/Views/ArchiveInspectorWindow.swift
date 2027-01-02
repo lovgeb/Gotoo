@@ -5,6 +5,7 @@ import AppKit
 public final class ArchiveInspectorWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onExtracted: ((String) -> Void)?
+    public var onArchiveModified: ((URL, String) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             operationBar.announcementService = announcementService
@@ -12,6 +13,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     public let archiveURL: URL
+    private var isWritableArchive: Bool { ArchiveBrowseService.isWritableArchive(archiveURL) }
     private let passwordSessionID = UUID()
     private let passwordStore: ArchiveSessionPasswordStore
     private var allEntries: [ArchiveEntry] = []
@@ -35,12 +37,39 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var testTask: Task<Void, Never>?
     private var testGeneration: UInt64 = 0
     private var isTesting = false
+    private var mutationTask: Task<Void, Never>?
+    private var mutationGeneration: UInt64 = 0
+    private var isMutating = false
 
     private let mainCard = GotooCardView(frame: .zero)
     private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
     private let pathLabel = NSTextField(labelWithString: "")
     private let statsLabel = NSTextField(labelWithString: "")
     private let searchField = GotooCapsuleSearchField(frame: .zero)
+
+    private let editBarContainer = NSView(frame: .zero)
+    private let editBarDivider = HairlineView(frame: .zero)
+    private let addFilesBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.edit.addFiles", defaultValue: "Add Files"),
+        symbol: "plus.circle",
+        style: .neutral
+    )
+    private let newFolderBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.edit.newFolder", defaultValue: "New Folder"),
+        symbol: "folder.badge.plus",
+        style: .neutral
+    )
+    private let renameEntryBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.edit.rename", defaultValue: "Rename"),
+        symbol: "pencil",
+        style: .neutral
+    )
+    private let deleteEntryBtn = GotooPillButton(
+        title: GotooL10n.text("archiveInspector.edit.delete", defaultValue: "Delete"),
+        symbol: "trash",
+        style: .neutral
+    )
+    private let editModeStatusLabel = NSTextField(labelWithString: "")
 
     private let tableView = ArchiveInspectorTableView(frame: .zero)
     private var searchFieldHeightConstraint: NSLayoutConstraint?
@@ -104,6 +133,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testTask = nil
         testGeneration &+= 1
         isTesting = false
+        mutationTask?.cancel()
+        mutationTask = nil
+        mutationGeneration &+= 1
+        isMutating = false
         passwordStore.clearSession(passwordSessionID)
         super.close()
     }
@@ -121,6 +154,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testTask = nil
         testGeneration &+= 1
         isTesting = false
+        mutationTask?.cancel()
+        mutationTask = nil
+        mutationGeneration &+= 1
+        isMutating = false
         passwordStore.clearSession(passwordSessionID)
     }
 
@@ -167,13 +204,25 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTask?.cancel()
         previewTask = nil
         previewGeneration &+= 1
-        if !isExtracting && !isTesting {
+        if !isExtracting && !isTesting && !isMutating {
             operationBar.stop(hide: true)
             selectionSummaryLabel.isHidden = false
         }
     }
 
     public func cancelActiveOperation() {
+        if isMutating || mutationTask != nil {
+            mutationTask?.cancel()
+            mutationTask = nil
+            mutationGeneration &+= 1
+            isMutating = false
+            let cancelMsg = GotooL10n.text("archiveInspector.mutation.cancelled", defaultValue: "Archive modification was cancelled")
+            operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
+            selectionSummaryLabel.isHidden = false
+            updateActionButtons()
+            statsLabel.stringValue = cancelMsg
+            return
+        }
         if isTesting || testTask != nil {
             testTask?.cancel()
             testTask = nil
@@ -339,6 +388,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTextLabel.font = DesignTokens.fontMonospace(11.5)
         selectionSummaryLabel.font = DesignTokens.fontSmall(11.5)
         upBtn.font = DesignTokens.fontMedium(11)
+        addFilesBtn.font = DesignTokens.fontMedium(11)
+        newFolderBtn.font = DesignTokens.fontMedium(11)
+        renameEntryBtn.font = DesignTokens.fontMedium(11)
+        deleteEntryBtn.font = DesignTokens.fontMedium(11)
+        editModeStatusLabel.font = DesignTokens.fontSmall(11)
+        updateEditButtonTitlesForTextScale()
         testIntegrityBtn.font = DesignTokens.fontMedium(11)
         extractPrimaryBtn.font = DesignTokens.fontMedium(11)
         extractToBtn.font = DesignTokens.fontMedium(11)
@@ -376,6 +431,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewTitleLabel.textColor = theme.inkPrimary
         previewTextLabel.textColor = theme.inkPrimary
         selectionSummaryLabel.textColor = theme.inkTertiary
+        editModeStatusLabel.textColor = theme.inkTertiary
+        editBarDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         dividerLine.lineColor = theme.hairline
         previewHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -383,6 +440,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         operationBar.applyTheme()
         mainCard.needsDisplay = true
         upBtn.needsDisplay = true
+        addFilesBtn.needsDisplay = true
+        newFolderBtn.needsDisplay = true
+        renameEntryBtn.needsDisplay = true
+        deleteEntryBtn.needsDisplay = true
         testIntegrityBtn.needsDisplay = true
         extractPrimaryBtn.needsDisplay = true
         extractToBtn.needsDisplay = true
@@ -464,6 +525,24 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         tableView.onNavigateUp = { [weak self] in
             self?.goUpClicked()
         }
+        tableView.onNewFolder = { [weak self] in
+            self?.newFolderClicked()
+        }
+        tableView.onRenameSelection = { [weak self] in
+            self?.renameEntryClicked()
+        }
+        tableView.onDeleteSelection = { [weak self] in
+            self?.deleteEntryClicked()
+        }
+        if isWritableArchive {
+            tableView.registerForDraggedTypes([.fileURL])
+            tableView.setDraggingSourceOperationMask([], forLocal: true)
+        }
+        let contextMenu = NSMenu()
+        contextMenu.delegate = self
+        tableView.menu = contextMenu
+
+        configureEditBar(theme: theme)
 
         let tableScroll = GotooScrollView(frame: .zero)
         tableScroll.documentView = tableView
@@ -512,7 +591,9 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         previewImageView.isHidden = true
 
         let mc = mainCard.contentContainer
-        for v: NSView in [tableScroll, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextContainer, previewImageView] {
+        for v: NSView in [
+            editBarContainer, editBarDivider, tableScroll, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextContainer, previewImageView,
+        ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             mc.addSubview(v)
         }
@@ -580,7 +661,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
-            tableScroll.topAnchor.constraint(equalTo: mc.topAnchor, constant: 4),
+            editBarContainer.topAnchor.constraint(equalTo: mc.topAnchor, constant: 6),
+            editBarContainer.leadingAnchor.constraint(equalTo: mc.leadingAnchor, constant: 8),
+            editBarContainer.trailingAnchor.constraint(equalTo: dividerLine.leadingAnchor, constant: -8),
+
+            editBarDivider.topAnchor.constraint(equalTo: editBarContainer.bottomAnchor, constant: 6),
+            editBarDivider.leadingAnchor.constraint(equalTo: mc.leadingAnchor),
+            editBarDivider.trailingAnchor.constraint(equalTo: dividerLine.leadingAnchor),
+            editBarDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            tableScroll.topAnchor.constraint(equalTo: editBarDivider.bottomAnchor, constant: 2),
             tableScroll.leadingAnchor.constraint(equalTo: mc.leadingAnchor, constant: 2),
             tableScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -4),
 
@@ -689,14 +779,134 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             extractPrimaryBtn.symbolName = "archivebox"
         }
         extractPrimaryBtn.invalidateIntrinsicContentSize()
-        let busy = isExtracting || isTesting
-        extractPrimaryBtn.isEnabled = hasSel ? !busy : !isTesting
+        let busy = isExtracting || isTesting || isMutating
+        extractPrimaryBtn.isEnabled = hasSel ? !busy : !(isTesting || isMutating)
         extractToBtn.isEnabled = hasSel && !busy
         testIntegrityBtn.isEnabled = !busy
+        let canWrite = isWritableArchive && !busy && !isLoadingEntries
+        addFilesBtn.isEnabled = canWrite
+        newFolderBtn.isEnabled = canWrite
+        renameEntryBtn.isEnabled = canWrite && selCount == 1
+        deleteEntryBtn.isEnabled = canWrite && hasSel
         selectionSummaryLabel.stringValue =
             hasSel
             ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
             : "当前目录 \(displayedEntries.count) 项"
+    }
+
+    private func configureEditBar(theme: GotooTheme) {
+        editBarDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+
+        let addLabel = GotooL10n.text("archiveInspector.edit.addFiles", defaultValue: "Add Files")
+        let newFolderLabel = GotooL10n.text("archiveInspector.edit.newFolder", defaultValue: "New Folder")
+        let renameLabel = GotooL10n.text("archiveInspector.edit.rename", defaultValue: "Rename")
+        let deleteLabel = GotooL10n.text("archiveInspector.edit.delete", defaultValue: "Delete")
+
+        addFilesBtn.controlSize = .small
+        addFilesBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addFilesBtn.toolTip = GotooL10n.text(
+            "archiveInspector.edit.addFiles.tooltip",
+            defaultValue: "Add local files or folders into the current archive directory"
+        )
+        addFilesBtn.setAccessibilityLabel(addLabel)
+        addFilesBtn.target = self
+        addFilesBtn.action = #selector(addFilesClicked)
+
+        newFolderBtn.controlSize = .small
+        newFolderBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        newFolderBtn.toolTip = GotooL10n.text(
+            "archiveInspector.edit.newFolder.tooltip",
+            defaultValue: "New Folder (⇧⌘N)"
+        )
+        newFolderBtn.setAccessibilityLabel(newFolderLabel)
+        newFolderBtn.target = self
+        newFolderBtn.action = #selector(newFolderClicked)
+
+        renameEntryBtn.controlSize = .small
+        renameEntryBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        renameEntryBtn.toolTip = GotooL10n.text(
+            "archiveInspector.edit.rename.tooltip",
+            defaultValue: "Rename Selected Item (⌘R)"
+        )
+        renameEntryBtn.setAccessibilityLabel(renameLabel)
+        renameEntryBtn.target = self
+        renameEntryBtn.action = #selector(renameEntryClicked)
+
+        deleteEntryBtn.controlSize = .small
+        deleteEntryBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        deleteEntryBtn.toolTip = GotooL10n.text(
+            "archiveInspector.edit.delete.tooltip",
+            defaultValue: "Delete Selected Items (⌘⌫)"
+        )
+        deleteEntryBtn.setAccessibilityLabel(deleteLabel)
+        deleteEntryBtn.target = self
+        deleteEntryBtn.action = #selector(deleteEntryClicked)
+
+        editModeStatusLabel.font = DesignTokens.fontSmall(11)
+        editModeStatusLabel.textColor = theme.inkTertiary
+        editModeStatusLabel.lineBreakMode = .byTruncatingTail
+        editModeStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let writable = isWritableArchive
+        if !writable {
+            if ArchiveBrowseService.archiveKind(for: archiveURL) == .sevenZ {
+                editModeStatusLabel.stringValue = GotooL10n.text(
+                    "archiveInspector.readOnly.sevenZZMissing",
+                    defaultValue: "Read-only — install 7zz to edit .7z archives"
+                )
+            } else {
+                editModeStatusLabel.stringValue = GotooL10n.text(
+                    "archiveInspector.readOnly.format",
+                    defaultValue: "Read-only archive — editing is supported for .zip and .7z"
+                )
+            }
+        }
+
+        for btn in [addFilesBtn, newFolderBtn, renameEntryBtn, deleteEntryBtn] {
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.isHidden = !writable
+            editBarContainer.addSubview(btn)
+        }
+        editModeStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        editModeStatusLabel.isHidden = writable
+        editBarContainer.addSubview(editModeStatusLabel)
+
+        if writable {
+            NSLayoutConstraint.activate([
+                addFilesBtn.topAnchor.constraint(equalTo: editBarContainer.topAnchor),
+                addFilesBtn.bottomAnchor.constraint(equalTo: editBarContainer.bottomAnchor),
+                addFilesBtn.leadingAnchor.constraint(equalTo: editBarContainer.leadingAnchor),
+
+                newFolderBtn.centerYAnchor.constraint(equalTo: addFilesBtn.centerYAnchor),
+                newFolderBtn.leadingAnchor.constraint(equalTo: addFilesBtn.trailingAnchor, constant: 6),
+
+                renameEntryBtn.centerYAnchor.constraint(equalTo: addFilesBtn.centerYAnchor),
+                renameEntryBtn.leadingAnchor.constraint(equalTo: newFolderBtn.trailingAnchor, constant: 6),
+
+                deleteEntryBtn.centerYAnchor.constraint(equalTo: addFilesBtn.centerYAnchor),
+                deleteEntryBtn.leadingAnchor.constraint(equalTo: renameEntryBtn.trailingAnchor, constant: 6),
+                deleteEntryBtn.trailingAnchor.constraint(lessThanOrEqualTo: editBarContainer.trailingAnchor),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                editModeStatusLabel.topAnchor.constraint(equalTo: editBarContainer.topAnchor, constant: 2),
+                editModeStatusLabel.bottomAnchor.constraint(equalTo: editBarContainer.bottomAnchor, constant: -2),
+                editModeStatusLabel.leadingAnchor.constraint(equalTo: editBarContainer.leadingAnchor, constant: 4),
+                editModeStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: editBarContainer.trailingAnchor, constant: -4),
+            ])
+        }
+        updateEditButtonTitlesForTextScale()
+    }
+
+    private func updateEditButtonTitlesForTextScale() {
+        let iconOnly = DesignTokens.activeTextScale >= 1.5
+        addFilesBtn.title = iconOnly ? "" : GotooL10n.text("archiveInspector.edit.addFiles", defaultValue: "Add Files")
+        newFolderBtn.title = iconOnly ? "" : GotooL10n.text("archiveInspector.edit.newFolder", defaultValue: "New Folder")
+        renameEntryBtn.title = iconOnly ? "" : GotooL10n.text("archiveInspector.edit.rename", defaultValue: "Rename")
+        deleteEntryBtn.title = iconOnly ? "" : GotooL10n.text("archiveInspector.edit.delete", defaultValue: "Delete")
+        for btn in [addFilesBtn, newFolderBtn, renameEntryBtn, deleteEntryBtn] {
+            btn.invalidateIntrinsicContentSize()
+        }
     }
 
     private func updatePreviewForSelection() {
@@ -842,7 +1052,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func testIntegrityClicked() {
-        guard !isTesting && !isExtracting else { return }
+        guard !isTesting && !isExtracting && !isMutating else { return }
         testGeneration &+= 1
         let generation = testGeneration
         isTesting = true
@@ -908,7 +1118,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func performSelectiveExtract(to destination: URL) {
-        guard !isExtracting else { return }
+        guard !isExtracting && !isMutating else { return }
         let paths = selectedArchiveEntries().map(\.path)
         guard !paths.isEmpty else { return }
         extractGeneration &+= 1
@@ -1009,7 +1219,321 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         onExtracted?(msg)
     }
 
+    // MARK: - Writable Archive Mutations
+
+    @objc private func addFilesClicked() {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = archiveURL.deletingLastPathComponent()
+        panel.prompt = GotooL10n.text("archiveInspector.edit.addFiles.prompt", defaultValue: "Add to Archive")
+        panel.message = GotooL10n.text(
+            "archiveInspector.edit.addFiles.message",
+            defaultValue: "Choose files or folders to add into the current archive directory"
+        )
+        let hostWindow = window
+        let targetDir = currentDirPath
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.performAddFiles(urls, intoDirectory: targetDir)
+        }
+    }
+
+    @objc private func newFolderClicked() {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let hostWindow = window
+        let targetDir = currentDirPath
+        Task { @MainActor [weak self] in
+            guard
+                let name = await WindowSheetCoordinator.promptText(
+                    in: hostWindow,
+                    title: GotooL10n.text("archiveInspector.edit.newFolder.title", defaultValue: "New Archive Folder"),
+                    message: GotooL10n.text(
+                        "archiveInspector.edit.newFolder.message",
+                        defaultValue: "Enter a folder name to create inside the current archive directory:"
+                    ),
+                    initialValue: GotooL10n.text("archiveInspector.edit.newFolder.defaultName", defaultValue: "Untitled Folder"),
+                    confirmTitle: GotooL10n.text("common.create", defaultValue: "Create")
+                )
+            else {
+                return
+            }
+            guard let self else { return }
+            self.performCreateFolder(named: name, inDirectory: targetDir)
+        }
+    }
+
+    @objc private func renameEntryClicked() {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let selected = selectedArchiveEntries()
+        guard selected.count == 1, let entry = selected.first else { return }
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard
+                let newName = await WindowSheetCoordinator.promptText(
+                    in: hostWindow,
+                    title: GotooL10n.text("archiveInspector.edit.rename.title", defaultValue: "Rename Archive Item"),
+                    message: GotooL10n.format(
+                        "archiveInspector.edit.rename.messageFormat",
+                        defaultValue: "Enter a new name for “%@”:",
+                        entry.name
+                    ),
+                    initialValue: entry.name,
+                    confirmTitle: GotooL10n.text("archiveInspector.edit.rename", defaultValue: "Rename")
+                )
+            else {
+                return
+            }
+            guard let self, newName != entry.name else { return }
+            self.performRenameEntry(at: entry.path, to: newName)
+        }
+    }
+
+    @objc private func deleteEntryClicked() {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let selected = selectedArchiveEntries()
+        guard !selected.isEmpty else { return }
+        let paths = selected.map(\.path)
+        let hostWindow = window
+        let message: String =
+            selected.count == 1
+            ? GotooL10n.format(
+                "archiveInspector.edit.delete.singleMessageFormat",
+                defaultValue: "Permanently delete “%@” from %@? This cannot be undone.",
+                selected[0].name,
+                archiveURL.lastPathComponent
+            )
+            : GotooL10n.format(
+                "archiveInspector.edit.delete.multiMessageFormat",
+                defaultValue: "Permanently delete %lld items from %@? This cannot be undone.",
+                Int64(selected.count),
+                archiveURL.lastPathComponent
+            )
+        Task { @MainActor [weak self] in
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: hostWindow,
+                title: GotooL10n.text("archiveInspector.edit.delete.title", defaultValue: "Delete from Archive"),
+                message: message,
+                confirmTitle: GotooL10n.text("archiveInspector.edit.delete", defaultValue: "Delete"),
+                style: .warning,
+                isDestructive: true
+            )
+            guard confirmed, let self else { return }
+            self.performDeleteEntries(paths)
+        }
+    }
+
+    private func filterSafeAddURLs(_ urls: [URL]) -> [URL] {
+        urls.map(\.standardizedFileURL).filter { url in
+            url.isFileURL && !FileService.isSelfOrDescendant(archiveURL, of: url)
+        }
+    }
+
+    private func performAddFiles(_ urls: [URL], intoDirectory targetDir: String? = nil) {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let safeURLs = filterSafeAddURLs(urls)
+        guard !safeURLs.isEmpty else {
+            let errMsg = GotooL10n.text(
+                "archiveInspector.edit.addFiles.selfInclusionError",
+                defaultValue: "Cannot add an archive or its parent folder into itself"
+            )
+            statsLabel.stringValue = errMsg
+            operationBar.stop(hide: true, finalStatus: errMsg, priority: .high)
+            return
+        }
+        let destDir = targetDir ?? currentDirPath
+        let addedCount = safeURLs.count
+        let status = GotooL10n.format(
+            "archiveInspector.edit.addFiles.progressFormat",
+            defaultValue: "Adding %lld item(s) to %@…",
+            Int64(addedCount),
+            archiveURL.lastPathComponent
+        )
+        let firstName = safeURLs.first?.lastPathComponent
+        runArchiveMutation(
+            progressStatus: status,
+            preservingDirectory: destDir,
+            selectingEntryName: firstName
+        ) { url, password in
+            await ArchiveBrowseService.addEntriesAsync(
+                safeURLs,
+                toArchive: url,
+                inInternalDirectory: destDir,
+                password: password
+            )
+        } successMessage: { _ in
+            GotooL10n.format(
+                "archiveInspector.edit.addFiles.doneFormat",
+                defaultValue: "Added %lld item(s) to %@",
+                Int64(addedCount),
+                self.archiveURL.lastPathComponent
+            )
+        }
+    }
+
+    private func performCreateFolder(named folderName: String, inDirectory targetDir: String? = nil) {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let destDir = targetDir ?? currentDirPath
+        let status = GotooL10n.format(
+            "archiveInspector.edit.newFolder.progressFormat",
+            defaultValue: "Creating folder “%@”…",
+            folderName
+        )
+        runArchiveMutation(
+            progressStatus: status,
+            preservingDirectory: destDir,
+            selectingEntryName: folderName
+        ) { url, password in
+            await ArchiveBrowseService.createDirectoryAsync(
+                named: folderName,
+                inArchive: url,
+                inInternalDirectory: destDir,
+                password: password
+            )
+        } successMessage: { _ in
+            GotooL10n.format(
+                "archiveInspector.edit.newFolder.doneFormat",
+                defaultValue: "Created folder “%@” in %@",
+                folderName,
+                self.archiveURL.lastPathComponent
+            )
+        }
+    }
+
+    private func performRenameEntry(at internalPath: String, to newName: String) {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return }
+        let status = GotooL10n.format(
+            "archiveInspector.edit.rename.progressFormat",
+            defaultValue: "Renaming to “%@”…",
+            newName
+        )
+        let keepDir = currentDirPath
+        runArchiveMutation(
+            progressStatus: status,
+            preservingDirectory: keepDir,
+            selectingEntryName: newName
+        ) { url, password in
+            await ArchiveBrowseService.renameEntryAsync(
+                at: internalPath,
+                to: newName,
+                inArchive: url,
+                password: password
+            )
+        } successMessage: { _ in
+            GotooL10n.format(
+                "archiveInspector.edit.rename.doneFormat",
+                defaultValue: "Renamed item to “%@”",
+                newName
+            )
+        }
+    }
+
+    private func performDeleteEntries(_ internalPaths: [String]) {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting, !internalPaths.isEmpty else { return }
+        let deletedCount = internalPaths.count
+        let status = GotooL10n.format(
+            "archiveInspector.edit.delete.progressFormat",
+            defaultValue: "Deleting %lld item(s) from %@…",
+            Int64(deletedCount),
+            archiveURL.lastPathComponent
+        )
+        let keepDir = currentDirPath
+        runArchiveMutation(
+            progressStatus: status,
+            preservingDirectory: keepDir,
+            selectingEntryName: nil
+        ) { url, password in
+            await ArchiveBrowseService.deleteEntriesAsync(
+                internalPaths,
+                fromArchive: url,
+                password: password
+            )
+        } successMessage: { _ in
+            GotooL10n.format(
+                "archiveInspector.edit.delete.doneFormat",
+                defaultValue: "Deleted %lld item(s) from %@",
+                Int64(deletedCount),
+                self.archiveURL.lastPathComponent
+            )
+        }
+    }
+
+    private func runArchiveMutation<T: Sendable>(
+        progressStatus: String,
+        preservingDirectory targetDir: String,
+        selectingEntryName: String?,
+        operation: @escaping @Sendable (URL, String?) async -> Result<T, FileOpError>,
+        successMessage: @escaping (T) -> String
+    ) {
+        mutationTask?.cancel()
+        mutationGeneration &+= 1
+        let generation = mutationGeneration
+        isMutating = true
+        updateActionButtons()
+        statsLabel.stringValue = progressStatus
+        selectionSummaryLabel.isHidden = true
+        operationBar.startIndeterminate(status: progressStatus)
+
+        let url = archiveURL
+        mutationTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.runWithArchivePassword { password in
+                await operation(url, password)
+            }
+            guard !Task.isCancelled, self.mutationGeneration == generation else { return }
+            switch result {
+            case .success(let value):
+                let reloadResult = await self.runWithArchivePassword { password in
+                    await ArchiveBrowseService.listEntriesAsync(in: url, password: password)
+                }
+                guard !Task.isCancelled, self.mutationGeneration == generation else { return }
+                self.isMutating = false
+                self.mutationTask = nil
+                self.selectionSummaryLabel.isHidden = false
+                if case .success(let updatedEntries) = reloadResult {
+                    self.allEntries = updatedEntries
+                    if !targetDir.isEmpty {
+                        let dirStillExists = updatedEntries.contains {
+                            $0.path == targetDir || $0.path.hasPrefix(targetDir + "/")
+                        }
+                        self.currentDirPath = dirStillExists ? targetDir : ""
+                    } else {
+                        self.currentDirPath = ""
+                    }
+                    self.reloadDisplayedEntries()
+                    if let nameToSelect = selectingEntryName {
+                        _ = self.selectEntry(named: nameToSelect)
+                    }
+                } else {
+                    self.updateActionButtons()
+                }
+                let msg = successMessage(value)
+                self.statsLabel.stringValue = msg
+                self.operationBar.stop(hide: true, finalStatus: msg, priority: .medium)
+                self.onArchiveModified?(url, msg)
+            case .failure(let err):
+                self.isMutating = false
+                self.mutationTask = nil
+                self.selectionSummaryLabel.isHidden = false
+                self.updateActionButtons()
+                self.statsLabel.stringValue = err.message
+                self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
+            }
+        }
+    }
+
     // MARK: - Testing Hooks
+
+    internal var isWritableArchiveForTesting: Bool { isWritableArchive }
+    internal var isMutatingForTesting: Bool { isMutating }
+    internal var addFilesButtonForTesting: GotooPillButton { addFilesBtn }
+    internal var newFolderButtonForTesting: GotooPillButton { newFolderBtn }
+    internal var renameEntryButtonForTesting: GotooPillButton { renameEntryBtn }
+    internal var deleteEntryButtonForTesting: GotooPillButton { deleteEntryBtn }
+    internal var editModeStatusLabelForTesting: NSTextField { editModeStatusLabel }
 
     internal var isLoadingForTesting: Bool { isLoadingEntries }
     internal var isExtractingForTesting: Bool { isExtracting }
@@ -1084,9 +1608,137 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     internal func waitForExtractAllForTesting() async {
         await extractAllTask?.value
     }
+
+    internal func performAddFilesForTesting(_ urls: [URL], intoDirectory: String? = nil) {
+        performAddFiles(urls, intoDirectory: intoDirectory)
+    }
+
+    internal func performCreateFolderForTesting(named name: String, inDirectory: String? = nil) {
+        performCreateFolder(named: name, inDirectory: inDirectory)
+    }
+
+    internal func performRenameEntryForTesting(at path: String, to newName: String) {
+        performRenameEntry(at: path, to: newName)
+    }
+
+    internal func performDeleteEntriesForTesting(_ paths: [String]) {
+        performDeleteEntries(paths)
+    }
+
+    internal func waitForMutationForTesting() async {
+        await mutationTask?.value
+    }
 }
 
-extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDelegate {
+extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let clickedRow = tableView.clickedRow
+        if clickedRow >= 0 && !tableView.isRowSelected(clickedRow) {
+            tableView.selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+        }
+        let selected = selectedArchiveEntries()
+        let busy = isMutating || isExtracting || isTesting || isLoadingEntries
+
+        if isWritableArchive {
+            let addItem = NSMenuItem(
+                title: GotooL10n.text("archiveInspector.edit.addFiles.menu", defaultValue: "Add Files…"),
+                action: #selector(addFilesClicked),
+                keyEquivalent: ""
+            )
+            addItem.target = self
+            addItem.isEnabled = !busy
+            menu.addItem(addItem)
+
+            let folderItem = NSMenuItem(
+                title: GotooL10n.text("archiveInspector.edit.newFolder.menu", defaultValue: "New Folder…"),
+                action: #selector(newFolderClicked),
+                keyEquivalent: "n"
+            )
+            folderItem.keyEquivalentModifierMask = [.command, .shift]
+            folderItem.target = self
+            folderItem.isEnabled = !busy
+            menu.addItem(folderItem)
+
+            let renameItem = NSMenuItem(
+                title: GotooL10n.text("archiveInspector.edit.rename.menu", defaultValue: "Rename…"),
+                action: #selector(renameEntryClicked),
+                keyEquivalent: "r"
+            )
+            renameItem.keyEquivalentModifierMask = [.command]
+            renameItem.target = self
+            renameItem.isEnabled = !busy && selected.count == 1
+            menu.addItem(renameItem)
+
+            let deleteItem = NSMenuItem(
+                title: GotooL10n.text("archiveInspector.edit.delete.menu", defaultValue: "Delete…"),
+                action: #selector(deleteEntryClicked),
+                keyEquivalent: "\u{08}"
+            )
+            deleteItem.keyEquivalentModifierMask = [.command]
+            deleteItem.target = self
+            deleteItem.isEnabled = !busy && !selected.isEmpty
+            menu.addItem(deleteItem)
+
+            menu.addItem(.separator())
+        }
+
+        let extractItem = NSMenuItem(
+            title: GotooL10n.text("archiveInspector.context.extractTo", defaultValue: "Extract Selected To…"),
+            action: #selector(extractSelectedTo),
+            keyEquivalent: ""
+        )
+        extractItem.target = self
+        extractItem.isEnabled = !busy && !selected.isEmpty
+        menu.addItem(extractItem)
+    }
+
+    private func droppedLocalFileURLs(from info: NSDraggingInfo) -> [URL] {
+        guard
+            let urls = info.draggingPasteboard.readObjects(
+                forClasses: [NSURL.self],
+                options: [.urlReadingFileURLsOnly: true]
+            ) as? [URL]
+        else {
+            return []
+        }
+        return filterSafeAddURLs(urls)
+    }
+
+    public func tableView(
+        _ tableView: NSTableView,
+        validateDrop info: NSDraggingInfo,
+        proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return [] }
+        let urls = droppedLocalFileURLs(from: info)
+        guard !urls.isEmpty else { return [] }
+        if dropOperation == .on, let target = displayedEntries[safe: row], target.isDirectory {
+            return .copy
+        }
+        tableView.setDropRow(-1, dropOperation: .on)
+        return .copy
+    }
+
+    public func tableView(
+        _ tableView: NSTableView,
+        acceptDrop info: NSDraggingInfo,
+        row: Int,
+        dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        guard isWritableArchive && !isMutating && !isExtracting && !isTesting else { return false }
+        let urls = droppedLocalFileURLs(from: info)
+        guard !urls.isEmpty else { return false }
+        let targetDir: String
+        if dropOperation == .on, let target = displayedEntries[safe: row], target.isDirectory {
+            targetDir = target.path
+        } else {
+            targetDir = currentDirPath
+        }
+        performAddFiles(urls, intoDirectory: targetDir)
+        return true
+    }
     public func numberOfRows(in tableView: NSTableView) -> Int { displayedEntries.count }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -1119,6 +1771,9 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
 private final class ArchiveInspectorTableView: GotooAccessibleTableView {
     var onOpenSelectedDirectory: (() -> Void)?
     var onNavigateUp: (() -> Void)?
+    var onNewFolder: (() -> Void)?
+    var onRenameSelection: (() -> Void)?
+    var onDeleteSelection: (() -> Void)?
 
     override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -1131,6 +1786,15 @@ private final class ArchiveInspectorTableView: GotooAccessibleTableView {
             return true
         case 51 where mods.isEmpty:
             onNavigateUp?()
+            return true
+        case 51 where mods == .command:
+            onDeleteSelection?()
+            return true
+        case 45 where mods == [.command, .shift]:
+            onNewFolder?()
+            return true
+        case 15 where mods == .command:
+            onRenameSelection?()
             return true
         case 126 where mods == .command:
             onNavigateUp?()
