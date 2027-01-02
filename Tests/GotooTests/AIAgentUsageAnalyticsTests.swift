@@ -417,4 +417,144 @@ struct AIAgentUsageAnalyticsTests {
             #expect(events.isEmpty)
         }
     }
+
+    @Test("parseUsageLogFile handles UTF-8 BOM, CRLF/CR endings, whitespace padding, slices, and invalid UTF-8 lines")
+    func parseJSONLByteSlicingEdgeCases() throws {
+        let fractionalTS = "2026-08-10T12:00:00.250Z"
+        let basicTS = "2026-08-10T12:01:00Z"
+
+        var data = Data([0xEF, 0xBB, 0xBF])
+        data.append(
+            Data(
+                "  \t{\"timestamp\":\"\(fractionalTS)\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}  \r\n\r\n".utf8
+            )
+        )
+        data.append(Data([0x7B, 0xFF, 0xFE, 0x7D, 0x0D]))
+        data.append(
+            Data(
+                "\t{\"timestamp\":\"\(basicTS)\",\"usage\":{\"input_tokens\":20,\"output_tokens\":8}}   ".utf8
+            )
+        )
+
+        let fileURL = URL(fileURLWithPath: "/tmp/claude/edge-proj/session.jsonl")
+        let events = AIAgentWorkspaceInspectorService.parseUsageLogFile(
+            data: data,
+            agent: .claudeCode,
+            fileURL: fileURL,
+            fallbackDate: fallbackDate
+        )
+
+        let expected = [
+            ParsedUsageEvent(
+                agent: .claudeCode,
+                timestamp: try isoDate(fractionalTS, fractional: true),
+                model: "claude-sonnet-4",
+                project: "edge-proj",
+                inputTokens: 10,
+                outputTokens: 5,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0
+            ),
+            ParsedUsageEvent(
+                agent: .claudeCode,
+                timestamp: try isoDate(basicTS),
+                model: "claude-sonnet-4",
+                project: "edge-proj",
+                inputTokens: 20,
+                outputTokens: 8,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0
+            ),
+        ]
+        #expect(events == expected)
+
+        // Verify non-zero startIndex Data slices parse identically.
+        var prefixed = Data([0x00, 0x01, 0x02, 0x03])
+        prefixed.append(data)
+        let slicedData = prefixed.dropFirst(4)
+        let slicedEvents = AIAgentWorkspaceInspectorService.parseUsageLogFile(
+            data: slicedData,
+            agent: .claudeCode,
+            fileURL: fileURL,
+            fallbackDate: fallbackDate
+        )
+        #expect(slicedEvents == expected)
+    }
+
+    @Test("UsageFileCacheStore evicts only least recently used entries and retains active keys past capacity")
+    func usageFileCacheStoreLRUEviction() {
+        func makeKey(_ id: Int) -> UsageFileCacheKey {
+            UsageFileCacheKey(canonicalPath: "/tmp/log-\(id).jsonl", modifiedAtEpoch: 1_760_000_000, sizeBytes: 128)
+        }
+
+        func makeEvent(_ tokens: Int64) -> [ParsedUsageEvent] {
+            [
+                ParsedUsageEvent(
+                    agent: .claudeCode,
+                    timestamp: fallbackDate,
+                    model: "claude-sonnet-4",
+                    project: "demo",
+                    inputTokens: tokens,
+                    outputTokens: 1,
+                    cacheReadTokens: 0,
+                    cacheWriteTokens: 0
+                )
+            ]
+        }
+
+        let smallCache = UsageFileCacheStore(maxEntries: 3)
+        let k1 = makeKey(1)
+        let k2 = makeKey(2)
+        let k3 = makeKey(3)
+        let k4 = makeKey(4)
+
+        smallCache.set(k1, events: makeEvent(10))
+        smallCache.set(k2, events: makeEvent(20))
+        smallCache.set(k3, events: makeEvent(30))
+        #expect(smallCache.count == 3)
+
+        // Touch k1 so k2 becomes the least recently used entry.
+        #expect(smallCache.get(k1) == makeEvent(10))
+
+        // Updating an existing key at capacity must not trigger eviction.
+        let updatedK3 = makeEvent(35)
+        smallCache.set(k3, events: updatedK3)
+        #expect(smallCache.count == 3)
+        #expect(smallCache.get(k3) == updatedK3)
+        #expect(smallCache.get(k2) == makeEvent(20))
+        #expect(smallCache.get(k1) == makeEvent(10))
+
+        // Order is now MRU: k1 -> k2 -> k3 (LRU). Inserting k4 should evict only k3.
+        smallCache.set(k4, events: makeEvent(40))
+        #expect(smallCache.count == 3)
+        #expect(smallCache.get(k3) == nil)
+        #expect(smallCache.get(k1) == makeEvent(10))
+        #expect(smallCache.get(k2) == makeEvent(20))
+        #expect(smallCache.get(k4) == makeEvent(40))
+
+        smallCache.clear()
+        #expect(smallCache.count == 0)
+        #expect(smallCache.get(k1) == nil)
+
+        // Verify default 2,000-entry capacity retains active entries instead of wiping all entries.
+        let defaultCache = UsageFileCacheStore()
+        for idx in 0..<2_000 {
+            defaultCache.set(makeKey(idx), events: makeEvent(Int64(idx + 1)))
+        }
+        #expect(defaultCache.count == 2_000)
+
+        // Refresh key 0 so keys 1...5 are the five least recently used entries.
+        #expect(defaultCache.get(makeKey(0)) == makeEvent(1))
+
+        for idx in 2_000..<2_005 {
+            defaultCache.set(makeKey(idx), events: makeEvent(Int64(idx + 1)))
+        }
+        #expect(defaultCache.count == 2_000)
+        #expect(defaultCache.get(makeKey(0)) == makeEvent(1))
+        for evictedIdx in 1...5 {
+            #expect(defaultCache.get(makeKey(evictedIdx)) == nil)
+        }
+        #expect(defaultCache.get(makeKey(6)) == makeEvent(7))
+        #expect(defaultCache.get(makeKey(2_004)) == makeEvent(2_005))
+    }
 }

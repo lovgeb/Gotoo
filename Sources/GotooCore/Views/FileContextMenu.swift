@@ -40,6 +40,7 @@ public final class FileContextMenu: NSObject {
         case makeAlias
         case makeSymlink
         case makeHardlink
+        case editSymlinkTarget
         case toggleExecutable
         case touchDate
         case newFolder
@@ -82,6 +83,7 @@ public final class FileContextMenu: NSObject {
         case openEnclosingFolder
         case revealInFinder
         case share
+        case airDrop
         case quickAction(QuickActionDescriptor)
         case refreshQuickActions
         case showInfo
@@ -592,7 +594,12 @@ public final class FileContextMenu: NSObject {
                 menu.addItem(copyPathItem)
                 addListingExportItems(to: menu)
                 menu.addItem(.separator())
-                add(menu, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: false)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.rename", defaultValue: "Rename"),
+                    #selector(actRename),
+                    enabled: isWritableArchive && entries.count == 1
+                )
                 add(menu, GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"), #selector(actTrash), enabled: false, actionID: .moveToTrash)
                 add(
                     menu,
@@ -602,7 +609,13 @@ public final class FileContextMenu: NSObject {
                     actionID: .deleteDirectly
                 )
             } else {
-                add(menu, GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"), #selector(actNewFolder), enabled: false, actionID: .newFolder)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"),
+                    #selector(actNewFolder),
+                    enabled: isWritableArchive,
+                    actionID: .newFolder
+                )
                 add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: false, actionID: .paste)
                 menu.addItem(.separator())
                 add(
@@ -639,6 +652,7 @@ public final class FileContextMenu: NSObject {
             let effectiveSettings = settings ?? AppState.shared.settings
             let localMaterializedEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
             let hasLocalMaterialized = !localMaterializedEntries.isEmpty
+            let hasAirDropEligible = !QuickActionsService.airDropEligibleURLs(from: entries).isEmpty
 
             if hasLocalMaterialized {
                 let serviceActions = quickActionsProvider(localMaterializedEntries)
@@ -868,6 +882,13 @@ public final class FileContextMenu: NSObject {
                     GotooL10n.text("contextMenu.share", defaultValue: "Share…"),
                     #selector(actShare),
                     enabled: hasLocalMaterialized
+                )
+                add(
+                    target,
+                    GotooL10n.text("contextMenu.airDrop", defaultValue: "AirDrop…"),
+                    #selector(actAirDrop),
+                    enabled: hasAirDropEligible,
+                    actionID: .airDrop
                 )
             }
 
@@ -1800,14 +1821,35 @@ public final class FileContextMenu: NSObject {
         )
         let linkMenu = NSMenu()
         linkMenu.autoenablesItems = false
-        add(linkMenu, GotooL10n.text("contextMenu.makeAlias", defaultValue: "Make Alias"), #selector(actMakeAlias), enabled: single)
-        add(linkMenu, GotooL10n.text("contextMenu.makeSymlink", defaultValue: "Make Symlink"), #selector(actMakeSymlink), enabled: single)
+        let hasRegularLocalFile = localEntries.contains { !$0.isDirectory }
+        add(linkMenu, GotooL10n.text("contextMenu.makeAlias", defaultValue: "Make Alias"), #selector(actMakeAlias), enabled: hasLocalEntries)
         add(
             linkMenu,
-            GotooL10n.text("contextMenu.makeHardlink", defaultValue: "Make Hardlink"),
-            #selector(actMakeHardlink),
-            enabled: single && !entries[0].isDirectory
+            GotooL10n.text("contextMenu.makeSymlinkEllipsis", defaultValue: "Make Symlink…"),
+            #selector(actMakeSymlink),
+            enabled: hasLocalEntries,
+            actionID: .makeSymlink
         )
+        add(
+            linkMenu,
+            GotooL10n.text("contextMenu.makeHardlinkEllipsis", defaultValue: "Make Hardlink…"),
+            #selector(actMakeHardlink),
+            enabled: hasRegularLocalFile,
+            actionID: .makeHardlink
+        )
+        if single, let first = entries.first, !first.isRemote, !first.isArchiveMember, first.url.isFileURL, first.isSymlink {
+            let retargetTitle =
+                first.isBrokenSymlink
+                ? GotooL10n.text("contextMenu.repairBrokenSymlink", defaultValue: "Repair Broken Symlink…")
+                : GotooL10n.text("contextMenu.editSymlinkTarget", defaultValue: "Edit Symlink Target…")
+            add(
+                linkMenu,
+                retargetTitle,
+                #selector(actEditSymlinkTarget),
+                enabled: true,
+                actionID: .editSymlinkTarget
+            )
+        }
         linkMenu.addItem(.separator())
         add(
             linkMenu,
@@ -2233,6 +2275,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actMakeAlias() { onAction?(.makeAlias) }
     @objc private func actMakeSymlink() { onAction?(.makeSymlink) }
     @objc private func actMakeHardlink() { onAction?(.makeHardlink) }
+    @objc private func actEditSymlinkTarget() { onAction?(.editSymlinkTarget) }
     @objc private func actToggleExec() { onAction?(.toggleExecutable) }
     @objc private func actTouchDate() { onAction?(.touchDate) }
     @objc private func actMergeFolders() { onAction?(.mergeFolders) }
@@ -2417,6 +2460,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }
+    @objc private func actAirDrop() { onAction?(.airDrop) }
     @objc private func actQuickAction(_ sender: NSMenuItem) {
         if let descriptor = sender.representedObject as? QuickActionDescriptor {
             onAction?(.quickAction(descriptor))

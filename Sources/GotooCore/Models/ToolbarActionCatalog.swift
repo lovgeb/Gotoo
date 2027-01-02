@@ -9,6 +9,7 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
     case syncBrowsing
     case stash
     case share
+    case airDrop
     case appearance
     case newFolder
     case moveToTrash
@@ -35,7 +36,7 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .layout, .syncBrowsing, .stash, .share, .appearance:
             return true
-        case .newFolder, .moveToTrash, .rename, .compress, .quickLook, .getInfo, .connectServer, .showHiddenFiles, .newTab, .flatView:
+        case .airDrop, .newFolder, .moveToTrash, .rename, .compress, .quickLook, .getInfo, .connectServer, .showHiddenFiles, .newTab, .flatView:
             return false
         }
     }
@@ -50,6 +51,8 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
             return GotooL10n.text("toolbar.action.stash", defaultValue: "Stash Shelf")
         case .share:
             return GotooL10n.text("toolbar.share", defaultValue: "Share")
+        case .airDrop:
+            return GotooL10n.text("toolbar.action.airDrop", defaultValue: "AirDrop")
         case .appearance:
             return GotooL10n.text("toolbar.action.appearance", defaultValue: "Appearance")
         case .newFolder:
@@ -85,6 +88,8 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
             return "tray.and.arrow.down"
         case .share:
             return "square.and.arrow.up"
+        case .airDrop:
+            return "airdrop"
         case .appearance:
             return "moon"
         case .newFolder:
@@ -120,6 +125,8 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
             return .toggleStash
         case .share:
             return nil
+        case .airDrop:
+            return .airDrop
         case .appearance:
             return .toggleDarkMode
         case .newFolder:
@@ -186,6 +193,7 @@ public struct ToolbarSelectionState: Equatable, Sendable {
     public var canQuickLookSelection: Bool
     public var canGetInfoSelection: Bool
     public var canShareSelection: Bool
+    public var canAirDropSelection: Bool
     public var showHiddenFiles: Bool
     public var canToggleFlatView: Bool
     public var isFlatViewActive: Bool
@@ -198,6 +206,7 @@ public struct ToolbarSelectionState: Equatable, Sendable {
         canQuickLookSelection: Bool = false,
         canGetInfoSelection: Bool = false,
         canShareSelection: Bool = false,
+        canAirDropSelection: Bool = false,
         showHiddenFiles: Bool = false,
         canToggleFlatView: Bool = false,
         isFlatViewActive: Bool = false
@@ -209,6 +218,7 @@ public struct ToolbarSelectionState: Equatable, Sendable {
         self.canQuickLookSelection = canQuickLookSelection
         self.canGetInfoSelection = canGetInfoSelection
         self.canShareSelection = canShareSelection
+        self.canAirDropSelection = canAirDropSelection
         self.showHiddenFiles = showHiddenFiles
         self.canToggleFlatView = canToggleFlatView
         self.isFlatViewActive = isFlatViewActive

@@ -93,8 +93,13 @@
     tidyActionBar: document.getElementById("tidy-action-bar"),
     cacheSection: document.getElementById("cache-section"),
     cacheChips: document.getElementById("cache-chips"),
+    filterStatus: document.getElementById("filter-status"),
     packageList: document.getElementById("package-list"),
-    toast: document.getElementById("toast")
+    packageListStatus: document.getElementById("package-list-status"),
+    packageListItems: document.getElementById("package-list-items"),
+    toast: document.getElementById("toast"),
+    toastStatusLive: document.getElementById("toast-status-live"),
+    toastAlertLive: document.getElementById("toast-alert-live")
   };
 
   const state = {
@@ -106,7 +111,12 @@
     selectedTidy: null,
     searchQuery: "",
     sortBy: "size",
-    toastTimer: null
+    toastTimer: null,
+    toastPersistent: false,
+    toastHovered: false,
+    toastFocused: false,
+    toastReturnFocusEl: null,
+    searchAnnounceTimer: null
   };
 
   function getBridge() {
@@ -132,19 +142,107 @@
     return (value >= 100 ? Math.round(value) : value.toFixed(1)) + " " + units[idx];
   }
 
-  function showToast(message, isError, revealTargetPath) {
-    if (!els.toast) return;
+  function focusElementSafely(el) {
+    if (!el || typeof el.focus !== "function" || el.disabled || el.hidden) {
+      return false;
+    }
+    try {
+      el.focus({ preventScroll: true });
+    } catch (_) {
+      el.focus();
+    }
+    return true;
+  }
+
+  function pauseToastTimer() {
     if (state.toastTimer) {
       clearTimeout(state.toastTimer);
       state.toastTimer = null;
     }
+  }
+
+  function resumeToastTimer() {
+    if (
+      els.toast &&
+      !els.toast.hidden &&
+      !state.toastPersistent &&
+      !state.toastTimer &&
+      !state.toastHovered &&
+      !state.toastFocused
+    ) {
+      state.toastTimer = setTimeout(function () {
+        hideToast(false);
+      }, 2600);
+    }
+  }
+
+  function hideToast(restoreFocus) {
+    pauseToastTimer();
+    const shouldRestoreFocus = Boolean(
+      restoreFocus &&
+        els.toast &&
+        document.activeElement &&
+        typeof els.toast.contains === "function" &&
+        els.toast.contains(document.activeElement)
+    );
+    const returnTarget = state.toastReturnFocusEl;
+    state.toastPersistent = false;
+    state.toastHovered = false;
+    state.toastFocused = false;
+    state.toastReturnFocusEl = null;
+    if (els.toast) {
+      els.toast.hidden = true;
+      els.toast.classList.remove("is-error");
+    }
+    if (shouldRestoreFocus) {
+      if (!focusElementSafely(returnTarget)) {
+        if (!focusElementSafely(els.saveListBtn)) {
+          focusElementSafely(els.searchInput);
+        }
+      }
+    }
+  }
+
+  function announceToastMessage(message, isError) {
+    if (isError) {
+      if (els.toastStatusLive) els.toastStatusLive.textContent = "";
+      if (els.toastAlertLive) {
+        els.toastAlertLive.textContent = "";
+        els.toastAlertLive.textContent = message;
+      }
+    } else {
+      if (els.toastAlertLive) els.toastAlertLive.textContent = "";
+      if (els.toastStatusLive) {
+        els.toastStatusLive.textContent = "";
+        els.toastStatusLive.textContent = message;
+      }
+    }
+  }
+
+  function showToast(message, isError, revealTargetPath) {
+    if (!els.toast) return;
+    pauseToastTimer();
+    const active = document.activeElement;
+    const isInsideToast = Boolean(
+      active && typeof els.toast.contains === "function" && els.toast.contains(active)
+    );
+    if (active && active !== document.body && !isInsideToast) {
+      state.toastReturnFocusEl = active;
+    } else if (revealTargetPath && els.saveListBtn && !state.toastReturnFocusEl) {
+      state.toastReturnFocusEl = els.saveListBtn;
+    }
+
     els.toast.replaceChildren();
     const textSpan = document.createElement("span");
     textSpan.className = "toast-text";
     textSpan.textContent = message;
     els.toast.appendChild(textSpan);
 
-    if (revealTargetPath) {
+    const isInteractive = Boolean(revealTargetPath);
+    if (isInteractive) {
+      const actions = document.createElement("div");
+      actions.className = "toast-actions";
+
       const revealBtn = document.createElement("button");
       revealBtn.type = "button";
       revealBtn.className = "toast-reveal-btn";
@@ -154,14 +252,38 @@
       revealBtn.addEventListener("click", function () {
         revealPath(revealTargetPath);
       });
-      els.toast.appendChild(revealBtn);
+      actions.appendChild(revealBtn);
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "toast-dismiss-btn";
+      dismissBtn.textContent = t("toast.dismiss");
+      dismissBtn.title = t("toast.dismissTitle");
+      dismissBtn.setAttribute("aria-label", t("toast.dismissTitle"));
+      dismissBtn.addEventListener("click", function () {
+        hideToast(true);
+      });
+      actions.appendChild(dismissBtn);
+
+      els.toast.appendChild(actions);
     }
 
     els.toast.classList.toggle("is-error", Boolean(isError));
     els.toast.hidden = false;
-    state.toastTimer = setTimeout(function () {
-      els.toast.hidden = true;
-    }, revealTargetPath ? 4500 : 2600);
+    state.toastPersistent = isInteractive;
+    state.toastFocused = Boolean(
+      document.activeElement &&
+        typeof els.toast.contains === "function" &&
+        els.toast.contains(document.activeElement)
+    );
+
+    announceToastMessage(message, Boolean(isError));
+
+    if (!isInteractive && !state.toastHovered && !state.toastFocused) {
+      state.toastTimer = setTimeout(function () {
+        hideToast(false);
+      }, 2600);
+    }
   }
 
   async function copyCommand(command) {
@@ -262,10 +384,14 @@
     const allBtn = document.createElement("button");
     allBtn.type = "button";
     allBtn.className = "chip-btn" + (state.selectedManager === "all" ? " is-active" : "");
+    allBtn.dataset.managerId = "all";
+    allBtn.setAttribute("data-manager-id", "all");
+    allBtn.setAttribute("aria-pressed", state.selectedManager === "all" ? "true" : "false");
     allBtn.textContent = t("filter.all") + " (" + (state.report.totalPackageCount || 0) + ")";
     allBtn.addEventListener("click", function () {
       state.selectedManager = "all";
       renderAll();
+      announceFilterStatus();
     });
     els.managerChips.appendChild(allBtn);
 
@@ -277,6 +403,9 @@
         "chip-btn" +
         (state.selectedManager === mgr.id ? " is-active" : "") +
         (failed ? " is-error" : "");
+      btn.dataset.managerId = mgr.id;
+      btn.setAttribute("data-manager-id", mgr.id);
+      btn.setAttribute("aria-pressed", state.selectedManager === mgr.id ? "true" : "false");
       if (failed) {
         const warnDot = document.createElement("span");
         warnDot.className = "chip-warn-dot";
@@ -297,6 +426,7 @@
       btn.addEventListener("click", function () {
         state.selectedManager = mgr.id;
         renderAll();
+        announceFilterStatus();
       });
       els.managerChips.appendChild(btn);
     });
@@ -332,12 +462,14 @@
       btn.type = "button";
       btn.className = "chip-btn" + (state.selectedTidy === spec.id ? " is-active" : "");
       btn.dataset.tidyFilter = spec.id;
+      btn.setAttribute("data-tidy-filter", spec.id);
       btn.textContent = t(spec.labelKey) + " (" + spec.count + ")";
       btn.title = t(spec.titleKey);
       btn.setAttribute("aria-pressed", state.selectedTidy === spec.id ? "true" : "false");
       btn.addEventListener("click", function () {
         state.selectedTidy = state.selectedTidy === spec.id ? null : spec.id;
         renderAll();
+        announceFilterStatus();
       });
       els.tidyChips.appendChild(btn);
     });
@@ -380,8 +512,13 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "chip-btn";
-      btn.textContent = mgr.displayName + " · " + formatBytes(mgr.cacheSizeBytes);
+      const visibleLabel = mgr.displayName + " · " + formatBytes(mgr.cacheSizeBytes);
+      btn.textContent = visibleLabel;
       btn.title = t("cache.chipTitle", { command: mgr.cacheCleanupCommand });
+      btn.setAttribute(
+        "aria-label",
+        t("cache.chipAriaLabel", { label: visibleLabel, command: mgr.cacheCleanupCommand })
+      );
       btn.addEventListener("click", function () {
         copyCommand(mgr.cacheCleanupCommand);
       });
@@ -478,17 +615,49 @@
     return banner;
   }
 
+  function announceFilterStatus() {
+    if (!els.filterStatus || state.loading || state.error || !state.report) return;
+    const count = filteredPackages().length;
+    let message = "";
+    if (count === 0) {
+      message = t("filter.statusEmpty");
+    } else if (count === 1) {
+      message = t("filter.statusOne");
+    } else {
+      message = t("filter.statusCount", { count: count });
+    }
+    els.filterStatus.textContent = "";
+    els.filterStatus.textContent = message;
+  }
+
   function renderPackageList() {
-    els.packageList.replaceChildren();
+    const statusHost = els.packageListStatus || els.packageList;
+    const itemsHost = els.packageListItems || els.packageList;
+    if (els.packageListStatus && els.packageListItems) {
+      els.packageListStatus.replaceChildren();
+      els.packageListStatus.hidden = true;
+      els.packageListItems.replaceChildren();
+      els.packageListItems.hidden = true;
+    } else if (els.packageList) {
+      els.packageList.replaceChildren();
+    }
+
+    function appendStatusNode(node) {
+      statusHost.appendChild(node);
+      if (els.packageListStatus) {
+        els.packageListStatus.hidden = false;
+      }
+    }
+
     if (state.loading) {
       const box = document.createElement("div");
       box.className = "state-box";
       box.textContent = t("state.loading");
-      els.packageList.appendChild(box);
+      appendStatusNode(box);
       return;
     }
     if (state.error) {
-      els.packageList.appendChild(createErrorBanner(t("state.error", { detail: state.error }), null));
+      appendStatusNode(createErrorBanner(t("state.error", { detail: state.error }), null));
       return;
     }
 
@@ -507,7 +676,7 @@
 
     if (selectedMgr && isManagerError(selectedMgr)) {
       const titleKey = selectedMgr.status === "timed_out" ? "banner.managerTimedOut" : "banner.managerFailed";
-      els.packageList.appendChild(
+      appendStatusNode(
         createErrorBanner(
           t(titleKey, { name: selectedMgr.displayName || selectedMgr.id || "" }),
           managerErrorDetail(selectedMgr)
@@ -531,7 +700,7 @@
                 return (m.displayName || m.id || "") + ": " + managerErrorDetail(m);
               })
               .join(" · ");
-      els.packageList.appendChild(
+      appendStatusNode(
         createErrorBanner(t("banner.partialFailed", { managers: names }), detail)
       );
     }
@@ -544,7 +713,7 @@
       const box = document.createElement("div");
       box.className = "state-box";
       box.textContent = availableManagers.length > 0 ? t("state.empty") : t("state.noManagers");
-      els.packageList.appendChild(box);
+      appendStatusNode(box);
       return;
     }
 
@@ -660,7 +829,10 @@
 
       frag.appendChild(card);
     });
-    els.packageList.appendChild(frag);
+    itemsHost.appendChild(frag);
+    if (els.packageListItems) {
+      els.packageListItems.hidden = false;
+    }
   }
 
   function updateExportButtonsDisabled() {
@@ -676,7 +848,94 @@
     }
   }
 
+  function captureChipFocus() {
+    const active = document.activeElement;
+    if (!active) return null;
+    const managerId =
+      (typeof active.getAttribute === "function" && active.getAttribute("data-manager-id")) ||
+      (active.dataset && active.dataset.managerId) ||
+      null;
+    if (managerId) {
+      return { type: "manager", key: managerId };
+    }
+    const tidyFilter =
+      (typeof active.getAttribute === "function" && active.getAttribute("data-tidy-filter")) ||
+      (active.dataset && active.dataset.tidyFilter) ||
+      null;
+    if (tidyFilter) {
+      return { type: "tidy", key: tidyFilter };
+    }
+    if (active.id === "copy-autoremove-btn") {
+      return { type: "autoremove", key: "copy-autoremove-btn" };
+    }
+    return null;
+  }
+
+  function findChildByAttribute(container, attrName, attrValue) {
+    if (!container || !container.children || typeof container.children.length !== "number") return null;
+    for (let i = 0; i < container.children.length; i += 1) {
+      const child = container.children[i];
+      if (child && typeof child.getAttribute === "function" && child.getAttribute(attrName) === attrValue) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function restoreChipFocus(focusTarget) {
+    if (!focusTarget) return;
+    if (focusTarget.type === "manager") {
+      const target =
+        findChildByAttribute(els.managerChips, "data-manager-id", focusTarget.key) ||
+        findChildByAttribute(els.managerChips, "aria-pressed", "true") ||
+        (els.managerChips && els.managerChips.children ? els.managerChips.children[0] : null);
+      if (!focusElementSafely(target)) {
+        focusElementSafely(els.searchInput);
+      }
+      return;
+    }
+    if (focusTarget.type === "tidy") {
+      if (els.tidySection && !els.tidySection.hidden) {
+        const target = findChildByAttribute(els.tidyChips, "data-tidy-filter", focusTarget.key);
+        if (focusElementSafely(target)) {
+          return;
+        }
+      }
+      const fallbackManager =
+        findChildByAttribute(els.managerChips, "aria-pressed", "true") ||
+        (els.managerChips && els.managerChips.children ? els.managerChips.children[0] : null);
+      if (!focusElementSafely(fallbackManager)) {
+        focusElementSafely(els.searchInput);
+      }
+      return;
+    }
+    if (focusTarget.type === "autoremove") {
+      const autoremoveBtn =
+        els.tidyActionBar && !els.tidyActionBar.hidden
+          ? els.tidyActionBar.querySelector("#copy-autoremove-btn") ||
+            (els.tidyActionBar.children ? els.tidyActionBar.children[0] : null)
+          : null;
+      if (focusElementSafely(autoremoveBtn)) {
+        return;
+      }
+      const fallbackTidy =
+        els.tidySection && !els.tidySection.hidden
+          ? findChildByAttribute(els.tidyChips, "aria-pressed", "true")
+          : null;
+      if (focusElementSafely(fallbackTidy)) {
+        return;
+      }
+      const fallbackManager =
+        findChildByAttribute(els.managerChips, "aria-pressed", "true") ||
+        (els.managerChips && els.managerChips.children ? els.managerChips.children[0] : null);
+      if (!focusElementSafely(fallbackManager)) {
+        focusElementSafely(els.searchInput);
+      }
+    }
+  }
+
   function renderAll() {
+    const focusTarget = captureChipFocus();
     const isSizeSort = state.sortBy === "size";
     if (els.sortLabel) {
       els.sortLabel.textContent = isSizeSort ? t("sort.size") : t("sort.name");
@@ -693,6 +952,7 @@
     renderTidyChips();
     renderCaches();
     renderPackageList();
+    restoreChipFocus(focusTarget);
   }
 
   async function savePackageList() {
@@ -836,8 +1096,50 @@
       els.searchInput.addEventListener("input", function () {
         state.searchQuery = els.searchInput.value || "";
         renderPackageList();
+        if (state.searchAnnounceTimer) {
+          clearTimeout(state.searchAnnounceTimer);
+          state.searchAnnounceTimer = null;
+        }
+        state.searchAnnounceTimer = setTimeout(function () {
+          state.searchAnnounceTimer = null;
+          announceFilterStatus();
+        }, 250);
       });
     }
+    if (els.toast) {
+      els.toast.addEventListener("mouseenter", function () {
+        state.toastHovered = true;
+        pauseToastTimer();
+      });
+      els.toast.addEventListener("mouseleave", function () {
+        state.toastHovered = false;
+        resumeToastTimer();
+      });
+      els.toast.addEventListener("focusin", function () {
+        state.toastFocused = true;
+        pauseToastTimer();
+      });
+      els.toast.addEventListener("focusout", function (ev) {
+        const nextTarget = ev && ev.relatedTarget ? ev.relatedTarget : null;
+        if (
+          nextTarget &&
+          typeof els.toast.contains === "function" &&
+          els.toast.contains(nextTarget)
+        ) {
+          return;
+        }
+        state.toastFocused = false;
+        resumeToastTimer();
+      });
+    }
+    document.addEventListener("keydown", function (ev) {
+      if (ev && ev.key === "Escape" && els.toast && !els.toast.hidden) {
+        if (typeof ev.preventDefault === "function") {
+          ev.preventDefault();
+        }
+        hideToast(true);
+      }
+    });
     if (els.sortBtn) {
       els.sortBtn.addEventListener("click", function () {
         state.sortBy = state.sortBy === "size" ? "name" : "size";

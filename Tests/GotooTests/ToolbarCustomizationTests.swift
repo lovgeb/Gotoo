@@ -6,16 +6,17 @@ import Testing
 @Suite("Toolbar Customization Tests", .serialized)
 struct ToolbarCustomizationTests {
 
-    @Test("ToolbarActionID catalog includes all 15 customizable actions and excludes locked switchers and search")
+    @Test("ToolbarActionID catalog includes all 16 customizable actions and excludes locked switchers and search")
     func catalogCompletenessAndGuardrails() {
         let all = ToolbarActionID.allCases
-        #expect(all.count == 15)
+        #expect(all.count == 16)
 
         let expected: Set<ToolbarActionID> = [
             .layout,
             .syncBrowsing,
             .stash,
             .share,
+            .airDrop,
             .appearance,
             .newFolder,
             .moveToTrash,
@@ -716,5 +717,61 @@ struct ToolbarCustomizationTests {
         #expect(poster.posted[2].message.contains(ToolbarActionID.newFolder.localizedTitle))
         #expect(poster.posted[3].priority == .medium)
         #expect(!poster.posted[3].message.isEmpty)
+    }
+
+    @MainActor
+    @Test("ToolbarActionID.airDrop is optional, reflects canAirDropSelection, shows shortcut tooltip, and spills into overflow")
+    func airDropToolbarActionEnablementTooltipAndOverflow() throws {
+        #expect(!ToolbarActionID.defaultOrder.contains(.airDrop))
+        #expect(!ToolbarActionID.airDrop.isWorkspaceTool)
+        #expect(ToolbarActionID.airDrop.symbolName == "airdrop")
+        #expect(ToolbarActionID.airDrop.shortcutActionID == .airDrop)
+
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 1000, height: DesignTokens.titleToolbarHeight))
+        toolbar.setConfiguredActionIDs([.layout, .share, .airDrop, .appearance])
+        toolbar.setSelectionState(
+            ToolbarSelectionState(
+                canShareSelection: true,
+                canAirDropSelection: false
+            )
+        )
+        toolbar.layoutSubtreeIfNeeded()
+
+        let airDropBtn = toolbar.buttonForTesting(.airDrop)
+        #expect(airDropBtn.symbolName == "airdrop")
+        #expect(airDropBtn.isHidden == false)
+        #expect(airDropBtn.isEnabled == false)
+
+        toolbar.refreshShortcutTooltips()
+        let airDropShortcut = AppState.shared.binding(for: .airDrop).displayString
+        if !airDropShortcut.isEmpty {
+            #expect(airDropBtn.toolTip?.contains(airDropShortcut) == true)
+        }
+
+        var airDropInvoked = 0
+        toolbar.onAirDrop = { airDropInvoked += 1 }
+        toolbar.setSelectionState(
+            ToolbarSelectionState(
+                canShareSelection: true,
+                canAirDropSelection: true
+            )
+        )
+        #expect(airDropBtn.isEnabled == true)
+        airDropBtn.onClick?()
+        #expect(airDropInvoked == 1)
+
+        // Narrow width collapses airDropBtn into overflow menu with shortcut and live enablement
+        toolbar.frame = NSRect(x: 0, y: 0, width: 320, height: DesignTokens.titleToolbarHeight)
+        toolbar.layoutSubtreeIfNeeded()
+        #expect(airDropBtn.isHidden == true)
+        #expect(toolbar.overflowButtonForTesting.isHidden == false)
+
+        toolbar.clickTriggerForTesting(.overflow)
+        let overflowItems = toolbar.hoverMenuItemsForTesting()
+        let overflowAirDrop = try #require(overflowItems.first { $0.id == "overflow-airDrop" })
+        #expect(overflowAirDrop.symbol == "airdrop")
+        #expect(overflowAirDrop.isEnabled == true)
+        #expect(overflowAirDrop.shortcut == (airDropShortcut.isEmpty ? nil : airDropShortcut))
+        toolbar.dismissHoverMenus()
     }
 }
