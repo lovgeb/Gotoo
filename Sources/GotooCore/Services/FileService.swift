@@ -5568,14 +5568,28 @@ public enum FileService {
             .replacingOccurrences(of: "\t", with: " ")
     }
 
+    private static func neutralizeSpreadsheetFormula(_ value: String) -> String {
+        let firstSignificant = value.unicodeScalars.first {
+            !$0.properties.isWhitespace && $0.properties.generalCategory != .control
+        }
+        guard let firstSignificant else { return value }
+        switch firstSignificant {
+        case "=", "+", "-", "@":
+            return "'\(value)"
+        default:
+            return value
+        }
+    }
+
     private static func sanitizeTSVCell(_ value: String) -> String {
-        sanitizeSingleLineCell(value)
+        neutralizeSpreadsheetFormula(sanitizeSingleLineCell(value))
     }
 
     private static func escapeCSVCell(_ value: String) -> String {
-        let needsQuoting = value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")
-        guard needsQuoting else { return value }
-        let escaped = value.replacingOccurrences(of: "\"", with: "\"\"")
+        let neutralized = neutralizeSpreadsheetFormula(value)
+        let needsQuoting = neutralized.contains(",") || neutralized.contains("\"") || neutralized.contains("\n") || neutralized.contains("\r")
+        guard needsQuoting else { return neutralized }
+        let escaped = neutralized.replacingOccurrences(of: "\"", with: "\"\"")
         return "\"\(escaped)\""
     }
 
