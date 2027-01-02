@@ -1453,6 +1453,7 @@ public final class StatusBarView: NSView {
     private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
 
     public var announcementService: AccessibilityAnnouncementService = .shared
+    public var taskQueue: TaskQueue = .shared
     public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
 
     public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
@@ -2642,10 +2643,10 @@ public final class StatusBarView: NSView {
         lastUnreadAIInboxErrorCount = windowState.unreadAIInboxErrorCount
         lastUnreadRemoteTransferCompletedCount = windowState.unreadRemoteTransferCompletedCount
         lastTotalTasks = totalTasks
-        lastFailedTasks = TaskQueue.shared.failedCount
-        lastPausedTasks = TaskQueue.shared.pausedCount
+        lastFailedTasks = taskQueue.failedCount
+        lastPausedTasks = taskQueue.pausedCount
 
-        let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
+        let activeItems = taskQueue.tasks.filter { $0.state.isActive }
         let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
         if activeTasks > 0 {
             taskButton.style = .neutral
@@ -2876,8 +2877,8 @@ public final class StatusBarView: NSView {
     }
 
     private func makeTasksHoverMenuController() -> HoverActionMenuController {
-        let allTasks = TaskQueue.shared.tasks
-        let counts = TaskQueue.shared.statusCountsSnapshot()
+        let allTasks = taskQueue.tasks
+        let counts = taskQueue.statusCountsSnapshot()
         let activeItems = allTasks.filter { $0.state.isActive }
         let finishedItems = Array(allTasks.filter { !$0.state.isActive }.suffix(4).reversed())
         let hasClearableFinished = counts.clearableFinished > 0
@@ -2926,9 +2927,9 @@ public final class StatusBarView: NSView {
                 ) { [weak self] in
                     switch task.state {
                     case .running, .waiting:
-                        TaskQueue.shared.pause(task)
+                        self?.taskQueue.pause(task)
                     case .paused:
-                        TaskQueue.shared.resume(task)
+                        self?.taskQueue.resume(task)
                     default:
                         break
                     }
@@ -3002,7 +3003,7 @@ public final class StatusBarView: NSView {
                             self?.onOpenTasks?()
                         }
                     case .cancelled where task.canRetry:
-                        _ = TaskQueue.shared.retry(task)
+                        _ = self?.taskQueue.retry(task)
                         if let self, self.hoverCoordinator.activeTrigger == .tasks {
                             self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                         }
@@ -3055,7 +3056,7 @@ public final class StatusBarView: NSView {
                     symbol: "arrow.clockwise",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
-                    _ = TaskQueue.shared.retryAllFailed()
+                    _ = self?.taskQueue.retryAllFailed()
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                     }
@@ -3070,7 +3071,7 @@ public final class StatusBarView: NSView {
                     symbol: "trash",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
-                    TaskQueue.shared.clearFinished()
+                    self?.taskQueue.clearFinished()
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                     }
@@ -3086,9 +3087,11 @@ public final class StatusBarView: NSView {
                     isDestructive: true,
                     keepsOpenOnTrigger: false
                 ) { [weak self] in
-                    let hostWindow = self?.window
+                    guard let self else { return }
+                    let hostWindow = self.window
+                    let queue = self.taskQueue
                     Task { @MainActor [weak self] in
-                        let cleared = await TaskQueue.shared.confirmAndClearFailed(in: hostWindow)
+                        let cleared = await queue.confirmAndClearFailed(in: hostWindow)
                         guard cleared else { return }
                         if let self, self.hoverCoordinator.activeTrigger == .tasks {
                             self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)

@@ -340,10 +340,10 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        q.clearFinished()
-        q.clearFailed()
+        let q = TaskQueue()
+        q.autoRetryMaxAttempts = 0
         defer {
+            q.cancelAll()
             q.clearFinished()
             q.clearFailed()
         }
@@ -360,7 +360,8 @@ struct TransferQueueTests {
             TaskQueue.TaskErrorEntry(itemName: "b.txt", sourcePath: "/tmp/b.txt", message: "磁盘已满"),
         ]
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
+        defer { ctrl.close() }
         #expect(ctrl.tableColumnIdentifiersForTesting.contains("eta"))
         #expect(ctrl.isErrorDrawerVisibleForTesting == false)
 
@@ -382,10 +383,10 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        q.clearFinished()
-        q.clearFailed()
+        let q = TaskQueue()
+        q.autoRetryMaxAttempts = 0
         defer {
+            q.cancelAll()
             q.clearFinished()
             q.clearFailed()
         }
@@ -399,6 +400,7 @@ struct TransferQueueTests {
         }
 
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 960, height: 28))
+        bar.taskQueue = q
         bar.hoverMenusEnabled = true
         bar.hoverCoordinator.bypassAppActiveCheckForTesting = true
         bar.update(pane: nil, statusText: "就绪", activeTasks: q.activeCount, totalTasks: q.tasks.count)
@@ -871,14 +873,9 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        let prevMaxAttempts = q.autoRetryMaxAttempts
+        let q = TaskQueue()
         q.autoRetryMaxAttempts = 0
-        q.cancelAll()
-        q.clearFinished()
-        q.clearFailed()
         defer {
-            q.autoRetryMaxAttempts = prevMaxAttempts
             q.cancelAll()
             q.clearFinished()
             q.clearFailed()
@@ -894,7 +891,7 @@ struct TransferQueueTests {
             return false
         }
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
 
         ctrl.selectAndRevealTask(failedTask.id)
@@ -932,17 +929,14 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        q.cancelAll()
-        q.clearFinished()
-        q.clearFailed()
+        let q = TaskQueue()
         defer {
             q.cancelAll()
             q.clearFinished()
             q.clearFailed()
         }
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
         ctrl.refresh()
 
@@ -971,7 +965,7 @@ struct TransferQueueTests {
         let prevScale = AppState.shared.settings.textScale
         defer { AppState.shared.applyTextScale(prevScale) }
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: TaskQueue())
         defer { ctrl.close() }
         #expect((ctrl as AnyObject) is any TextScaleResponsive)
 
@@ -989,10 +983,7 @@ struct TransferQueueTests {
 
     @Test("TaskQueue.Kind preserves rawValue for journal compatibility while localizing TaskListWindowController UI")
     func taskListWindowLocalizationAndKindRawValues() {
-        let q = TaskQueue.shared
-        q.cancelAll()
-        q.clearFinished()
-        q.clearFailed()
+        let q = TaskQueue()
 
         #expect(TaskQueue.Kind.copy.rawValue == "复制")
         #expect(TaskQueue.Kind.move.rawValue == "移动")
@@ -1016,7 +1007,7 @@ struct TransferQueueTests {
         #expect(enStopAll == "Stop All")
         #expect(zhStopAll == "全部停止")
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
         #expect(ctrl.window?.title == GotooL10n.text("taskQueue.window.title", defaultValue: "Transfer Queue"))
         #expect(
@@ -1046,15 +1037,14 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        q.cancelAll()
-        q.clearFinished()
+        let q = TaskQueue()
 
         let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
         defer {
             WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         let started = DispatchSemaphore(value: 0)
@@ -1074,7 +1064,7 @@ struct TransferQueueTests {
         }.value
         #expect(didStart)
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
         ctrl.refresh()
         #expect(ctrl.isStopAllEnabledForTesting == true)
@@ -1108,14 +1098,9 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        let prevMaxAttempts = q.autoRetryMaxAttempts
+        let q = TaskQueue()
         q.autoRetryMaxAttempts = 0
-        q.cancelAll()
-        q.clearFinished()
-        q.clearFailed()
         defer {
-            q.autoRetryMaxAttempts = prevMaxAttempts
             q.cancelAll()
             q.clearFinished()
             q.clearFailed()
@@ -1130,7 +1115,7 @@ struct TransferQueueTests {
         }
 
         let spyPoster = SpyAnnouncementPoster()
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
         ctrl.announcementService = AccessibilityAnnouncementService(poster: spyPoster)
 
@@ -1569,18 +1554,13 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        let prevAction = q.completionAction
-        let prevExecutor = q.completionActionExecutor
+        let q = TaskQueue()
         q.completionAction = .none
         q.completionActionExecutor = nil
-        q.cancelAll()
-        q.clearFinished()
         defer {
-            q.completionAction = prevAction
-            q.completionActionExecutor = prevExecutor
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         #expect(GotooL10n.text("taskQueue.completionAction.label", localeIdentifier: "en") == "After Queue:")
@@ -1600,7 +1580,7 @@ struct TransferQueueTests {
                 == "全部传输任务完成后执行的操作。退出和休眠仅执行一次，执行后将自动重置为无操作。"
         )
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
 
         #expect(
@@ -1614,7 +1594,7 @@ struct TransferQueueTests {
         )
         #expect(ctrl.completionActionLabelTextForTesting == GotooL10n.text("taskQueue.completionAction.label", defaultValue: "After Queue:"))
         #expect(ctrl.completionActionTitlesForTesting == TaskQueue.CompletionAction.allCases.map(\.localizedTitle))
-        #expect(ctrl.selectedCompletionActionForTesting == .none)
+        #expect(ctrl.selectedCompletionActionForTesting == TaskQueue.CompletionAction.none)
 
         let picker = ctrl.completionActionPopUpForTesting
         #expect(picker.accessibilityRole() == .popUpButton)
@@ -1649,7 +1629,7 @@ struct TransferQueueTests {
 
         #expect(firedActions == [.quitApp])
         #expect(q.completionAction == .none)
-        #expect(ctrl.selectedCompletionActionForTesting == .none)
+        #expect(ctrl.selectedCompletionActionForTesting == TaskQueue.CompletionAction.none)
     }
 
     @Test("clearFinished preserves failed tasks and pending auto-retries while clearFailed removes and cleans them up")
@@ -1720,24 +1700,17 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        let prevMaxConcurrent = q.maxConcurrent
-        let prevAutoRetry = q.autoRetryMaxAttempts
+        let q = TaskQueue()
         let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
-        q.cancelAll()
-        q.clearFinished()
-        q.clearFailed()
         q.autoRetryMaxAttempts = 0
         defer {
             WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
-            q.maxConcurrent = prevMaxConcurrent
-            q.autoRetryMaxAttempts = prevAutoRetry
             q.cancelAll()
             q.clearFinished()
             q.clearFailed()
         }
 
-        let ctrl = TaskListWindowController()
+        let ctrl = TaskListWindowController(queue: q)
         defer { ctrl.close() }
         ctrl.refresh()
 
@@ -1815,19 +1788,12 @@ struct TransferQueueTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let q = TaskQueue.shared
-        let prevMaxConcurrent = q.maxConcurrent
-        let prevAutoRetry = q.autoRetryMaxAttempts
+        let q = TaskQueue()
         let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
-        q.cancelAll()
-        q.clearFinished()
-        q.clearFailed()
         q.autoRetryMaxAttempts = 0
         q.maxConcurrent = 0
         defer {
             WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
-            q.maxConcurrent = prevMaxConcurrent
-            q.autoRetryMaxAttempts = prevAutoRetry
             q.cancelAll()
             q.clearFinished()
             q.clearFailed()
@@ -1837,6 +1803,7 @@ struct TransferQueueTests {
         #expect(waitingTask.state == .waiting)
 
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 960, height: 28))
+        bar.taskQueue = q
         bar.hoverMenusEnabled = true
         bar.hoverCoordinator.bypassAppActiveCheckForTesting = true
         bar.update(pane: nil, statusText: "Ready", activeTasks: q.activeCount, totalTasks: q.tasks.count)
@@ -1867,7 +1834,7 @@ struct TransferQueueTests {
             return false
         }
 
-        bar.simulateTaskHoverForTesting(true, immediate: true)
+        bar.update(pane: nil, statusText: "Ready", activeTasks: q.activeCount, totalTasks: q.tasks.count)
         let failedOnlyItems = bar.hoverMenuItemsForTesting()
         #expect(!failedOnlyItems.contains { $0.id == "task-clear-finished" })
         let clearFailedItem = try #require(failedOnlyItems.first { $0.id == "task-clear-failed" })
@@ -1880,7 +1847,7 @@ struct TransferQueueTests {
             return false
         }
 
-        bar.simulateTaskHoverForTesting(true, immediate: true)
+        bar.update(pane: nil, statusText: "Ready", activeTasks: q.activeCount, totalTasks: q.tasks.count)
         let mixedItems = bar.hoverMenuItemsForTesting()
         let clearFinishedItem = try #require(mixedItems.first { $0.id == "task-clear-finished" })
         #expect(mixedItems.contains { $0.id == "task-clear-failed" })
@@ -1897,7 +1864,7 @@ struct TransferQueueTests {
             confirmCalls += 1
             return false
         }
-        bar.simulateTaskHoverForTesting(true, immediate: true)
+        bar.update(pane: nil, statusText: "Ready", activeTasks: q.activeCount, totalTasks: q.tasks.count)
         let clearFailedBeforeCancel = try #require(bar.hoverMenuItemsForTesting().first { $0.id == "task-clear-failed" })
         clearFailedBeforeCancel.action()
         try await waitUntil { confirmCalls == 1 }
@@ -1907,7 +1874,7 @@ struct TransferQueueTests {
             confirmCalls += 1
             return true
         }
-        bar.simulateTaskHoverForTesting(true, immediate: true)
+        bar.update(pane: nil, statusText: "Ready", activeTasks: q.activeCount, totalTasks: q.tasks.count)
         let clearFailedBeforeConfirm = try #require(bar.hoverMenuItemsForTesting().first { $0.id == "task-clear-failed" })
         clearFailedBeforeConfirm.action()
         try await waitUntil { !q.tasks.contains { $0.id == failedTask.id } }

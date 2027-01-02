@@ -2945,7 +2945,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         }
     }
 
-    private let queue = TaskQueue.shared
+    private let queue: TaskQueue
     private let listCard = GotooCardView(frame: .zero)
     private let listScrollView = NSScrollView(frame: .zero)
     private let table = GotooAccessibleTableView(frame: .zero)
@@ -3099,7 +3099,8 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     private var completionActionPopUpWidthConstraint: NSLayoutConstraint?
     private var drawerButtonHeightConstraints: [NSLayoutConstraint] = []
 
-    public init(minimumRefreshInterval: Duration = .milliseconds(150)) {
+    public init(queue: TaskQueue = .shared, minimumRefreshInterval: Duration = .milliseconds(150)) {
+        self.queue = queue
         self.minimumRefreshInterval = max(.zero, minimumRefreshInterval)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 840, height: 440),
@@ -3129,8 +3130,9 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     deinit {
         pendingRefreshTask?.cancel()
         if let id = listenerID {
+            let queue = self.queue
             Task { @MainActor in
-                TaskQueue.shared.removeChangeListener(id)
+                queue.removeChangeListener(id)
             }
         }
     }
