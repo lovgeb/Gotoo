@@ -185,6 +185,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
     private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
     private var transientRemotePasswords: [UUID: String] = [:]
+    private var transientRemoteS3SessionTokens: [UUID: String] = [:]
     private var cloudDriveController: CloudDriveWindowController?
     private var preferencesWindow: PreferencesWindowController?
     private var preferencesDockedToMainWindow = true
@@ -7994,6 +7995,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             directorySearchCancellation = cancelToken
             spotlightSession.stop()
             let pwd = resolveServerPassword(for: cfg.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let rootRemotePath = pane.remotePath ?? cfg.basePath
             let showHidden = state.settings.showHiddenFiles
@@ -8034,6 +8036,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             rootPath: rootRemotePath,
                             query: parsed,
                             password: pwd,
+                            s3SessionToken: s3SessionToken,
                             tailscaleRoute: tailscaleRoute,
                             maxDepth: activeDepth,
                             limit: activeLimit,
@@ -16641,6 +16644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 sessionID: paneID
             )
             let password = resolveServerPassword(for: config.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: config.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
             let transferOverride = remoteQuickLookServerTransferOverrideForTesting
             var trackedTaskID: UUID?
@@ -16715,7 +16719,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 config: config,
                                 remotePath: remotePath,
                                 password: password,
+                                sessionToken: s3SessionToken,
                                 to: destURL,
+                                tailscaleRoute: tailscaleRoute,
                                 onProgress: onProgress
                             )
                         default:
@@ -16943,6 +16949,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
 
         case .s3(let config, let remotePath, let password, let tailscaleRoute):
+            let s3SessionToken = resolveServerS3SessionToken(for: config.id)
             let destURL = RemoteLocationURL.make(serverID: config.id, remotePath: remotePath)
             let saveBackTitle = String(
                 format: GotooL10n.text("remoteEdit.autoSaveBackTitle", defaultValue: "Auto-upload %@"),
@@ -16959,6 +16966,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     password: password,
+                    sessionToken: s3SessionToken,
                     tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress
                 )
@@ -17410,6 +17418,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return KeychainHelper.loadPassword(account: serverID.uuidString)
     }
 
+    internal func resolveServerS3SessionToken(for serverID: UUID) -> String? {
+        if let transient = transientRemoteS3SessionTokens[serverID], !transient.isEmpty {
+            return transient
+        }
+        return nil
+    }
+
     private var remotePastePasswordLoader: RemotePasteCredentialResolver.PasswordLoader {
         remotePastePasswordLoaderForTesting ?? { KeychainHelper.loadPassword(account: $0) }
     }
@@ -17442,20 +17457,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    internal func registerTransientRemoteServer(_ config: ServerConnectionConfig, password: String? = nil) {
+    internal func registerTransientRemoteServer(
+        _ config: ServerConnectionConfig,
+        password: String? = nil,
+        s3SessionToken: String? = nil
+    ) {
         transientRemoteServers[config.id] = config
         if let password, !password.isEmpty {
             transientRemotePasswords[config.id] = password
+        }
+        let trimmedToken = s3SessionToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedToken, !trimmedToken.isEmpty {
+            transientRemoteS3SessionTokens[config.id] = trimmedToken
+        } else {
+            transientRemoteS3SessionTokens.removeValue(forKey: config.id)
         }
     }
 
     internal func clearTransientRemoteSession(for serverID: UUID) {
         transientRemotePasswords.removeValue(forKey: serverID)
+        transientRemoteS3SessionTokens.removeValue(forKey: serverID)
         transientRemoteServers.removeValue(forKey: serverID)
     }
 
     internal func clearAllTransientRemoteSessions() {
         transientRemotePasswords.removeAll()
+        transientRemoteS3SessionTokens.removeAll()
         transientRemoteServers.removeAll()
     }
 
@@ -17464,10 +17491,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for serverID in Array(transientRemotePasswords.keys) where !activeIDs.contains(serverID) {
             transientRemotePasswords.removeValue(forKey: serverID)
         }
+        for serverID in Array(transientRemoteS3SessionTokens.keys) where !activeIDs.contains(serverID) {
+            transientRemoteS3SessionTokens.removeValue(forKey: serverID)
+        }
     }
 
     internal func transientRemotePasswordForTesting(serverID: UUID) -> String? {
         transientRemotePasswords[serverID]
+    }
+
+    internal func transientRemoteS3SessionTokenForTesting(serverID: UUID) -> String? {
+        transientRemoteS3SessionTokens[serverID]
     }
 
     internal func transientRemoteServerForTesting(serverID: UUID) -> ServerConnectionConfig? {
@@ -17576,6 +17610,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             paneID: UUID,
             config: ServerConnectionConfig,
             password: String?,
+            s3SessionToken: String?,
             tailscaleRoute: TailscaleDialRoute?,
             targetPath: String
         )
@@ -17652,12 +17687,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     continue
                 }
                 let pwd = resolveServerPassword(for: cfg.id)
+                let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
                 let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
                 targets.append(
                     .remote(
                         paneID: other.id,
                         config: cfg,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: route,
                         targetPath: resolved.path
                     ))
@@ -17703,7 +17740,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             matches.append(.local(paneID: otherID, url: targetURL))
                         }
 
-                    case .remote(let otherID, let cfg, let pwd, let route, let targetPath):
+                    case .remote(let otherID, let cfg, let pwd, let s3SessionToken, let route, let targetPath):
                         let exists: Bool
                         switch cfg.kind {
                         case .webdav:
@@ -17746,7 +17783,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             let res = await NetworkService.listS3(
                                 config: cfg,
                                 remotePath: targetPath,
-                                password: pwd
+                                password: pwd,
+                                sessionToken: s3SessionToken,
+                                tailscaleRoute: route
                             )
                             if case .success = res {
                                 exists = true
@@ -17910,6 +17949,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         case .ftp, .webdav, .sftp, .s3:
             let pwd = resolveServerPassword(for: config.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: config.id)
             let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
             guard let descriptor = RemoteDirectoryLoadDescriptor.make(for: config, requestedPath: requestedPath) else {
@@ -18032,7 +18072,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let res = await NetworkService.listS3(
                         config: config,
                         remotePath: requestedPath,
-                        password: pwd
+                        password: pwd,
+                        sessionToken: s3SessionToken,
+                        tailscaleRoute: tailscaleRoute
                     )
                     guard let self else { return }
                     switch res {
@@ -18691,6 +18733,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         title: String,
         onComplete: @MainActor @Sendable @escaping (OpResult) -> Void
     ) {
+        let s3SessionToken = resolveServerS3SessionToken(for: config.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         let spec = PersistedTransferSpec(
             kind: .download,
@@ -18716,7 +18759,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     password: password,
+                    sessionToken: s3SessionToken,
                     to: destination,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress
                 )
             case .webdav:
@@ -18910,6 +18955,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     reportFinalProgressOnFTPSuccess: true,
                     sftpMode: .batchWhenNoResume
                 )
+                let s3SessionToken = self.resolveServerS3SessionToken(for: cfg.id)
                 _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .upload,
                     title: uploadTitle,
@@ -18921,6 +18967,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         config: cfg,
                         targets: targets,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: tailscaleRoute,
                         taskItem: taskItem,
                         options: uploadOptions,
@@ -18967,6 +19014,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func createRemoteDirectory(name: String, config: ServerConnectionConfig, parentRemotePath: String, paneID: UUID) {
         let remoteTarget = joinedRemotePath(parent: parentRemotePath, child: name)
         let pwd = resolveServerPassword(for: config.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: config.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         if config.kind == .webdav {
             Task { [weak self] in
@@ -19003,7 +19051,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let res = await NetworkService.createS3Directory(
                     config: config,
                     remotePath: remoteTarget,
-                    password: pwd
+                    password: pwd,
+                    sessionToken: s3SessionToken,
+                    tailscaleRoute: tailscaleRoute
                 )
                 guard let self else { return }
                 switch res {
@@ -19044,6 +19094,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let parentPath = pane.remotePath ?? "/"
         let fromPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
         let pwd = resolveServerPassword(for: cfg.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
 
@@ -19087,7 +19138,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: cfg,
                     sourcePath: fromPath,
                     destinationPath: toPath,
-                    password: pwd
+                    password: pwd,
+                    sessionToken: s3SessionToken,
+                    tailscaleRoute: tailscaleRoute
                 )
                 switch res {
                 case .success:
@@ -19148,6 +19201,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let parentPath = pane.remotePath ?? "/"
         let pwd = resolveServerPassword(for: cfg.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
         let itemSpecs = targets.map { entry in
@@ -19181,7 +19235,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         res = await NetworkService.deleteS3(
                             config: cfg,
                             remotePath: spec.path,
-                            password: pwd
+                            password: pwd,
+                            sessionToken: s3SessionToken,
+                            tailscaleRoute: tailscaleRoute
                         )
                     } else {
                         res = await NetworkService.deleteWebDAV(
@@ -21559,6 +21615,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         guard let cfg = resolvedConfig else { return nil }
         let pwd = resolveServerPassword(for: cfg.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let immutableTargets = targets
 
@@ -21587,6 +21644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             config: cfg,
                             remotePath: target.remotePath,
                             password: pwd,
+                            s3SessionToken: s3SessionToken,
                             tailscaleRoute: tailscaleRoute
                         )
                         switch res {
@@ -22806,13 +22864,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 statusMessage: statusMessage
             )
         }
-        ctrl.onConnect = { [weak self] cfg, pwd in
+        ctrl.onConnectWithSessionToken = { [weak self] cfg, pwd, s3Token in
             guard let self, let pid = self.state.activePane?.id else { return }
             let isSaved = self.state.settings.savedServers.contains(where: { $0.id == cfg.id })
             if !isSaved {
-                self.registerTransientRemoteServer(cfg, password: pwd)
+                self.registerTransientRemoteServer(cfg, password: pwd, s3SessionToken: s3Token)
             } else {
                 self.transientRemotePasswords.removeValue(forKey: cfg.id)
+                self.transientRemoteS3SessionTokens.removeValue(forKey: cfg.id)
             }
             self.loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
         }
@@ -25275,6 +25334,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 sessionID: paneID
             )
             let pwd = resolveServerPassword(for: cfg.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let serverOverride = previewServerTransferOverrideForTesting
             Task { @MainActor [weak self] in
@@ -25315,7 +25375,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 config: cfg,
                                 remotePath: remotePath,
                                 password: pwd,
+                                sessionToken: s3SessionToken,
                                 to: destURL,
+                                tailscaleRoute: tailscaleRoute,
                                 onProgress: wrappedProgress
                             )
                         case .webdav:

@@ -7095,6 +7095,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 32
     ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
@@ -7158,6 +7159,7 @@ public enum NetworkService {
                         config: config,
                         remotePath: path,
                         password: password,
+                        sessionToken: s3SessionToken,
                         tailscaleRoute: tailscaleRoute
                     )
                 }
@@ -7614,6 +7616,7 @@ public enum NetworkService {
     public static func testConnection(
         config: ServerConnectionConfig,
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         localIdentity: LocalMachineIdentitySnapshot? = nil
     ) async -> Result<String, FileOpError> {
@@ -7658,6 +7661,7 @@ public enum NetworkService {
             return await testS3Connection(
                 config: config,
                 password: password,
+                sessionToken: s3SessionToken,
                 tailscaleRoute: tailscaleRoute
             )
 
@@ -8800,9 +8804,14 @@ public extension NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> Result<[FileEntry], FileOpError> {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         do {
             let entries = try await s3Client.listDirectoryEntries(
                 config: config,
@@ -8822,11 +8831,16 @@ public extension NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         to destination: URL,
         tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
     ) async -> OpResult {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         do {
             try await s3Client.downloadObject(
                 config: config,
@@ -8849,10 +8863,15 @@ public extension NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
     ) async -> OpResult {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         do {
             try await s3Client.uploadFile(
                 config: config,
@@ -8874,9 +8893,14 @@ public extension NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         do {
             try await s3Client.createFolder(
                 config: config,
@@ -8896,9 +8920,14 @@ public extension NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         let (bucketOpt, key) = S3Client.splitBucketAndKey(config: config, remotePath: remotePath)
         guard let bucket = bucketOpt, !bucket.isEmpty, !key.isEmpty else {
             return .failure(FileOpError(message: GotooL10n.text("s3.error.missingBucketOrKey", defaultValue: "Missing S3 bucket or object key")))
@@ -8924,9 +8953,14 @@ public extension NetworkService {
         sourcePath: String,
         destinationPath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         let (srcBucketOpt, srcKey) = S3Client.splitBucketAndKey(config: config, remotePath: sourcePath)
         let (dstBucketOpt, dstKey) = S3Client.splitBucketAndKey(config: config, remotePath: destinationPath)
         guard let srcBucket = srcBucketOpt, !srcBucket.isEmpty, !srcKey.isEmpty,
@@ -8957,6 +8991,7 @@ public extension NetworkService {
         sourcePath: String,
         destinationPath: String,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
         let copyResult = await copyS3(
@@ -8964,6 +8999,7 @@ public extension NetworkService {
             sourcePath: sourcePath,
             destinationPath: destinationPath,
             password: password,
+            sessionToken: sessionToken,
             tailscaleRoute: tailscaleRoute
         )
         if case .failure(let err) = copyResult {
@@ -8973,6 +9009,7 @@ public extension NetworkService {
             config: config,
             remotePath: sourcePath,
             password: password,
+            sessionToken: sessionToken,
             tailscaleRoute: tailscaleRoute
         )
     }
@@ -8980,9 +9017,14 @@ public extension NetworkService {
     static func testS3Connection(
         config: ServerConnectionConfig,
         password: String? = nil,
+        sessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> Result<String, FileOpError> {
-        let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+        let credentials = S3Client.loadCredentials(
+            for: config,
+            passwordOverride: password,
+            sessionTokenOverride: sessionToken
+        )
         do {
             let summary = try await s3Client.testConnection(
                 config: config,

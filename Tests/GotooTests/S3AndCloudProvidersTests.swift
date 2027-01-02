@@ -436,6 +436,113 @@ struct S3ClientUnitTests {
         #expect(roundTripped.s3Bucket == "media")
         #expect(roundTripped.s3UsePathStyle == true)
     }
+
+    @Test("S3Client.loadCredentials honors in-memory sessionTokenOverride without mutating Keychain")
+    func loadCredentialsSessionTokenOverride() {
+        let cfg = ServerConnectionConfig(
+            name: "STS Test",
+            kind: .s3,
+            host: "s3.us-east-1.amazonaws.com",
+            port: 443,
+            username: "ASIAEXAMPLE",
+            basePath: "/",
+            useTLS: true,
+            s3Region: "us-east-1"
+        )
+        defer {
+            S3Client.deleteCredentials(for: cfg)
+        }
+
+        // Unsaved config with in-memory override does not write to Keychain
+        let unsavedCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory",
+            sessionTokenOverride: "  FwoG-in-memory-token  "
+        )
+        #expect(unsavedCreds.accessKeyID == "ASIAEXAMPLE")
+        #expect(unsavedCreds.secretAccessKey == "secret-in-memory")
+        #expect(unsavedCreds.sessionToken == "FwoG-in-memory-token")
+        #expect(S3Client.loadSessionToken(for: cfg) == nil)
+
+        // Saved Keychain token is overridden when an explicit non-nil sessionTokenOverride is provided
+        _ = S3Client.saveSessionToken("stored-keychain-token", for: cfg)
+        let rotatedCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory",
+            sessionTokenOverride: "rotated-field-token"
+        )
+        #expect(rotatedCreds.sessionToken == "rotated-field-token")
+
+        // Empty non-nil override clears the token rather than falling back to stale Keychain value
+        let clearedCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory",
+            sessionTokenOverride: "   "
+        )
+        #expect(clearedCreds.sessionToken == nil)
+
+        // Nil override falls back to Keychain
+        let fallbackCreds = S3Client.loadCredentials(
+            for: cfg,
+            passwordOverride: "secret-in-memory"
+        )
+        #expect(fallbackCreds.sessionToken == "stored-keychain-token")
+    }
+
+    @Test("S3ProviderPreset detects template hosts and infers presets from saved host settings")
+    func providerPresetTemplateAndInference() {
+        #expect(S3ProviderPreset.cloudflareR2.isTemplateHost == true)
+        #expect(S3ProviderPreset.awsS3.isTemplateHost == false)
+        #expect(S3ProviderPreset.minio.isTemplateHost == false)
+        #expect(S3ProviderPreset.custom.isTemplateHost == false)
+
+        #expect(S3ProviderPreset.infer(from: "s3.us-west-2.amazonaws.com") == .awsS3)
+        #expect(S3ProviderPreset.infer(from: "s3.amazonaws.com") == .awsS3)
+        #expect(S3ProviderPreset.infer(from: "acct123.r2.cloudflarestorage.com") == .cloudflareR2)
+        #expect(S3ProviderPreset.infer(from: "s3.us-west-004.backblazeb2.com") == .backblazeB2)
+        #expect(S3ProviderPreset.infer(from: "sgp1.digitaloceanspaces.com") == .digitalOceanSpaces)
+        #expect(S3ProviderPreset.infer(from: "s3.eu-central-1.wasabisys.com") == .wasabi)
+        #expect(S3ProviderPreset.infer(from: "127.0.0.1", port: 9000) == .minio)
+        #expect(S3ProviderPreset.infer(from: "minio.internal.local", port: 443) == .minio)
+        #expect(S3ProviderPreset.infer(from: "storage.example.org", port: 443) == .custom)
+    }
+
+    @Test("S3Client.makeURLSession attaches WebDAVSessionDelegate when useTLS and allowInsecureTLS are enabled")
+    func makeURLSessionAttachesInsecureTLSDelegate() throws {
+        let insecureCfg = ServerConnectionConfig(
+            name: "MinIO HTTPS",
+            kind: .s3,
+            host: "minio.local",
+            port: 9000,
+            username: "minioadmin",
+            basePath: "/",
+            useTLS: true,
+            allowInsecureTLS: true,
+            s3Region: "us-east-1",
+            s3UsePathStyle: true
+        )
+        let strictCfg = ServerConnectionConfig(
+            name: "AWS S3",
+            kind: .s3,
+            host: "s3.us-east-1.amazonaws.com",
+            port: 443,
+            username: "AKIAEXAMPLE",
+            basePath: "/",
+            useTLS: true,
+            allowInsecureTLS: false,
+            s3Region: "us-east-1"
+        )
+        let request = URLRequest(url: try #require(URL(string: "https://minio.local:9000/")))
+        let insecureSession = S3Client.makeURLSession(for: request, config: insecureCfg, tailscaleRoute: nil)
+        defer { insecureSession.finishTasksAndInvalidate() }
+        let hasInsecureDelegate = insecureSession.delegate is WebDAVSessionDelegate
+        #expect(hasInsecureDelegate == true)
+
+        let strictRequest = URLRequest(url: try #require(URL(string: "https://s3.us-east-1.amazonaws.com/")))
+        let strictSession = S3Client.makeURLSession(for: strictRequest, config: strictCfg, tailscaleRoute: nil)
+        defer { strictSession.finishTasksAndInvalidate() }
+        #expect(strictSession.delegate == nil)
+    }
 }
 
 // MARK: - CloudLocationURL, DropboxClient, OneDriveClient & CloudDriveService Tests

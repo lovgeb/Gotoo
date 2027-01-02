@@ -76,6 +76,48 @@ public enum S3ProviderPreset: String, CaseIterable, Sendable {
         default: return false
         }
     }
+
+    public var isTemplateHost: Bool {
+        defaultHost.contains("<") || defaultHost.contains(">")
+    }
+
+    public static func infer(from host: String, port: Int? = nil) -> S3ProviderPreset {
+        let normalized =
+            host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !normalized.isEmpty else { return .custom }
+        if normalized == "s3.amazonaws.com"
+            || normalized.hasSuffix(".amazonaws.com")
+            || normalized.hasSuffix(".amazonaws.com.cn")
+        {
+            return .awsS3
+        }
+        if normalized == "r2.cloudflarestorage.com" || normalized.hasSuffix(".r2.cloudflarestorage.com") {
+            return .cloudflareR2
+        }
+        if normalized == "backblazeb2.com" || normalized.hasSuffix(".backblazeb2.com") {
+            return .backblazeB2
+        }
+        if normalized == "digitaloceanspaces.com" || normalized.hasSuffix(".digitaloceanspaces.com") {
+            return .digitalOceanSpaces
+        }
+        if normalized == "wasabisys.com" || normalized.hasSuffix(".wasabisys.com") {
+            return .wasabi
+        }
+        if normalized == "127.0.0.1"
+            || normalized == "localhost"
+            || normalized == "::1"
+            || normalized == "minio"
+            || normalized.hasPrefix("minio.")
+            || normalized.contains(".minio.")
+            || port == 9000
+        {
+            return .minio
+        }
+        return .custom
+    }
 }
 
 // MARK: - S3 Data Models
@@ -696,10 +738,17 @@ public final class S3Client: Sendable {
 
     public static func loadCredentials(
         for config: ServerConnectionConfig,
-        passwordOverride: String? = nil
+        passwordOverride: String? = nil,
+        sessionTokenOverride: String? = nil
     ) -> S3Credentials {
         let secret = passwordOverride ?? KeychainHelper.loadPassword(account: config.id.uuidString) ?? ""
-        let token = KeychainHelper.loadPassword(account: config.effectiveS3SessionTokenAccountKey)
+        let token: String?
+        if let sessionTokenOverride {
+            let trimmed = sessionTokenOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            token = trimmed.isEmpty ? nil : trimmed
+        } else {
+            token = KeychainHelper.loadPassword(account: config.effectiveS3SessionTokenAccountKey)
+        }
         return S3Credentials(
             accessKeyID: config.username.trimmingCharacters(in: .whitespacesAndNewlines),
             secretAccessKey: secret,
@@ -1391,6 +1440,28 @@ public final class S3Client: Sendable {
         return trimmed.isEmpty ? "/\(bucket)" : "/\(bucket)/\(trimmed)"
     }
 
+    internal static func makeURLSession(
+        for request: URLRequest,
+        config: ServerConnectionConfig,
+        tailscaleRoute: TailscaleDialRoute?
+    ) -> URLSession {
+        let sessionConfig = NetworkService.makeWebDAVConfiguration(
+            tailscaleRoute: tailscaleRoute,
+            timeoutInterval: request.timeoutInterval
+        )
+        let allowInsecureTLS = config.useTLS && config.allowInsecureTLS
+        if allowInsecureTLS || tailscaleRoute != nil {
+            let delegateHost = request.url?.host ?? config.host
+            let delegate = WebDAVSessionDelegate(
+                host: delegateHost,
+                allowInsecureTLS: allowInsecureTLS,
+                tailscaleRoute: tailscaleRoute
+            )
+            return URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
+        }
+        return URLSession(configuration: sessionConfig)
+    }
+
     private func send(
         _ request: URLRequest,
         config: ServerConnectionConfig,
@@ -1410,11 +1481,11 @@ public final class S3Client: Sendable {
             if let customSender {
                 result = try await customSender(request)
             } else {
-                let sessionConfig = NetworkService.makeWebDAVConfiguration(
-                    tailscaleRoute: tailscaleRoute,
-                    timeoutInterval: request.timeoutInterval
+                let session = Self.makeURLSession(
+                    for: request,
+                    config: config,
+                    tailscaleRoute: tailscaleRoute
                 )
-                let session = URLSession(configuration: sessionConfig)
                 defer { session.finishTasksAndInvalidate() }
                 let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse else {
