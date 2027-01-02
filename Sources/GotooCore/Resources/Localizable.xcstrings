@@ -78187,6 +78187,22 @@
         }
       }
     },
+    "smartClean.action.emptyTrashWithSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty Trash (%@)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清倒废纸篓 (%@)…"
+          }
+        }
+      }
+    },
     "smartClean.action.quickLook.tooltip": {
       "localizations": {
         "en": {
@@ -78907,6 +78923,22 @@
         }
       }
     },
+    "smartClean.legend.trash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trash %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "废纸篓 %@"
+          }
+        }
+      }
+    },
     "smartClean.legend.used": {
       "localizations": {
         "en": {
@@ -79447,6 +79479,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "智能清理"
+          }
+        }
+      }
+    },
+    "smartClean.xcode.heldApartReason": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xcode is running — quit Xcode to clean safely"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xcode 正在运行 — 请先退出 Xcode 再安全清理"
           }
         }
       }
