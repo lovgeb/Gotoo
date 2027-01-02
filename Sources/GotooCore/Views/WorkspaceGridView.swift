@@ -466,6 +466,7 @@ public final class PaneView: GotooFocusableView {
     public var onDeleteRequested: ((UUID) -> Void)?
     public var onDropURLs: ((UUID, [URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: ((UUID, [FileEntry]) -> NSMenu)?
+    public var onInspectEntry: ((UUID, FileEntry) -> Void)?
     public var onQuickActionsBarRequested: ((UUID, NSRect) -> Void)?
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
@@ -717,6 +718,9 @@ public final class PaneView: GotooFocusableView {
         }
         browserView.onContextMenuRequested = { [weak self] t in
             guard let self else { return NSMenu() }; return self.onContextMenuRequested?(self.paneID, t) ?? NSMenu()
+        }
+        browserView.onInspectEntry = { [weak self] entry in
+            guard let self else { return }; self.onInspectEntry?(self.paneID, entry)
         }
         browserView.onQuickActionsBarRequested = { [weak self] rect in
             guard let self else { return }; self.onQuickActionsBarRequested?(self.paneID, rect)
@@ -3677,6 +3681,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onDeleteRequested = { [weak self] pid in self?.paneActionProxy?.onDeleteRequested?(pid) }
         pv.onDropURLs = { [weak self] pid, u, d, c in self?.paneActionProxy?.onDropURLs?(pid, u, d, c) }
         pv.onContextMenuRequested = { [weak self] pid, t in self?.paneActionProxy?.onContextMenuRequested?(pid, t) ?? NSMenu() }
+        pv.onInspectEntry = { [weak self] pid, entry in self?.paneActionProxy?.onInspectEntry?(pid, entry) }
         pv.onQuickActionsBarRequested = { [weak self] pid, rect in self?.paneActionProxy?.onQuickActionsBarRequested?(pid, rect) }
         pv.onCopyToOtherPane = { [weak self] pid in self?.paneActionProxy?.onCopyToOtherPane?(pid) }
         pv.onMoveToOtherPane = { [weak self] pid in self?.paneActionProxy?.onMoveToOtherPane?(pid) }
@@ -3823,6 +3828,7 @@ public final class PaneViewActionProxy {
     public var onDeleteRequested: ((UUID) -> Void)?
     public var onDropURLs: ((UUID, [URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: ((UUID, [FileEntry]) -> NSMenu)?
+    public var onInspectEntry: ((UUID, FileEntry) -> Void)?
     public var onQuickActionsBarRequested: ((UUID, NSRect) -> Void)?
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?

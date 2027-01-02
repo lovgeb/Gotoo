@@ -1,5 +1,68 @@
 import AppKit
 
+/// Formats localized folder and file subtitles for `FileIconsView` tiles across zoom tiers.
+public enum FileIconTileSubtitleFormatter: Sendable {
+    public static func folderSubtitle(
+        entry: FileEntry,
+        directItemCount: Int?,
+        byteSize: Int64?,
+        iconScaleLevel: Int
+    ) -> String {
+        let fallback = GotooL10n.text("common.folder", defaultValue: "Folder")
+        guard DirectorySizeCache.isEligibleInMemory(entry: entry) else {
+            return fallback
+        }
+        let countText: String? = directItemCount.map { count in
+            if count <= 0 {
+                return GotooL10n.text("fileIcons.folder.empty", defaultValue: "Empty")
+            }
+            if count == 1 {
+                return GotooL10n.format("fileIcons.folder.itemCount.singular", defaultValue: "%lld item", Int64(1))
+            }
+            return GotooL10n.format("fileIcons.folder.itemCount.plural", defaultValue: "%lld items", Int64(count))
+        }
+        if iconScaleLevel <= -1 {
+            return countText ?? fallback
+        }
+        let sizeText = byteSize.map { FileSizeFormatter.formatCompact($0) }
+        if let countText, let sizeText {
+            return GotooL10n.format("fileIcons.folder.countAndSize", defaultValue: "%@ · %@", countText, sizeText)
+        }
+        return countText ?? sizeText ?? fallback
+    }
+
+    public static func fileSubtitle(
+        entry: FileEntry,
+        iconScaleLevel: Int
+    ) -> String {
+        let size = entry.formattedSize.trimmingCharacters(in: .whitespacesAndNewlines)
+        if iconScaleLevel <= -1 {
+            return entry.formattedSize
+        }
+        let kind = entry.localizedKind.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !kind.isEmpty && !size.isEmpty {
+            return GotooL10n.format("fileIcons.file.kindAndSize", defaultValue: "%@ · %@", kind, size)
+        }
+        return !size.isEmpty ? size : kind
+    }
+
+    public static func subtitle(
+        for entry: FileEntry,
+        directItemCount: Int?,
+        byteSize: Int64?,
+        iconScaleLevel: Int
+    ) -> String {
+        entry.isDirectory
+            ? folderSubtitle(
+                entry: entry,
+                directItemCount: directItemCount,
+                byteSize: byteSize,
+                iconScaleLevel: iconScaleLevel
+            )
+            : fileSubtitle(entry: entry, iconScaleLevel: iconScaleLevel)
+    }
+}
+
 /// 图标网格视图（修复了旧版无 documentView 无法滚动的问题，支持缩略图与拖放）。
 @MainActor
 public final class FileIconsView: NSView {
@@ -20,6 +83,7 @@ public final class FileIconsView: NSView {
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onInspectEntry: ((FileEntry) -> Void)?
     public var onQuickActionsBarRequested: ((NSRect) -> Void)?
     public var onFocused: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
@@ -31,8 +95,15 @@ public final class FileIconsView: NSView {
     public var currentDirectory: URL? {
         didSet {
             updateDraggingSourceOperationMasks()
-            if currentDirectory != oldValue, let dir = currentDirectory {
-                syncIconScaleFromSettings(for: dir)
+            if currentDirectory != oldValue {
+                visibleMetricsTask?.cancel()
+                visibleMetricsTask = nil
+                cachedFolderDirectCounts.removeAll()
+                cachedFolderSizes.removeAll()
+                lastMetricsDirectoryKey = currentDirectoryKey
+                if let dir = currentDirectory {
+                    syncIconScaleFromSettings(for: dir)
+                }
             }
         }
     }
@@ -82,6 +153,10 @@ public final class FileIconsView: NSView {
 
     public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
     internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
+    internal var folderDirectCountCacheForTesting: FolderDirectCountCache?
+    internal var folderSizeCacheForTesting: DirectorySizeCache?
+    internal var onContextMenuPresentedForTesting: ((NSMenu, NSView) -> Void)?
+    internal var collectionViewForTesting: NSCollectionView { collection }
     private let scrollView = GotooScrollView(frame: .zero)
     private let collection = FileIconCollectionView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
@@ -97,6 +172,10 @@ public final class FileIconsView: NSView {
     private var lastEmptyMessage: String?
     private var lastEmptyState: PaneEmptyState?
     private var hasLoadedOnce: Bool = false
+    private var cachedFolderDirectCounts: [String: Int] = [:]
+    private var cachedFolderSizes: [String: Int64] = [:]
+    private var lastMetricsDirectoryKey: String?
+    nonisolated(unsafe) private var visibleMetricsTask: Task<Void, Never>?
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightAll: Bool = false
     private lazy var springLoadingBridge = SpringLoadingBridge<IndexPath>(
@@ -171,6 +250,7 @@ public final class FileIconsView: NSView {
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        scheduleVisibleFolderMetricsRefresh()
         if persist, !isSearchResultsMode, let dir = currentDirectory, AppState.shared.settings.rememberFolderSort {
             AppState.shared.updateSettings { s in
                 s.updateFolderPreference(for: dir) { pref in
@@ -203,6 +283,7 @@ public final class FileIconsView: NSView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        visibleMetricsTask?.cancel()
     }
 
     private func setup() {
@@ -267,6 +348,13 @@ public final class FileIconsView: NSView {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
+        clipView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
         scrollView.contentView = clipView
         scrollView.documentView = collection
         scrollView.hasVerticalScroller = true
@@ -395,6 +483,234 @@ public final class FileIconsView: NSView {
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        scheduleVisibleFolderMetricsRefresh()
+    }
+
+    private var currentDirectoryKey: String? {
+        currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+    }
+
+    private var effectiveCalculateAllFolderSizes: Bool {
+        let settings = AppState.shared.settings
+        return isSearchResultsMode
+            ? settings.calculateAllFolderSizes
+            : settings.resolvedCalculateAllFolderSizes(for: currentDirectory)
+    }
+
+    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
+        scheduleVisibleFolderMetricsRefresh()
+    }
+
+    private func indexPath(forEntryID entryID: String) -> IndexPath? {
+        for (section, grp) in groups.enumerated() {
+            if let item = grp.entries.firstIndex(where: { $0.id == entryID }) {
+                return IndexPath(item: item, section: section)
+            }
+        }
+        return nil
+    }
+
+    private func presentContextMenu(anchoredTo anchorView: NSView) {
+        guard let menu = collection.menu else { return }
+        if let onPresented = onContextMenuPresentedForTesting {
+            menuNeedsUpdate(menu)
+            onPresented(menu, anchorView)
+            return
+        }
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: anchorView.bounds.height + 4),
+            in: anchorView
+        )
+    }
+
+    internal func refreshVisibleFolderMetricsForTesting() {
+        scheduleVisibleFolderMetricsRefresh()
+    }
+
+    internal func waitForVisibleFolderMetricsForTesting() async {
+        await visibleMetricsTask?.value
+    }
+
+    private func visibleEligibleFoldersForMetrics() -> [(path: String, url: URL)] {
+        let visiblePaths = collection.indexPathsForVisibleItems().sorted()
+        var candidates: [FileEntry] = []
+        if !visiblePaths.isEmpty {
+            candidates.reserveCapacity(visiblePaths.count)
+            for ip in visiblePaths {
+                if let entry = entry(at: ip) {
+                    candidates.append(entry)
+                }
+            }
+        } else if !entries.isEmpty {
+            candidates = Array(entries.prefix(48))
+        }
+        var seen: Set<String> = []
+        var result: [(path: String, url: URL)] = []
+        for entry in candidates where DirectorySizeCache.isEligibleInMemory(entry: entry) {
+            let path = entry.url.standardizedFileURL.path
+            if seen.insert(path).inserted {
+                result.append((path: path, url: entry.url))
+            }
+        }
+        return result
+    }
+
+    private func applyCachedMetricsToVisibleItems(forPaths paths: Set<String>) {
+        guard !paths.isEmpty else { return }
+        for ip in collection.indexPathsForVisibleItems() {
+            guard let item = collection.item(at: ip) as? FileIconGridItem,
+                let entry = entry(at: ip),
+                entry.isDirectory
+            else {
+                continue
+            }
+            let path = entry.url.standardizedFileURL.path
+            guard paths.contains(path) else { continue }
+            item.updateFolderMetrics(
+                entry: entry,
+                directItemCount: cachedFolderDirectCounts[path],
+                byteSize: cachedFolderSizes[path],
+                iconScaleLevel: iconScaleLevel
+            )
+        }
+    }
+
+    private func scheduleVisibleFolderMetricsRefresh() {
+        visibleMetricsTask?.cancel()
+        visibleMetricsTask = nil
+
+        let dirKey = currentDirectoryKey
+        if dirKey != lastMetricsDirectoryKey {
+            cachedFolderDirectCounts.removeAll()
+            cachedFolderSizes.removeAll()
+            lastMetricsDirectoryKey = dirKey
+        }
+
+        let visibleFolders = visibleEligibleFoldersForMetrics()
+        guard !visibleFolders.isEmpty else { return }
+
+        let countCache = folderDirectCountCacheForTesting ?? FolderDirectCountCache.shared
+        let sizeCache = folderSizeCacheForTesting ?? DirectorySizeCache.shared
+        let includeHidden = AppState.shared.settings.showHiddenFiles
+        let shouldScanSizes = effectiveCalculateAllFolderSizes && iconScaleLevel >= 0
+        let expectedDirectoryKey = dirKey
+        let expectedScaleLevel = iconScaleLevel
+
+        let pendingCounts = visibleFolders.filter { cachedFolderDirectCounts[$0.path] == nil }
+        let pendingSizes = visibleFolders.filter { cachedFolderSizes[$0.path] == nil }
+        guard !pendingCounts.isEmpty || !pendingSizes.isEmpty else { return }
+
+        visibleMetricsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            let warmCounts: [String: FolderDirectCountResult] =
+                pendingCounts.isEmpty
+                ? [:]
+                : await countCache.cachedCounts(for: pendingCounts.map(\.url), includeHidden: includeHidden)
+            let warmSizes: [String: DirectorySizeResult] =
+                pendingSizes.isEmpty
+                ? [:]
+                : await sizeCache.cachedSizes(for: pendingSizes.map(\.url))
+
+            guard !Task.isCancelled, self.currentDirectoryKey == expectedDirectoryKey else { return }
+
+            var updatedPaths: Set<String> = []
+            var uncachedCounts: [(path: String, url: URL)] = []
+            for item in pendingCounts {
+                if let hit = warmCounts[item.path] {
+                    self.cachedFolderDirectCounts[item.path] = hit.directItemCount
+                    updatedPaths.insert(item.path)
+                } else {
+                    uncachedCounts.append(item)
+                }
+            }
+
+            var uncachedSizes: [(path: String, url: URL)] = []
+            for item in pendingSizes {
+                if let hit = warmSizes[item.path] {
+                    self.cachedFolderSizes[item.path] = hit.bytes
+                    updatedPaths.insert(item.path)
+                } else if shouldScanSizes {
+                    uncachedSizes.append(item)
+                }
+            }
+
+            if !updatedPaths.isEmpty {
+                self.applyCachedMetricsToVisibleItems(forPaths: updatedPaths)
+            }
+
+            if !uncachedCounts.isEmpty {
+                await withTaskGroup(of: (String, FolderDirectCountResult?).self) { group in
+                    var iterator = uncachedCounts.makeIterator()
+                    let maxInFlight = 4
+                    for _ in 0..<maxInFlight {
+                        guard let nextItem = iterator.next() else { break }
+                        group.addTask {
+                            let res = await countCache.directCount(for: nextItem.url, includeHidden: includeHidden)
+                            return (nextItem.path, res)
+                        }
+                    }
+                    for await (path, result) in group {
+                        guard !Task.isCancelled, self.currentDirectoryKey == expectedDirectoryKey else {
+                            group.cancelAll()
+                            break
+                        }
+                        if let result {
+                            self.cachedFolderDirectCounts[path] = result.directItemCount
+                            self.applyCachedMetricsToVisibleItems(forPaths: [path])
+                        }
+                        if let nextItem = iterator.next() {
+                            group.addTask {
+                                let res = await countCache.directCount(for: nextItem.url, includeHidden: includeHidden)
+                                return (nextItem.path, res)
+                            }
+                        }
+                    }
+                }
+            }
+
+            guard !Task.isCancelled,
+                shouldScanSizes,
+                self.effectiveCalculateAllFolderSizes,
+                self.iconScaleLevel == expectedScaleLevel,
+                self.currentDirectoryKey == expectedDirectoryKey,
+                !uncachedSizes.isEmpty
+            else {
+                return
+            }
+
+            await withTaskGroup(of: (String, DirectorySizeResult?).self) { group in
+                var iterator = uncachedSizes.makeIterator()
+                let maxInFlight = 2
+                for _ in 0..<maxInFlight {
+                    guard let nextItem = iterator.next() else { break }
+                    group.addTask {
+                        let res = await sizeCache.size(for: nextItem.url)
+                        return (nextItem.path, res)
+                    }
+                }
+                for await (path, result) in group {
+                    guard !Task.isCancelled,
+                        self.effectiveCalculateAllFolderSizes,
+                        self.currentDirectoryKey == expectedDirectoryKey
+                    else {
+                        group.cancelAll()
+                        break
+                    }
+                    if let result {
+                        self.cachedFolderSizes[path] = result.bytes
+                        self.applyCachedMetricsToVisibleItems(forPaths: [path])
+                    }
+                    if let nextItem = iterator.next() {
+                        group.addTask {
+                            let res = await sizeCache.size(for: nextItem.url)
+                            return (nextItem.path, res)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     public func selectURLs(_ urls: Set<URL>) {
@@ -705,9 +1021,48 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         let selected = collectionView.selectionIndexPaths.contains(indexPath)
         let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
         let iconExtent = Self.metrics(forScaleLevel: iconScaleLevel).iconExtent
+        let folderPath = entry.url.standardizedFileURL.path
+        let cachedDirectCount = entry.isDirectory ? cachedFolderDirectCounts[folderPath] : nil
+        let cachedByteSize = entry.isDirectory ? cachedFolderSizes[folderPath] : nil
+        let entryID = entry.id
         gridItem.configure(
-            entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, iconExtent: iconExtent,
-            typographyTier: typographyTier)
+            entry: entry,
+            selected: selected,
+            showExtension: AppState.shared.settings.showFileExtensions,
+            isCut: isCut,
+            iconExtent: iconExtent,
+            typographyTier: typographyTier,
+            iconScaleLevel: iconScaleLevel,
+            directItemCount: cachedDirectCount,
+            byteSize: cachedByteSize,
+            shouldFetchMetricsDirectly: false
+        )
+        gridItem.onInspectRequested = { [weak self] in
+            guard let self else { return }
+            self.onFocused?()
+            guard let resolvedIP = self.indexPath(forEntryID: entryID),
+                let resolvedEntry = self.entry(at: resolvedIP)
+            else {
+                return
+            }
+            if self.collection.selectionIndexPaths != [resolvedIP] {
+                self.collection.selectionIndexPaths = [resolvedIP]
+                self.refreshVisibleSelections()
+                self.onSelectionChanged?(self.selectedEntries)
+            }
+            self.onInspectEntry?(resolvedEntry)
+        }
+        gridItem.onContextMenuRequested = { [weak self] anchorButton in
+            guard let self else { return }
+            self.onFocused?()
+            guard let resolvedIP = self.indexPath(forEntryID: entryID) else { return }
+            if !self.collection.selectionIndexPaths.contains(resolvedIP) {
+                self.collection.selectionIndexPaths = [resolvedIP]
+                self.refreshVisibleSelections()
+                self.onSelectionChanged?(self.selectedEntries)
+            }
+            self.presentContextMenu(anchoredTo: anchorButton)
+        }
         gridItem.setDropTarget(dropHighlightIndexPath == indexPath, selected: selected, entry: entry)
         return gridItem
     }
@@ -928,9 +1283,184 @@ private final class FileIconCollectionView: FileBrowserCollectionView, NSSpringL
     }
 }
 
+/// Optically centered hairline hover action button (`24×24pt`) for `FileIconGridItem` tiles.
+@MainActor
+internal final class FileIconTileActionButton: NSControl {
+    internal let symbolName: String
+    internal let pointSize: CGFloat
+    internal let weight: NSFont.Weight
+    internal var onAction: ((FileIconTileActionButton) -> Void)?
+
+    private var isPointerHovered = false
+    private var isPressed = false
+    private var hoverTrackingArea: NSTrackingArea?
+
+    internal var currentStrokeWidthForTesting: CGFloat {
+        AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+    }
+
+    internal init(
+        symbolName: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight = .medium,
+        accessibilityLabel: String
+    ) {
+        self.symbolName = symbolName
+        self.pointSize = pointSize
+        self.weight = weight
+        super.init(frame: NSRect(x: 0, y: 0, width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget))
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(accessibilityLabel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isPointerHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isPointerHovered = false
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, !isHidden else { return }
+        isPressed = true
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isEnabled, !isHidden else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.contains(pt)
+        if isPressed != inside {
+            isPressed = inside
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled, !isHidden else { return }
+        let wasPressed = isPressed
+        isPressed = false
+        needsDisplay = true
+        let pt = convert(event.locationInWindow, from: nil)
+        if wasPressed && bounds.contains(pt) {
+            onAction?(self)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, !isHidden else { return false }
+        onAction?(self)
+        return true
+    }
+
+    internal func triggerActionForTesting() {
+        onAction?(self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let strokeW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let inset = strokeW / 2.0
+        let circleRect = bounds.insetBy(dx: inset, dy: inset)
+        guard circleRect.width > 0, circleRect.height > 0 else { return }
+
+        let pillPath = NSBezierPath(ovalIn: circleRect)
+        let fillColor: NSColor
+        if isPressed {
+            fillColor = theme.controlPressed
+        } else if isPointerHovered {
+            fillColor = theme.controlHover
+        } else {
+            fillColor = theme.surfaceRaised
+        }
+        fillColor.setFill()
+        pillPath.fill()
+
+        let strokeColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        strokeColor.setStroke()
+        pillPath.lineWidth = strokeW
+        pillPath.stroke()
+
+        let symbolTint = (isPointerHovered || isPressed) ? theme.inkPrimary : theme.inkSecondary
+        GotooSymbolMetrics.drawCenteredSymbol(
+            symbolName,
+            pointSize: pointSize,
+            weight: weight,
+            tint: symbolTint,
+            in: bounds,
+            accessibilityDescription: accessibilityLabel(),
+            backingScale: window?.backingScaleFactor ?? 2.0,
+            isFlipped: isFlipped
+        )
+    }
+}
+
+@MainActor
+private final class FileIconCardView: BackgroundView {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverChanged?(false)
+    }
+}
+
 @MainActor
 public final class FileIconGridItem: NSCollectionViewItem {
-    private let cardView = BackgroundView(frame: .zero)
+    public var onInspectRequested: (() -> Void)?
+    public var onContextMenuRequested: ((NSView) -> Void)?
+    internal var folderDirectCountCacheForTesting: FolderDirectCountCache?
+    internal var folderSizeCacheForTesting: DirectorySizeCache?
+
+    private let cardView = FileIconCardView(frame: .zero)
     private let iconView = NSImageView()
     private let cloudBadgeBg = BackgroundView(frame: .zero)
     private let cloudBadgeIcon = NSImageView()
@@ -940,18 +1470,79 @@ public final class FileIconGridItem: NSCollectionViewItem {
         pointSize: 8.5,
         weight: .medium
     )
+    private let infoButton = FileIconTileActionButton(
+        symbolName: "info.circle",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text(
+            "fileIcons.hover.inspectFolder.a11y",
+            defaultValue: "Preview folder in Inspector"
+        )
+    )
+    private let moreButton = FileIconTileActionButton(
+        symbolName: "ellipsis",
+        pointSize: 11.5,
+        weight: .semibold,
+        accessibilityLabel: GotooL10n.text(
+            "fileIcons.hover.moreActions.a11y",
+            defaultValue: "Show actions menu"
+        )
+    )
     private let titleLabel = NSTextField(labelWithString: "")
     private let subLabel = NSTextField(labelWithString: "")
     private var iconWidthConstraint: NSLayoutConstraint?
     private var iconHeightConstraint: NSLayoutConstraint?
+    private var moreTrailingConstraint: NSLayoutConstraint?
+    private var moreLeadingConstraint: NSLayoutConstraint?
+    private var moreTopConstraint: NSLayoutConstraint?
     private var currentEntryID: String = ""
+    private var currentEntryIsDirectory: Bool = false
+    private var currentIconScaleLevel: Int = 0
+    private var isCardHovered: Bool = false
     private var folderAppearanceTask: Task<Void, Never>?
     private var folderNoteTask: Task<Void, Never>?
+    private var folderMetricsTask: Task<Void, Never>?
     private var isDropHighlighted = false
     private var springLoadingHighlight: NSSpringLoadingHighlight = .none
 
     public var isShowingFolderNoteBadgeForTesting: Bool {
         !folderNoteBadgeBg.isHidden
+    }
+
+    internal var subtitleTextForTesting: String {
+        subLabel.stringValue
+    }
+
+    internal var infoButtonForTesting: FileIconTileActionButton {
+        infoButton
+    }
+
+    internal var moreButtonForTesting: FileIconTileActionButton {
+        moreButton
+    }
+
+    internal var cloudBadgeFrameForTesting: NSRect {
+        cloudBadgeBg.frame
+    }
+
+    internal var folderNoteBadgeFrameForTesting: NSRect {
+        folderNoteBadgeBg.frame
+    }
+
+    internal func setHoveredForTesting(_ hovered: Bool) {
+        setCardHovered(hovered)
+    }
+
+    internal func triggerInfoButtonForTesting() {
+        infoButton.triggerActionForTesting()
+    }
+
+    internal func triggerMoreButtonForTesting() {
+        moreButton.triggerActionForTesting()
+    }
+
+    internal func waitForFolderMetricsTaskForTesting() async {
+        await folderMetricsTask?.value
     }
 
     public override var isSelected: Bool {
@@ -1001,14 +1592,32 @@ public final class FileIconGridItem: NSCollectionViewItem {
             folderNoteBadgeIcon.bottomAnchor.constraint(equalTo: folderNoteBadgeBg.bottomAnchor),
         ])
 
+        infoButton.isHidden = true
+        infoButton.onAction = { [weak self] _ in
+            self?.onInspectRequested?()
+        }
+        moreButton.isHidden = true
+        moreButton.onAction = { [weak self] button in
+            self?.onContextMenuRequested?(button)
+        }
+        refreshHoverButtonTooltips()
+
+        cardView.onHoverChanged = { [weak self] hovered in
+            self?.setCardHovered(hovered)
+        }
+
         titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.maximumNumberOfLines = 2
+        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         subLabel.alignment = .center
         subLabel.lineBreakMode = .byTruncatingTail
+        subLabel.maximumNumberOfLines = 1
+        subLabel.cell?.truncatesLastVisibleLine = true
+        subLabel.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         subLabel.font = DesignTokens.fontMonoDigits(10)
 
-        for v: NSView in [iconView, cloudBadgeBg, folderNoteBadgeBg, titleLabel, subLabel] {
+        for v: NSView in [iconView, cloudBadgeBg, folderNoteBadgeBg, titleLabel, subLabel, infoButton, moreButton] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -1016,6 +1625,16 @@ public final class FileIconGridItem: NSCollectionViewItem {
         let iconH = iconView.heightAnchor.constraint(equalToConstant: 52)
         iconWidthConstraint = iconW
         iconHeightConstraint = iconH
+
+        let trailingMore = moreButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4)
+        let leadingMore = moreButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4)
+        let topMore = moreButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 4)
+        moreTrailingConstraint = trailingMore
+        moreLeadingConstraint = leadingMore
+        moreTopConstraint = topMore
+        leadingMore.isActive = false
+
+        let buttonSide = DesignTokens.minPointerTarget
         NSLayoutConstraint.activate([
             iconView.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             iconView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -1032,6 +1651,16 @@ public final class FileIconGridItem: NSCollectionViewItem {
             folderNoteBadgeBg.widthAnchor.constraint(equalToConstant: 16),
             folderNoteBadgeBg.heightAnchor.constraint(equalToConstant: 16),
 
+            infoButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            infoButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            infoButton.widthAnchor.constraint(equalToConstant: buttonSide),
+            infoButton.heightAnchor.constraint(equalToConstant: buttonSide),
+
+            trailingMore,
+            topMore,
+            moreButton.widthAnchor.constraint(equalToConstant: buttonSide),
+            moreButton.heightAnchor.constraint(equalToConstant: buttonSide),
+
             titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 5),
             titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
             titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
@@ -1042,15 +1671,55 @@ public final class FileIconGridItem: NSCollectionViewItem {
         ])
     }
 
+    private func refreshHoverButtonTooltips() {
+        infoButton.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("fileIcons.hover.inspectFolder", defaultValue: "Preview in Inspector"),
+            action: .togglePreview
+        )
+        moreButton.toolTip = GotooL10n.text("fileIcons.hover.moreActions", defaultValue: "More Actions")
+    }
+
+    private func setCardHovered(_ hovered: Bool) {
+        isCardHovered = hovered
+        updateHoverButtonsVisibility()
+    }
+
+    private func updateHoverButtonsVisibility() {
+        infoButton.isHidden = !(isCardHovered && currentEntryIsDirectory)
+        moreButton.isHidden = !(isCardHovered && currentIconScaleLevel >= 0)
+        if !infoButton.isHidden {
+            infoButton.needsDisplay = true
+        }
+        if !moreButton.isHidden {
+            moreButton.needsDisplay = true
+        }
+    }
+
+    private func updateMoreButtonPlacement() {
+        let avoidCloudBadge = !cloudBadgeBg.isHidden
+        moreTrailingConstraint?.isActive = !avoidCloudBadge
+        moreLeadingConstraint?.isActive = avoidCloudBadge
+        moreTopConstraint?.constant = (avoidCloudBadge && currentEntryIsDirectory) ? 32 : 4
+    }
+
     public override func prepareForReuse() {
         super.prepareForReuse()
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
         folderNoteTask?.cancel()
         folderNoteTask = nil
+        folderMetricsTask?.cancel()
+        folderMetricsTask = nil
         folderNoteBadgeBg.isHidden = true
         folderNoteBadgeBg.toolTip = nil
+        folderNoteBadgeIcon.toolTip = nil
+        isCardHovered = false
+        infoButton.isHidden = true
+        moreButton.isHidden = true
+        onInspectRequested = nil
+        onContextMenuRequested = nil
         currentEntryID = ""
+        currentEntryIsDirectory = false
     }
 
     private func applyFolderNoteBadge(_ badge: FolderNoteBadgeState, theme: ResolvedTheme) {
@@ -1070,22 +1739,46 @@ public final class FileIconGridItem: NSCollectionViewItem {
         }
     }
 
+    public func updateFolderMetrics(
+        entry: FileEntry,
+        directItemCount: Int?,
+        byteSize: Int64?,
+        iconScaleLevel: Int
+    ) {
+        guard currentEntryID == entry.id else { return }
+        subLabel.stringValue = FileIconTileSubtitleFormatter.folderSubtitle(
+            entry: entry,
+            directItemCount: directItemCount,
+            byteSize: byteSize,
+            iconScaleLevel: iconScaleLevel
+        )
+    }
+
     public func configure(
         entry: FileEntry,
         selected: Bool,
         showExtension: Bool,
         isCut: Bool = false,
         iconExtent: CGFloat = 52,
-        typographyTier: TypographyTier = .standard
+        typographyTier: TypographyTier = .standard,
+        iconScaleLevel: Int = 0,
+        directItemCount: Int? = nil,
+        byteSize: Int64? = nil,
+        shouldFetchMetricsDirectly: Bool = true
     ) {
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
         folderNoteTask?.cancel()
         folderNoteTask = nil
+        folderMetricsTask?.cancel()
+        folderMetricsTask = nil
         folderNoteBadgeBg.isHidden = true
         folderNoteBadgeBg.toolTip = nil
         folderNoteBadgeIcon.toolTip = nil
+        isCardHovered = false
         currentEntryID = entry.id
+        currentEntryIsDirectory = entry.isDirectory
+        currentIconScaleLevel = iconScaleLevel
         let theme = AppState.shared.resolvedTheme
         let targetID = entry.id
 
@@ -1153,16 +1846,76 @@ public final class FileIconGridItem: NSCollectionViewItem {
             cloudBadgeIcon.toolTip = nil
         }
 
+        updateMoreButtonPlacement()
+        refreshHoverButtonTooltips()
+        updateHoverButtonsVisibility()
+
         let scale = DesignTokens.typography(for: typographyTier)
         titleLabel.stringValue = entry.displayName(showExtension: showExtension)
         titleLabel.font = scale.chromeTabRegularFont
         titleLabel.textColor = theme.inkPrimary
         subLabel.font = scale.microMonoFont
-        subLabel.stringValue =
-            entry.isDirectory
-            ? GotooL10n.text("common.folder", defaultValue: "Folder")
-            : entry.formattedSize
+        subLabel.stringValue = FileIconTileSubtitleFormatter.subtitle(
+            for: entry,
+            directItemCount: directItemCount,
+            byteSize: byteSize,
+            iconScaleLevel: iconScaleLevel
+        )
         subLabel.textColor = theme.inkTertiary
+
+        if shouldFetchMetricsDirectly,
+            entry.isDirectory,
+            DirectorySizeCache.isEligibleInMemory(entry: entry),
+            directItemCount == nil || (byteSize == nil && iconScaleLevel >= 0)
+        {
+            let countCache = folderDirectCountCacheForTesting ?? FolderDirectCountCache.shared
+            let sizeCache = folderSizeCacheForTesting ?? DirectorySizeCache.shared
+            let includeHidden = AppState.shared.settings.showHiddenFiles
+            let calculateSizes = AppState.shared.settings.resolvedCalculateAllFolderSizes(for: entry.url.deletingLastPathComponent())
+            let targetURL = entry.url
+            folderMetricsTask = Task { @MainActor [weak self] in
+                var resolvedCount = directItemCount
+                var resolvedBytes = byteSize
+                if resolvedCount == nil {
+                    let countResult = await countCache.directCount(for: targetURL, includeHidden: includeHidden)
+                    guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                    resolvedCount = countResult?.directItemCount
+                    if resolvedCount != nil {
+                        self.updateFolderMetrics(
+                            entry: entry,
+                            directItemCount: resolvedCount,
+                            byteSize: resolvedBytes,
+                            iconScaleLevel: iconScaleLevel
+                        )
+                    }
+                }
+                if resolvedBytes == nil && iconScaleLevel >= 0 {
+                    if let warm = await sizeCache.cachedSize(for: targetURL) {
+                        guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                        resolvedBytes = warm.bytes
+                        self.updateFolderMetrics(
+                            entry: entry,
+                            directItemCount: resolvedCount,
+                            byteSize: resolvedBytes,
+                            iconScaleLevel: iconScaleLevel
+                        )
+                    } else if calculateSizes {
+                        let computed = await sizeCache.size(for: targetURL)
+                        guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                        resolvedBytes = computed?.bytes
+                        if resolvedBytes != nil {
+                            self.updateFolderMetrics(
+                                entry: entry,
+                                directItemCount: resolvedCount,
+                                byteSize: resolvedBytes,
+                                iconScaleLevel: iconScaleLevel
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         setCutState(isCut, entry: entry)
         updateSelected(selected, entry: entry)
     }

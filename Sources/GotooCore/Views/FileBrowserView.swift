@@ -19,6 +19,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onDeleteRequested: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onInspectEntry: ((FileEntry) -> Void)?
     public var onQuickActionsBarRequested: ((NSRect) -> Void)?
     public var onFocused: (() -> Void)?
     public var onOrganizeFolder: (() -> Void)?
@@ -431,6 +432,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         iconsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        iconsView.onInspectEntry = { [weak self] entry in self?.onInspectEntry?(entry) }
         iconsView.onQuickActionsBarRequested = { [weak self] rect in self?.onQuickActionsBarRequested?(rect) }
         iconsView.onFocused = { [weak self] in self?.onFocused?() }
         iconsView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
