@@ -359,10 +359,12 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
 
     /// Displays paged hex inspection for a materialized local regular file without triggering downloads.
     @discardableResult
-    public func displayHex(for entry: FileEntry) -> Bool {
+    public func displayHex(for entry: FileEntry, onLoadFailure: (@MainActor () -> Void)? = nil) -> Bool {
         cancelPendingWork()
         currentEntry = entry
         currentEntryID = entry.id
+        let token = previewToken
+        let targetID = entry.id
 
         guard !entry.isDirectory,
             !entry.isEffectiveFolder,
@@ -380,7 +382,12 @@ public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
         codeBottomFade.isHidden = true
         fallbackImageView.isHidden = true
         hexViewer.isHidden = false
-        let loaded = hexViewer.load(url: previewURL)
+        let loaded = hexViewer.load(url: previewURL) { [weak self] in
+            guard let self, self.previewToken == token, self.currentEntryID == targetID else { return }
+            self.hexViewer.isHidden = true
+            self.display(entry: entry)
+            onLoadFailure?()
+        }
         guard loaded else {
             hexViewer.isHidden = true
             display(entry: entry)

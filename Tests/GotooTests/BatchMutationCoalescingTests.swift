@@ -310,6 +310,7 @@ struct BatchMutationCoalescingTests {
         let prevAutoRetry = q.autoRetryMaxAttempts
         q.cancelAll()
         q.clearFinished()
+        q.clearFailed()
         q.maxConcurrent = 0
         q.autoRetryMaxAttempts = 0
         defer {
@@ -317,6 +318,7 @@ struct BatchMutationCoalescingTests {
             q.autoRetryMaxAttempts = prevAutoRetry
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         let ctrl = TaskListWindowController()
@@ -357,6 +359,22 @@ struct BatchMutationCoalescingTests {
         #expect(counts.total == 25)
         #expect(counts.paused == 5)
         #expect(counts.active == 22)
+        #expect(counts.finished == 0)
+        #expect(counts.cancelled == 3)
+        #expect(counts.clearableFinished == 3)
+
+        // Mark 2 waiting tasks as finished and 1 as failed to verify finished/cancelled/clearableFinished/failed counts.
+        let remainingWaiting = q.tasks.filter { $0.state == .waiting }
+        remainingWaiting[0].state = .finished
+        remainingWaiting[1].state = .finished
+        remainingWaiting[2].state = .failed("Simulated error")
+
+        let updatedCounts = q.statusCountsSnapshot()
+        #expect(updatedCounts.finished == 2)
+        #expect(updatedCounts.cancelled == 3)
+        #expect(updatedCounts.clearableFinished == 5)
+        #expect(updatedCounts.failed == 1)
+        #expect(updatedCounts.active == 19)
     }
 
     @Test("TaskListWindowController skips refreshes while hidden or closed and flushes once on showWindow or windowDidBecomeKey")
@@ -425,6 +443,7 @@ struct BatchMutationCoalescingTests {
         let prevAutoRetry = q.autoRetryMaxAttempts
         q.cancelAll()
         q.clearFinished()
+        q.clearFailed()
         q.maxConcurrent = 0
         q.autoRetryMaxAttempts = 0
         defer {
@@ -432,6 +451,7 @@ struct BatchMutationCoalescingTests {
             q.autoRetryMaxAttempts = prevAutoRetry
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         let ctrl = TaskListWindowController(minimumRefreshInterval: .milliseconds(80))

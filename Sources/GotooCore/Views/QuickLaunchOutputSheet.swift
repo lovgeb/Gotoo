@@ -32,7 +32,13 @@ public final class QuickLaunchOutputSheetController: GotooAccessibleWindowContro
 
         let statusText: String
         let statusAccessibleText: String
-        if result.timedOut {
+        if result.cancelled {
+            statusText = GotooL10n.text("quickLaunch.output.statusCancelled", defaultValue: "Cancelled")
+            statusAccessibleText = GotooL10n.text(
+                "quickLaunch.output.a11y.statusCancelled",
+                defaultValue: "Command status: Cancelled"
+            )
+        } else if result.timedOut {
             statusText = GotooL10n.text("quickLaunch.output.statusTimedOut", defaultValue: "Timed Out")
             statusAccessibleText = GotooL10n.text(
                 "quickLaunch.output.a11y.statusTimedOut",
@@ -139,6 +145,9 @@ public final class QuickLaunchOutputSheetController: GotooAccessibleWindowContro
     }
 
     private func resolvedStatusColor(for theme: ResolvedTheme) -> NSColor {
+        if result.cancelled {
+            return theme.inkSecondary
+        }
         if result.timedOut || result.launchErrorMessage != nil || result.exitCode != 0 {
             return theme.danger
         }

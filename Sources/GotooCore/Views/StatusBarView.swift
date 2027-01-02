@@ -130,8 +130,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         accessibilityLabel: GotooL10n.text("statusBar.path.iconA11y", defaultValue: "Current Path")
     )
     private let breadcrumbContainer = NSView(frame: .zero)
-    private let ellipsisButton = StatusBarBreadcrumbEllipsisButton(frame: .zero)
-    private var segmentViews: [StatusBarBreadcrumbSegmentView] = []
+    private let ellipsisButton = BreadcrumbEllipsisButton(frame: .zero, style: .statusBar)
+    private var segmentViews: [BreadcrumbSegmentView] = []
     private var truncatedAncestors: [PathBarView.AncestorItem] = []
     private var overflowAncestors: [PathBarView.AncestorItem] = []
     private var lastResolvedChain: PathBarBreadcrumbChain?
@@ -196,10 +196,10 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public var visibleSegmentTitles: [String] {
         segmentViews.compactMap { $0.isHidden ? nil : $0.segmentTitle }
     }
-    internal var visibleSegmentButtonsForTesting: [StatusBarBreadcrumbSegmentView] {
+    internal var visibleSegmentButtonsForTesting: [BreadcrumbSegmentView] {
         segmentViews.filter { !$0.isHidden }
     }
-    internal var ellipsisButtonForTesting: StatusBarBreadcrumbEllipsisButton? {
+    internal var ellipsisButtonForTesting: BreadcrumbEllipsisButton? {
         (!ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer) ? ellipsisButton : nil
     }
     public var trailingEditRectForTesting: NSRect { trailingEditRect }
@@ -493,7 +493,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         for (index, item) in chain.visibleSegments.enumerated() {
             let isLast = (index == chain.visibleSegments.count - 1)
-            let segmentView = StatusBarBreadcrumbSegmentView(
+            let segmentView = BreadcrumbSegmentView(
                 title: item.title,
                 url: item.url,
                 isLast: isLast,
@@ -501,7 +501,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                 cloudAccountID: item.cloudAccountID,
                 cloudFolderID: item.cloudFolderID,
                 leadingSymbol: item.leadingSymbol,
-                leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil
+                leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil,
+                style: .statusBar
             )
             segmentView.typographyTier = typographyTier
             segmentView.opticalReferenceText = initialOpticalRef
@@ -1382,12 +1383,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         let focusables = focusableBreadcrumbViews()
         for (idx, view) in focusables.enumerated() {
-            if let seg = view as? StatusBarBreadcrumbSegmentView {
-                seg.onMoveFocus = { [weak self] delta in
-                    self?.moveSegmentFocus(from: idx, delta: delta)
-                }
-            } else if let ellipsis = view as? StatusBarBreadcrumbEllipsisButton {
-                ellipsis.onMoveFocus = { [weak self] delta in
+            if let control = view as? BreadcrumbControlBaseView {
+                control.onMoveFocus = { [weak self] delta in
                     self?.moveSegmentFocus(from: idx, delta: delta)
                 }
             }
@@ -1453,6 +1450,7 @@ public final class StatusBarView: NSView {
     private var windowState: AppState { stateOverride ?? AppState.activeWindowState }
 
     public var announcementService: AccessibilityAnnouncementService = .shared
+    public var taskQueue: TaskQueue = .shared
     public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
 
     public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
@@ -2642,10 +2640,10 @@ public final class StatusBarView: NSView {
         lastUnreadAIInboxErrorCount = windowState.unreadAIInboxErrorCount
         lastUnreadRemoteTransferCompletedCount = windowState.unreadRemoteTransferCompletedCount
         lastTotalTasks = totalTasks
-        lastFailedTasks = TaskQueue.shared.failedCount
-        lastPausedTasks = TaskQueue.shared.pausedCount
+        lastFailedTasks = taskQueue.failedCount
+        lastPausedTasks = taskQueue.pausedCount
 
-        let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
+        let activeItems = taskQueue.tasks.filter { $0.state.isActive }
         let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
         if activeTasks > 0 {
             taskButton.style = .neutral
@@ -2876,10 +2874,12 @@ public final class StatusBarView: NSView {
     }
 
     private func makeTasksHoverMenuController() -> HoverActionMenuController {
-        let allTasks = TaskQueue.shared.tasks
+        let allTasks = taskQueue.tasks
+        let counts = taskQueue.statusCountsSnapshot()
         let activeItems = allTasks.filter { $0.state.isActive }
         let finishedItems = Array(allTasks.filter { !$0.state.isActive }.suffix(4).reversed())
-        let hasFinished = allTasks.contains { !$0.state.isActive }
+        let hasClearableFinished = counts.clearableFinished > 0
+        let hasFailed = counts.failed > 0
 
         var sections: [HoverMenuActionSection] = []
 
@@ -2891,7 +2891,7 @@ public final class StatusBarView: NSView {
                 case .waiting:
                     badge = GotooL10n.text("statusBar.tasks.badge.waiting", defaultValue: "Waiting")
                     subtitle = String(
-                        format: GotooL10n.text("statusBar.tasks.subtitle.clickCancel", defaultValue: "%@ · Click to cancel"),
+                        format: GotooL10n.text("statusBar.tasks.subtitle.clickPause", defaultValue: "%@ · Click to pause"),
                         task.stateText
                     )
                 case .running:
@@ -2923,12 +2923,12 @@ public final class StatusBarView: NSView {
                     subtitle: subtitle
                 ) { [weak self] in
                     switch task.state {
-                    case .running:
-                        TaskQueue.shared.pause(task)
+                    case .running, .waiting:
+                        self?.taskQueue.pause(task)
                     case .paused:
-                        TaskQueue.shared.resume(task)
+                        self?.taskQueue.resume(task)
                     default:
-                        TaskQueue.shared.cancel(task)
+                        break
                     }
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
@@ -3000,7 +3000,7 @@ public final class StatusBarView: NSView {
                             self?.onOpenTasks?()
                         }
                     case .cancelled where task.canRetry:
-                        _ = TaskQueue.shared.retry(task)
+                        _ = self?.taskQueue.retry(task)
                         if let self, self.hoverCoordinator.activeTrigger == .tasks {
                             self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                         }
@@ -3032,10 +3032,6 @@ public final class StatusBarView: NSView {
         }
 
         let sc = AppState.shared.binding(for: .showTasks).displayString
-        let retryableFailed = allTasks.filter {
-            if case .failed = $0.state, $0.canRetry { return true }
-            return false
-        }
         var actionItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "task-open-window",
@@ -3046,25 +3042,25 @@ public final class StatusBarView: NSView {
                 self?.onOpenTasks?()
             }
         ]
-        if !retryableFailed.isEmpty {
+        if counts.retryableFailed > 0 {
             actionItems.append(
                 HoverMenuActionItem(
                     id: "task-retry-failed",
                     title: String(
                         format: GotooL10n.text("statusBar.tasks.retryFailed", defaultValue: "Retry Failed Tasks (%d)"),
-                        retryableFailed.count
+                        counts.retryableFailed
                     ),
                     symbol: "arrow.clockwise",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
-                    _ = TaskQueue.shared.retryAllFailed()
+                    _ = self?.taskQueue.retryAllFailed()
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                     }
                 }
             )
         }
-        if hasFinished {
+        if hasClearableFinished {
             actionItems.append(
                 HoverMenuActionItem(
                     id: "task-clear-finished",
@@ -3072,9 +3068,31 @@ public final class StatusBarView: NSView {
                     symbol: "trash",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
-                    TaskQueue.shared.clearFinished()
+                    self?.taskQueue.clearFinished()
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                    }
+                }
+            )
+        }
+        if hasFailed {
+            actionItems.append(
+                HoverMenuActionItem(
+                    id: "task-clear-failed",
+                    title: GotooL10n.text("statusBar.tasks.clearFailed", defaultValue: "Clear Failed Tasks"),
+                    symbol: "trash",
+                    isDestructive: true,
+                    keepsOpenOnTrigger: false
+                ) { [weak self] in
+                    guard let self else { return }
+                    let hostWindow = self.window
+                    let queue = self.taskQueue
+                    Task { @MainActor [weak self] in
+                        let cleared = await queue.confirmAndClearFailed(in: hostWindow)
+                        guard cleared else { return }
+                        if let self, self.hoverCoordinator.activeTrigger == .tasks {
+                            self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                        }
                     }
                 }
             )

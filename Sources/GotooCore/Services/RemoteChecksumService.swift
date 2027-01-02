@@ -267,11 +267,6 @@ public enum RemoteChecksumService {
         }
     }
 
-    internal static func clearFTPFeatCapabilityCache() async {
-        let cache = ftpFeatCacheForTesting ?? FTPFeatCapabilityCache.shared
-        await cache.clear()
-    }
-
     // MARK: - Hex Normalization
 
     public static func normalizedHexDigest(_ raw: String, for algorithm: ChecksumAlgorithm) -> String? {

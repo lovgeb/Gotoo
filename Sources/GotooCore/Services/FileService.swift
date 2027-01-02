@@ -348,6 +348,98 @@ public enum ConflictPolicy: Sendable {
 }
 
 public enum ConditionalConflictEvaluator: Sendable {
+    public enum Reason: Equatable, Hashable, Sendable {
+        case unconditional
+        case directoryConflict
+        case missingModificationDate
+        case missingFileSize
+        case sourceNewer
+        case sourceOlder
+        case sameModificationDate
+        case differentFileSize
+        case sameFileSize
+        case sourceLarger
+        case sourceSmaller
+    }
+
+    public struct Evaluation: Equatable, Hashable, Sendable {
+        public let resolvedPolicy: ConflictPolicy
+        public let reason: Reason
+
+        public init(resolvedPolicy: ConflictPolicy, reason: Reason) {
+            self.resolvedPolicy = resolvedPolicy
+            self.reason = reason
+        }
+    }
+
+    /// Evaluates conditional conflict policies using source and existing `FileEntry` metadata
+    /// and returns both the resolved policy and a typed reason code.
+    /// Deterministic fallbacks:
+    /// - Non-conditional policies are returned unchanged.
+    /// - Directory conflicts under conditional file rules resolve to `.skip`.
+    /// - Missing required timestamp or size metadata resolves to `.skip`.
+    public static func evaluate(
+        policy: ConflictPolicy,
+        source: FileEntry,
+        existing: FileEntry
+    ) -> Evaluation {
+        guard policy.isConditional else {
+            return Evaluation(resolvedPolicy: policy, reason: .unconditional)
+        }
+        guard !source.isDirectory, !existing.isDirectory else {
+            return Evaluation(resolvedPolicy: .skip, reason: .directoryConflict)
+        }
+        switch policy {
+        case .overwriteIfNewer:
+            guard let srcDate = source.modificationDate, let dstDate = existing.modificationDate else {
+                return Evaluation(resolvedPolicy: .skip, reason: .missingModificationDate)
+            }
+            if srcDate > dstDate {
+                return Evaluation(resolvedPolicy: .overwrite, reason: .sourceNewer)
+            }
+            if srcDate == dstDate {
+                return Evaluation(resolvedPolicy: .skip, reason: .sameModificationDate)
+            }
+            return Evaluation(resolvedPolicy: .skip, reason: .sourceOlder)
+        case .overwriteIfDifferentSize:
+            guard let srcSize = source.fileSize, let dstSize = existing.fileSize else {
+                return Evaluation(resolvedPolicy: .skip, reason: .missingFileSize)
+            }
+            return srcSize != dstSize
+                ? Evaluation(resolvedPolicy: .overwrite, reason: .differentFileSize)
+                : Evaluation(resolvedPolicy: .skip, reason: .sameFileSize)
+        case .overwriteIfLarger:
+            guard let srcSize = source.fileSize, let dstSize = existing.fileSize else {
+                return Evaluation(resolvedPolicy: .skip, reason: .missingFileSize)
+            }
+            if srcSize > dstSize {
+                return Evaluation(resolvedPolicy: .overwrite, reason: .sourceLarger)
+            }
+            if srcSize == dstSize {
+                return Evaluation(resolvedPolicy: .skip, reason: .sameFileSize)
+            }
+            return Evaluation(resolvedPolicy: .skip, reason: .sourceSmaller)
+        case .keepBoth, .overwrite, .resume, .skip, .merge:
+            return Evaluation(resolvedPolicy: policy, reason: .unconditional)
+        }
+    }
+
+    /// Evaluates conditional conflict policies for local file URLs via `FileService.makeEntry(for:)`.
+    public static func evaluate(
+        policy: ConflictPolicy,
+        sourceURL: URL,
+        existingURL: URL
+    ) -> Evaluation {
+        guard policy.isConditional else {
+            return Evaluation(resolvedPolicy: policy, reason: .unconditional)
+        }
+        return evaluate(
+            policy: policy,
+            source: FileService.makeEntry(for: sourceURL),
+            existing: FileService.makeEntry(for: existingURL)
+        )
+    }
+
     /// Evaluates conditional conflict policies using source and existing `FileEntry` metadata.
     /// Deterministic fallbacks:
     /// - Non-conditional policies are returned unchanged.
@@ -358,31 +450,7 @@ public enum ConditionalConflictEvaluator: Sendable {
         source: FileEntry,
         existing: FileEntry
     ) -> ConflictPolicy {
-        guard policy.isConditional else {
-            return policy
-        }
-        guard !source.isDirectory, !existing.isDirectory else {
-            return .skip
-        }
-        switch policy {
-        case .overwriteIfNewer:
-            guard let srcDate = source.modificationDate, let dstDate = existing.modificationDate else {
-                return .skip
-            }
-            return srcDate > dstDate ? .overwrite : .skip
-        case .overwriteIfDifferentSize:
-            guard let srcSize = source.fileSize, let dstSize = existing.fileSize else {
-                return .skip
-            }
-            return srcSize != dstSize ? .overwrite : .skip
-        case .overwriteIfLarger:
-            guard let srcSize = source.fileSize, let dstSize = existing.fileSize else {
-                return .skip
-            }
-            return srcSize > dstSize ? .overwrite : .skip
-        case .keepBoth, .overwrite, .resume, .skip, .merge:
-            return policy
-        }
+        evaluate(policy: policy, source: source, existing: existing).resolvedPolicy
     }
 
     /// Evaluates conditional conflict policies for local file URLs via `FileService.makeEntry(for:)`.
@@ -391,14 +459,7 @@ public enum ConditionalConflictEvaluator: Sendable {
         sourceURL: URL,
         existingURL: URL
     ) -> ConflictPolicy {
-        guard policy.isConditional else {
-            return policy
-        }
-        return resolve(
-            policy: policy,
-            source: FileService.makeEntry(for: sourceURL),
-            existing: FileService.makeEntry(for: existingURL)
-        )
+        evaluate(policy: policy, sourceURL: sourceURL, existingURL: existingURL).resolvedPolicy
     }
 }
 
