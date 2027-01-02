@@ -7,6 +7,7 @@ final class PathBarSubmissionCoordinator {
 
     let recoveryPopoverPresenter = PathRecoveryPopoverPresenter()
     var homeDirectoryProvider: () -> URL = { FileManager.default.homeDirectoryForCurrentUser }
+    var announcementService: AccessibilityAnnouncementService = .shared
 
     private var pathValidationTask: Task<Void, Never>?
     private var pathValidationToken: UInt64 = 0
@@ -41,7 +42,7 @@ final class PathBarSubmissionCoordinator {
         pathValidationToken &+= 1
         pathValidationTask?.cancel()
         pathValidationTask = nil
-        recoveryPopoverPresenter.close()
+        recoveryPopoverPresenter.close(restoreFocus: false)
     }
 
     func tearDown() {
@@ -150,6 +151,61 @@ final class PathBarSubmissionCoordinator {
         onDispatchRoute(route)
     }
 
+    static func recoveryAnnouncementMessage(
+        for diagnosis: PathCompletionEngine.MissingSegmentDiagnosis,
+        homeDirectory: URL,
+        preferTilde: Bool = true
+    ) -> String {
+        let formattedParent = PathCompletionEngine.formatPath(
+            diagnosis.existingParentURL,
+            homeDirectory: homeDirectory,
+            preferTilde: preferTilde,
+            appendTrailingSlash: false
+        )
+        let suggestedName = PathRecoveryPopoverController.suggestedDisplayLabel(for: diagnosis)
+
+        if let suggestedName, diagnosis.canCreateFolder {
+            return String(
+                format: GotooL10n.text(
+                    "pathRecovery.announcement.missingWithSuggestionAndCreate",
+                    defaultValue: "“%@” not found in %@. Did you mean %@? Or create this folder."
+                ),
+                diagnosis.missingSegment,
+                formattedParent,
+                suggestedName
+            )
+        }
+        if let suggestedName {
+            return String(
+                format: GotooL10n.text(
+                    "pathRecovery.announcement.missingWithSuggestion",
+                    defaultValue: "“%@” not found in %@. Did you mean %@?"
+                ),
+                diagnosis.missingSegment,
+                formattedParent,
+                suggestedName
+            )
+        }
+        if diagnosis.canCreateFolder {
+            return String(
+                format: GotooL10n.text(
+                    "pathRecovery.announcement.missingWithCreate",
+                    defaultValue: "“%@” not found in %@. Create this folder is available."
+                ),
+                diagnosis.missingSegment,
+                formattedParent
+            )
+        }
+        return String(
+            format: GotooL10n.text(
+                "pathRecovery.announcement.missingUnavailable",
+                defaultValue: "“%@” not found in %@. Cannot create folder in this location."
+            ),
+            diagnosis.missingSegment,
+            formattedParent
+        )
+    }
+
     private func presentRecoveryPopover(
         diagnosis: PathCompletionEngine.MissingSegmentDiagnosis,
         displayPath: String,
@@ -206,6 +262,17 @@ final class PathBarSubmissionCoordinator {
                     onDispatchRoute: onDispatchRoute
                 )
             }
+        )
+        let announcement = Self.recoveryAnnouncementMessage(
+            for: diagnosis,
+            homeDirectory: homeDirectory,
+            preferTilde: true
+        )
+        announcementService.announce(
+            announcement,
+            priority: .high,
+            channel: .status,
+            element: anchorView.window ?? anchorView
         )
     }
 
