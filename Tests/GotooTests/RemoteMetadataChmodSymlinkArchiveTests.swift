@@ -512,8 +512,9 @@ struct RemoteMetadataChmodSymlinkArchiveTests {
             addDirectoryExecuteBit: true,
             childrenProvider: { dir in .success(tree[dir] ?? []) }
         ).get()
-        #expect(filesOnly == ["chmod 644 \"/srv/web/sub/app.js\"", "chmod 644 \"/srv/web/index.html\""]
-            || Set(filesOnly) == Set(["chmod 644 \"/srv/web/index.html\"", "chmod 644 \"/srv/web/sub/app.js\""]))
+        #expect(
+            filesOnly == ["chmod 644 \"/srv/web/sub/app.js\"", "chmod 644 \"/srv/web/index.html\""]
+                || Set(filesOnly) == Set(["chmod 644 \"/srv/web/index.html\"", "chmod 644 \"/srv/web/sub/app.js\""]))
         #expect(!filesOnly.contains { $0.contains("\"/srv/web\"") || $0.contains("\"/srv/web/sub\"") })
 
         let dirsOnly = try NetworkService.buildSFTPRecursiveChmodCommands(
