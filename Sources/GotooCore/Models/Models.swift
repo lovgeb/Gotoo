@@ -949,7 +949,8 @@ public enum CloudLocationURL {
         var comps = URLComponents()
         comps.scheme = scheme
         comps.host = provider.urlHost
-        let cleanID = remoteID.isEmpty ? provider.rootFolderID : remoteID
+        let trimmedLeading = remoteID.hasPrefix("/") ? String(remoteID.dropFirst()) : remoteID
+        let cleanID = trimmedLeading.isEmpty ? provider.rootFolderID : trimmedLeading
         comps.path = "/\(accountID.uuidString)/\(cleanID)"
         if let url = comps.url {
             return url
@@ -973,7 +974,17 @@ public enum CloudLocationURL {
         guard let first = comps.first, let accountID = UUID(uuidString: first) else {
             return nil
         }
-        let remoteID = comps.count > 1 ? comps.dropFirst().joined(separator: "/") : provider.rootFolderID
+        let remoteID: String
+        if comps.count > 1 {
+            let joined = comps.dropFirst().joined(separator: "/")
+            if provider == .dropbox && joined != provider.rootFolderID {
+                remoteID = "/\(joined)"
+            } else {
+                remoteID = joined
+            }
+        } else {
+            remoteID = provider.rootFolderID
+        }
         return (provider, accountID, remoteID)
     }
 }
