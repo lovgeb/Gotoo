@@ -3043,7 +3043,7 @@ public enum GotooKeyViewLoop {
             return seg.isEnabled && seg.segmentCount > 0
         }
         if let pop = view as? GotooPopUpButton {
-            return !pop.items.isEmpty
+            return pop.isEnabled && !pop.items.isEmpty
         }
         if view is GotooFontPickerButton {
             return true
