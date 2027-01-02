@@ -1805,6 +1805,36 @@ public enum NetworkService {
         let cancelled: Bool
     }
 
+    private static func retryRemainingSFTPBatchItems<Item>(
+        items: [Item],
+        remainingIndices: [Int],
+        succeeded: Set<Int>,
+        failed: [Int: FileOpError],
+        onItemCompleted: (@Sendable (Int) -> Void)?,
+        runTailBatch: ([Item], @escaping @Sendable (Int) -> Void) -> SFTPBatchItemResults
+    ) -> SFTPBatchItemResults {
+        var mergedSucceeded = succeeded
+        var mergedFailed = failed
+        let tailItems = remainingIndices.map { items[$0] }
+        let remappedOnItemCompleted: @Sendable (Int) -> Void = { localIdx in
+            if localIdx < remainingIndices.count {
+                onItemCompleted?(remainingIndices[localIdx])
+            }
+        }
+        let tailResults = runTailBatch(tailItems, remappedOnItemCompleted)
+        for localIdx in tailResults.succeededIndices {
+            mergedSucceeded.insert(remainingIndices[localIdx])
+        }
+        for (localIdx, err) in tailResults.failedErrors {
+            mergedFailed[remainingIndices[localIdx]] = err
+        }
+        return SFTPBatchItemResults(
+            succeededIndices: mergedSucceeded,
+            failedErrors: mergedFailed,
+            cancelled: tailResults.cancelled
+        )
+    }
+
     internal static func runSFTPBatch(
         config: ServerConnectionConfig,
         commands: [String],
@@ -2817,31 +2847,27 @@ public enum NetworkService {
             }
             let remainingIndices = Array(attemptedCount..<items.count).filter { !succeeded.contains($0) && failed[$0] == nil }
             if !remainingIndices.isEmpty {
-                let tailItems = remainingIndices.map { items[$0] }
-                let tailResults = downloadSFTPBatchPerItem(
-                    items: tailItems,
-                    config: config,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    bandwidthLimitKBps: bandwidthLimitKBps,
-                    executableURL: executableURL,
-                    isCancelled: isCancelled,
-                    onAskpassCreated: onAskpassCreated,
-                    onProgress: nil,
-                    onItemCompleted: { localIdx in
-                        if localIdx < remainingIndices.count {
-                            onItemCompleted?(remainingIndices[localIdx])
-                        }
-                    },
-                    onProcessCreated: onProcessCreated
-                )
-                for localIdx in tailResults.succeededIndices {
-                    succeeded.insert(remainingIndices[localIdx])
+                return retryRemainingSFTPBatchItems(
+                    items: items,
+                    remainingIndices: remainingIndices,
+                    succeeded: succeeded,
+                    failed: failed,
+                    onItemCompleted: onItemCompleted
+                ) { tailItems, remappedOnItemCompleted in
+                    downloadSFTPBatchPerItem(
+                        items: tailItems,
+                        config: config,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        bandwidthLimitKBps: bandwidthLimitKBps,
+                        executableURL: executableURL,
+                        isCancelled: isCancelled,
+                        onAskpassCreated: onAskpassCreated,
+                        onProgress: nil,
+                        onItemCompleted: remappedOnItemCompleted,
+                        onProcessCreated: onProcessCreated
+                    )
                 }
-                for (localIdx, err) in tailResults.failedErrors {
-                    failed[remainingIndices[localIdx]] = err
-                }
-                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: tailResults.cancelled)
             }
         }
 
@@ -3408,30 +3434,27 @@ public enum NetworkService {
             }
             failed[abortedIdx] = perPathErrors[abortedIdx] ?? batchError
             let remainingIndices = Array(attemptedCount..<items.count)
-            let tailResults = uploadSFTPBatchPerItem(
-                items: remainingIndices.map { items[$0] },
-                config: config,
-                password: password,
-                tailscaleRoute: tailscaleRoute,
-                bandwidthLimitKBps: bandwidthLimitKBps,
-                executableURL: executableURL,
-                isCancelled: isCancelled,
-                onAskpassCreated: onAskpassCreated,
-                onProgress: nil,
-                onItemCompleted: { localIdx in
-                    if localIdx < remainingIndices.count {
-                        onItemCompleted?(remainingIndices[localIdx])
-                    }
-                },
-                onProcessCreated: onProcessCreated
-            )
-            for localIdx in tailResults.succeededIndices {
-                succeeded.insert(remainingIndices[localIdx])
+            return retryRemainingSFTPBatchItems(
+                items: items,
+                remainingIndices: remainingIndices,
+                succeeded: succeeded,
+                failed: failed,
+                onItemCompleted: onItemCompleted
+            ) { tailItems, remappedOnItemCompleted in
+                uploadSFTPBatchPerItem(
+                    items: tailItems,
+                    config: config,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    bandwidthLimitKBps: bandwidthLimitKBps,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled,
+                    onAskpassCreated: onAskpassCreated,
+                    onProgress: nil,
+                    onItemCompleted: remappedOnItemCompleted,
+                    onProcessCreated: onProcessCreated
+                )
             }
-            for (localIdx, err) in tailResults.failedErrors {
-                failed[remainingIndices[localIdx]] = err
-            }
-            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: tailResults.cancelled)
         }
 
         if !perPathErrors.isEmpty && (attemptedCount >= items.count || attemptedCount == 0) {
@@ -3768,28 +3791,25 @@ public enum NetworkService {
             }
             failed[abortedIdx] = perPathErrors[abortedIdx] ?? batchError
             let remainingIndices = Array(attemptedCount..<remotePaths.count)
-            let tailResults = deleteSFTPBatchPerItem(
-                config: config,
-                remotePaths: remainingIndices.map { remotePaths[$0] },
-                password: password,
-                tailscaleRoute: tailscaleRoute,
-                executableURL: executableURL,
-                isCancelled: isCancelled,
-                onAskpassCreated: onAskpassCreated,
-                onItemCompleted: { localIdx in
-                    if localIdx < remainingIndices.count {
-                        onItemCompleted?(remainingIndices[localIdx])
-                    }
-                },
-                onProcessCreated: onProcessCreated
-            )
-            for localIdx in tailResults.succeededIndices {
-                succeeded.insert(remainingIndices[localIdx])
+            return retryRemainingSFTPBatchItems(
+                items: remotePaths,
+                remainingIndices: remainingIndices,
+                succeeded: succeeded,
+                failed: failed,
+                onItemCompleted: onItemCompleted
+            ) { tailPaths, remappedOnItemCompleted in
+                deleteSFTPBatchPerItem(
+                    config: config,
+                    remotePaths: tailPaths,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled,
+                    onAskpassCreated: onAskpassCreated,
+                    onItemCompleted: remappedOnItemCompleted,
+                    onProcessCreated: onProcessCreated
+                )
             }
-            for (localIdx, err) in tailResults.failedErrors {
-                failed[remainingIndices[localIdx]] = err
-            }
-            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: tailResults.cancelled)
         }
 
         if !perPathErrors.isEmpty && (attemptedCount >= remotePaths.count || attemptedCount == 0) {

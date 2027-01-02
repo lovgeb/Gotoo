@@ -748,7 +748,26 @@ private func stageRemoteTempFile(
     return dest
 }
 
-protocol PathBasedRemoteSyncEndpoint: SyncEndpoint {
+protocol DirectoryCachingSyncEndpoint: SyncEndpoint {}
+
+extension DirectoryCachingSyncEndpoint {
+    public func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        try await writeFromLocalFile(
+            localURL,
+            relativePath: relativePath,
+            snapshot: snapshot,
+            directoryCache: nil,
+            isCancelled: isCancelled
+        )
+    }
+}
+
+protocol PathBasedRemoteSyncEndpoint: DirectoryCachingSyncEndpoint {
     var config: ServerConnectionConfig { get }
     var basePath: String { get }
     var password: String? { get }
@@ -815,21 +834,6 @@ extension PathBasedRemoteSyncEndpoint {
             download: { dest, _ in
                 try await downloadRemoteFile(remotePath: remotePath(for: relativePath), to: dest)
             }
-        )
-    }
-
-    public func writeFromLocalFile(
-        _ localURL: URL,
-        relativePath: String,
-        snapshot: SyncFileSnapshot?,
-        isCancelled: @escaping @Sendable () -> Bool
-    ) async throws {
-        try await writeFromLocalFile(
-            localURL,
-            relativePath: relativePath,
-            snapshot: snapshot,
-            directoryCache: nil,
-            isCancelled: isCancelled
         )
     }
 
@@ -1554,7 +1558,7 @@ struct FTPSyncOperations: Sendable {
     )
 }
 
-public struct FTPSyncEndpoint: SyncEndpoint {
+public struct FTPSyncEndpoint: SyncEndpoint, DirectoryCachingSyncEndpoint {
     public let config: ServerConnectionConfig
     public let basePath: String
     public let password: String?
@@ -1778,21 +1782,6 @@ public struct FTPSyncEndpoint: SyncEndpoint {
         _ localURL: URL,
         relativePath: String,
         snapshot: SyncFileSnapshot?,
-        isCancelled: @escaping @Sendable () -> Bool
-    ) async throws {
-        try await writeFromLocalFile(
-            localURL,
-            relativePath: relativePath,
-            snapshot: snapshot,
-            directoryCache: nil,
-            isCancelled: isCancelled
-        )
-    }
-
-    public func writeFromLocalFile(
-        _ localURL: URL,
-        relativePath: String,
-        snapshot: SyncFileSnapshot?,
         directoryCache: SyncDirectoryCache?,
         isCancelled: @escaping @Sendable () -> Bool
     ) async throws {
@@ -1898,7 +1887,7 @@ public struct FTPSyncEndpoint: SyncEndpoint {
     }
 }
 
-public struct CloudSyncEndpoint: SyncEndpoint {
+public struct CloudSyncEndpoint: SyncEndpoint, DirectoryCachingSyncEndpoint {
     public let account: CloudDriveAccount
     public let rootFolderID: String
     public let displayName: String
@@ -1992,21 +1981,6 @@ public struct CloudSyncEndpoint: SyncEndpoint {
                     to: dest
                 ).get()
             }
-        )
-    }
-
-    public func writeFromLocalFile(
-        _ localURL: URL,
-        relativePath: String,
-        snapshot: SyncFileSnapshot?,
-        isCancelled: @escaping @Sendable () -> Bool
-    ) async throws {
-        try await writeFromLocalFile(
-            localURL,
-            relativePath: relativePath,
-            snapshot: snapshot,
-            directoryCache: nil,
-            isCancelled: isCancelled
         )
     }
 
@@ -3162,6 +3136,46 @@ public enum FolderSyncService {
         return (collected, cancelledFlag)
     }
 
+    private static func runSFTPBatchOperation(
+        endpoint: SFTPSyncEndpoint,
+        stagedWork: [IndexedSyncWorkItem],
+        trackBytes: Bool,
+        progressTracker: SyncExecutionProgressTracker,
+        isCancelled: @escaping @Sendable () -> Bool,
+        operation: @escaping @Sendable (
+            @escaping @Sendable () -> Bool,
+            @escaping @Sendable (Int) -> Void,
+            @escaping @Sendable (Process) -> Void
+        ) -> NetworkService.SFTPBatchItemResults
+    ) async -> NetworkService.SFTPBatchItemResults {
+        let opts = endpoint.batchOptions
+        let processBox = ActiveProcessBox()
+
+        return await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                operation(
+                    { isCancelled() || processBox.isCancelled },
+                    { localIdx in
+                        guard localIdx < stagedWork.count else { return }
+                        let work = stagedWork[localIdx]
+                        progressTracker.recordItem(
+                            index: work.index,
+                            path: work.item.relativePath,
+                            bytes: trackBytes ? work.estimatedBytes : 0,
+                            addBytes: trackBytes
+                        )
+                    },
+                    { proc in
+                        processBox.attach(proc)
+                        opts.onProcessCreated?(proc)
+                    }
+                )
+            }
+        } onCancel: {
+            processBox.cancel()
+        }
+    }
+
     private static func executeBatchedSFTPUploads(
         workItems: [IndexedSyncWorkItem],
         source: any SyncEndpoint,
@@ -3253,42 +3267,25 @@ public enum FolderSyncService {
                 return (outcomes, true)
             }
 
-            let cfg = destination.config
-            let pwd = destination.password
-            let route = destination.tailscaleRoute
-            let opts = destination.batchOptions
-            let processBox = ActiveProcessBox()
-            let immutableStaged = stagedWork
             let immutableUploads = uploadItems
-
-            let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
-                await BlockingIOExecutor.run(qos: .userInitiated) {
-                    NetworkService.uploadSFTPBatchPerItem(
-                        items: immutableUploads,
-                        config: cfg,
-                        password: pwd,
-                        tailscaleRoute: route,
-                        executableURL: opts.executableURL,
-                        isCancelled: { isCancelled() || processBox.isCancelled },
-                        onAskpassCreated: opts.onAskpassCreated,
-                        onItemCompleted: { localIdx in
-                            guard localIdx < immutableStaged.count else { return }
-                            let work = immutableStaged[localIdx]
-                            progressTracker.recordItem(
-                                index: work.index,
-                                path: work.item.relativePath,
-                                bytes: work.estimatedBytes,
-                                addBytes: true
-                            )
-                        },
-                        onProcessCreated: { proc in
-                            processBox.attach(proc)
-                            opts.onProcessCreated?(proc)
-                        }
-                    )
-                }
-            } onCancel: {
-                processBox.cancel()
+            let batchResults = await runSFTPBatchOperation(
+                endpoint: destination,
+                stagedWork: stagedWork,
+                trackBytes: true,
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            ) { batchCancelled, onItemCompleted, onProcessCreated in
+                NetworkService.uploadSFTPBatchPerItem(
+                    items: immutableUploads,
+                    config: destination.config,
+                    password: destination.password,
+                    tailscaleRoute: destination.tailscaleRoute,
+                    executableURL: destination.batchOptions.executableURL,
+                    isCancelled: batchCancelled,
+                    onAskpassCreated: destination.batchOptions.onAskpassCreated,
+                    onItemCompleted: onItemCompleted,
+                    onProcessCreated: onProcessCreated
+                )
             }
 
             for (localIdx, work) in stagedWork.enumerated() {
@@ -3383,42 +3380,25 @@ public enum FolderSyncService {
 
             guard !stagedWork.isEmpty else { continue }
 
-            let cfg = source.config
-            let pwd = source.password
-            let route = source.tailscaleRoute
-            let opts = source.batchOptions
-            let processBox = ActiveProcessBox()
-            let immutableStaged = stagedWork
             let immutableDownloads = downloadItems
-
-            let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
-                await BlockingIOExecutor.run(qos: .userInitiated) {
-                    NetworkService.downloadSFTPBatchPerItem(
-                        items: immutableDownloads,
-                        config: cfg,
-                        password: pwd,
-                        tailscaleRoute: route,
-                        executableURL: opts.executableURL,
-                        isCancelled: { isCancelled() || processBox.isCancelled },
-                        onAskpassCreated: opts.onAskpassCreated,
-                        onItemCompleted: { localIdx in
-                            guard localIdx < immutableStaged.count else { return }
-                            let work = immutableStaged[localIdx]
-                            progressTracker.recordItem(
-                                index: work.index,
-                                path: work.item.relativePath,
-                                bytes: work.estimatedBytes,
-                                addBytes: true
-                            )
-                        },
-                        onProcessCreated: { proc in
-                            processBox.attach(proc)
-                            opts.onProcessCreated?(proc)
-                        }
-                    )
-                }
-            } onCancel: {
-                processBox.cancel()
+            let batchResults = await runSFTPBatchOperation(
+                endpoint: source,
+                stagedWork: stagedWork,
+                trackBytes: true,
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            ) { batchCancelled, onItemCompleted, onProcessCreated in
+                NetworkService.downloadSFTPBatchPerItem(
+                    items: immutableDownloads,
+                    config: source.config,
+                    password: source.password,
+                    tailscaleRoute: source.tailscaleRoute,
+                    executableURL: source.batchOptions.executableURL,
+                    isCancelled: batchCancelled,
+                    onAskpassCreated: source.batchOptions.onAskpassCreated,
+                    onItemCompleted: onItemCompleted,
+                    onProcessCreated: onProcessCreated
+                )
             }
 
             for (localIdx, work) in stagedWork.enumerated() {
@@ -3439,7 +3419,7 @@ public enum FolderSyncService {
                                 isCancelled: isCancelled
                             )
                             if let finalURL = try? localDest.validatedSourceURL(relativePath: rel, isCancelled: { false }) {
-                                let sourceURL = NetworkService.buildSFTPURL(config: cfg, remotePath: remotePath)
+                                let sourceURL = NetworkService.buildSFTPURL(config: source.config, remotePath: remotePath)
                                 _ = FileQuarantine.apply(to: finalURL, sourceURL: sourceURL)
                             }
                         } else {
@@ -3514,42 +3494,25 @@ public enum FolderSyncService {
 
             guard !validWork.isEmpty else { continue }
 
-            let cfg = endpoint.config
-            let pwd = endpoint.password
-            let route = endpoint.tailscaleRoute
-            let opts = endpoint.batchOptions
-            let processBox = ActiveProcessBox()
-            let immutableValid = validWork
             let immutablePaths = remotePaths
-
-            let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
-                await BlockingIOExecutor.run(qos: .userInitiated) {
-                    NetworkService.deleteSFTPBatchPerItem(
-                        config: cfg,
-                        remotePaths: immutablePaths,
-                        password: pwd,
-                        tailscaleRoute: route,
-                        executableURL: opts.executableURL,
-                        isCancelled: { isCancelled() || processBox.isCancelled },
-                        onAskpassCreated: opts.onAskpassCreated,
-                        onItemCompleted: { localIdx in
-                            guard localIdx < immutableValid.count else { return }
-                            let work = immutableValid[localIdx]
-                            progressTracker.recordItem(
-                                index: work.index,
-                                path: work.item.relativePath,
-                                bytes: 0,
-                                addBytes: false
-                            )
-                        },
-                        onProcessCreated: { proc in
-                            processBox.attach(proc)
-                            opts.onProcessCreated?(proc)
-                        }
-                    )
-                }
-            } onCancel: {
-                processBox.cancel()
+            let batchResults = await runSFTPBatchOperation(
+                endpoint: endpoint,
+                stagedWork: validWork,
+                trackBytes: false,
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            ) { batchCancelled, onItemCompleted, onProcessCreated in
+                NetworkService.deleteSFTPBatchPerItem(
+                    config: endpoint.config,
+                    remotePaths: immutablePaths,
+                    password: endpoint.password,
+                    tailscaleRoute: endpoint.tailscaleRoute,
+                    executableURL: endpoint.batchOptions.executableURL,
+                    isCancelled: batchCancelled,
+                    onAskpassCreated: endpoint.batchOptions.onAskpassCreated,
+                    onItemCompleted: onItemCompleted,
+                    onProcessCreated: onProcessCreated
+                )
             }
 
             for (localIdx, work) in validWork.enumerated() {
