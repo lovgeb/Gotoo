@@ -816,6 +816,7 @@ struct CloudProvidersUnitTests {
         #expect(uploaded.fileSize == 9)
     }
 
+    @MainActor
     @Test("CloudDriveService dispatches polymorphically for Dropbox and OneDrive backends")
     func cloudDriveServicePolymorphicRouting() async throws {
         let transport = StubCloudTransport()
