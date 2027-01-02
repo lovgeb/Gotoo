@@ -332,10 +332,15 @@ public final class PreviewPanelView: NSView {
     internal var sizeRowTextForTesting: String { sizeRow.valueText }
     internal var pathRowTextForTesting: String { pathRow.valueText }
     internal var lazyStatusTextForTesting: String { lazyStatusLabel.stringValue }
+    internal private(set) var remoteDownloadStateUpdateCountForTesting: Int = 0
+    internal func resetRemoteDownloadStateUpdateCountForTesting() {
+        remoteDownloadStateUpdateCountForTesting = 0
+    }
     public func remoteDownloadState(for entryID: String) -> PreviewRemoteDownloadState {
         remoteDownloadStates[entryID] ?? .idle
     }
     public func setRemoteDownloadState(_ state: PreviewRemoteDownloadState, for entryID: String) {
+        remoteDownloadStateUpdateCountForTesting += 1
         let previous = remoteDownloadStates[entryID] ?? .idle
         if state == .idle {
             remoteDownloadStates.removeValue(forKey: entryID)

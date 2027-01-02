@@ -140,10 +140,12 @@ struct InlineArchiveBrowsingTests {
             return
         }
         #expect(fm.fileExists(atPath: betaCached.path))
+        cache.waitForPendingCleanups()
         #expect(cache.cachedFileURL(entryPath: "docs/alpha.txt", in: zipURL) == nil)
         #expect(!fm.fileExists(atPath: alphaCached.path))
 
         cache.evictSession(sessionID)
+        cache.waitForPendingCleanups()
         #expect(cache.cachedFileURL(entryPath: "docs/beta.txt", in: zipURL) == nil)
         #expect(!fm.fileExists(atPath: betaCached.path))
     }

@@ -16011,21 +16011,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let outcome = await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
             guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
                 if let pendingFileURL = outcome.pendingFileURL {
-                    RemotePreviewCache.shared.cleanupPartialFile(at: pendingFileURL)
+                    await RemotePreviewCache.shared.cleanupPartialFileAsync(at: pendingFileURL)
                 }
                 return
             }
-            self.remoteQuickLookTask = nil
-            self.remoteQuickLookTaskItems.removeAll()
-            self.isPeekRemoteDownloadActive = false
 
             switch outcome.result {
             case .success:
                 if let cacheKey = outcome.pendingCacheKey, let fileURL = outcome.pendingFileURL {
-                    RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: fileURL, sessionID: paneID)
+                    await RemotePreviewCache.shared.commitMaterializedFileAsync(
+                        key: cacheKey,
+                        fileURL: fileURL,
+                        sessionID: paneID
+                    )
                 }
+                guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else { return }
+                self.remoteQuickLookTask = nil
+                self.remoteQuickLookTaskItems.removeAll()
+                self.isPeekRemoteDownloadActive = false
                 self.inWindowPeekController.refreshCurrentEntry(entry)
             case .failure(let err):
+                self.remoteQuickLookTask = nil
+                self.remoteQuickLookTaskItems.removeAll()
+                self.isPeekRemoteDownloadActive = false
                 self.state.setStatus("快速查看失败：\(err.message)", severity: .error)
                 self.inWindowPeekController.showRemoteDownloadState(for: entry, state: .failed(message: err.message))
             }
@@ -16175,12 +16183,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 for await outcome in group {
                     guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
                         if let pendingFileURL = outcome.pendingFileURL {
-                            RemotePreviewCache.shared.cleanupPartialFile(at: pendingFileURL)
+                            await RemotePreviewCache.shared.cleanupPartialFileAsync(at: pendingFileURL)
                         }
                         group.cancelAll()
                         for await remaining in group {
                             if let remainingURL = remaining.pendingFileURL {
-                                RemotePreviewCache.shared.cleanupPartialFile(at: remainingURL)
+                                await RemotePreviewCache.shared.cleanupPartialFileAsync(at: remainingURL)
                             }
                         }
                         break
@@ -16188,7 +16196,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     switch outcome.result {
                     case .success:
                         if let cacheKey = outcome.pendingCacheKey, let fileURL = outcome.pendingFileURL {
-                            RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: fileURL, sessionID: paneID)
+                            await RemotePreviewCache.shared.commitMaterializedFileAsync(
+                                key: cacheKey,
+                                fileURL: fileURL,
+                                sessionID: paneID
+                            )
+                        }
+                        guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
+                            group.cancelAll()
+                            break
                         }
                         if !self.resolvedQuickLookURLs().isEmpty {
                             self.presentOrReloadQuickLookPanel(
@@ -16342,11 +16358,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                     let wasCancelled = item.isCancelled
                     let itemID = item.id
+                    if wasCancelled {
+                        await RemotePreviewCache.shared.cleanupPartialFileAsync(at: destURL)
+                    }
                     Task { @MainActor in
                         listenerHandle.clear()
                         self?.remoteQuickLookTaskItems.removeValue(forKey: itemID)
                         if wasCancelled {
-                            RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
                             contBox.resume(returning: Self.quickLookDownloadCancelledResult)
                         } else {
                             contBox.resume(returning: transferResult)
@@ -16364,22 +16382,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     if case .cancelled = taskItem.state {
                         listenerHandle.clear()
                         self?.remoteQuickLookTaskItems.removeValue(forKey: taskItem.id)
-                        RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
-                        contBox.resume(returning: Self.quickLookDownloadCancelledResult)
+                        Task {
+                            await RemotePreviewCache.shared.cleanupPartialFileAsync(at: destURL)
+                            contBox.resume(returning: Self.quickLookDownloadCancelledResult)
+                        }
                     }
                 }
             }
             if let trackedTaskID {
                 remoteQuickLookTaskItems.removeValue(forKey: trackedTaskID)
             }
-            if case .success = res, FileManager.default.fileExists(atPath: destURL.path) {
-                return RemoteQuickLookDownloadOutcome(
-                    result: .success(()),
-                    pendingCacheKey: cacheKey,
-                    pendingFileURL: destURL
-                )
+            if case .success = res {
+                let exists = await BlockingIOExecutor.run {
+                    FileManager.default.fileExists(atPath: destURL.path)
+                }
+                if exists {
+                    return RemoteQuickLookDownloadOutcome(
+                        result: .success(()),
+                        pendingCacheKey: cacheKey,
+                        pendingFileURL: destURL
+                    )
+                }
             }
-            RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+            await RemotePreviewCache.shared.cleanupPartialFileAsync(at: destURL)
             return RemoteQuickLookDownloadOutcome(result: res)
 
         case .cloud(let entry, let account):
@@ -24327,9 +24352,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 title: "预览下载 \(entry.name)",
                 destination: cacheURL
             ) { [weak self] taskItem, report in
+                let progressThrottler = PreviewProgressThrottler()
                 let wrappedProgress: @Sendable (Double, Int64, Int64) -> Void = { [weak self] fraction, completed, total in
                     report(fraction, completed, total)
                     let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : nil
+                    guard progressThrottler.shouldEmit(progress: clamped) else { return }
                     Task { @MainActor [weak self] in
                         guard let self, self.activePreviewDownloadKeys.contains(downloadKey) else { return }
                         self.previewPanel.setRemoteDownloadState(.downloading(progress: clamped), for: downloadKey)
@@ -24439,13 +24466,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             let paneID = pane.id
             let cacheKey = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
-            if RemotePreviewCache.shared.cachedFileURL(key: cacheKey) != nil {
-                previewPanel.clearRemoteDownloadState(for: downloadKey)
-                if isEntryStillSingleActiveSelection(entry, inPane: paneID) {
-                    syncPreviewPanel(entries: [entry], force: true)
-                }
-                return
-            }
             if activePreviewDownloadKeys.contains(downloadKey) {
                 if case .downloading = previewPanel.remoteDownloadState(for: downloadKey) {
                     return
@@ -24461,130 +24481,153 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 filename: sanitizedLocalDownloadFilename(entry.name),
                 sessionID: paneID
             )
-            try? FileManager.default.createDirectory(
-                at: destURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
             let pwd = resolveServerPassword(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let serverOverride = previewServerTransferOverrideForTesting
-            state.setStatus("正在下载远程预览：\(entry.name)…", severity: .info)
-            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
-                kind: .download,
-                title: "预览下载 \(entry.name)",
-                destination: destURL
-            ) { [weak self] taskItem, report in
-                let wrappedProgress: @Sendable (Double, Int64, Int64) -> Void = { [weak self] fraction, completed, total in
-                    report(fraction, completed, total)
-                    let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : nil
-                    Task { @MainActor [weak self] in
-                        guard let self, self.activePreviewDownloadKeys.contains(downloadKey) else { return }
-                        self.previewPanel.setRemoteDownloadState(.downloading(progress: clamped), for: downloadKey)
-                    }
-                }
-                let res: OpResult
-                if let serverOverride {
-                    res = await serverOverride(entry, cfg, remotePath, destURL, wrappedProgress, taskItem)
-                } else {
-                    switch cfg.kind {
-                    case .s3:
-                        res = await NetworkService.downloadS3(
-                            config: cfg,
-                            remotePath: remotePath,
-                            password: pwd,
-                            to: destURL,
-                            onProgress: wrappedProgress
-                        )
-                    case .webdav:
-                        res = await NetworkService.downloadWebDAVStreamingAsync(
-                            config: cfg,
-                            remotePath: remotePath,
-                            password: pwd,
-                            to: destURL,
-                            tailscaleRoute: tailscaleRoute,
-                            onProgress: wrappedProgress,
-                            onTaskCreated: { urlTask in
-                                taskItem.bindURLSessionTask(urlTask)
-                            }
-                        )
-                    case .sftp:
-                        res = await BlockingIOExecutor.run {
-                            NetworkService.downloadSFTP(
-                                config: cfg,
-                                remotePath: remotePath,
-                                to: destURL,
-                                isDirectory: false,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
-                                resumeExisting: false,
-                                isCancelled: { taskItem.isCancelled },
-                                isPaused: { taskItem.isPaused },
-                                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                                onProgress: wrappedProgress,
-                                onProcessCreated: { proc in
-                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                }
-                            )
-                        }
-                    case .ftp:
-                        res = await BlockingIOExecutor.run {
-                            let downloadRes = NetworkService.downloadFTP(
-                                config: cfg,
-                                remotePath: remotePath,
-                                to: destURL,
-                                password: pwd,
-                                tailscaleRoute: tailscaleRoute,
-                                resumeExisting: false,
-                                isCancelled: { taskItem.isCancelled },
-                                isPaused: { taskItem.isPaused },
-                                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                                onProgress: wrappedProgress,
-                                onProcessCreated: { proc in
-                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                }
-                            )
-                            if case .success = downloadRes {
-                                let sourceURL = NetworkService.buildFTPURL(config: cfg, remotePath: remotePath)
-                                if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(
-                                    at: destURL,
-                                    sourceURL: sourceURL
-                                ) {
-                                    return OpResult.failure(quarantineError)
-                                }
-                            }
-                            return downloadRes
-                        }
-                    default:
-                        res = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
-                    }
-                }
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
+            Task { @MainActor [weak self] in
+                let cachedURL = await RemotePreviewCache.shared.cachedFileURLAsync(key: cacheKey)
+                guard let self else { return }
+                if cachedURL != nil {
                     self.activePreviewDownloadKeys.remove(downloadKey)
-                    guard !taskItem.isCancelled else {
-                        RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
-                        self.previewPanel.clearRemoteDownloadState(for: downloadKey)
-                        return
+                    self.previewPanel.clearRemoteDownloadState(for: downloadKey)
+                    if self.isEntryStillSingleActiveSelection(entry, inPane: paneID) {
+                        self.syncPreviewPanel(entries: [entry], force: true)
                     }
-                    switch res {
-                    case .success:
-                        RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: destURL, sessionID: paneID)
-                        self.previewPanel.clearRemoteDownloadState(for: downloadKey)
-                        self.state.setStatus("远程预览已就绪：\(entry.name)", severity: .success)
-                        if self.isEntryStillSingleActiveSelection(entry, inPane: paneID) {
-                            self.syncPreviewPanel(entries: [entry], force: true)
-                        }
-                    case .failure(let err):
-                        RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
-                        self.state.setStatus("远程预览下载失败：\(err.message)", severity: .error)
-                        if self.isEntryStillSingleActiveSelection(entry, inPane: paneID) {
-                            self.previewPanel.setRemoteDownloadState(.failed(message: err.message), for: downloadKey)
-                        } else {
-                            self.previewPanel.clearRemoteDownloadState(for: downloadKey)
-                        }
-                    }
+                    return
                 }
-                return res
+                self.state.setStatus("正在下载远程预览：\(entry.name)…", severity: .info)
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .download,
+                    title: "预览下载 \(entry.name)",
+                    destination: destURL
+                ) { [weak self] taskItem, report in
+                    await RemotePreviewCache.shared.prepareDestinationDirectoryAsync(for: destURL)
+                    let progressThrottler = PreviewProgressThrottler()
+                    let wrappedProgress: @Sendable (Double, Int64, Int64) -> Void = { [weak self] fraction, completed, total in
+                        report(fraction, completed, total)
+                        let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : nil
+                        guard progressThrottler.shouldEmit(progress: clamped) else { return }
+                        Task { @MainActor [weak self] in
+                            guard let self, self.activePreviewDownloadKeys.contains(downloadKey) else { return }
+                            self.previewPanel.setRemoteDownloadState(.downloading(progress: clamped), for: downloadKey)
+                        }
+                    }
+                    let res: OpResult
+                    if let serverOverride {
+                        res = await serverOverride(entry, cfg, remotePath, destURL, wrappedProgress, taskItem)
+                    } else {
+                        switch cfg.kind {
+                        case .s3:
+                            res = await NetworkService.downloadS3(
+                                config: cfg,
+                                remotePath: remotePath,
+                                password: pwd,
+                                to: destURL,
+                                onProgress: wrappedProgress
+                            )
+                        case .webdav:
+                            res = await NetworkService.downloadWebDAVStreamingAsync(
+                                config: cfg,
+                                remotePath: remotePath,
+                                password: pwd,
+                                to: destURL,
+                                tailscaleRoute: tailscaleRoute,
+                                onProgress: wrappedProgress,
+                                onTaskCreated: { urlTask in
+                                    taskItem.bindURLSessionTask(urlTask)
+                                }
+                            )
+                        case .sftp:
+                            res = await BlockingIOExecutor.run {
+                                NetworkService.downloadSFTP(
+                                    config: cfg,
+                                    remotePath: remotePath,
+                                    to: destURL,
+                                    isDirectory: false,
+                                    password: pwd,
+                                    tailscaleRoute: tailscaleRoute,
+                                    resumeExisting: false,
+                                    isCancelled: { taskItem.isCancelled },
+                                    isPaused: { taskItem.isPaused },
+                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                    onProgress: wrappedProgress,
+                                    onProcessCreated: { proc in
+                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                    }
+                                )
+                            }
+                        case .ftp:
+                            res = await BlockingIOExecutor.run {
+                                let downloadRes = NetworkService.downloadFTP(
+                                    config: cfg,
+                                    remotePath: remotePath,
+                                    to: destURL,
+                                    password: pwd,
+                                    tailscaleRoute: tailscaleRoute,
+                                    resumeExisting: false,
+                                    isCancelled: { taskItem.isCancelled },
+                                    isPaused: { taskItem.isPaused },
+                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                    onProgress: wrappedProgress,
+                                    onProcessCreated: { proc in
+                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                    }
+                                )
+                                if case .success = downloadRes {
+                                    let sourceURL = NetworkService.buildFTPURL(config: cfg, remotePath: remotePath)
+                                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(
+                                        at: destURL,
+                                        sourceURL: sourceURL
+                                    ) {
+                                        return OpResult.failure(quarantineError)
+                                    }
+                                }
+                                return downloadRes
+                            }
+                        default:
+                            res = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
+                        }
+                    }
+                    let wasCancelled = taskItem.isCancelled
+                    if wasCancelled {
+                        await RemotePreviewCache.shared.cleanupPartialFileAsync(at: destURL)
+                    } else {
+                        switch res {
+                        case .success:
+                            await RemotePreviewCache.shared.commitMaterializedFileAsync(
+                                key: cacheKey,
+                                fileURL: destURL,
+                                sessionID: paneID
+                            )
+                        case .failure:
+                            await RemotePreviewCache.shared.cleanupPartialFileAsync(at: destURL)
+                        }
+                    }
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.activePreviewDownloadKeys.remove(downloadKey)
+                        guard !wasCancelled else {
+                            self.previewPanel.clearRemoteDownloadState(for: downloadKey)
+                            return
+                        }
+                        switch res {
+                        case .success:
+                            self.previewPanel.clearRemoteDownloadState(for: downloadKey)
+                            self.state.setStatus("远程预览已就绪：\(entry.name)", severity: .success)
+                            if self.isEntryStillSingleActiveSelection(entry, inPane: paneID) {
+                                self.syncPreviewPanel(entries: [entry], force: true)
+                            }
+                        case .failure(let err):
+                            self.state.setStatus("远程预览下载失败：\(err.message)", severity: .error)
+                            if self.isEntryStillSingleActiveSelection(entry, inPane: paneID) {
+                                self.previewPanel.setRemoteDownloadState(.failed(message: err.message), for: downloadKey)
+                            } else {
+                                self.previewPanel.clearRemoteDownloadState(for: downloadKey)
+                            }
+                        }
+                    }
+                    return res
+                }
             }
             return
         }
