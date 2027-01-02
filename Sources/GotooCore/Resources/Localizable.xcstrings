@@ -61723,6 +61723,54 @@
         }
       }
     },
+    "prefs.locations.addQuickLaunchItemBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Quick Launch Item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加快捷启动项"
+          }
+        }
+      }
+    },
+    "prefs.locations.addQuickLaunchSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure a shell command or macOS application with arguments, execution mode, and shortcut"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置命令行脚本或 macOS 应用，并设置参数、执行模式与快捷键"
+          }
+        }
+      }
+    },
+    "prefs.locations.addQuickLaunchTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Quick Launch Item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加快捷启动项"
+          }
+        }
+      }
+    },
     "prefs.locations.addTemplateBtn": {
       "localizations": {
         "en": {
@@ -64986,6 +65034,38 @@
         }
       }
     },
+    "prefs.quickLaunch.editor.addTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Quick Launch Item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加快捷启动项"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.appTargetPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. /Applications/Fork.app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 /Applications/Fork.app"
+          }
+        }
+      }
+    },
     "prefs.quickLaunch.editor.argumentsPlaceholder": {
       "localizations": {
         "en": {
@@ -64998,6 +65078,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如 -av --progress $files $target_folder"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.chooseApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose App…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择应用…"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.chooseAppTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Application"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择应用程序"
           }
         }
       }
@@ -65142,6 +65254,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "命令或应用路径"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.fieldTargetApplication": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用程序路径"
+          }
+        }
+      }
+    },
+    "prefs.quickLaunch.editor.fieldTargetShell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令行脚本"
           }
         }
       }
@@ -73009,6 +73153,22 @@
         }
       }
     },
+    "quickLaunch.output.a11y.statusCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command status: Cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令状态：已取消"
+          }
+        }
+      }
+    },
     "quickLaunch.output.a11y.statusSuccess": {
       "localizations": {
         "en": {
@@ -73085,6 +73245,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "（无输出）"
+          }
+        }
+      }
+    },
+    "quickLaunch.output.statusCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消"
           }
         }
       }
@@ -73181,6 +73357,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "[输出已截断至缓冲区上限]"
+          }
+        }
+      }
+    },
+    "quickLaunch.status.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消「%@」"
+          }
+        }
+      }
+    },
+    "quickLaunch.status.cancelling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelling \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在取消「%@」…"
           }
         }
       }
@@ -73293,6 +73501,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "「%@」执行超时"
+          }
+        }
+      }
+    },
+    "quickLaunch.status.viewOutputAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看输出"
           }
         }
       }

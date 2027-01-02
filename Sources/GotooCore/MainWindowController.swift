@@ -38,6 +38,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var appUninstallService: AppUninstallService = .shared
     private var activeUninstallTask: Task<Void, Never>?
     private var activeUninstallID: UUID?
+    nonisolated(unsafe) private var activeQuickLaunchTask: Task<Void, Never>?
+    private var activeQuickLaunchID: UUID?
+    internal var quickLaunchAutoPresentGraceSecondsForTesting: TimeInterval?
     private var activeUndoRedoTask: Task<Void, Never>?
     public var autoStashService: AutoStashService = .shared
     public var diskImageEjectService: DiskImageEjectService = .shared
@@ -426,6 +429,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderBriefTasks.removeAll()
         activeAIIntentTask?.cancel()
         activeAIIntentTask = nil
+        activeQuickLaunchTask?.cancel()
+        activeQuickLaunchTask = nil
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -20822,6 +20827,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let mode = item.executionMode
                     let shouldRefresh = item.refreshPanesOnExit
                     let itemName = item.name
+                    let operationID = UUID()
+                    let startedAt = ProcessInfo.processInfo.systemUptime
+                    activeQuickLaunchID = operationID
+                    let cancelAction = StatusAction(title: GotooL10n.text("common.cancel", defaultValue: "Cancel")) { [weak self] in
+                        self?.cancelActiveQuickLaunch(id: operationID, itemName: itemName)
+                    }
                     state.setStatus(
                         String(
                             format: GotooL10n.text(
@@ -20830,76 +20841,128 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             ),
                             itemName
                         ),
-                        severity: .info
+                        severity: .info,
+                        action: cancelAction
                     )
-                    Task { @MainActor [weak self] in
+                    activeQuickLaunchTask = Task { @MainActor [weak self] in
+                        defer {
+                            if let self, self.activeQuickLaunchID == operationID {
+                                self.activeQuickLaunchID = nil
+                                self.activeQuickLaunchTask = nil
+                            }
+                        }
                         let result = await QuickLaunchService.runShellCommand(item, context: context)
                         guard let self else { return }
+                        if result.cancelled {
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.cancelled",
+                                        defaultValue: "Cancelled \"%@\""
+                                    ),
+                                    itemName
+                                ),
+                                severity: .info
+                            )
+                            return
+                        }
                         if shouldRefresh {
                             self.refreshLocalPanesAfterQuickLaunch(paneIDs: affectedPaneIDs)
                         }
+
+                        let statusMessage: String
+                        let statusSeverity: StatusSeverity
                         if let launchErr = result.launchErrorMessage {
-                            self.state.setStatus(launchErr, severity: .error)
+                            statusMessage = launchErr
+                            statusSeverity = .error
                         } else if result.timedOut {
-                            self.state.setStatus(
-                                String(
-                                    format: GotooL10n.text(
-                                        "quickLaunch.status.timedOut",
-                                        defaultValue: "\"%@\" timed out"
-                                    ),
-                                    itemName
+                            statusMessage = String(
+                                format: GotooL10n.text(
+                                    "quickLaunch.status.timedOut",
+                                    defaultValue: "\"%@\" timed out"
                                 ),
-                                severity: .error
+                                itemName
                             )
+                            statusSeverity = .error
                         } else if result.exitCode == 0 {
-                            self.state.setStatus(
-                                String(
-                                    format: GotooL10n.text(
-                                        "quickLaunch.status.completed",
-                                        defaultValue: "Completed \"%@\""
-                                    ),
-                                    itemName
+                            statusMessage = String(
+                                format: GotooL10n.text(
+                                    "quickLaunch.status.completed",
+                                    defaultValue: "Completed \"%@\""
                                 ),
-                                severity: .success
+                                itemName
                             )
+                            statusSeverity = .success
                         } else {
                             let excerpt = result.stderrExcerpt
                             if excerpt.isEmpty {
-                                self.state.setStatus(
-                                    String(
-                                        format: GotooL10n.text(
-                                            "quickLaunch.status.failedExitCode",
-                                            defaultValue: "\"%@\" exited with code %d"
-                                        ),
-                                        itemName,
-                                        result.exitCode
+                                statusMessage = String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.failedExitCode",
+                                        defaultValue: "\"%@\" exited with code %d"
                                     ),
-                                    severity: .error
+                                    itemName,
+                                    result.exitCode
                                 )
                             } else {
-                                self.state.setStatus(
-                                    String(
-                                        format: GotooL10n.text(
-                                            "quickLaunch.status.failedExitCodeWithDetail",
-                                            defaultValue: "\"%@\" exited with code %d: %@"
-                                        ),
-                                        itemName,
-                                        result.exitCode,
-                                        excerpt
+                                statusMessage = String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.failedExitCodeWithDetail",
+                                        defaultValue: "\"%@\" exited with code %d: %@"
                                     ),
-                                    severity: .error
+                                    itemName,
+                                    result.exitCode,
+                                    excerpt
                                 )
                             }
+                            statusSeverity = .error
                         }
 
-                        if mode == .captureOutput, let hostWindow = self.window {
-                            let controller = QuickLaunchOutputSheetController(itemName: itemName, result: result)
-                            if let sheetWindow = controller.window {
-                                _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
+                        if mode == .captureOutput {
+                            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+                            let grace = self.quickLaunchAutoPresentGraceSecondsForTesting ?? 2.0
+                            let hasActiveSheet = (self.window?.attachedSheet != nil)
+                            if elapsed < grace, !hasActiveSheet, self.window != nil {
+                                self.state.setStatus(statusMessage, severity: statusSeverity)
+                                self.presentQuickLaunchOutputSheet(itemName: itemName, result: result)
+                            } else {
+                                let viewOutputAction = StatusAction(
+                                    title: GotooL10n.text("quickLaunch.status.viewOutputAction", defaultValue: "View Output")
+                                ) { [weak self] in
+                                    self?.presentQuickLaunchOutputSheet(itemName: itemName, result: result)
+                                }
+                                self.state.setStatus(statusMessage, severity: statusSeverity, action: viewOutputAction)
                             }
+                        } else {
+                            self.state.setStatus(statusMessage, severity: statusSeverity)
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func cancelActiveQuickLaunch(id: UUID, itemName: String) {
+        guard activeQuickLaunchID == id else { return }
+        activeQuickLaunchTask?.cancel()
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "quickLaunch.status.cancelling",
+                    defaultValue: "Cancelling \"%@\"…"
+                ),
+                itemName
+            ),
+            severity: .info
+        )
+    }
+
+    private func presentQuickLaunchOutputSheet(itemName: String, result: QuickLaunchShellResult) {
+        guard let hostWindow = window else { return }
+        Task { @MainActor in
+            let controller = QuickLaunchOutputSheetController(itemName: itemName, result: result)
+            if let sheetWindow = controller.window {
+                _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
             }
         }
     }

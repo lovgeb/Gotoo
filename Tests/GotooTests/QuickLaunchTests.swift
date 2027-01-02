@@ -288,4 +288,140 @@ struct QuickLaunchTests {
         )
         #expect(uniqueCheck == nil)
     }
+
+    @Test("QuickLaunchService.expandApplicationArguments preserves spaces in expanded paths and splits quoted/unquoted tokens")
+    func expandApplicationArgumentsTokenizationAndPathsWithSpaces() {
+        let activeDir = URL(fileURLWithPath: "/Users/demo/My Projects/App Space", isDirectory: true)
+        let fileA = FileEntry(
+            url: activeDir.appendingPathComponent("Final Report 2027.pdf"),
+            name: "Final Report 2027.pdf",
+            isDirectory: false
+        )
+        let fileB = FileEntry(
+            url: activeDir.appendingPathComponent("Second $folder File.txt"),
+            name: "Second $folder File.txt",
+            isDirectory: false
+        )
+        let targetDir = URL(fileURLWithPath: "/Users/demo/Target Folder With Spaces", isDirectory: true)
+        let targetFileA = FileEntry(
+            url: targetDir.appendingPathComponent("Dest One.md"),
+            name: "Dest One.md",
+            isDirectory: false
+        )
+        let targetFileB = FileEntry(
+            url: targetDir.appendingPathComponent("Dest Two.md"),
+            name: "Dest Two.md",
+            isDirectory: false
+        )
+        let stashFile1 = FileEntry(
+            url: URL(fileURLWithPath: "/Users/demo/Stash Box/Clip 1.png"),
+            name: "Clip 1.png",
+            isDirectory: false
+        )
+        let stashFile2 = FileEntry(
+            url: URL(fileURLWithPath: "/Users/demo/Stash Box/Clip 2.png"),
+            name: "Clip 2.png",
+            isDirectory: false
+        )
+
+        let context = QuickLaunchContext(
+            activeFolder: activeDir,
+            activeSelection: [fileA, fileB],
+            targetFolder: targetDir,
+            targetSelection: [targetFileA, targetFileB],
+            stash: [stashFile1, stashFile2]
+        )
+
+        // Single-path macros preserve spaces without splitting
+        let singleArgs = QuickLaunchService.expandApplicationArguments(
+            "--open $file --dir=$folder --dest $target_folder",
+            context: context
+        )
+        #expect(
+            singleArgs == [
+                "--open",
+                "/Users/demo/My Projects/App Space/Final Report 2027.pdf",
+                "--dir=/Users/demo/My Projects/App Space",
+                "--dest",
+                "/Users/demo/Target Folder With Spaces",
+            ]
+        )
+
+        // Multi-path macros expand into separate array elements preserving spaces in each path
+        let multiArgs = QuickLaunchService.expandApplicationArguments(
+            "--compare $files --with $target_files --stash $stash_items",
+            context: context
+        )
+        #expect(
+            multiArgs == [
+                "--compare",
+                "/Users/demo/My Projects/App Space/Final Report 2027.pdf",
+                "/Users/demo/My Projects/App Space/Second $folder File.txt",
+                "--with",
+                "/Users/demo/Target Folder With Spaces/Dest One.md",
+                "/Users/demo/Target Folder With Spaces/Dest Two.md",
+                "--stash",
+                "/Users/demo/Stash Box/Clip 1.png",
+                "/Users/demo/Stash Box/Clip 2.png",
+            ]
+        )
+
+        // Quotes and backslash escapes work accurately
+        let quotedArgs = QuickLaunchService.expandApplicationArguments(
+            "--title \"Open $name\" --raw 'literal $file' escaped\\ space \\$file \"\"",
+            context: context
+        )
+        #expect(
+            quotedArgs == [
+                "--title",
+                "Open Final Report 2027.pdf",
+                "--raw",
+                "literal $file",
+                "escaped space",
+                "$file",
+                "",
+            ]
+        )
+
+        // Empty stash and absent target_files omit elements rather than injecting empty strings
+        let emptyContext = QuickLaunchContext(activeFolder: activeDir)
+        let emptyMultiArgs = QuickLaunchService.expandApplicationArguments(
+            "--files $files --target $target_files --stash $stash_items",
+            context: emptyContext
+        )
+        #expect(
+            emptyMultiArgs == [
+                "--files",
+                "/Users/demo/My Projects/App Space",
+                "--target",
+                "--stash",
+            ]
+        )
+
+        // Whitespace-only template produces empty array
+        #expect(QuickLaunchService.expandApplicationArguments("   \t\n  ", context: context).isEmpty)
+    }
+
+    @Test("QuickLaunchService.runShellCommand propagates Task cancellation via QuickLaunchShellResult.cancelled")
+    func runShellCommandCancellationPropagation() async {
+        let tempDir = FileManager.default.temporaryDirectory
+        let context = QuickLaunchContext(activeFolder: tempDir)
+        let slowItem = QuickLaunchItem(
+            name: "Cancelable Sleep",
+            kind: .shellCommand,
+            target: "exec /bin/sleep 10",
+            executionMode: .background
+        )
+
+        let task = Task {
+            await QuickLaunchService.runShellCommand(slowItem, context: context, timeoutSeconds: 10)
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let result = await task.value
+
+        #expect(result.cancelled)
+        #expect(!result.isSuccess)
+        #expect(!result.timedOut)
+    }
 }
