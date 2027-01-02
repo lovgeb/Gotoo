@@ -33,6 +33,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let bottomAIPanel = BottomAIPanelView(frame: .zero)
     public let palette = CommandPaletteView()
     public let goToFolderPanel = GoToFolderPanel()
+    public let directoryHotlistPopover = DirectoryHotlistPopover()
 
     public var appInstallerService: AppInstallerService = .shared
     public var appUninstallService: AppUninstallService = .shared
@@ -2969,6 +2970,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.focusActiveFileBrowserPane() ?? false
         }
 
+        directoryHotlistPopover.entriesProvider = { [weak self] in
+            self?.state.settings.directoryHotlist ?? AppState.shared.settings.directoryHotlist
+        }
+        directoryHotlistPopover.serversProvider = { [weak self] in
+            self?.state.settings.savedServers ?? AppState.shared.settings.savedServers
+        }
+        directoryHotlistPopover.onSelectEntry = { [weak self] entry, swapPanes in
+            self?.navigateHotlistEntry(entry, swapPanes: swapPanes)
+        }
+        directoryHotlistPopover.onAddCurrentFolder = { [weak self] in
+            _ = self?.addCurrentFolderToHotlist()
+        }
+        directoryHotlistPopover.onAddCurrentPanePair = { [weak self] in
+            _ = self?.addCurrentPanePairToHotlist()
+        }
+        directoryHotlistPopover.onConfigure = { [weak self] in
+            self?.openDirectoryHotlistConfiguration()
+        }
+        directoryHotlistPopover.onFallbackFocusRestore = { [weak self] _ in
+            self?.focusActiveFileBrowserPane() ?? false
+        }
+
         indexActivityObserverID = state.aiCoordinator.addIndexActivityObserver { [weak self] active in
             self?.toolbarView.setAIActivity(active)
         }
@@ -3508,6 +3531,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.applyTheme(isMultiPane: isMulti)
         palette.applyTheme()
         goToFolderPanel.applyTheme()
+        directoryHotlistPopover.applyTheme()
         quickActionsBarPanel.applyTheme()
         inWindowPeekController.applyTheme()
         mainSplitView.needsDisplay = true
@@ -3528,6 +3552,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             DesignTokens.refreshFonts(in: goToFolderContent)
         }
         goToFolderPanel.applyTextScale()
+        if let hotlistContent = directoryHotlistPopover.contentView {
+            DesignTokens.refreshFonts(in: hotlistContent)
+        }
+        directoryHotlistPopover.applyTextScale()
         quickActionsBarPanel.applyTextScale()
         inWindowPeekController.applyTextScale()
         viewOptionsPanelController?.applyTextScale()
@@ -3546,6 +3574,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let goToFolderRoot = goToFolderPanel.contentView {
             refreshedRoots.insert(ObjectIdentifier(goToFolderRoot))
         }
+        if let hotlistRoot = directoryHotlistPopover.contentView {
+            refreshedRoots.insert(ObjectIdentifier(hotlistRoot))
+        }
         if let win = executionErrorSheet?.window {
             if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
                 DesignTokens.refreshFonts(in: root)
@@ -3556,7 +3587,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let root = win.contentView, refreshedRoots.insert(ObjectIdentifier(root)).inserted {
                     DesignTokens.refreshFonts(in: root)
                 }
-                if let responsiveWindow = win as? any TextScaleResponsive, win !== palette, win !== goToFolderPanel {
+                if let responsiveWindow = win as? any TextScaleResponsive, win !== palette, win !== goToFolderPanel, win !== directoryHotlistPopover {
                     responsiveWindow.applyTextScale()
                 }
                 if let responsiveVC = win.contentViewController as? any TextScaleResponsive {
@@ -3569,6 +3600,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             var excludedWindowIDs: Set<ObjectIdentifier> = [
                 ObjectIdentifier(palette),
                 ObjectIdentifier(goToFolderPanel),
+                ObjectIdentifier(directoryHotlistPopover),
             ]
             if let mainWin = window {
                 excludedWindowIDs.insert(ObjectIdentifier(mainWin))
@@ -22056,6 +22088,162 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
+    public func openDirectoryHotlist() {
+        directoryHotlistPopover.open(relativeTo: window)
+    }
+
+    public func navigateHotlistEntry(_ entry: DirectoryHotlistEntry, swapPanes: Bool = false) {
+        guard entry.kind == .item else { return }
+
+        var primaryServerID = entry.primaryServerID
+        var primaryPath = entry.primaryPath
+        var targetServerID = entry.targetServerID
+        var targetPath = entry.targetPath
+
+        if swapPanes && entry.hasTarget {
+            swap(&primaryServerID, &targetServerID)
+            swap(&primaryPath, &targetPath)
+        }
+
+        if entry.hasTarget, state.activeTab?.layout == .single {
+            state.setActiveTabLayout(.vertical)
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+
+        guard let tab = state.activeTab else { return }
+        let visiblePanes = tab.visiblePanes
+        guard let activePaneID = state.activePane?.id ?? visiblePanes.first?.id else { return }
+
+        if entry.hasTarget, visiblePanes.count >= 2 {
+            let activeIdx = visiblePanes.firstIndex(where: { $0.id == activePaneID }) ?? 0
+            let oppositePaneID = visiblePanes[(activeIdx + 1) % visiblePanes.count].id
+            dispatchHotlistLocation(serverID: targetServerID, path: targetPath, to: oppositePaneID, preserveFocus: true)
+        }
+
+        dispatchHotlistLocation(serverID: primaryServerID, path: primaryPath, to: activePaneID, preserveFocus: false)
+    }
+
+    private func dispatchHotlistLocation(serverID: UUID?, path: String?, to paneID: UUID, preserveFocus: Bool) {
+        if let serverID {
+            let config = state.settings.savedServers.first(where: { $0.id == serverID }) ?? transientRemoteServers[serverID]
+            guard let config else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "hotlist.status.serverNotFound",
+                        defaultValue: "Saved server not found for hotlist entry"
+                    ),
+                    severity: .error
+                )
+                return
+            }
+            let remotePath = (path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? path! : "/"
+            loadRemoteDirectory(config: config, path: remotePath, into: paneID, propagateSync: false, fromSync: preserveFocus)
+            return
+        }
+
+        guard let rawPath = path?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty else {
+            return
+        }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        navigatePane(paneID, to: URL(fileURLWithPath: expanded), propagateSync: false, fromSync: preserveFocus)
+    }
+
+    private func hotlistLocationSnapshot(for pane: PaneState) -> (serverID: UUID?, path: String?, displayName: String) {
+        if let serverID = pane.activeServerID {
+            let fallbackServer = GotooL10n.text("hotlist.badge.server", defaultValue: "Server")
+            let serverName = state.settings.savedServers.first(where: { $0.id == serverID })?.name ?? fallbackServer
+            let remotePath = pane.remotePath ?? "/"
+            return (serverID, remotePath, "\(serverName):\(remotePath)")
+        }
+        let url = pane.currentURL.standardizedFileURL
+        let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        return (nil, url.path, name)
+    }
+
+    @discardableResult
+    public func addCurrentFolderToHotlist() -> DirectoryHotlistEntry? {
+        guard let activePane = state.activePane ?? state.activeTab?.visiblePanes.first else {
+            return nil
+        }
+        let primary = hotlistLocationSnapshot(for: activePane)
+        let entry = DirectoryHotlistEntry.item(
+            title: primary.displayName,
+            primaryPath: primary.path,
+            primaryServerID: primary.serverID
+        )
+        state.addDirectoryHotlistEntry(entry)
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "hotlist.status.addedFolder",
+                    defaultValue: "Added folder to hotlist: %@"
+                ),
+                entry.title
+            ),
+            severity: .success
+        )
+        return entry
+    }
+
+    @discardableResult
+    public func addCurrentPanePairToHotlist() -> DirectoryHotlistEntry? {
+        guard let tab = state.activeTab else { return nil }
+        let visiblePanes = tab.visiblePanes
+        guard let activePane = state.activePane ?? visiblePanes.first else {
+            return nil
+        }
+        guard visiblePanes.count >= 2 else {
+            return addCurrentFolderToHotlist()
+        }
+        let activeIdx = visiblePanes.firstIndex(where: { $0.id == activePane.id }) ?? 0
+        let oppositePane = visiblePanes[(activeIdx + 1) % visiblePanes.count]
+
+        let primary = hotlistLocationSnapshot(for: activePane)
+        let target = hotlistLocationSnapshot(for: oppositePane)
+        let entry = DirectoryHotlistEntry.item(
+            title: "\(primary.displayName) ⇄ \(target.displayName)",
+            primaryPath: primary.path,
+            primaryServerID: primary.serverID,
+            targetPath: target.path,
+            targetServerID: target.serverID
+        )
+        state.addDirectoryHotlistEntry(entry)
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "hotlist.status.addedPair",
+                    defaultValue: "Saved pane pair to hotlist: %@"
+                ),
+                entry.title
+            ),
+            severity: .success
+        )
+        return entry
+    }
+
+    public func openDirectoryHotlistConfiguration() {
+        guard let hostWindow = window else { return }
+        let editor = DirectoryHotlistEditorSheetController(
+            entries: state.settings.directoryHotlist,
+            savedServers: state.settings.savedServers
+        )
+        guard let sheetWindow = editor.window else { return }
+        Task { @MainActor [weak self] in
+            let response = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
+            guard let self, response == .OK, let updated = editor.resultEntries else { return }
+            self.state.updateDirectoryHotlistEntries(updated)
+            self.directoryHotlistPopover.reloadEntries()
+            self.state.setStatus(
+                GotooL10n.text(
+                    "hotlist.status.updated",
+                    defaultValue: "Updated Directory Hotlist"
+                ),
+                severity: .success
+            )
+        }
+    }
+
     public func openFolderInNewTab(_ url: URL) {
         let targetURL = url.isFileURL ? url.standardizedFileURL : url
         if targetURL.isFileURL {
@@ -22177,6 +22365,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "openEditor": openActiveOrSelectionInEditor()
             case "editPath": focusPathEditor()
             case "goToFolder": openGoToFolder()
+            case "openDirectoryHotlist": openDirectoryHotlist()
             case "copyFileDetails": copyDirectoryListingToClipboard()
             case "exportDirectoryListing": exportDirectoryListing()
             case "refresh": refresh()

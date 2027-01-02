@@ -100,6 +100,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case goUp
     case goHome
     case openBookmarks
+    case openDirectoryHotlist
     case goDesktop
     case goDocuments
     case goDownloads
@@ -923,6 +924,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.openBookmarks", defaultValue: "Bookmarks"),
             category: catNavigation,
             defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])
+        ),
+        ShortcutDescriptor(
+            action: .openDirectoryHotlist,
+            title: GotooL10n.text("shortcuts.action.openDirectoryHotlist", defaultValue: "Directory Hotlist…"),
+            category: catNavigation,
+            defaultBinding: KeyBinding(key: "d", modifiers: [.control])
         ),
         ShortcutDescriptor(
             action: .goDesktop,

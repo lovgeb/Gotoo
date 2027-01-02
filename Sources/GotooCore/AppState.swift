@@ -3613,6 +3613,35 @@ public final class AppState {
 
     // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
 
+    public func addDirectoryHotlistEntry(_ entry: DirectoryHotlistEntry) {
+        if let sharedParent {
+            sharedParent.addDirectoryHotlistEntry(entry)
+            return
+        }
+        updateSettings { $0.directoryHotlist.append(entry) }
+    }
+
+    public func updateDirectoryHotlistEntries(_ entries: [DirectoryHotlistEntry]) {
+        if let sharedParent {
+            sharedParent.updateDirectoryHotlistEntries(entries)
+            return
+        }
+        updateSettings { $0.directoryHotlist = entries }
+    }
+
+    public func removeDirectoryHotlistEntry(id: UUID) {
+        if let sharedParent {
+            sharedParent.removeDirectoryHotlistEntry(id: id)
+            return
+        }
+        updateSettings { settings in
+            settings.directoryHotlist.removeAll { $0.id == id }
+            for idx in settings.directoryHotlist.indices where settings.directoryHotlist[idx].groupID == id {
+                settings.directoryHotlist[idx].groupID = nil
+            }
+        }
+    }
+
     public static func isLeadingPinnedFavoriteNode(_ node: SidebarNode) -> Bool {
         node.id == "loc-home-start"
     }

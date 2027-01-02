@@ -938,6 +938,17 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 "goToFolder"
             ),
             (
+                GotooL10n.text("menu.go.directoryHotlist", defaultValue: "Directory Hotlist…", comment: "Directory hotlist command palette item"),
+                GotooL10n.text(
+                    "commandPalette.action.directoryHotlist.subtitle",
+                    defaultValue: "Open Ctrl+D directory hotlist to switch single or paired dual-pane folders",
+                    comment: "Subtitle for Directory Hotlist command in Command Palette"
+                ),
+                "star.square.on.square",
+                sc(.openDirectoryHotlist),
+                "openDirectoryHotlist"
+            ),
+            (
                 GotooL10n.text("commandPalette.action.copyFileDetails.title", defaultValue: "Copy File Details"),
                 GotooL10n.text(
                     "commandPalette.action.copyFileDetails.subtitle",
