@@ -145,6 +145,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     private let suggestionCoordinator = PathBarSuggestionCoordinator()
     public var gitStatus: GitRepositoryStatus? { gitStatusController.gitStatus }
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
+    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitStatusController.gitPopoverPresenter }
     public var recoveryPopoverPresenterForTesting: PathRecoveryPopoverPresenter { submissionCoordinator.recoveryPopoverPresenter }
     public var suggestionPopoverPresenterForTesting: PathBarSuggestionPopoverPresenter { suggestionCoordinator.popoverPresenter }
@@ -1245,7 +1246,13 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                 let maxChipW = min(148, floor((bounds.width - textX - rightPad) * 0.45))
                 let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
                 if chipW > 0 {
-                    let chipH = min(20, max(16, h - 4))
+                    let preferredChipH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+                    let chipH: CGFloat
+                    if h >= DesignTokens.minPointerTarget {
+                        chipH = min(h, max(DesignTokens.minPointerTarget, min(preferredChipH, h - 2)))
+                    } else {
+                        chipH = max(0, h)
+                    }
                     let chipY = floor((h - chipH) / 2)
                     let chipX = bounds.width - rightPad - chipW
                     gitStatusChip.isHidden = false

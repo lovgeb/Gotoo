@@ -2930,6 +2930,9 @@ open class GotooFocusableView: NSView {
         let accepted = super.becomeFirstResponder()
         if accepted {
             showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            if showsKeyboardFocusRing, enclosingScrollView != nil {
+                scrollToVisible(bounds)
+            }
             needsDisplay = true
             onFocusChanged?(true)
         }

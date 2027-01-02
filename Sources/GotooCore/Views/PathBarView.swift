@@ -63,6 +63,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private var isDropHighlighted = false
     public var gitStatus: GitRepositoryStatus? { gitStatusController.gitStatus }
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
+    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitStatusController.gitPopoverPresenter }
     public var recoveryPopoverPresenterForTesting: PathRecoveryPopoverPresenter { submissionCoordinator.recoveryPopoverPresenter }
     public var suggestionPopoverPresenterForTesting: PathBarSuggestionPopoverPresenter { suggestionCoordinator.popoverPresenter }
@@ -950,7 +951,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 let maxChipW = min(148, floor((bounds.width - rightMargin) * 0.42))
                 let chipW = gitStatusChip.idealWidth(maxWidth: maxChipW)
                 if chipW > 0 {
-                    let chipH = min(20, max(16, bounds.height - 6))
+                    let preferredChipH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+                    let chipH: CGFloat
+                    if bounds.height >= DesignTokens.minPointerTarget {
+                        chipH = min(bounds.height, max(DesignTokens.minPointerTarget, min(preferredChipH, bounds.height - 2)))
+                    } else {
+                        chipH = max(0, bounds.height)
+                    }
                     let chipX = max(56, bounds.width - rightMargin - chipW)
                     gitStatusChip.isHidden = false
                     gitStatusChip.frame = NSRect(x: chipX, y: floor((bounds.height - chipH) / 2), width: chipW, height: chipH)
