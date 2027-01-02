@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 
 /// Native AppKit Bookmarks workspace hosted inside `FileBrowserView` for `gotoo-bookmarks://` locations.
 /// Supports Grid, Headlines, Masonry, and List layouts, content-type and tag filtering,
@@ -33,7 +34,19 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     public private(set) var typographyTier: TypographyTier = .standard
 
     public var displayedBookmarksForTesting: [SavedBookmark] { displayedBookmarks }
-    internal var cardViewsForTesting: [BookmarkItemCardView] { cardViews }
+    internal var cardViewsForTesting: [BookmarkItemCardView] {
+        mountedCardsByIndex.keys.sorted().compactMap { mountedCardsByIndex[$0] }
+    }
+    internal var cardFramesForTesting: [NSRect] { cardFrames }
+    internal var mountedCardCountForTesting: Int { mountedCardsByIndex.count }
+    internal var reusablePoolCountForTesting: Int { reusableCardPool.count }
+    internal private(set) var cardReloadCountForTesting: Int = 0
+    internal private(set) var cardCreationCountForTesting: Int = 0
+    internal var filterDebounceDurationForTesting: Duration = .milliseconds(120)
+    internal var previewLoaderForTesting: BookmarkPreviewImageLoader {
+        get { previewLoader }
+        set { previewLoader = newValue }
+    }
     internal var headerContainerForTesting: NSView { headerContainer }
     internal var filterContainerForTesting: NSView { filterContainer }
     internal var filterFieldForTesting: GotooFocusAwareTextField { filterField }
@@ -49,6 +62,22 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
     }
 
+    private struct UpdateSnapshot: Equatable {
+        let target: BookmarksLocationURL.Target
+        let webBookmarks: [SavedBookmark]
+        let collections: [BookmarkCollection]
+        let layoutMode: BookmarkLayoutMode
+        let sortOrder: BookmarkSortOrder
+    }
+
+    private struct TagButtonsSnapshot: Equatable {
+        let availableTags: [String]
+        let overflowTags: [String]
+        let activeTagFilterLowercased: String?
+    }
+
+    private var lastUpdateSnapshot: UpdateSnapshot?
+    private var lastTagButtonsSnapshot: TagButtonsSnapshot?
     private var allWebBookmarks: [SavedBookmark] = []
     private var collections: [BookmarkCollection] = []
     private var displayedBookmarks: [SavedBookmark] = []
@@ -56,6 +85,8 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     private var overflowTags: [String] = []
     private var isFilterFocused = false
     private var isDropTargeted = false
+    private var filterDebounceTask: Task<Void, Never>?
+    private var previewLoader: BookmarkPreviewImageLoader = .shared
 
     private let headerContainer = BackgroundView(frame: .zero)
     private let scopeIconView = GotooCenteredSymbolView(symbol: "bookmark.fill", pointSize: 16, weight: .semibold)
@@ -94,7 +125,11 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     private let scrollView = GotooScrollView(frame: .zero)
     private let documentView = FlippedView(frame: .zero)
-    private var cardViews: [BookmarkItemCardView] = []
+    private var cardFrames: [NSRect] = []
+    private var mountedCardsByIndex: [Int: BookmarkItemCardView] = [:]
+    private var reusableCardPool: [BookmarkItemCardView] = []
+    private var needsReconfigureMountedCards = false
+    private static let maxReusableCardPoolCount = 64
 
     private let emptyStateBox = NSView(frame: .zero)
     private let emptyIconView = GotooCenteredSymbolView(symbol: "bookmark", pointSize: 28, weight: .regular)
@@ -123,6 +158,10 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     private func setup() {
@@ -212,6 +251,13 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
         addSubview(scrollView)
 
         emptyTitleLabel.maximumNumberOfLines = 0
@@ -247,9 +293,22 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         layoutMode: BookmarkLayoutMode,
         sortOrder: BookmarkSortOrder
     ) {
+        let webBookmarks = bookmarks.filter(\.isWebLink)
+        let snapshot = UpdateSnapshot(
+            target: target,
+            webBookmarks: webBookmarks,
+            collections: collections,
+            layoutMode: layoutMode,
+            sortOrder: sortOrder
+        )
+        if snapshot == lastUpdateSnapshot {
+            return
+        }
+        lastUpdateSnapshot = snapshot
+
         let targetChanged = (currentTarget != target)
         currentTarget = target
-        allWebBookmarks = bookmarks.filter(\.isWebLink)
+        allWebBookmarks = webBookmarks
         self.collections = collections
         self.layoutMode = layoutMode
         self.sortOrder = sortOrder
@@ -270,6 +329,17 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         reloadDisplayedBookmarks()
     }
 
+    private func syncLastUpdateSnapshotDisplayPreferences() {
+        guard let previous = lastUpdateSnapshot else { return }
+        lastUpdateSnapshot = UpdateSnapshot(
+            target: previous.target,
+            webBookmarks: previous.webBookmarks,
+            collections: previous.collections,
+            layoutMode: layoutMode,
+            sortOrder: sortOrder
+        )
+    }
+
     public func focusSearchField() {
         window?.makeFirstResponder(filterField)
     }
@@ -282,17 +352,21 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     public func selectLayoutForTesting(_ mode: BookmarkLayoutMode) {
         layoutMode = mode
+        syncLastUpdateSnapshotDisplayPreferences()
         syncLayoutButtons()
         reloadDisplayedBookmarks()
     }
 
     public func selectSortForTesting(_ order: BookmarkSortOrder) {
         sortOrder = order
+        syncLastUpdateSnapshotDisplayPreferences()
         syncHeaderChrome()
         reloadDisplayedBookmarks()
     }
 
     public func setInlineQueryForTesting(_ query: String) {
+        filterDebounceTask?.cancel()
+        filterDebounceTask = nil
         inlineQuery = query
         filterField.stringValue = query
         reloadDisplayedBookmarks()
@@ -306,6 +380,14 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     internal func buildOverflowTagsMenuForTesting() -> NSMenu {
         buildOverflowTagsMenu()
+    }
+
+    internal func scrollToOffsetForTesting(_ y: CGFloat) {
+        let maxY = max(0, documentView.frame.height - scrollView.contentView.bounds.height)
+        let clampedY = min(max(0, y), maxY)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        syncVisibleCards()
     }
 
     public var activeCollectionID: UUID? {
@@ -345,6 +427,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             let order = BookmarkSortOrder(rawValue: raw)
         else { return }
         sortOrder = order
+        syncLastUpdateSnapshotDisplayPreferences()
         syncHeaderChrome()
         reloadDisplayedBookmarks()
         onSortOrderChanged?(order)
@@ -357,6 +440,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         let selected = modes[sender.tag]
         guard layoutMode != selected else { return }
         layoutMode = selected
+        syncLastUpdateSnapshotDisplayPreferences()
         syncLayoutButtons()
         reloadDisplayedBookmarks()
         onLayoutModeChanged?(selected)
@@ -432,6 +516,8 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     }
 
     public func clearAllFilters() {
+        filterDebounceTask?.cancel()
+        filterDebounceTask = nil
         inlineQuery = ""
         filterField.stringValue = ""
         activeTagFilter = nil
@@ -465,8 +551,26 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     public func controlTextDidChange(_ obj: Notification) {
         guard (obj.object as? NSTextField) === filterField else { return }
-        inlineQuery = filterField.stringValue
-        reloadDisplayedBookmarks()
+        let nextQuery = filterField.stringValue
+        filterDebounceTask?.cancel()
+        filterDebounceTask = nil
+        if nextQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            inlineQuery = nextQuery
+            reloadDisplayedBookmarks()
+            return
+        }
+        let delay = filterDebounceDurationForTesting
+        filterDebounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.filterDebounceTask = nil
+            self.inlineQuery = nextQuery
+            self.reloadDisplayedBookmarks()
+        }
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -610,8 +714,8 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     private func nextMasonryIndex(from currentIndex: Int, direction: NavigationDirection) -> Int {
         let count = displayedBookmarks.count
-        guard cardViews.count == count,
-            cardViews.allSatisfy({ $0.frame.width > 0 && $0.frame.height > 0 })
+        guard cardFrames.count == count,
+            cardFrames.allSatisfy({ $0.width > 0 && $0.height > 0 })
         else {
             let cols = gridColumnCount(minCardWidth: 210)
             switch direction {
@@ -622,43 +726,43 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             }
         }
 
-        let currentFrame = cardViews[currentIndex].frame
+        let currentFrame = cardFrames[currentIndex]
         switch direction {
         case .up:
-            let above = cardViews.enumerated().filter { idx, card in
+            let above = cardFrames.enumerated().filter { idx, frame in
                 idx != currentIndex
-                    && abs(card.frame.midX - currentFrame.midX) < 4
-                    && card.frame.minY < currentFrame.minY
+                    && abs(frame.midX - currentFrame.midX) < 4
+                    && frame.minY < currentFrame.minY
             }
-            return above.max(by: { $0.element.frame.minY < $1.element.frame.minY })?.offset ?? currentIndex
+            return above.max(by: { $0.element.minY < $1.element.minY })?.offset ?? currentIndex
         case .down:
-            let below = cardViews.enumerated().filter { idx, card in
+            let below = cardFrames.enumerated().filter { idx, frame in
                 idx != currentIndex
-                    && abs(card.frame.midX - currentFrame.midX) < 4
-                    && card.frame.minY > currentFrame.minY
+                    && abs(frame.midX - currentFrame.midX) < 4
+                    && frame.minY > currentFrame.minY
             }
-            return below.min(by: { $0.element.frame.minY < $1.element.frame.minY })?.offset ?? currentIndex
+            return below.min(by: { $0.element.minY < $1.element.minY })?.offset ?? currentIndex
         case .left:
-            let leftCards = cardViews.enumerated().filter { idx, card in
-                idx != currentIndex && card.frame.midX < currentFrame.midX - 4
+            let leftCards = cardFrames.enumerated().filter { idx, frame in
+                idx != currentIndex && frame.midX < currentFrame.midX - 4
             }
-            guard let nearestColX = leftCards.map(\.element.frame.midX).max() else {
+            guard let nearestColX = leftCards.map(\.element.midX).max() else {
                 return max(0, currentIndex - 1)
             }
-            let columnCandidates = leftCards.filter { abs($0.element.frame.midX - nearestColX) < 4 }
+            let columnCandidates = leftCards.filter { abs($0.element.midX - nearestColX) < 4 }
             return columnCandidates.min {
-                abs($0.element.frame.midY - currentFrame.midY) < abs($1.element.frame.midY - currentFrame.midY)
+                abs($0.element.midY - currentFrame.midY) < abs($1.element.midY - currentFrame.midY)
             }?.offset ?? currentIndex
         case .right:
-            let rightCards = cardViews.enumerated().filter { idx, card in
-                idx != currentIndex && card.frame.midX > currentFrame.midX + 4
+            let rightCards = cardFrames.enumerated().filter { idx, frame in
+                idx != currentIndex && frame.midX > currentFrame.midX + 4
             }
-            guard let nearestColX = rightCards.map(\.element.frame.midX).min() else {
+            guard let nearestColX = rightCards.map(\.element.midX).min() else {
                 return min(count - 1, currentIndex + 1)
             }
-            let columnCandidates = rightCards.filter { abs($0.element.frame.midX - nearestColX) < 4 }
+            let columnCandidates = rightCards.filter { abs($0.element.midX - nearestColX) < 4 }
             return columnCandidates.min {
-                abs($0.element.frame.midY - currentFrame.midY) < abs($1.element.frame.midY - currentFrame.midY)
+                abs($0.element.midY - currentFrame.midY) < abs($1.element.midY - currentFrame.midY)
             }?.offset ?? currentIndex
         }
     }
@@ -671,19 +775,20 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     }
 
     private func syncCardSelection() {
-        for existing in cardViews {
+        for existing in mountedCardsByIndex.values {
             existing.setSelected(existing.bookmark.id == selectedBookmarkID)
         }
     }
 
     private func scrollCardIntoView(at index: Int) {
-        guard index >= 0, index < cardViews.count else { return }
-        let cardFrame = cardViews[index].frame
+        guard index >= 0, index < cardFrames.count else { return }
+        let cardFrame = cardFrames[index]
         let padded = cardFrame.insetBy(dx: 0, dy: -12)
         let targetRect = documentView.bounds.isEmpty ? cardFrame : padded.intersection(documentView.bounds)
         let scrollRect = targetRect.isEmpty ? cardFrame : targetRect
         lastScrolledRectForTesting = scrollRect
         documentView.scrollToVisible(scrollRect)
+        syncVisibleCards()
     }
 
     private func openSelectedBookmark() {
@@ -862,10 +967,12 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         }
         tags.sort { $0.localizedStandardCompare($1) == .orderedAscending }
 
+        let newAvailableTags: [String]
+        let newOverflowTags: [String]
         let maxVisibleTags = 12
         if tags.count <= maxVisibleTags {
-            availableTags = tags
-            overflowTags = []
+            newAvailableTags = tags
+            newOverflowTags = []
         } else {
             var visible = Array(tags.prefix(maxVisibleTags))
             if let active = activeTagFilter,
@@ -874,10 +981,22 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             {
                 visible[maxVisibleTags - 1] = tags[activeIdx]
             }
-            availableTags = visible
+            newAvailableTags = visible
             let visibleLower = Set(visible.map { $0.lowercased() })
-            overflowTags = tags.filter { !visibleLower.contains($0.lowercased()) }
+            newOverflowTags = tags.filter { !visibleLower.contains($0.lowercased()) }
         }
+
+        let snapshot = TagButtonsSnapshot(
+            availableTags: newAvailableTags,
+            overflowTags: newOverflowTags,
+            activeTagFilterLowercased: activeTagFilter?.lowercased()
+        )
+        if snapshot == lastTagButtonsSnapshot {
+            return
+        }
+        lastTagButtonsSnapshot = snapshot
+        availableTags = newAvailableTags
+        overflowTags = newOverflowTags
 
         for entry in tagButtons {
             entry.button.removeFromSuperview()
@@ -929,47 +1048,167 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     }
 
     private func rebuildCards() {
-        for card in cardViews {
-            card.removeFromSuperview()
-        }
-        cardViews.removeAll()
+        cardReloadCountForTesting += 1
+        needsReconfigureMountedCards = true
 
-        for bookmark in displayedBookmarks {
-            let card = BookmarkItemCardView(
+        if displayedBookmarks.isEmpty {
+            cardFrames.removeAll(keepingCapacity: true)
+            recycleAllMountedCards()
+            return
+        }
+
+        if scrollView.frame.width > 0 && scrollView.frame.height > 0 {
+            layoutCards(viewportWidth: scrollView.frame.width, minHeight: scrollView.frame.height)
+        } else {
+            cardFrames.removeAll(keepingCapacity: true)
+            recycleAllMountedCards()
+        }
+    }
+
+    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
+        syncVisibleCards()
+    }
+
+    private func recycleAllMountedCards() {
+        for card in mountedCardsByIndex.values {
+            recycleCard(card)
+        }
+        mountedCardsByIndex.removeAll(keepingCapacity: true)
+    }
+
+    private func recycleCard(_ card: BookmarkItemCardView) {
+        card.prepareForReuse()
+        card.removeFromSuperview()
+        if reusableCardPool.count < Self.maxReusableCardPoolCount {
+            reusableCardPool.append(card)
+        }
+    }
+
+    private func dequeueOrCreateCard(
+        bookmark: SavedBookmark,
+        isSelected: Bool
+    ) -> BookmarkItemCardView {
+        if let reused = reusableCardPool.popLast() {
+            reused.previewLoader = previewLoader
+            reused.setTypographyTier(typographyTier)
+            reused.configure(
                 bookmark: bookmark,
                 layoutMode: layoutMode,
                 collections: collections,
-                isSelected: bookmark.id == selectedBookmarkID
+                isSelected: isSelected
             )
-            card.setTypographyTier(typographyTier)
-            card.onSelect = { [weak self] id in
-                guard let self else { return }
-                self.onFocused?()
-                self.window?.makeFirstResponder(self)
-                self.selectedBookmarkID = id
-                self.syncCardSelection()
+            return reused
+        }
+
+        cardCreationCountForTesting += 1
+        let card = BookmarkItemCardView(
+            bookmark: bookmark,
+            layoutMode: layoutMode,
+            collections: collections,
+            isSelected: isSelected,
+            previewLoader: previewLoader
+        )
+        card.setTypographyTier(typographyTier)
+        card.onSelect = { [weak self] id in
+            guard let self else { return }
+            self.onFocused?()
+            self.window?.makeFirstResponder(self)
+            self.selectedBookmarkID = id
+            self.syncCardSelection()
+        }
+        card.onOpen = { [weak self] bm in
+            self?.onFocused?()
+            if let url = bm.resolvedWebURL {
+                self?.onOpenURL?(url)
             }
-            card.onOpen = { [weak self] bm in
-                self?.onFocused?()
-                if let url = bm.resolvedWebURL {
-                    self?.onOpenURL?(url)
+        }
+        card.onToggleStar = { [weak self] id in
+            self?.onFocused?()
+            self?.onToggleStar?(id)
+        }
+        card.onEditTagsRequested = { [weak self] bm in
+            self?.presentTagEditor(for: bm)
+        }
+        card.onAssignCollection = { [weak self] id, colID in
+            self?.onAssignCollection?(id, colID)
+        }
+        card.onRemove = { [weak self] id in
+            self?.onRemoveBookmark?(id)
+        }
+        card.onPreviewBecameMissing = { [weak self] _ in
+            guard let self, self.layoutMode == .masonry else { return }
+            self.needsLayout = true
+        }
+        return card
+    }
+
+    private func syncVisibleCards(viewportHeight: CGFloat? = nil) {
+        let count = min(displayedBookmarks.count, cardFrames.count)
+        guard count > 0 else {
+            recycleAllMountedCards()
+            needsReconfigureMountedCards = false
+            return
+        }
+
+        let clipBounds = scrollView.contentView.bounds
+        let resolvedViewportHeight: CGFloat
+        if clipBounds.height > 0 {
+            resolvedViewportHeight = clipBounds.height
+        } else if let viewportHeight, viewportHeight > 0 {
+            resolvedViewportHeight = viewportHeight
+        } else {
+            resolvedViewportHeight = scrollView.bounds.height
+        }
+        guard resolvedViewportHeight > 0 else { return }
+
+        let overscan = resolvedViewportHeight
+        let mountMinY = max(0, clipBounds.origin.y - overscan)
+        let mountMaxY = clipBounds.origin.y + resolvedViewportHeight + overscan
+
+        var targetIndices = Set<Int>()
+        for idx in 0..<count {
+            let frame = cardFrames[idx]
+            if frame.maxY >= mountMinY && frame.minY <= mountMaxY {
+                targetIndices.insert(idx)
+            }
+        }
+
+        let forceReconfigure = needsReconfigureMountedCards
+        needsReconfigureMountedCards = false
+
+        for (idx, card) in mountedCardsByIndex where !targetIndices.contains(idx) {
+            recycleCard(card)
+            mountedCardsByIndex.removeValue(forKey: idx)
+        }
+
+        for idx in targetIndices.sorted() {
+            let bookmark = displayedBookmarks[idx]
+            let frame = cardFrames[idx]
+            let isSelected = (bookmark.id == selectedBookmarkID)
+
+            if let existing = mountedCardsByIndex[idx] {
+                if forceReconfigure
+                    || existing.bookmark != bookmark
+                    || existing.layoutMode != layoutMode
+                    || existing.isSelectedForReuse != isSelected
+                {
+                    existing.previewLoader = previewLoader
+                    existing.configure(
+                        bookmark: bookmark,
+                        layoutMode: layoutMode,
+                        collections: collections,
+                        isSelected: isSelected
+                    )
                 }
+                if existing.frame != frame {
+                    existing.frame = frame
+                }
+            } else {
+                let card = dequeueOrCreateCard(bookmark: bookmark, isSelected: isSelected)
+                card.frame = frame
+                documentView.addSubview(card)
+                mountedCardsByIndex[idx] = card
             }
-            card.onToggleStar = { [weak self] id in
-                self?.onFocused?()
-                self?.onToggleStar?(id)
-            }
-            card.onEditTagsRequested = { [weak self] bm in
-                self?.presentTagEditor(for: bm)
-            }
-            card.onAssignCollection = { [weak self] id, colID in
-                self?.onAssignCollection?(id, colID)
-            }
-            card.onRemove = { [weak self] id in
-                self?.onRemoveBookmark?(id)
-            }
-            documentView.addSubview(card)
-            cardViews.append(card)
         }
     }
 
@@ -1231,6 +1470,8 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         let pad: CGFloat = 16
         let usableW = max(180, viewportWidth - pad * 2)
         let totalH: CGFloat
+        var newFrames: [NSRect] = []
+        newFrames.reserveCapacity(displayedBookmarks.count)
 
         switch layoutMode {
         case .grid:
@@ -1238,23 +1479,23 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             let cols = max(1, min(4, Int(floor((usableW + gap) / (220 + gap)))))
             let cardW = floor((usableW - CGFloat(cols - 1) * gap) / CGFloat(cols))
             let cardH: CGFloat = 216
-            for (idx, card) in cardViews.enumerated() {
+            for idx in 0..<displayedBookmarks.count {
                 let col = idx % cols
                 let row = idx / cols
                 let x = pad + CGFloat(col) * (cardW + gap)
                 let y = pad + CGFloat(row) * (cardH + gap)
-                card.frame = NSRect(x: x, y: y, width: cardW, height: cardH)
+                newFrames.append(NSRect(x: x, y: y, width: cardW, height: cardH))
             }
-            let rows = cardViews.isEmpty ? 0 : ((cardViews.count + cols - 1) / cols)
+            let rows = displayedBookmarks.isEmpty ? 0 : ((displayedBookmarks.count + cols - 1) / cols)
             totalH = pad * 2 + CGFloat(rows) * cardH + CGFloat(max(0, rows - 1)) * gap
 
         case .headlines:
             let gap: CGFloat = 10
             var y = pad
-            for card in cardViews {
-                let hasTags = !card.bookmark.tags.isEmpty
+            for bookmark in displayedBookmarks {
+                let hasTags = !bookmark.tags.isEmpty
                 let cardH: CGFloat = hasTags ? 114 : 96
-                card.frame = NSRect(x: pad, y: y, width: usableW, height: cardH)
+                newFrames.append(NSRect(x: pad, y: y, width: usableW, height: cardH))
                 y += cardH + gap
             }
             totalH = y + pad
@@ -1264,12 +1505,16 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             let cols = max(1, min(4, Int(floor((usableW + gap) / (210 + gap)))))
             let cardW = floor((usableW - CGFloat(cols - 1) * gap) / CGFloat(cols))
             var colHeights = Array(repeating: pad, count: cols)
-            for card in cardViews {
+            for bookmark in displayedBookmarks {
                 let shortestCol = colHeights.enumerated().min(by: { $0.element < $1.element })?.offset ?? 0
-                let cardH = BookmarkItemCardView.preferredMasonryHeight(for: card.bookmark, width: cardW)
+                let cardH = BookmarkItemCardView.preferredMasonryHeight(
+                    for: bookmark,
+                    width: cardW,
+                    previewLoader: previewLoader
+                )
                 let x = pad + CGFloat(shortestCol) * (cardW + gap)
                 let y = colHeights[shortestCol]
-                card.frame = NSRect(x: x, y: y, width: cardW, height: cardH)
+                newFrames.append(NSRect(x: x, y: y, width: cardW, height: cardH))
                 colHeights[shortestCol] = y + cardH + gap
             }
             totalH = (colHeights.max() ?? pad) + pad
@@ -1278,14 +1523,16 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             let gap: CGFloat = 4
             let rowH: CGFloat = 44
             var y = pad
-            for card in cardViews {
-                card.frame = NSRect(x: pad, y: y, width: usableW, height: rowH)
+            for _ in displayedBookmarks {
+                newFrames.append(NSRect(x: pad, y: y, width: usableW, height: rowH))
                 y += rowH + gap
             }
             totalH = y + pad
         }
 
+        cardFrames = newFrames
         documentView.frame = NSRect(x: 0, y: 0, width: viewportWidth, height: max(minHeight, totalH))
+        syncVisibleCards(viewportHeight: minHeight)
     }
 
     // MARK: - Theming & Typography
@@ -1306,7 +1553,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         for entry in filterButtons { entry.button.needsDisplay = true }
         for entry in tagButtons { entry.button.needsDisplay = true }
         tagOverflowButton?.needsDisplay = true
-        for card in cardViews { card.applyTheme() }
+        for card in mountedCardsByIndex.values { card.applyTheme() }
 
         emptyIconView.tintColor = theme.inkTertiary
         emptyTitleLabel.textColor = theme.inkPrimary
@@ -1340,7 +1587,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     public func applyTextScale() {
         setTypographyTier(typographyTier)
         applyTheme()
-        for card in cardViews {
+        for card in mountedCardsByIndex.values {
             card.applyTextScale()
         }
         needsLayout = true
@@ -1353,7 +1600,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         titleLabel.font = metrics.panelTitleFont
         countBadgeLabel.font = DesignTokens.fontMonoDigits(max(10, metrics.metaSize))
         filterField.font = metrics.controlFont
-        for card in cardViews {
+        for card in mountedCardsByIndex.values {
             card.setTypographyTier(tier)
         }
         needsLayout = true
@@ -1419,18 +1666,147 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     }
 }
 
+// MARK: - Async Bookmark Preview Image Loader
+
+@MainActor
+internal final class BookmarkPreviewImageLoader {
+    internal enum PreviewAvailability: Equatable {
+        case available
+        case missing
+    }
+
+    internal struct LoadResult {
+        let image: NSImage?
+        let becameMissing: Bool
+    }
+
+    static let shared = BookmarkPreviewImageLoader()
+    static let defaultMaxPixelSize: Int = 640
+
+    private let imageCache = NSCache<NSString, NSImage>()
+    private var availabilityByPath: [String: PreviewAvailability] = [:]
+    private let maxAvailabilityEntries = 2048
+    private let maxPixelSize: Int
+
+    internal private(set) var asyncDecodeCountForTesting: Int = 0
+    internal var decodeHandlerForTesting: (@Sendable (String, Int) -> CGImage?)?
+
+    init(
+        maxPixelSize: Int = BookmarkPreviewImageLoader.defaultMaxPixelSize,
+        countLimit: Int = 120,
+        totalCostLimit: Int = 48 * 1024 * 1024
+    ) {
+        self.maxPixelSize = max(64, maxPixelSize)
+        imageCache.countLimit = max(1, countLimit)
+        imageCache.totalCostLimit = max(1, totalCostLimit)
+    }
+
+    func cachedImage(forPath path: String) -> NSImage? {
+        imageCache.object(forKey: path as NSString)
+    }
+
+    func cachedAvailability(forPath path: String) -> PreviewAvailability? {
+        availabilityByPath[path]
+    }
+
+    func isPreviewPresumedAvailable(forPath path: String) -> Bool {
+        availabilityByPath[path] != .missing
+    }
+
+    func clearCacheForTesting() {
+        imageCache.removeAllObjects()
+        availabilityByPath.removeAll()
+        asyncDecodeCountForTesting = 0
+    }
+
+    func loadPreview(forPath path: String) async -> LoadResult {
+        if let cached = imageCache.object(forKey: path as NSString) {
+            recordAvailability(.available, forPath: path)
+            return LoadResult(image: cached, becameMissing: false)
+        }
+        if availabilityByPath[path] == .missing {
+            return LoadResult(image: nil, becameMissing: false)
+        }
+
+        let maxPixels = maxPixelSize
+        let customDecoder = decodeHandlerForTesting
+        let decodeTask = Task.detached(priority: .userInitiated) { () -> CGImage? in
+            if let customDecoder {
+                return customDecoder(path, maxPixels)
+            }
+            return BookmarkPreviewImageLoader.decodeThumbnailCGImage(atPath: path, maxPixelSize: maxPixels)
+        }
+
+        let decodedCGImage = await withTaskCancellationHandler {
+            await decodeTask.value
+        } onCancel: {
+            decodeTask.cancel()
+        }
+
+        guard !Task.isCancelled else {
+            return LoadResult(image: nil, becameMissing: false)
+        }
+
+        asyncDecodeCountForTesting += 1
+
+        if let cgImage = decodedCGImage {
+            let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            let cost = max(1, cgImage.bytesPerRow * cgImage.height)
+            imageCache.setObject(image, forKey: path as NSString, cost: cost)
+            recordAvailability(.available, forPath: path)
+            return LoadResult(image: image, becameMissing: false)
+        }
+
+        let wasMissing = (availabilityByPath[path] == .missing)
+        recordAvailability(.missing, forPath: path)
+        return LoadResult(image: nil, becameMissing: !wasMissing)
+    }
+
+    private func recordAvailability(_ availability: PreviewAvailability, forPath path: String) {
+        if availabilityByPath.count >= maxAvailabilityEntries && availabilityByPath[path] == nil {
+            availabilityByPath.removeAll(keepingCapacity: true)
+        }
+        availabilityByPath[path] = availability
+    }
+
+    nonisolated static func decodeThumbnailCGImage(atPath path: String, maxPixelSize: Int) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let url = URL(fileURLWithPath: path)
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false
+        ]
+        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbOptions as CFDictionary)
+    }
+}
+
 // MARK: - Bookmark Item Card / Row View
 
 @MainActor
 internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemeable, TextScaleResponsive {
-    let bookmark: SavedBookmark
-    let layoutMode: BookmarkLayoutMode
-    private let collections: [BookmarkCollection]
+    private(set) var bookmark: SavedBookmark
+    private(set) var layoutMode: BookmarkLayoutMode
+    private var collections: [BookmarkCollection]
     private var isSelected: Bool
     private var isHovered: Bool = false
     private var typographyTier: TypographyTier = .standard
     private var mouseDownPoint: NSPoint?
     private var trackingArea: NSTrackingArea?
+    var previewLoader: BookmarkPreviewImageLoader
+    private var activePreviewImagePath: String?
+    private var previewLoadTask: Task<Void, Never>?
+
+    var isSelectedForReuse: Bool { isSelected }
+    var hasLoadedPreviewImageForTesting: Bool { !previewImageView.isHidden && previewImageView.image != nil }
 
     var onSelect: ((UUID) -> Void)?
     var onOpen: ((SavedBookmark) -> Void)?
@@ -1438,6 +1814,7 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
     var onEditTagsRequested: ((SavedBookmark) -> Void)?
     var onAssignCollection: ((UUID, UUID?) -> Void)?
     var onRemove: ((UUID) -> Void)?
+    var onPreviewBecameMissing: ((String) -> Void)?
 
     private let previewBox = BackgroundView(frame: .zero)
     private let previewImageView = NSImageView(frame: .zero)
@@ -1455,22 +1832,34 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         bookmark: SavedBookmark,
         layoutMode: BookmarkLayoutMode,
         collections: [BookmarkCollection],
-        isSelected: Bool
+        isSelected: Bool,
+        previewLoader: BookmarkPreviewImageLoader = .shared
     ) {
         self.bookmark = bookmark
         self.layoutMode = layoutMode
         self.collections = collections
         self.isSelected = isSelected
+        self.previewLoader = previewLoader
         super.init(frame: .zero)
         setup()
+        configure(
+            bookmark: bookmark,
+            layoutMode: layoutMode,
+            collections: collections,
+            isSelected: isSelected
+        )
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func preferredMasonryHeight(for bookmark: SavedBookmark, width: CGFloat) -> CGFloat {
-        let hasPreview = Self.hasCachedPreviewImage(for: bookmark)
+    static func preferredMasonryHeight(
+        for bookmark: SavedBookmark,
+        width: CGFloat,
+        previewLoader: BookmarkPreviewImageLoader = .shared
+    ) -> CGFloat {
+        let hasPreview = Self.hasCachedPreviewImage(for: bookmark, previewLoader: previewLoader)
         let hasDesc = !(bookmark.linkMetadata?.descriptionText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasTags = !bookmark.tags.isEmpty
         var h: CGFloat = hasPreview ? 136 : 56
@@ -1481,19 +1870,20 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         return h + 24
     }
 
-    private static func hasCachedPreviewImage(for bookmark: SavedBookmark) -> Bool {
+    static func hasCachedPreviewImage(
+        for bookmark: SavedBookmark,
+        previewLoader: BookmarkPreviewImageLoader = .shared
+    ) -> Bool {
         guard let path = bookmark.linkMetadata?.previewImagePath, !path.isEmpty else { return false }
-        return FileManager.default.fileExists(atPath: path)
+        return previewLoader.isPreviewPresumedAvailable(forPath: path)
     }
 
     private func setup() {
         wantsLayer = true
-        layer?.cornerRadius = layoutMode == .list ? DesignTokens.radiusRow : DesignTokens.radiusPanel
         layer?.masksToBounds = true
 
         setAccessibilityElement(false)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(bookmark.displayTitle)
 
         previewBox.cornerRadius = DesignTokens.radiusControl
         previewImageView.imageScaling = .scaleProportionallyUpOrDown
@@ -1502,29 +1892,19 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         previewBox.addSubview(previewSymbolView)
         addSubview(previewBox)
 
-        typeIconView.symbolName = BookmarksView.symbolName(for: bookmark.effectiveContentType)
         addSubview(typeIconView)
 
-        titleLabel.stringValue = bookmark.displayTitle
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = (layoutMode == .list) ? 1 : 2
         addSubview(titleLabel)
 
-        domainLabel.stringValue = bookmark.linkMetadata?.displayDomain ?? bookmark.resolvedWebURL?.host ?? bookmark.displaySubtitle ?? ""
         domainLabel.lineBreakMode = .byTruncatingTail
         addSubview(domainLabel)
 
-        let desc = bookmark.linkMetadata?.descriptionText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        descriptionLabel.stringValue = desc
         descriptionLabel.lineBreakMode = .byTruncatingTail
         descriptionLabel.maximumNumberOfLines = 2
-        descriptionLabel.isHidden = desc.isEmpty || layoutMode == .list
         addSubview(descriptionLabel)
 
-        let tagSummary = bookmark.tags.prefix(4).map { "#\($0)" }.joined(separator: "  ")
-        tagsLabel.stringValue = tagSummary
         tagsLabel.lineBreakMode = .byTruncatingTail
-        tagsLabel.isHidden = tagSummary.isEmpty
         addSubview(tagsLabel)
 
         starButton.isBordered = false
@@ -1534,21 +1914,124 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         starButton.toolTip = GotooL10n.text("bookmarks.action.toggleFavourite", defaultValue: "Toggle Favourite")
         starButton.setAccessibilityLabel(GotooL10n.text("bookmarks.action.toggleFavourite", defaultValue: "Toggle Favourite"))
         addSubview(starButton)
+    }
 
-        if let path = bookmark.linkMetadata?.previewImagePath,
-            !path.isEmpty,
-            let image = NSImage(contentsOfFile: path)
-        {
-            previewImageView.image = image
-            previewImageView.isHidden = false
-            previewSymbolView.isHidden = true
-        } else {
-            previewSymbolView.symbolName = BookmarksView.symbolName(for: bookmark.effectiveContentType)
-            previewSymbolView.isHidden = false
+    func prepareForReuse() {
+        previewLoadTask?.cancel()
+        previewLoadTask = nil
+        activePreviewImagePath = nil
+        previewImageView.image = nil
+        previewImageView.isHidden = true
+        previewSymbolView.isHidden = false
+        isHovered = false
+        mouseDownPoint = nil
+    }
+
+    func configure(
+        bookmark: SavedBookmark,
+        layoutMode: BookmarkLayoutMode,
+        collections: [BookmarkCollection],
+        isSelected: Bool
+    ) {
+        self.bookmark = bookmark
+        self.layoutMode = layoutMode
+        self.collections = collections
+        self.isSelected = isSelected
+
+        layer?.cornerRadius = layoutMode == .list ? DesignTokens.radiusRow : DesignTokens.radiusPanel
+        setAccessibilityLabel(bookmark.displayTitle)
+
+        typeIconView.symbolName = BookmarksView.symbolName(for: bookmark.effectiveContentType)
+
+        titleLabel.stringValue = bookmark.displayTitle
+        titleLabel.maximumNumberOfLines = (layoutMode == .list) ? 1 : 2
+
+        domainLabel.stringValue = bookmark.linkMetadata?.displayDomain ?? bookmark.resolvedWebURL?.host ?? bookmark.displaySubtitle ?? ""
+
+        let desc = bookmark.linkMetadata?.descriptionText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        descriptionLabel.stringValue = desc
+        descriptionLabel.isHidden = desc.isEmpty || layoutMode == .list
+
+        let tagSummary = bookmark.tags.prefix(4).map { "#\($0)" }.joined(separator: "  ")
+        tagsLabel.stringValue = tagSummary
+        tagsLabel.isHidden = tagSummary.isEmpty
+
+        configurePreviewImage()
+        applyTheme()
+        needsLayout = true
+    }
+
+    private func configurePreviewImage() {
+        let rawPath = bookmark.linkMetadata?.previewImagePath
+        let normalizedPath = (rawPath?.isEmpty == false) ? rawPath : nil
+        let symbolName = BookmarksView.symbolName(for: bookmark.effectiveContentType)
+
+        guard let path = normalizedPath else {
+            previewLoadTask?.cancel()
+            previewLoadTask = nil
+            activePreviewImagePath = nil
+            previewImageView.image = nil
             previewImageView.isHidden = true
+            previewSymbolView.symbolName = symbolName
+            previewSymbolView.isHidden = false
+            return
         }
 
-        applyTheme()
+        if let cached = previewLoader.cachedImage(forPath: path) {
+            previewLoadTask?.cancel()
+            previewLoadTask = nil
+            activePreviewImagePath = path
+            previewImageView.image = cached
+            previewImageView.isHidden = false
+            previewSymbolView.isHidden = true
+            return
+        }
+
+        if previewLoader.cachedAvailability(forPath: path) == .missing {
+            previewLoadTask?.cancel()
+            previewLoadTask = nil
+            activePreviewImagePath = path
+            previewImageView.image = nil
+            previewImageView.isHidden = true
+            previewSymbolView.symbolName = symbolName
+            previewSymbolView.isHidden = false
+            return
+        }
+
+        if activePreviewImagePath == path && previewLoadTask != nil {
+            previewSymbolView.symbolName = symbolName
+            return
+        }
+
+        previewLoadTask?.cancel()
+        previewLoadTask = nil
+        activePreviewImagePath = path
+        previewImageView.image = nil
+        previewImageView.isHidden = true
+        previewSymbolView.symbolName = symbolName
+        previewSymbolView.isHidden = false
+
+        let loader = previewLoader
+        previewLoadTask = Task { @MainActor [weak self] in
+            let result = await loader.loadPreview(forPath: path)
+            guard let self, !Task.isCancelled, self.activePreviewImagePath == path else { return }
+            self.previewLoadTask = nil
+            if let image = result.image {
+                self.previewImageView.image = image
+                self.previewImageView.isHidden = false
+                self.previewSymbolView.isHidden = true
+                self.needsLayout = true
+            } else {
+                self.previewImageView.image = nil
+                self.previewImageView.isHidden = true
+                self.previewSymbolView.symbolName = BookmarksView.symbolName(for: self.bookmark.effectiveContentType)
+                self.previewSymbolView.isHidden = false
+                self.needsLayout = true
+                if result.becameMissing {
+                    self.onPreviewBecameMissing?(path)
+                }
+            }
+        }
     }
 
     func setSelected(_ selected: Bool) {
@@ -1755,7 +2238,7 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         case .grid, .masonry:
             let pad: CGFloat = 10
             let innerW = max(40, w - pad * 2)
-            let hasPreviewImage = !previewImageView.isHidden
+            let hasPreviewImage = !previewImageView.isHidden || Self.hasCachedPreviewImage(for: bookmark, previewLoader: previewLoader)
             let previewH: CGFloat = (layoutMode == .grid) ? 104 : (hasPreviewImage ? 124 : 44)
             previewBox.isHidden = false
             previewBox.frame = NSRect(x: pad, y: pad, width: innerW, height: previewH)
