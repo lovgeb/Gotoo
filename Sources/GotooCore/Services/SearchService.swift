@@ -2155,14 +2155,34 @@ public enum SearchService {
     }
 
     internal final class SFTPPrefixSearchSessionState: Sendable {
-        private let sftpOnlyHosts = OSAllocatedUnfairLock(initialState: Set<String>())
+        private struct State: Sendable {
+            var sftpOnlyHosts: Set<String> = []
+            var sshSearchUnavailableHosts: Set<String> = []
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func isSFTPOnlyHost(_ key: String) -> Bool {
-            sftpOnlyHosts.withLock { $0.contains(key) }
+            state.withLock { $0.sftpOnlyHosts.contains(key) }
         }
 
         func markSFTPOnlyHost(_ key: String) {
-            sftpOnlyHosts.withLock { _ = $0.insert(key) }
+            state.withLock {
+                _ = $0.sftpOnlyHosts.insert(key)
+                _ = $0.sshSearchUnavailableHosts.insert(key)
+            }
+        }
+
+        func isSSHSearchUnavailableHost(_ key: String) -> Bool {
+            state.withLock {
+                $0.sshSearchUnavailableHosts.contains(key) || $0.sftpOnlyHosts.contains(key)
+            }
+        }
+
+        func markSSHSearchUnavailableHost(_ key: String) {
+            state.withLock {
+                _ = $0.sshSearchUnavailableHosts.insert(key)
+            }
         }
     }
 
@@ -2403,6 +2423,405 @@ public enum SearchService {
         return true
     }
 
+    internal typealias RemoteSSHSearcher =
+        @Sendable (
+            ServerConnectionConfig,
+            String,
+            SearchQuery,
+            String?,
+            TailscaleDialRoute?,
+            Int,
+            Int,
+            Bool,
+            @escaping @Sendable () -> Bool
+        ) async -> Result<SearchResultPage, NetworkService.RemoteSSHSearchError>
+
+    internal typealias RemoteSSHCommandExecutor =
+        @Sendable (
+            ServerConnectionConfig,
+            String,
+            String?,
+            TailscaleDialRoute?,
+            Int,
+            TimeInterval,
+            Bool,
+            @escaping @Sendable () -> Bool
+        ) async -> Result<NetworkService.RemoteSSHSearchCommandOutput, NetworkService.RemoteSSHSearchError>
+
+    private struct RemoteFindPushdownPlan {
+        let namePatterns: [String]
+        let directoriesOnly: Bool
+        let hasUnpushedFilters: Bool
+    }
+
+    private static func escapeFindGlobLiteral(_ raw: String) -> String {
+        var escaped = ""
+        escaped.reserveCapacity(raw.count)
+        for ch in raw {
+            switch ch {
+            case "\\", "*", "?", "[", "]":
+                escaped.append("\\")
+                escaped.append(ch)
+            default:
+                escaped.append(ch)
+            }
+        }
+        return escaped
+    }
+
+    private static func isPureASCII(_ value: String) -> Bool {
+        value.unicodeScalars.allSatisfy(\.isASCII)
+    }
+
+    private static func extractFindPushdownPlan(
+        for query: SearchQuery,
+        matchContent: Bool
+    ) -> RemoteFindPushdownPlan {
+        if query.isEmpty {
+            return RemoteFindPushdownPlan(namePatterns: [], directoriesOnly: false, hasUnpushedFilters: false)
+        }
+        if query.rootGroup.hasCompoundSemantics || query.orGroups.isEmpty {
+            return RemoteFindPushdownPlan(namePatterns: [], directoriesOnly: false, hasUnpushedFilters: true)
+        }
+
+        var patterns: [String] = []
+        var seenPatterns = Set<String>()
+        var allGroupsHavePattern = true
+        var allGroupsDirectoriesOnly = true
+        var hasUnpushedFilters = false
+
+        for group in query.orGroups {
+            var groupPattern: String?
+            var groupIsDirectoriesOnly = false
+            var groupPushedTermCount = 0
+
+            for term in group {
+                switch term {
+                case .kind(.folder, let negated) where !negated:
+                    groupIsDirectoriesOnly = true
+                    groupPushedTermCount += 1
+                case .ext(let ext, let negated) where !negated && !ext.isEmpty && isPureASCII(ext):
+                    if groupPattern == nil {
+                        groupPattern = "*.\(escapeFindGlobLiteral(ext))"
+                        groupPushedTermCount += 1
+                    } else {
+                        hasUnpushedFilters = true
+                    }
+                case .glob(let glob, let negated) where !negated && !glob.isEmpty && isPureASCII(glob):
+                    if groupPattern == nil {
+                        groupPattern = glob
+                        groupPushedTermCount += 1
+                    } else {
+                        hasUnpushedFilters = true
+                    }
+                case .name(let op, let value, let negated) where !negated && !value.isEmpty && isPureASCII(value):
+                    if groupPattern == nil {
+                        let escaped = escapeFindGlobLiteral(value)
+                        switch op {
+                        case .contains: groupPattern = "*\(escaped)*"
+                        case .beginsWith: groupPattern = "\(escaped)*"
+                        case .endsWith: groupPattern = "*\(escaped)"
+                        case .exact: groupPattern = escaped
+                        }
+                        groupPushedTermCount += 1
+                    } else {
+                        hasUnpushedFilters = true
+                    }
+                case .text(let value, let negated) where !matchContent && !negated && !value.isEmpty && isPureASCII(value):
+                    if groupPattern == nil {
+                        groupPattern = "*\(escapeFindGlobLiteral(value))*"
+                        groupPushedTermCount += 1
+                    } else {
+                        hasUnpushedFilters = true
+                    }
+                default:
+                    hasUnpushedFilters = true
+                }
+            }
+
+            if !groupIsDirectoriesOnly {
+                allGroupsDirectoriesOnly = false
+            }
+            if let pattern = groupPattern {
+                let key = pattern.lowercased()
+                if seenPatterns.insert(key).inserted {
+                    patterns.append(pattern)
+                }
+            } else {
+                allGroupsHavePattern = false
+            }
+            if groupPushedTermCount < group.count {
+                hasUnpushedFilters = true
+            }
+        }
+
+        return RemoteFindPushdownPlan(
+            namePatterns: allGroupsHavePattern ? patterns : [],
+            directoriesOnly: allGroupsDirectoriesOnly,
+            hasUnpushedFilters: hasUnpushedFilters || !allGroupsHavePattern
+        )
+    }
+
+    private static func queryRequiresRemoteMetadata(_ query: SearchQuery) -> Bool {
+        for term in query.rootGroup.allTerms() {
+            switch term {
+            case .size, .modifiedWithinDays, .modifiedDate, .createdDate:
+                return true
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func remoteRelativeDepth(of path: String, under normalizedRoot: String) -> Int {
+        let cleanPath = normalizeRemotePath(path)
+        let prefix = normalizedRoot == "/" ? "/" : normalizedRoot + "/"
+        guard cleanPath.hasPrefix(prefix) else { return 0 }
+        let relative = cleanPath.dropFirst(prefix.count)
+        let components = relative.split(separator: "/")
+        return max(0, components.count - 1)
+    }
+
+    internal static func executeRemoteSSHSearch(
+        config: ServerConnectionConfig,
+        rootPath: String,
+        query: SearchQuery,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxDepth: Int,
+        limit: Int,
+        matchContent: Bool,
+        isCancelled: @escaping @Sendable () -> Bool,
+        runCommand: RemoteSSHCommandExecutor = { cfg, cmd, pwd, route, maxBytes, timeout, allowNoMatch, cancel in
+            await NetworkService.runSSHRemoteSearch(
+                config: cfg,
+                remoteCommand: cmd,
+                password: pwd,
+                tailscaleRoute: route,
+                maxStdoutBytes: maxBytes,
+                timeoutSeconds: timeout,
+                allowGrepNoMatchExitCode: allowNoMatch,
+                isCancelled: cancel
+            )
+        }
+    ) async -> Result<SearchResultPage, NetworkService.RemoteSSHSearchError> {
+        guard !isCancelled(), !Task.isCancelled else {
+            return .failure(.cancelled)
+        }
+        guard limit > 0 else {
+            return .success(
+                SearchResultPage(
+                    entries: [],
+                    isTruncated: true,
+                    totalAvailableCount: nil,
+                    reachedLimit: true,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+
+        let normalizedRoot = normalizeRemotePath(rootPath)
+        let positiveTextTerms = matchContent ? SearchContentSnippetExtractor.positiveTextTerms(from: query) : []
+        let shouldGrepContent = matchContent && !positiveTextTerms.isEmpty
+        let needsMetadataForGrep = shouldGrepContent && queryRequiresRemoteMetadata(query)
+        let searchNow = Date()
+        let evaluator = query.prepared(now: searchNow)
+
+        let plan =
+            needsMetadataForGrep
+            ? RemoteFindPushdownPlan(namePatterns: [], directoriesOnly: false, hasUnpushedFilters: true)
+            : extractFindPushdownPlan(for: query, matchContent: matchContent)
+        let findLimit = plan.hasUnpushedFilters ? max(limit + 1, min(limit * 8, 5000)) : limit
+
+        let findCommand: String
+        switch NetworkService.buildRemoteFindSearchCommand(
+            rootPath: normalizedRoot,
+            maxDepth: maxDepth,
+            limit: findLimit,
+            namePatterns: plan.namePatterns,
+            directoriesOnly: plan.directoriesOnly
+        ) {
+        case .success(let cmd):
+            findCommand = cmd
+        case .failure(let err):
+            return .failure(.failed(err.message))
+        }
+
+        let findOutput: NetworkService.RemoteSSHSearchCommandOutput
+        switch await runCommand(
+            config,
+            findCommand,
+            password,
+            tailscaleRoute,
+            NetworkService.remoteSearchMaxStdoutBytes,
+            30,
+            false,
+            isCancelled
+        ) {
+        case .success(let output):
+            findOutput = output
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        if isCancelled() || Task.isCancelled {
+            return .failure(.cancelled)
+        }
+
+        let findText = String(data: findOutput.stdout, encoding: .utf8) ?? ""
+        let parsedFindEntries = NetworkService.parseRemoteFindSearchOutput(
+            findText,
+            config: config,
+            rootPath: normalizedRoot
+        )
+        let findHitCap = findOutput.truncatedStdout || parsedFindEntries.count > findLimit
+
+        var results: [FileEntry] = []
+        var contentSnippets: [URL: SearchContentSnippet] = [:]
+        var matchedPaths = Set<String>()
+        var metadataByPath: [String: FileEntry] = [:]
+        var reachedLimit = false
+        var reachedDepthLimit = false
+
+        for entry in parsedFindEntries {
+            if isCancelled() || Task.isCancelled {
+                return .failure(.cancelled)
+            }
+            let entryPath = remotePathForEntry(entry, parentPath: normalizedRoot)
+            if shouldGrepContent {
+                metadataByPath[entryPath] = entry
+            }
+            if entry.isDirectory && !entry.isPackage {
+                if remoteRelativeDepth(of: entryPath, under: normalizedRoot) >= maxDepth {
+                    reachedDepthLimit = true
+                }
+            }
+            if evaluator.matches(entry) {
+                if results.count < limit {
+                    if matchedPaths.insert(entryPath).inserted {
+                        results.append(entry)
+                    }
+                } else {
+                    reachedLimit = true
+                }
+            }
+        }
+
+        if findHitCap && (results.count >= limit || findOutput.truncatedStdout || plan.hasUnpushedFilters) {
+            reachedLimit = true
+        }
+
+        if shouldGrepContent && !reachedLimit && !isCancelled() && !Task.isCancelled {
+            let grepCommand: String
+            switch NetworkService.buildRemoteGrepSearchCommand(
+                rootPath: normalizedRoot,
+                terms: positiveTextTerms,
+                maxDepth: maxDepth,
+                maxFileSizeBytes: remoteContentSearchMaxFileSizeBytes,
+                limit: limit
+            ) {
+            case .success(let cmd):
+                grepCommand = cmd
+            case .failure(let err):
+                return .failure(.failed(err.message))
+            }
+
+            let grepOutput: NetworkService.RemoteSSHSearchCommandOutput
+            switch await runCommand(
+                config,
+                grepCommand,
+                password,
+                tailscaleRoute,
+                NetworkService.remoteSearchMaxStdoutBytes,
+                30,
+                true,
+                isCancelled
+            ) {
+            case .success(let output):
+                grepOutput = output
+            case .failure(let err):
+                return .failure(err)
+            }
+
+            if isCancelled() || Task.isCancelled {
+                return .failure(.cancelled)
+            }
+
+            let grepText = String(data: grepOutput.stdout, encoding: .utf8) ?? ""
+            let grepMatches = NetworkService.parseRemoteGrepSearchOutput(grepText, rootPath: normalizedRoot)
+
+            var orderedPaths: [String] = []
+            var linesByPath: [String: [String]] = [:]
+            for match in grepMatches {
+                if linesByPath[match.remotePath] == nil {
+                    if orderedPaths.count >= limit + 1 {
+                        break
+                    }
+                    orderedPaths.append(match.remotePath)
+                    linesByPath[match.remotePath] = [match.lineText]
+                } else if (linesByPath[match.remotePath]?.count ?? 0) < 8 {
+                    linesByPath[match.remotePath]?.append(match.lineText)
+                }
+            }
+
+            let grepHitCap = grepOutput.truncatedStdout || orderedPaths.count > limit
+
+            for path in orderedPaths {
+                if isCancelled() || Task.isCancelled {
+                    return .failure(.cancelled)
+                }
+                if matchedPaths.contains(path) {
+                    continue
+                }
+                let lines = linesByPath[path] ?? []
+                let combinedText = lines.joined(separator: "\n")
+                let name = (path as NSString).lastPathComponent
+                let entry =
+                    metadataByPath[path]
+                    ?? FileEntry(
+                        url: RemoteLocationURL.make(serverID: config.id, remotePath: path),
+                        name: name,
+                        isDirectory: false,
+                        isHidden: name.hasPrefix("."),
+                        isRemote: true
+                    )
+                guard evaluator.matches(entry, supplementaryText: combinedText) else {
+                    continue
+                }
+                if results.count < limit {
+                    if matchedPaths.insert(path).inserted {
+                        results.append(entry)
+                        let snippet =
+                            lines.first.flatMap { SearchContentSnippetExtractor.makeSnippet(from: $0, terms: positiveTextTerms) }
+                            ?? SearchContentSnippetExtractor.makeSnippet(from: combinedText, terms: positiveTextTerms)
+                        if let snippet {
+                            contentSnippets[entry.url] = snippet
+                        }
+                    }
+                } else {
+                    reachedLimit = true
+                    break
+                }
+            }
+
+            if grepHitCap && (results.count >= limit || grepOutput.truncatedStdout) {
+                reachedLimit = true
+            }
+        }
+
+        return .success(
+            SearchResultPage(
+                entries: results,
+                isTruncated: reachedLimit || reachedDepthLimit,
+                totalAvailableCount: nil,
+                reachedLimit: reachedLimit,
+                reachedDepthLimit: reachedDepthLimit,
+                contentSnippets: contentSnippets
+            )
+        )
+    }
+
     /// 可取消的远程 SFTP / WebDAV / FTP 递归目录搜索，支持有界文件内容匹配并返回包含截断元数据与片段预览的 `SearchResultPage`。
     public static func searchRemoteDirectoryPage(
         config: ServerConnectionConfig,
@@ -2415,8 +2834,40 @@ public enum SearchService {
         maxConcurrency: Int? = nil,
         matchContent: Bool = false,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister,
-        readRemoteFilePrefix: @escaping RemoteFileContentReader = defaultRemoteFileContentReader
+        listDirectory: RemoteDirectoryLister? = nil,
+        readRemoteFilePrefix: RemoteFileContentReader? = nil
+    ) async -> Result<SearchResultPage, FileOpError> {
+        await searchRemoteDirectoryPageWithSSHOverride(
+            config: config,
+            rootPath: rootPath,
+            query: query,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxDepth: maxDepth,
+            limit: limit,
+            maxConcurrency: maxConcurrency,
+            matchContent: matchContent,
+            isCancelled: isCancelled,
+            listDirectory: listDirectory,
+            readRemoteFilePrefix: readRemoteFilePrefix,
+            sshSearch: nil
+        )
+    }
+
+    internal static func searchRemoteDirectoryPageWithSSHOverride(
+        config: ServerConnectionConfig,
+        rootPath: String,
+        query: SearchQuery,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxDepth: Int = 4,
+        limit: Int = 300,
+        maxConcurrency: Int? = nil,
+        matchContent: Bool = false,
+        isCancelled: @Sendable @escaping () -> Bool,
+        listDirectory: RemoteDirectoryLister? = nil,
+        readRemoteFilePrefix: RemoteFileContentReader? = nil,
+        sshSearch: RemoteSSHSearcher? = nil
     ) async -> Result<SearchResultPage, FileOpError> {
         let sessionState = activeRemoteContentSearchSession ?? SFTPPrefixSearchSessionState()
         return await $activeRemoteContentSearchSession.withValue(sessionState) {
@@ -2432,7 +2883,9 @@ public enum SearchService {
                 matchContent: matchContent,
                 isCancelled: isCancelled,
                 listDirectory: listDirectory,
-                readRemoteFilePrefix: readRemoteFilePrefix
+                readRemoteFilePrefix: readRemoteFilePrefix,
+                sshSearch: sshSearch,
+                sessionState: sessionState
             )
         }
     }
@@ -2448,10 +2901,85 @@ public enum SearchService {
         maxConcurrency: Int?,
         matchContent: Bool,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: @escaping RemoteDirectoryLister,
-        readRemoteFilePrefix: @escaping RemoteFileContentReader
+        listDirectory: RemoteDirectoryLister?,
+        readRemoteFilePrefix: RemoteFileContentReader?,
+        sshSearch: RemoteSSHSearcher?,
+        sessionState: SFTPPrefixSearchSessionState
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
+        let effectiveListDirectory = listDirectory ?? defaultRemoteDirectoryLister
+        let effectiveReadRemoteFilePrefix = readRemoteFilePrefix ?? defaultRemoteFileContentReader
+
+        if isCancelled() || Task.isCancelled {
+            return .success(
+                SearchResultPage(
+                    entries: [],
+                    isTruncated: false,
+                    totalAvailableCount: nil,
+                    reachedLimit: false,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+
+        if config.kind == .sftp && !normalizedRoot.hasPrefix("~") {
+            let effectiveSSHSearch: RemoteSSHSearcher?
+            if let sshSearch {
+                effectiveSSHSearch = sshSearch
+            } else if listDirectory == nil && readRemoteFilePrefix == nil {
+                effectiveSSHSearch = { cfg, root, q, pwd, route, depth, lim, content, cancel in
+                    await executeRemoteSSHSearch(
+                        config: cfg,
+                        rootPath: root,
+                        query: q,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        maxDepth: depth,
+                        limit: lim,
+                        matchContent: content,
+                        isCancelled: cancel
+                    )
+                }
+            } else {
+                effectiveSSHSearch = nil
+            }
+
+            let hostKey = sftpHostSessionKey(for: config)
+            if let effectiveSSHSearch, !sessionState.isSSHSearchUnavailableHost(hostKey) {
+                switch await effectiveSSHSearch(
+                    config,
+                    normalizedRoot,
+                    query,
+                    password,
+                    tailscaleRoute,
+                    maxDepth,
+                    limit,
+                    matchContent,
+                    isCancelled
+                ) {
+                case .success(let page):
+                    return .success(page)
+                case .failure(.cancelled):
+                    return .success(
+                        SearchResultPage(
+                            entries: [],
+                            isTruncated: false,
+                            totalAvailableCount: nil,
+                            reachedLimit: false,
+                            reachedDepthLimit: false
+                        )
+                    )
+                case .failure(.shellUnavailable(let reason)):
+                    sessionState.markSSHSearchUnavailableHost(hostKey)
+                    if NetworkService.isSSHShellUnavailableError(stderr: reason) {
+                        sessionState.markSFTPOnlyHost(hostKey)
+                    }
+                case .failure(.failed(let message)):
+                    return .failure(FileOpError(message: message))
+                }
+            }
+        }
+
         let workerLimit = max(1, maxConcurrency ?? defaultRemoteSearchConcurrency(for: config.kind))
         let positiveTextTerms = matchContent ? SearchContentSnippetExtractor.positiveTextTerms(from: query) : []
         let shouldInspectContent = matchContent && !positiveTextTerms.isEmpty
@@ -2521,7 +3049,7 @@ public enum SearchService {
         }
 
         // List depth 0 first so root errors fail immediately and SFTP ControlMaster warms up before fan-out.
-        let rootListing = await listDirectory(config, normalizedRoot, password, tailscaleRoute)
+        let rootListing = await effectiveListDirectory(config, normalizedRoot, password, tailscaleRoute)
         if !isCancelled() && !Task.isCancelled {
             switch rootListing {
             case .failure(let err):
@@ -2562,7 +3090,7 @@ public enum SearchService {
                                     if isCancelled() || Task.isCancelled {
                                         return .content(entry: nextFile.entry, matched: false, snippet: nil)
                                     }
-                                    let data = await readRemoteFilePrefix(
+                                    let data = await effectiveReadRemoteFilePrefix(
                                         config,
                                         nextFile.remotePath,
                                         password,
@@ -2597,7 +3125,7 @@ public enum SearchService {
                                     if isCancelled() || Task.isCancelled {
                                         return .listing(dirPath: nextDir.path, depth: nextDir.depth, result: .success([]))
                                     }
-                                    let listing = await listDirectory(config, nextDir.path, password, tailscaleRoute)
+                                    let listing = await effectiveListDirectory(config, nextDir.path, password, tailscaleRoute)
                                     return .listing(dirPath: nextDir.path, depth: nextDir.depth, result: listing)
                                 }
                             } else {

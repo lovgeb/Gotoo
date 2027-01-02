@@ -106,6 +106,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var sidebarBackdropSampleTask: Task<Void, Never>?
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
+    private let remoteSearchSessionState = SearchService.SFTPPrefixSearchSessionState()
     private var pendingCompositeSearchFocusCheck = false
     private var remoteLoadTokenByPane: [UUID: UUID] = [:]
     private var directoryLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
@@ -8002,6 +8003,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 trimmed
             )
             let customRemoteSearchHandler = remoteSearchPageHandlerForTesting
+            let sessionState = remoteSearchSessionState
             state.updatePane(id: pid) { p in
                 if !isPagination {
                     p.entries = []
@@ -8026,17 +8028,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     )
                     res = await customRemoteSearchHandler(request)
                 } else {
-                    res = await SearchService.searchRemoteDirectoryPage(
-                        config: cfg,
-                        rootPath: rootRemotePath,
-                        query: parsed,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute,
-                        maxDepth: activeDepth,
-                        limit: activeLimit,
-                        matchContent: effectiveMatchContent,
-                        isCancelled: { cancelToken.isCancelled }
-                    )
+                    res = await SearchService.$activeRemoteContentSearchSession.withValue(sessionState) {
+                        await SearchService.searchRemoteDirectoryPage(
+                            config: cfg,
+                            rootPath: rootRemotePath,
+                            query: parsed,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            maxDepth: activeDepth,
+                            limit: activeLimit,
+                            matchContent: effectiveMatchContent,
+                            isCancelled: { cancelToken.isCancelled }
+                        )
+                    }
                 }
                 await MainActor.run { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
