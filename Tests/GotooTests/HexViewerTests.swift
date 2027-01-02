@@ -932,7 +932,7 @@ struct HexViewerTests {
                 )
             }
         }
-        let asyncExcerpt = await #require(diffTask).value
+        let asyncExcerpt = try await #require(diffTask).value
         #expect(asyncExcerpt != nil)
         #expect(asyncDiffMainThreadDuration < syncDiffDuration)
     }
