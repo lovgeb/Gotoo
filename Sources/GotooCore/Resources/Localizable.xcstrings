@@ -38773,6 +38773,22 @@
         }
       }
     },
+    "hex.a11y.offsetField": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Byte offset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字节偏移量"
+          }
+        }
+      }
+    },
     "hex.a11y.previewNamed": {
       "localizations": {
         "en": {
@@ -38785,6 +38801,134 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 的十六进制预览"
+          }
+        }
+      }
+    },
+    "hex.a11y.rowLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offset 0x%@, Hex %@, ASCII %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偏移 0x%@，十六进制 %@，ASCII %@"
+          }
+        }
+      }
+    },
+    "hex.a11y.rowSelectionRange": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected bytes 0x%llX to 0x%llX"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选字节 0x%llX 至 0x%llX"
+          }
+        }
+      }
+    },
+    "hex.a11y.rowSelectionSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected byte 0x%llX"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选字节 0x%llX"
+          }
+        }
+      }
+    },
+    "hex.a11y.searchField": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search bytes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索字节"
+          }
+        }
+      }
+    },
+    "hex.a11y.searchFieldHelpHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter hexadecimal byte pairs to search, such as 4D 5A"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入要搜索的十六进制字节对，例如 4D 5A"
+          }
+        }
+      }
+    },
+    "hex.a11y.searchFieldHelpUTF8": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter UTF-8 text to search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入要搜索的 UTF-8 文本"
+          }
+        }
+      }
+    },
+    "hex.a11y.searchModeHex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search mode: Hex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索模式：十六进制"
+          }
+        }
+      }
+    },
+    "hex.a11y.searchModeUTF8": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search mode: UTF-8"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索模式：UTF-8"
           }
         }
       }
@@ -38810,13 +38954,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Click or drag bytes to select and copy as hex or ASCII"
+            "value": "Use arrow keys to move across bytes, Shift with arrow keys to select a range, or click and drag bytes to copy as hex or ASCII"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点按或拖选字节以复制为十六进制或 ASCII"
+            "value": "使用方向键在字节间移动，按住 Shift 加方向键选择范围，或点按并拖选字节以复制为十六进制或 ASCII"
           }
         }
       }

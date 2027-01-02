@@ -309,4 +309,403 @@ struct HexViewerTests {
         let diffRow = try #require(excerpt.rows.first { $0.offset == 32 })
         #expect(diffRow.differingByteIndices == Set([2]))
     }
+
+    // MARK: - 5. Accessibility: Keyboard Navigation, Focus Rings, VoiceOver, Announcements & 200% Scale
+
+    @MainActor
+    private final class HexKeyableTestWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
+    @MainActor
+    private final class HexMockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message: message, priority: priority))
+        }
+    }
+
+    @MainActor
+    private final class HexManualAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class Work: AccessibilityScheduledWork {
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(action: @escaping @MainActor @Sendable () -> Void) {
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private var pending: [Work] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let work = Work(action: action)
+            pending.append(work)
+            return work
+        }
+
+        func flushAll() {
+            let snapshot = pending
+            pending.removeAll()
+            for item in snapshot where !item.isCancelled {
+                item.action()
+            }
+        }
+    }
+
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    @Test("HexViewerView supports arrow-key byte cursor movement, Home/End/Page navigation, and Shift-arrow range selection")
+    @MainActor
+    func keyboardByteNavigationAndRangeSelection() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-kb")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("nav.bin", isDirectory: false)
+        try Data((0..<128).map { UInt8($0) }).write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 140))
+        viewer.layoutMode = .standard16
+        #expect(viewer.load(url: fileURL))
+        viewer.layoutSubtreeIfNeeded()
+
+        viewer.selectByteRange(0..<1)
+        #expect(viewer.focusedByteOffset == 0)
+        #expect(viewer.tableViewForTesting.selectedRow == 0)
+
+        // Right arrow moves to byte 1
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 124)))
+        #expect(viewer.focusedByteOffset == 1)
+        #expect(viewer.selectedByteRange == 1..<2)
+
+        // Shift+Right extends selection to 1..<3
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 124, modifiers: [.shift])))
+        #expect(viewer.focusedByteOffset == 2)
+        #expect(viewer.selectedByteRange == 1..<3)
+
+        // Down arrow moves to next row (+16 bytes) and collapses selection
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 125)))
+        #expect(viewer.focusedByteOffset == 18)
+        #expect(viewer.selectedByteRange == 18..<19)
+        #expect(viewer.tableViewForTesting.selectedRow == 1)
+
+        // Shift+Left extends backwards to 17..<19
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 123, modifiers: [.shift])))
+        #expect(viewer.focusedByteOffset == 17)
+        #expect(viewer.selectedByteRange == 17..<19)
+
+        // Up arrow moves back to row 0 (byte 1)
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 126)))
+        #expect(viewer.focusedByteOffset == 1)
+        #expect(viewer.selectedByteRange == 1..<2)
+        #expect(viewer.tableViewForTesting.selectedRow == 0)
+
+        // Page Down advances by visible rows; End jumps to final byte; Home jumps to byte 0
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 121)))
+        let afterPageDown = try #require(viewer.focusedByteOffset)
+        #expect(afterPageDown > 1)
+
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 116)))
+        #expect(viewer.focusedByteOffset == 0)
+
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 119)))
+        #expect(viewer.focusedByteOffset == 127)
+        #expect(viewer.selectedByteRange == 127..<128)
+
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 115)))
+        #expect(viewer.focusedByteOffset == 0)
+        #expect(viewer.selectedByteRange == 0..<1)
+    }
+
+    @Test("InWindowPeekOverlayView lets focused HexViewerView table consume Left/Right arrows while keeping Esc and stepping outside table")
+    @MainActor
+    func peekOverlayYieldsArrowsToFocusedHexTable() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-peek-hex-focus")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let binURL = dir.appendingPathComponent("a.bin", isDirectory: false)
+        try Data((0..<32).map { UInt8($0) }).write(to: binURL)
+        let entry = FileEntry(url: binURL, isDirectory: false, fileSize: 32)
+
+        let window = HexKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 620),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 840, height: 620))
+        overlay.disableLiveQuickLookView = true
+        window.contentView = overlay
+        overlay.setFilmstripEntries([entry], activeIndex: 0)
+        overlay.display(entry: entry, index: 0, total: 1)
+
+        var stepNextCount = 0
+        var dismissCount = 0
+        overlay.onStepNext = { stepNextCount += 1 }
+        overlay.onDismiss = { dismissCount += 1 }
+
+        // Enter Hex mode
+        #expect(overlay.handleKeyEvent(try makeKeyEvent(keyCode: 19, characters: "2", modifiers: [.command])))
+        #expect(overlay.isHexModeActive == true)
+
+        // When byte table is NOT first responder, Right arrow still steps Peek
+        #expect(window.makeFirstResponder(overlay))
+        #expect(overlay.handleKeyEvent(try makeKeyEvent(keyCode: 124)) == true)
+        #expect(stepNextCount == 1)
+
+        // When byte table IS first responder, Peek yields Right arrow to HexViewerView
+        #expect(window.makeFirstResponder(overlay.hexViewerForTesting.tableViewForTesting))
+        #expect(overlay.hexViewerForTesting.isByteTableFirstResponder == true)
+        #expect(overlay.handleKeyEvent(try makeKeyEvent(keyCode: 124)) == false)
+        #expect(stepNextCount == 1)
+
+        // Esc still dismisses Peek while byte table is focused
+        #expect(overlay.handleKeyEvent(try makeKeyEvent(keyCode: 53)) == true)
+        #expect(dismissCount == 1)
+    }
+
+    @Test("HexViewerView uses GotooAccessibleTableView and GotooAccessibleTableRowView with keyboard focus rings")
+    @MainActor
+    func accessibleTableFocusRingState() throws {
+        _ = NSApplication.shared
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
+
+        let dir = try makeTempDir(prefix: "gotoo-hex-focus-ring")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("ring.bin", isDirectory: false)
+        try Data((0..<32).map { UInt8($0) }).write(to: fileURL)
+
+        let window = HexKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 420),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        window.contentView = viewer
+        #expect(viewer.load(url: fileURL))
+        viewer.layoutSubtreeIfNeeded()
+
+        let table = try #require(viewer.tableViewForTesting as? GotooAccessibleTableView)
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let rowView = try #require(table.rowView(atRow: 0, makeIfNecessary: true) as? GotooAccessibleTableRowView)
+
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!table.isKeyboardFocused)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+
+        // Keyboard focus activates focus ring and initializes focusedByteOffset
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(window.makeFirstResponder(table))
+        #expect(table.showsKeyboardFocusRing)
+        #expect(table.isKeyboardFocused)
+        #expect(rowView.shouldDrawKeyboardFocusRing)
+        #expect(viewer.focusedByteOffset == 0)
+
+        // Mouse click suppresses focus ring
+        let mouseEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 12, y: 12),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        #expect(window.makeFirstResponder(nil))
+        #expect(window.makeFirstResponder(table))
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!table.isKeyboardFocused)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+    }
+
+    @Test("HexRowCellView exposes VoiceOver semantics and toolbar controls expose labels and toggle state")
+    @MainActor
+    func voiceOverRowSemanticsAndToolbarLabels() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-vo")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("vo.bin", isDirectory: false)
+        try Data([0x4D, 0x5A, 0x41, 0x42, 0x43, 0x44, 0x00, 0x7E]).write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 840, height: 320))
+        viewer.showsToolbar = true
+        viewer.layoutMode = .standard16
+        #expect(viewer.load(url: fileURL))
+        viewer.layoutSubtreeIfNeeded()
+
+        // Verify row cell VoiceOver metadata
+        viewer.selectByteRange(0..<2)
+        let cell = try #require(viewer.tableViewForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        #expect(cell.isAccessibilityElement() == true)
+        #expect(cell.accessibilityRole() == .staticText)
+        let label = try #require(cell.accessibilityLabel())
+        #expect(label.contains("00000000"))
+        #expect(label.contains("4D 5A"))
+        #expect(label.contains("MZABCD.~"))
+        let value = try #require(cell.accessibilityValue() as? String)
+        #expect(value.contains("0x0"))
+        #expect(value.contains("0x1"))
+
+        // Verify toolbar field accessibility labels and help
+        #expect(!(viewer.offsetFieldForTesting.accessibilityLabel() ?? "").isEmpty)
+        #expect(!(viewer.offsetFieldForTesting.accessibilityHelp() ?? "").isEmpty)
+        #expect(!(viewer.searchFieldForTesting.accessibilityLabel() ?? "").isEmpty)
+        #expect(!(viewer.searchFieldForTesting.accessibilityHelp() ?? "").isEmpty)
+
+        // Verify searchModeBtn toggle semantics and label updates
+        let modeBtn = viewer.searchModeButtonForTesting
+        #expect(modeBtn.isToggleable == true)
+        #expect(modeBtn.isToggledOn == false)
+        #expect(modeBtn.accessibilitySubrole() == .toggle)
+        #expect((modeBtn.accessibilityValue() as? Int) == 0)
+        let hexModeLabel = try #require(modeBtn.accessibilityLabel())
+        #expect(hexModeLabel.contains("Hex") || hexModeLabel.contains("十六进制"))
+
+        viewer.toggleSearchModeForTesting()
+        #expect(viewer.searchMode == .utf8)
+        #expect(modeBtn.isToggledOn == true)
+        #expect((modeBtn.accessibilityValue() as? Int) == 1)
+        let utf8ModeLabel = try #require(modeBtn.accessibilityLabel())
+        #expect(utf8ModeLabel.contains("UTF-8"))
+        #expect(utf8ModeLabel != hexModeLabel)
+    }
+
+    @Test("HexViewerView routes status updates through AccessibilityAnnouncementService with severity priorities")
+    @MainActor
+    func statusAnnouncementsBySeverityAndPeekForwarding() throws {
+        _ = NSApplication.shared
+        #expect(AccessibilityAnnouncementChannel.hexViewer.defaultDebounceInterval == 0.15)
+
+        let dir = try makeTempDir(prefix: "gotoo-hex-announce")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("status.bin", isDirectory: false)
+        try Data([0x4D, 0x5A, 0x00, 0x01, 0x02, 0x03]).write(to: fileURL)
+
+        let poster = HexMockAnnouncementPoster()
+        let scheduler = HexManualAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            isLowPriorityEnabled: { true }
+        )
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 840, height: 620))
+        overlay.disableLiveQuickLookView = true
+        overlay.announcementService = service
+        let viewer = overlay.hexViewerForTesting
+        #expect(viewer.announcementService === service)
+        #expect(viewer.load(url: fileURL))
+
+        // Error (.high) bypasses debounce immediately
+        #expect(viewer.jumpToOffset(input: "0xZZZZ") == false)
+        #expect(poster.posted.last?.priority == .high)
+        #expect(poster.posted.last?.message == viewer.lastStatusMessage)
+
+        // Jump outcome (.medium) posts after channel debounce
+        #expect(viewer.jumpToOffset(input: "0x2") == true)
+        scheduler.flushAll()
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message == viewer.lastStatusMessage)
+
+        // Copy outcome (.medium)
+        #expect(viewer.copySelectedAsHex() == true)
+        scheduler.flushAll()
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message == viewer.lastStatusMessage)
+
+        // Searching progress (.low)
+        viewer.searchFieldForTesting.stringValue = "4D 5A"
+        viewer.findNextForTesting()
+        scheduler.flushAll()
+        #expect(poster.posted.contains { $0.priority == .low })
+        viewer.cancelSearch()
+    }
+
+    @Test("HexViewerView preserves scaled monospace legibility and wraps toolbar cleanly at 200% text scale")
+    @MainActor
+    func textScale200PercentLegibilityAndToolbarWrap() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let dir = try makeTempDir(prefix: "gotoo-hex-scale200")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("scaled.bin", isDirectory: false)
+        try Data((0..<64).map { UInt8($0) }).write(to: fileURL)
+
+        DesignTokens.configureTextScale(2.0)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 760, height: 480))
+        viewer.showsToolbar = true
+        viewer.layoutMode = .standard16
+        #expect(viewer.load(url: fileURL))
+        viewer.applyTextScale()
+        _ = viewer.jumpToOffset(input: "0x10")
+        viewer.layoutSubtreeIfNeeded()
+
+        // Monospace bytes stay at full 200% scaled font size (not shrunk to 7.5pt)
+        let expectedScaledMono = DesignTokens.fontMonospace(11.5).pointSize
+        #expect(viewer.effectiveMonoFontSizeForTesting >= expectedScaledMono - 0.1)
+        #expect(viewer.hasHorizontalScrollerForTesting == true)
+
+        // Toolbar wraps cleanly so copy buttons are unclipped and statusLabel remains visible
+        let tbBounds = viewer.toolbarContainerForTesting.bounds
+        let minControlH = GotooScaledSheetLayout.controlHeight(24)
+        #expect(viewer.copyHexButtonForTesting.frame.height >= minControlH - 0.5)
+        #expect(viewer.copyASCIIButtonForTesting.frame.height >= minControlH - 0.5)
+        #expect(viewer.copyHexButtonForTesting.frame.maxX <= tbBounds.maxX + 0.5)
+        #expect(viewer.copyASCIIButtonForTesting.frame.maxX <= tbBounds.maxX + 0.5)
+        #expect(viewer.statusLabelForTesting.isHidden == false)
+        #expect(viewer.statusLabelForTesting.frame.width > 0)
+    }
 }
