@@ -1595,6 +1595,22 @@ public enum FileService {
         let tagMeta: (names: [String], colorIndices: [String: Int]) = rawTagNames.isEmpty ? ([], [:]) : readFinderTagMetadata(for: url)
         let resolvedTagNames = tagMeta.names.isEmpty ? rawTagNames : tagMeta.names
 
+        let symlinkTarget: String?
+        let isBrokenSymlink: Bool
+        if isSym {
+            symlinkTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: path)
+            var targetStat = stat()
+            if stat(path, &targetStat) == 0 {
+                isBrokenSymlink = false
+            } else {
+                let errCode = errno
+                isBrokenSymlink = (errCode != EACCES && errCode != EPERM)
+            }
+        } else {
+            symlinkTarget = nil
+            isBrokenSymlink = false
+        }
+
         return FileEntry(
             url: url,
             name: url.lastPathComponent,
@@ -1613,7 +1629,9 @@ public enum FileService {
             isExecutable: values?.isExecutable ?? false,
             isRemote: false,
             cloudSyncState: syncState,
-            sizeOnDisk: sizeOnDisk
+            sizeOnDisk: sizeOnDisk,
+            symlinkTarget: symlinkTarget,
+            isBrokenSymlink: isBrokenSymlink
         )
     }
 
@@ -2973,60 +2991,517 @@ public enum FileService {
 
     // MARK: - 替身 / 链接 / 权限 / 时间戳 / 文件夹合并与扁平化
 
-    public static func makeAlias(_ entry: FileEntry) -> Result<URL, FileOpError> {
-        let fm = FileManager.default
-        let parent = entry.url.deletingLastPathComponent()
-        let aliasName = String(
-            format: GotooL10n.text("fileService.aliasNameFormat", defaultValue: "%@ alias"),
-            entry.name
-        )
-        let aliasURL = uniqueTarget(parent, aliasName, fm)
-        do {
-            let bookmark = try entry.url.bookmarkData(
-                options: [.suitableForBookmarkFile],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            try URL.writeBookmarkData(bookmark, to: aliasURL)
-            return .success(aliasURL)
-        } catch {
-            return .failure(FileOpError.from(error))
+    public struct LinkItemFailure: Sendable, Equatable {
+        public let entryName: String
+        public let sourceURL: URL
+        public let reason: String
+
+        public init(entryName: String, sourceURL: URL, reason: String) {
+            self.entryName = entryName
+            self.sourceURL = sourceURL
+            self.reason = reason
         }
     }
 
-    public static func makeSymbolicLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
-        let fm = FileManager.default
-        let parent = entry.url.deletingLastPathComponent()
-        let symlinkName = String(
-            format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
-            entry.name
-        )
-        let linkURL = uniqueTarget(parent, symlinkName, fm)
-        do {
-            try fm.createSymbolicLink(at: linkURL, withDestinationURL: entry.url)
-            return .success(linkURL)
-        } catch {
-            return .failure(FileOpError.from(error))
+    public struct LinkBatchResult: Sendable, Equatable {
+        public let created: [URL]
+        public let failures: [LinkItemFailure]
+
+        public init(created: [URL], failures: [LinkItemFailure]) {
+            self.created = created
+            self.failures = failures
+        }
+
+        public var isCompleteSuccess: Bool { failures.isEmpty }
+
+        public var failureSummary: String {
+            failures.map { formatItemFailure(name: $0.entryName, reason: $0.reason) }.joined(separator: "\n")
         }
     }
 
-    public static func makeHardLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
-        guard !entry.isDirectory else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("fileOp.error.hardlinkDirectoryUnsupported", defaultValue: "macOS does not support creating hard links to folders")
+    public struct SymlinkRetargetRecord: Sendable, Equatable {
+        public let linkURL: URL
+        public let previousTarget: String
+        public let updatedTarget: String
+
+        public init(linkURL: URL, previousTarget: String, updatedTarget: String) {
+            self.linkURL = linkURL
+            self.previousTarget = previousTarget
+            self.updatedTarget = updatedTarget
+        }
+    }
+
+    private static func existingVolumeDeviceID(for url: URL) -> dev_t? {
+        var current = url.standardizedFileURL
+        while true {
+            var st = stat()
+            if lstat(current.path, &st) == 0 {
+                return st.st_dev
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path {
+                return nil
+            }
+            current = parent
+        }
+    }
+
+    public static func isOnSameVolume(_ lhs: URL, _ rhs: URL) -> Bool {
+        if let lhsVol = (try? lhs.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject,
+            let rhsVol = (try? rhs.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
+        {
+            return lhsVol.isEqual(rhsVol)
+        }
+        if let lhsDev = existingVolumeDeviceID(for: lhs), let rhsDev = existingVolumeDeviceID(for: rhs) {
+            return lhsDev == rhsDev
+        }
+        return true
+    }
+
+    /// Computes a POSIX relative path from `linkParentDirectory` to `targetURL`, falling back to
+    /// an absolute path when the two paths reside on different volumes.
+    public static func relativeSymlinkDestination(from linkParentDirectory: URL, to targetURL: URL) -> String {
+        guard isOnSameVolume(linkParentDirectory, targetURL) else {
+            return targetURL.standardizedFileURL.path
+        }
+
+        let resolvedParent = linkParentDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedTargetParent = targetURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let targetLastComponent = targetURL.lastPathComponent
+        let normalizedTarget: URL
+        if targetLastComponent.isEmpty || targetLastComponent == "/" {
+            normalizedTarget = resolvedTargetParent
+        } else {
+            normalizedTarget = resolvedTargetParent.appendingPathComponent(targetLastComponent, isDirectory: false)
+        }
+
+        let baseComponents = resolvedParent.pathComponents.filter { $0 != "/" }
+        let targetComponents = normalizedTarget.pathComponents.filter { $0 != "/" }
+
+        var commonPrefixCount = 0
+        let minCount = min(baseComponents.count, targetComponents.count)
+        while commonPrefixCount < minCount && baseComponents[commonPrefixCount] == targetComponents[commonPrefixCount] {
+            commonPrefixCount += 1
+        }
+
+        let upCount = baseComponents.count - commonPrefixCount
+        let downComponents = targetComponents[commonPrefixCount...]
+        var relativeParts = Array(repeating: "..", count: upCount)
+        relativeParts.append(contentsOf: downComponents)
+        if relativeParts.isEmpty {
+            return "."
+        }
+        return relativeParts.joined(separator: "/")
+    }
+
+    /// Resolves a user-entered target path into either a relative or absolute POSIX symlink destination string.
+    public static func resolvedSymlinkDestination(
+        targetPath: String,
+        linkParentDirectory: URL,
+        useRelativePath: Bool
+    ) -> String {
+        let expanded = (targetPath as NSString).expandingTildeInPath
+        let targetURL: URL
+        if expanded.hasPrefix("/") {
+            targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        } else {
+            targetURL = linkParentDirectory.appendingPathComponent(expanded).standardizedFileURL
+        }
+        if useRelativePath {
+            return relativeSymlinkDestination(from: linkParentDirectory, to: targetURL)
+        }
+        return targetURL.path
+    }
+
+    private static func isSameDirectory(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.resolvingSymlinksInPath().standardizedFileURL.path == rhs.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func validateDestinationDirectory(_ destinationDirectory: URL, fm: FileManager) -> FileOpError? {
+        guard destinationDirectory.isFileURL else {
+            return FileOpError(
+                message: GotooL10n.text(
+                    "fileOp.error.linkLocalOnly",
+                    defaultValue: "Links can only be created for local folders and files"
                 )
             )
         }
-        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: destinationDirectory.path, isDirectory: &isDir), isDir.boolValue else {
+            return FileOpError(
+                message: GotooL10n.text(
+                    "fileOp.error.linkDestinationInvalid",
+                    defaultValue: "Destination folder does not exist or is not a directory"
+                )
+            )
+        }
+        return nil
+    }
+
+    private static func validatedCustomName(_ customSingleName: String?) -> Result<String?, FileOpError> {
+        guard let raw = customSingleName else { return .success(nil) }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .success(nil) }
+        guard isValidItemName(trimmed) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.invalidLinkName",
+                        defaultValue: "Link name cannot be empty or contain path separators"
+                    )
+                )
+            )
+        }
+        return .success(trimmed)
+    }
+
+    public static func makeAlias(_ entry: FileEntry) -> Result<URL, FileOpError> {
         let parent = entry.url.deletingLastPathComponent()
-        let linkURL = uniqueCopyName(parent, entry.name, fm)
+        let batch = makeAliases([entry], in: parent)
+        if let created = batch.created.first {
+            return .success(created)
+        }
+        return .failure(
+            FileOpError(
+                message: batch.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.aliasCreateFailed", defaultValue: "Failed to create alias")
+            )
+        )
+    }
+
+    public static func makeAliases(
+        _ entries: [FileEntry],
+        in destinationDirectory: URL,
+        customSingleName: String? = nil
+    ) -> LinkBatchResult {
+        let fm = FileManager.default
+        if let destErr = validateDestinationDirectory(destinationDirectory, fm: fm) {
+            let failures = entries.map { LinkItemFailure(entryName: $0.name, sourceURL: $0.url, reason: destErr.message) }
+            return LinkBatchResult(created: [], failures: failures)
+        }
+        let customName: String?
+        if entries.count == 1 {
+            switch validatedCustomName(customSingleName) {
+            case .success(let name):
+                customName = name
+            case .failure(let err):
+                return LinkBatchResult(
+                    created: [],
+                    failures: [LinkItemFailure(entryName: entries[0].name, sourceURL: entries[0].url, reason: err.message)]
+                )
+            }
+        } else {
+            customName = nil
+        }
+
+        var created: [URL] = []
+        var failures: [LinkItemFailure] = []
+        for entry in entries {
+            guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.linkLocalOnly",
+                            defaultValue: "Links can only be created for local folders and files"
+                        )
+                    )
+                )
+                continue
+            }
+            let sameParent = isSameDirectory(entry.url.deletingLastPathComponent(), destinationDirectory)
+            let desiredName: String
+            if let customName {
+                desiredName = customName
+            } else if sameParent {
+                desiredName = String(
+                    format: GotooL10n.text("fileService.aliasNameFormat", defaultValue: "%@ alias"),
+                    entry.name
+                )
+            } else {
+                desiredName = entry.name
+            }
+            let aliasURL = uniqueTarget(destinationDirectory, desiredName, fm)
+            do {
+                let bookmark = try entry.url.bookmarkData(
+                    options: [.suitableForBookmarkFile],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+                try URL.writeBookmarkData(bookmark, to: aliasURL)
+                created.append(aliasURL)
+            } catch {
+                failures.append(
+                    LinkItemFailure(entryName: entry.name, sourceURL: entry.url, reason: FileOpError.from(error).message)
+                )
+            }
+        }
+        return LinkBatchResult(created: created, failures: failures)
+    }
+
+    public static func makeSymbolicLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        let parent = entry.url.deletingLastPathComponent()
+        let batch = makeSymbolicLinks([entry], in: parent, customSingleName: nil, useRelativePath: false)
+        if let created = batch.created.first {
+            return .success(created)
+        }
+        return .failure(
+            FileOpError(
+                message: batch.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.symlinkCreateFailed", defaultValue: "Failed to create symbolic link")
+            )
+        )
+    }
+
+    public static func makeSymbolicLinks(
+        _ entries: [FileEntry],
+        in destinationDirectory: URL,
+        customSingleName: String? = nil,
+        useRelativePath: Bool = false
+    ) -> LinkBatchResult {
+        let fm = FileManager.default
+        if let destErr = validateDestinationDirectory(destinationDirectory, fm: fm) {
+            let failures = entries.map { LinkItemFailure(entryName: $0.name, sourceURL: $0.url, reason: destErr.message) }
+            return LinkBatchResult(created: [], failures: failures)
+        }
+        let customName: String?
+        if entries.count == 1 {
+            switch validatedCustomName(customSingleName) {
+            case .success(let name):
+                customName = name
+            case .failure(let err):
+                return LinkBatchResult(
+                    created: [],
+                    failures: [LinkItemFailure(entryName: entries[0].name, sourceURL: entries[0].url, reason: err.message)]
+                )
+            }
+        } else {
+            customName = nil
+        }
+
+        var created: [URL] = []
+        var failures: [LinkItemFailure] = []
+        for entry in entries {
+            guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.linkLocalOnly",
+                            defaultValue: "Links can only be created for local folders and files"
+                        )
+                    )
+                )
+                continue
+            }
+            let sameParent = isSameDirectory(entry.url.deletingLastPathComponent(), destinationDirectory)
+            let desiredName: String
+            if let customName {
+                desiredName = customName
+            } else if sameParent {
+                desiredName = String(
+                    format: GotooL10n.text("fileService.symlinkNameFormat", defaultValue: "%@ symlink"),
+                    entry.name
+                )
+            } else {
+                desiredName = entry.name
+            }
+            let linkURL = uniqueTarget(destinationDirectory, desiredName, fm)
+            let destinationPath =
+                useRelativePath
+                ? relativeSymlinkDestination(from: destinationDirectory, to: entry.url)
+                : entry.url.standardizedFileURL.path
+            do {
+                try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: destinationPath)
+                created.append(linkURL)
+            } catch {
+                failures.append(
+                    LinkItemFailure(entryName: entry.name, sourceURL: entry.url, reason: FileOpError.from(error).message)
+                )
+            }
+        }
+        return LinkBatchResult(created: created, failures: failures)
+    }
+
+    public static func makeHardLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        let parent = entry.url.deletingLastPathComponent()
+        let batch = makeHardLinks([entry], in: parent, customSingleName: nil)
+        if let created = batch.created.first {
+            return .success(created)
+        }
+        return .failure(
+            FileOpError(
+                message: batch.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.hardlinkCreateFailed", defaultValue: "Failed to create hard link")
+            )
+        )
+    }
+
+    public static func makeHardLinks(
+        _ entries: [FileEntry],
+        in destinationDirectory: URL,
+        customSingleName: String? = nil
+    ) -> LinkBatchResult {
+        let fm = FileManager.default
+        if let destErr = validateDestinationDirectory(destinationDirectory, fm: fm) {
+            let failures = entries.map { LinkItemFailure(entryName: $0.name, sourceURL: $0.url, reason: destErr.message) }
+            return LinkBatchResult(created: [], failures: failures)
+        }
+        let customName: String?
+        if entries.count == 1 {
+            switch validatedCustomName(customSingleName) {
+            case .success(let name):
+                customName = name
+            case .failure(let err):
+                return LinkBatchResult(
+                    created: [],
+                    failures: [LinkItemFailure(entryName: entries[0].name, sourceURL: entries[0].url, reason: err.message)]
+                )
+            }
+        } else {
+            customName = nil
+        }
+
+        var created: [URL] = []
+        var failures: [LinkItemFailure] = []
+        for entry in entries {
+            guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.linkLocalOnly",
+                            defaultValue: "Links can only be created for local folders and files"
+                        )
+                    )
+                )
+                continue
+            }
+            guard !entry.isDirectory else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.hardlinkDirectoryUnsupported",
+                            defaultValue: "macOS does not support creating hard links to folders"
+                        )
+                    )
+                )
+                continue
+            }
+            guard isOnSameVolume(entry.url, destinationDirectory) else {
+                failures.append(
+                    LinkItemFailure(
+                        entryName: entry.name,
+                        sourceURL: entry.url,
+                        reason: GotooL10n.text(
+                            "fileOp.error.hardlinkCrossVolumeUnsupported",
+                            defaultValue: "Hard links cannot span different volumes"
+                        )
+                    )
+                )
+                continue
+            }
+            let sameParent = isSameDirectory(entry.url.deletingLastPathComponent(), destinationDirectory)
+            let linkURL: URL
+            if let customName {
+                linkURL = uniqueTarget(destinationDirectory, customName, fm)
+            } else if sameParent {
+                linkURL = uniqueCopyName(destinationDirectory, entry.name, fm)
+            } else {
+                linkURL = uniqueTarget(destinationDirectory, entry.name, fm)
+            }
+            do {
+                try fm.linkItem(at: entry.url, to: linkURL)
+                created.append(linkURL)
+            } catch let nsError as NSError {
+                let isCrossDevice =
+                    (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EXDEV))
+                    || ((nsError.userInfo[NSUnderlyingErrorKey] as? NSError).map {
+                        $0.domain == NSPOSIXErrorDomain && $0.code == Int(EXDEV)
+                    } ?? false)
+                let reason =
+                    isCrossDevice
+                    ? GotooL10n.text(
+                        "fileOp.error.hardlinkCrossVolumeUnsupported",
+                        defaultValue: "Hard links cannot span different volumes"
+                    )
+                    : FileOpError.from(nsError).message
+                failures.append(LinkItemFailure(entryName: entry.name, sourceURL: entry.url, reason: reason))
+            }
+        }
+        return LinkBatchResult(created: created, failures: failures)
+    }
+
+    /// Atomically retargets an existing symbolic link by creating a temporary symlink in the same
+    /// parent directory and replacing the original link with POSIX `rename(2)`.
+    public static func retargetSymbolicLink(at linkURL: URL, to newTarget: String) -> Result<SymlinkRetargetRecord, FileOpError> {
+        guard linkURL.isFileURL else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.linkLocalOnly",
+                        defaultValue: "Links can only be created for local folders and files"
+                    )
+                )
+            )
+        }
+        guard !newTarget.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.symlinkTargetEmpty",
+                        defaultValue: "Symlink target path cannot be empty"
+                    )
+                )
+            )
+        }
+
+        let linkPath = linkURL.path
+        var st = stat()
+        guard lstat(linkPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileOp.error.notASymbolicLink",
+                        defaultValue: "Selected item is not a symbolic link"
+                    )
+                )
+            )
+        }
+
+        let fm = FileManager.default
+        let previousTarget: String
         do {
-            try fm.linkItem(at: entry.url, to: linkURL)
-            return .success(linkURL)
+            previousTarget = try fm.destinationOfSymbolicLink(atPath: linkPath)
         } catch {
             return .failure(FileOpError.from(error))
         }
+
+        if previousTarget == newTarget {
+            return .success(SymlinkRetargetRecord(linkURL: linkURL, previousTarget: previousTarget, updatedTarget: newTarget))
+        }
+
+        let parentDir = linkURL.deletingLastPathComponent()
+        let tempURL = parentDir.appendingPathComponent(".gotoo-retarget-\(UUID().uuidString).tmp", isDirectory: false)
+        do {
+            try fm.createSymbolicLink(atPath: tempURL.path, withDestinationPath: newTarget)
+        } catch {
+            return .failure(FileOpError.from(error))
+        }
+
+        if Darwin.rename(tempURL.path, linkPath) != 0 {
+            let errCode = errno
+            try? fm.removeItem(at: tempURL)
+            let posixErr = NSError(domain: NSPOSIXErrorDomain, code: Int(errCode))
+            return .failure(FileOpError.from(posixErr))
+        }
+
+        return .success(SymlinkRetargetRecord(linkURL: linkURL, previousTarget: previousTarget, updatedTarget: newTarget))
     }
 
     public static func toggleExecutable(_ entry: FileEntry) -> Result<Bool, FileOpError> {

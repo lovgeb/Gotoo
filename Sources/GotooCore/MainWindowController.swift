@@ -18984,38 +18984,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .moveToOtherPane: transferToOtherPane(from: pid, isMove: true)
         case .duplicate: duplicateSelected()
         case .makeAlias:
-            if let f = sel.first {
-                switch FileService.makeAlias(f) {
-                case .success(let created):
-                    state.undoService.record(.createdCopies([created], label: "制作替身 \(created.lastPathComponent)"))
-                    state.setStatus("已创建替身：\(created.lastPathComponent)", severity: .success)
-                    refresh()
-                case .failure(let err):
-                    state.setStatus(err.message, severity: .error)
-                }
-            }
+            makeAliasSelected(entries: sel, fromPaneID: pid)
         case .makeSymlink:
-            if let f = sel.first {
-                switch FileService.makeSymbolicLink(f) {
-                case .success(let created):
-                    state.undoService.record(.createdCopies([created], label: "制作符号链接 \(created.lastPathComponent)"))
-                    state.setStatus("已创建符号链接：\(created.lastPathComponent)", severity: .success)
-                    refresh()
-                case .failure(let err):
-                    state.setStatus(err.message, severity: .error)
-                }
-            }
+            showLinkCreationSheet(kind: .symlink, entries: sel, fromPaneID: pid)
         case .makeHardlink:
-            if let f = sel.first {
-                switch FileService.makeHardLink(f) {
-                case .success(let created):
-                    state.undoService.record(.createdCopies([created], label: "制作硬链接 \(created.lastPathComponent)"))
-                    state.setStatus("已创建硬链接：\(created.lastPathComponent)", severity: .success)
-                    refresh()
-                case .failure(let err):
-                    state.setStatus(err.message, severity: .error)
-                }
-            }
+            showLinkCreationSheet(kind: .hardlink, entries: sel, fromPaneID: pid)
+        case .editSymlinkTarget:
+            showEditSymlinkTargetSheet(entry: sel.first, fromPaneID: pid)
         case .toggleExecutable:
             if let f = sel.first {
                 switch FileService.toggleExecutable(f) {
@@ -19714,6 +19689,370 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
             state.setStatus(openedStatus, severity: .success)
         }
+    }
+
+    internal func resolveOppositeLocalDirectory(fromPaneID paneID: UUID? = nil) -> URL? {
+        guard let tab = state.activeTab, tab.isMultiPane else { return nil }
+        let panes = tab.visiblePanes
+        let sourcePaneID = paneID ?? state.activePane?.id
+        guard panes.count >= 2,
+            let sourcePaneID,
+            let srcIdx = panes.firstIndex(where: { $0.id == sourcePaneID })
+        else {
+            return nil
+        }
+        let other = panes[(srcIdx + 1) % panes.count]
+        guard other.activeServerID == nil,
+            other.activeCloudAccountID == nil,
+            !other.isBrowsingArchive,
+            other.currentURL.isFileURL
+        else {
+            return nil
+        }
+        return other.currentURL
+    }
+
+    private func paneForLinkAction(paneID: UUID?) -> PaneState? {
+        if let paneID, let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) {
+            return pane
+        }
+        return state.activePane
+    }
+
+    public func makeAliasSelected(entries overrideEntries: [FileEntry]? = nil, fromPaneID paneID: UUID? = nil) {
+        let pane = paneForLinkAction(paneID: paneID)
+        if let pane, !pane.isLocalDirectoryPane {
+            state.setStatus(
+                GotooL10n.text(
+                    "link.status.remoteOrArchiveUnsupported",
+                    defaultValue: "Links are only supported in local folders"
+                ),
+                severity: .info
+            )
+            return
+        }
+        let rawEntries = overrideEntries ?? activeSelection
+        guard !rawEntries.isEmpty else { return }
+        let localEntries = rawEntries.filter { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+        guard !localEntries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "link.status.remoteOrArchiveUnsupported",
+                    defaultValue: "Links are only supported in local folders"
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        let oppositeDir = resolveOppositeLocalDirectory(fromPaneID: pane?.id ?? paneID)
+        let destinationDir = oppositeDir ?? localEntries[0].url.deletingLastPathComponent()
+        let sourceParentDir = localEntries[0].url.deletingLastPathComponent()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                FileService.makeAliases(localEntries, in: destinationDir)
+            }.value
+            guard !result.created.isEmpty else {
+                let errMsg =
+                    result.failures.first?.reason
+                    ?? GotooL10n.text("fileOp.error.aliasCreateFailed", defaultValue: "Failed to create alias")
+                self.state.setStatus(errMsg, severity: .error)
+                return
+            }
+
+            let undoLabel =
+                result.created.count == 1
+                ? String(
+                    format: GotooL10n.text("undo.label.makeAliasSingle", defaultValue: "Make Alias (%@)"),
+                    result.created[0].lastPathComponent
+                )
+                : String(
+                    format: GotooL10n.text("undo.label.makeAliasBatch", defaultValue: "Make %d Aliases"),
+                    result.created.count
+                )
+            self.state.undoService.record(.createdCopies(result.created, label: undoLabel))
+            self.reportLinkBatchStatus(kindLabel: .alias, result: result)
+            self.reloadVisiblePanesMatching(url: destinationDir)
+            if destinationDir.standardizedFileURL.path != sourceParentDir.standardizedFileURL.path {
+                self.reloadVisiblePanesMatching(url: sourceParentDir)
+            }
+        }
+    }
+
+    public func showLinkCreationSheet(
+        kind: LinkCreationWindowController.LinkKind,
+        entries overrideEntries: [FileEntry]? = nil,
+        fromPaneID paneID: UUID? = nil
+    ) {
+        let pane = paneForLinkAction(paneID: paneID)
+        if let pane, !pane.isLocalDirectoryPane {
+            state.setStatus(
+                GotooL10n.text(
+                    "link.status.remoteOrArchiveUnsupported",
+                    defaultValue: "Links are only supported in local folders"
+                ),
+                severity: .info
+            )
+            return
+        }
+        let rawEntries = overrideEntries ?? activeSelection
+        guard !rawEntries.isEmpty else { return }
+        let localEntries = rawEntries.filter { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+        guard !localEntries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "link.status.remoteOrArchiveUnsupported",
+                    defaultValue: "Links are only supported in local folders"
+                ),
+                severity: .info
+            )
+            return
+        }
+        if kind == .hardlink && !localEntries.contains(where: { !$0.isDirectory }) {
+            state.setStatus(
+                GotooL10n.text(
+                    "fileOp.error.hardlinkDirectoryUnsupported",
+                    defaultValue: "macOS does not support creating hard links to folders"
+                ),
+                severity: .error
+            )
+            return
+        }
+
+        let oppositeDir = resolveOppositeLocalDirectory(fromPaneID: pane?.id ?? paneID)
+        let sourceParentDir = localEntries[0].url.deletingLastPathComponent()
+        let defaultDest = oppositeDir ?? sourceParentDir
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let submission = await LinkCreationWindowController.presentSheet(
+                in: self.window,
+                mode: .create(
+                    kind: kind,
+                    sources: localEntries,
+                    defaultDestination: defaultDest,
+                    isOppositePaneDefault: oppositeDir != nil
+                )
+            )
+            guard case .create(let submittedKind, let destinationDir, let customSingleName, let useRelativePath) = submission else {
+                return
+            }
+
+            let result = await Task.detached(priority: .userInitiated) {
+                switch submittedKind {
+                case .symlink:
+                    return FileService.makeSymbolicLinks(
+                        localEntries,
+                        in: destinationDir,
+                        customSingleName: customSingleName,
+                        useRelativePath: useRelativePath
+                    )
+                case .hardlink:
+                    return FileService.makeHardLinks(
+                        localEntries,
+                        in: destinationDir,
+                        customSingleName: customSingleName
+                    )
+                }
+            }.value
+
+            if !result.created.isEmpty {
+                let undoLabel: String
+                switch submittedKind {
+                case .symlink:
+                    undoLabel =
+                        result.created.count == 1
+                        ? String(
+                            format: GotooL10n.text("undo.label.makeSymlinkSingle", defaultValue: "Make Symlink (%@)"),
+                            result.created[0].lastPathComponent
+                        )
+                        : String(
+                            format: GotooL10n.text("undo.label.makeSymlinkBatch", defaultValue: "Make %d Symlinks"),
+                            result.created.count
+                        )
+                case .hardlink:
+                    undoLabel =
+                        result.created.count == 1
+                        ? String(
+                            format: GotooL10n.text("undo.label.makeHardlinkSingle", defaultValue: "Make Hardlink (%@)"),
+                            result.created[0].lastPathComponent
+                        )
+                        : String(
+                            format: GotooL10n.text("undo.label.makeHardlinkBatch", defaultValue: "Make %d Hardlinks"),
+                            result.created.count
+                        )
+                }
+                self.state.undoService.record(.createdCopies(result.created, label: undoLabel))
+            }
+
+            let statusKind: LinkStatusKind = (submittedKind == .symlink) ? .symlink : .hardlink
+            self.reportLinkBatchStatus(kindLabel: statusKind, result: result)
+            self.reloadVisiblePanesMatching(url: destinationDir)
+            if destinationDir.standardizedFileURL.path != sourceParentDir.standardizedFileURL.path {
+                self.reloadVisiblePanesMatching(url: sourceParentDir)
+            }
+        }
+    }
+
+    public func showEditSymlinkTargetSheet(entry overrideEntry: FileEntry? = nil, fromPaneID paneID: UUID? = nil) {
+        let pane = paneForLinkAction(paneID: paneID)
+        if let pane, !pane.isLocalDirectoryPane {
+            state.setStatus(
+                GotooL10n.text(
+                    "link.status.remoteOrArchiveUnsupported",
+                    defaultValue: "Links are only supported in local folders"
+                ),
+                severity: .info
+            )
+            return
+        }
+        guard let targetEntry = overrideEntry ?? activeSelection.first else { return }
+        guard !targetEntry.isRemote, !targetEntry.isArchiveMember, targetEntry.url.isFileURL else {
+            state.setStatus(
+                GotooL10n.text(
+                    "link.status.remoteOrArchiveUnsupported",
+                    defaultValue: "Links are only supported in local folders"
+                ),
+                severity: .info
+            )
+            return
+        }
+        guard targetEntry.isSymlink else {
+            state.setStatus(
+                GotooL10n.text(
+                    "fileOp.error.notASymbolicLink",
+                    defaultValue: "Selected item is not a symbolic link"
+                ),
+                severity: .error
+            )
+            return
+        }
+
+        let currentTarget =
+            targetEntry.symlinkTarget
+            ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: targetEntry.url.path))
+            ?? ""
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let submission = await LinkCreationWindowController.presentSheet(
+                in: self.window,
+                mode: .retarget(entry: targetEntry, currentTarget: currentTarget)
+            )
+            guard case .retarget(let newTargetPath, let useRelativePath) = submission else {
+                return
+            }
+
+            let linkURL = targetEntry.url
+            let linkParent = linkURL.deletingLastPathComponent()
+            let finalTarget = FileService.resolvedSymlinkDestination(
+                targetPath: newTargetPath,
+                linkParentDirectory: linkParent,
+                useRelativePath: useRelativePath
+            )
+            let result = await Task.detached(priority: .userInitiated) {
+                FileService.retargetSymbolicLink(at: linkURL, to: finalTarget)
+            }.value
+
+            switch result {
+            case .success(let record):
+                let undoLabel = String(
+                    format: GotooL10n.text("undo.label.retargetSymlink", defaultValue: "Update Symlink Target (%@)"),
+                    targetEntry.name
+                )
+                self.state.undoService.record(.symlinkRetargets([record], label: undoLabel))
+                let statusMsg = String(
+                    format: GotooL10n.text("link.status.retargetSuccess", defaultValue: "Updated symlink target: %@ → %@"),
+                    targetEntry.name,
+                    record.updatedTarget
+                )
+                self.state.setStatus(statusMsg, severity: .success)
+                self.reloadVisiblePanesMatching(url: linkParent)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private enum LinkStatusKind {
+        case alias
+        case symlink
+        case hardlink
+    }
+
+    private func reportLinkBatchStatus(kindLabel: LinkStatusKind, result: FileService.LinkBatchResult) {
+        if result.created.isEmpty {
+            let fallback: String
+            switch kindLabel {
+            case .alias:
+                fallback = GotooL10n.text("fileOp.error.aliasCreateFailed", defaultValue: "Failed to create alias")
+            case .symlink:
+                fallback = GotooL10n.text("fileOp.error.symlinkCreateFailed", defaultValue: "Failed to create symbolic link")
+            case .hardlink:
+                fallback = GotooL10n.text("fileOp.error.hardlinkCreateFailed", defaultValue: "Failed to create hard link")
+            }
+            let message = result.failures.isEmpty ? fallback : result.failureSummary
+            state.setStatus(message, severity: .error)
+            return
+        }
+
+        if result.failures.isEmpty {
+            let message: String
+            if result.created.count == 1 {
+                let name = result.created[0].lastPathComponent
+                switch kindLabel {
+                case .alias:
+                    message = String(
+                        format: GotooL10n.text("link.status.aliasCreatedSingle", defaultValue: "Created alias: %@"),
+                        name
+                    )
+                case .symlink:
+                    message = String(
+                        format: GotooL10n.text("link.status.symlinkCreatedSingle", defaultValue: "Created symlink: %@"),
+                        name
+                    )
+                case .hardlink:
+                    message = String(
+                        format: GotooL10n.text("link.status.hardlinkCreatedSingle", defaultValue: "Created hard link: %@"),
+                        name
+                    )
+                }
+            } else {
+                switch kindLabel {
+                case .alias:
+                    message = String(
+                        format: GotooL10n.text("link.status.aliasCreatedBatch", defaultValue: "Created %d aliases"),
+                        result.created.count
+                    )
+                case .symlink:
+                    message = String(
+                        format: GotooL10n.text("link.status.symlinkCreatedBatch", defaultValue: "Created %d symlinks"),
+                        result.created.count
+                    )
+                case .hardlink:
+                    message = String(
+                        format: GotooL10n.text("link.status.hardlinkCreatedBatch", defaultValue: "Created %d hard links"),
+                        result.created.count
+                    )
+                }
+            }
+            state.setStatus(message, severity: .success)
+            return
+        }
+
+        let firstReason = result.failures.first.map { "\($0.entryName): \($0.reason)" } ?? ""
+        let partialMessage = String(
+            format: GotooL10n.text(
+                "link.status.batchPartial",
+                defaultValue: "Created %d link(s), skipped %d (%@)"
+            ),
+            result.created.count,
+            result.failures.count,
+            firstReason
+        )
+        state.setStatus(partialMessage, severity: .info)
     }
 
     internal func resolveOtherPaneCompareTarget(for entry: FileEntry, fromPaneID paneID: UUID) -> URL? {

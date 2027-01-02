@@ -1387,6 +1387,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let ownerName: String?
     public let groupName: String?
     public let symlinkTarget: String?
+    public let isBrokenSymlink: Bool
     public let remoteMD5Checksum: String?
 
     public init(
@@ -1415,6 +1416,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         ownerName: String? = nil,
         groupName: String? = nil,
         symlinkTarget: String? = nil,
+        isBrokenSymlink: Bool = false,
         remoteMD5Checksum: String? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
@@ -1450,6 +1452,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.ownerName = ownerName
         self.groupName = groupName
         self.symlinkTarget = symlinkTarget
+        self.isBrokenSymlink = isBrokenSymlink
         self.remoteMD5Checksum = Self.normalizedMD5Hex(remoteMD5Checksum)
     }
 
