@@ -2455,10 +2455,9 @@ struct CloudAndDrivesTests {
         preview.setEntries([largeCloudEntry])
         preview.layoutSubtreeIfNeeded()
         #expect(dlPreviewBtn?.isHidden == true)
-        let expectedLargeHint = GotooL10n.format(
+        let expectedLargeHint = GotooL10n.text(
             "preview.cloud.largeFilePrompt",
-            defaultValue: "File is large (%@). Right-click to download locally",
-            largeCloudEntry.formattedSize
+            defaultValue: "File is too large to preview — double-click or right-click to download"
         )
         let largeHintVisible = findSubviews(ofType: NSTextField.self, in: preview)
             .contains(where: { $0.stringValue == expectedLargeHint && isEffectivelyVisible($0, within: preview) })

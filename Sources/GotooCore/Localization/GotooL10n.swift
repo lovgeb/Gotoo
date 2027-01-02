@@ -10,6 +10,15 @@ public enum GotooL10n: Sendable {
         String(localized: key, defaultValue: defaultValue, bundle: .module, comment: comment)
     }
 
+    public static func format(
+        _ key: StaticString,
+        defaultValue: String.LocalizationValue,
+        comment: StaticString = "",
+        _ args: CVarArg...
+    ) -> String {
+        String(format: text(key, defaultValue: defaultValue, comment: comment), arguments: args)
+    }
+
     private struct XCStringsCatalog: Decodable {
         struct Entry: Decodable {
             let localizations: [String: Localization]?
@@ -58,6 +67,15 @@ public enum GotooL10n: Sendable {
             return value
         }
         return Bundle.module.localizedString(forKey: key, value: nil, table: "Localizable")
+    }
+
+    /// Resolves and formats a localization key against a specific language `.lproj` bundle (e.g. `"en"` or `"zh-Hans"`).
+    public static func format(
+        _ key: String,
+        localeIdentifier: String,
+        _ args: CVarArg...
+    ) -> String {
+        String(format: text(key, localeIdentifier: localeIdentifier), arguments: args)
     }
 
     /// Normalizes a BCP-47 locale identifier into Gotoo's supported app locales (`"en"` or `"zh-Hans"`).
