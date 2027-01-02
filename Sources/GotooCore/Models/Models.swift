@@ -1967,13 +1967,39 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var iconName: String
     public var kind: SavedBookmarkKind
     public var webURL: String?
-    public var collectionID: UUID?
+    public var collectionIDs: [UUID]
+    public var hasCustomTitle: Bool
     public var isStarred: Bool
     public var tags: [String]
     public var linkMetadata: WebLinkMetadata?
     public var linkedHubID: UUID?
     public var createdAt: Date?
     public var updatedAt: Date?
+
+    /// Primary collection compatibility property backed by `collectionIDs`.
+    public var collectionID: UUID? {
+        get { collectionIDs.first }
+        set {
+            if let newValue {
+                collectionIDs = [newValue]
+            } else {
+                collectionIDs = []
+            }
+        }
+    }
+
+    public static func deduplicatedCollectionIDs(_ ids: [UUID]) -> [UUID] {
+        var seen = Set<UUID>()
+        var result: [UUID] = []
+        for id in ids where seen.insert(id).inserted {
+            result.append(id)
+        }
+        return result
+    }
+
+    public func belongsToCollection(_ id: UUID) -> Bool {
+        collectionIDs.contains(id)
+    }
 
     public init(
         id: UUID = UUID(),
@@ -1983,6 +2009,8 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         kind: SavedBookmarkKind = .localFolder,
         webURL: String? = nil,
         collectionID: UUID? = nil,
+        collectionIDs: [UUID]? = nil,
+        hasCustomTitle: Bool = false,
         isStarred: Bool = false,
         tags: [String] = [],
         linkMetadata: WebLinkMetadata? = nil,
@@ -1996,7 +2024,12 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         self.iconName = iconName
         self.kind = kind
         self.webURL = webURL
-        self.collectionID = collectionID
+        var mergedCollections = collectionIDs ?? []
+        if let collectionID {
+            mergedCollections.insert(collectionID, at: 0)
+        }
+        self.collectionIDs = Self.deduplicatedCollectionIDs(mergedCollections)
+        self.hasCustomTitle = hasCustomTitle
         self.isStarred = isStarred
         self.tags = tags
         self.linkMetadata = linkMetadata
@@ -2006,7 +2039,9 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, createdAt, updatedAt
+        case id, title, path, iconName, kind, webURL
+        case collectionID, collectionIDs, hasCustomTitle
+        case isStarred, tags, linkMetadata, linkedHubID, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -2025,13 +2060,46 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         } else {
             kind = .localFolder
         }
-        collectionID = try c.decodeIfPresent(UUID.self, forKey: .collectionID)
+        let decodedCollectionIDs = try c.decodeIfPresent([UUID].self, forKey: .collectionIDs)
+        let legacyCollectionID = try c.decodeIfPresent(UUID.self, forKey: .collectionID)
+        if let decodedCollectionIDs {
+            if decodedCollectionIDs.isEmpty, let legacyCollectionID {
+                collectionIDs = [legacyCollectionID]
+            } else {
+                collectionIDs = Self.deduplicatedCollectionIDs(decodedCollectionIDs)
+            }
+        } else if let legacyCollectionID {
+            collectionIDs = [legacyCollectionID]
+        } else {
+            collectionIDs = []
+        }
+        hasCustomTitle = try c.decodeIfPresent(Bool.self, forKey: .hasCustomTitle) ?? false
         isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
         linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(path, forKey: .path)
+        try c.encode(iconName, forKey: .iconName)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(webURL, forKey: .webURL)
+        let deduplicated = Self.deduplicatedCollectionIDs(collectionIDs)
+        try c.encodeIfPresent(deduplicated.first, forKey: .collectionID)
+        try c.encode(deduplicated, forKey: .collectionIDs)
+        try c.encode(hasCustomTitle, forKey: .hasCustomTitle)
+        try c.encode(isStarred, forKey: .isStarred)
+        try c.encode(tags, forKey: .tags)
+        try c.encodeIfPresent(linkMetadata, forKey: .linkMetadata)
+        try c.encodeIfPresent(linkedHubID, forKey: .linkedHubID)
+        try c.encodeIfPresent(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(updatedAt, forKey: .updatedAt)
     }
 
     public var effectiveContentType: BookmarkContentType {
@@ -2064,11 +2132,15 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var displayTitle: String {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasCustomTitle, !trimmedTitle.isEmpty {
+            return trimmedTitle
+        }
         if isWebLink, let metaTitle = linkMetadata?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !metaTitle.isEmpty {
             return metaTitle
         }
-        if !title.isEmpty {
-            return title
+        if !trimmedTitle.isEmpty {
+            return trimmedTitle
         }
         if let host = resolvedWebURL?.host, !host.isEmpty {
             return host
