@@ -1,4 +1,5 @@
 import AppKit
+import CoreSpotlight
 import UniformTypeIdentifiers
 
 /// 可测试模块入口：由 GotooApp 的 @main 调用。
@@ -77,6 +78,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
     private var pendingDropletUploadURLs: [URL] = []
+    private var pendingSpotlightIdentifiers: [String] = []
     private var dropletUploadDispatcher: DropletUploadDispatcher?
     private var hasFinishedLaunching = false
     private var isConfirmingTermination = false
@@ -84,8 +86,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     internal var replyToApplicationShouldTerminateOverrideForTesting: ((Bool) -> Void)?
     internal var pendingTerminationTaskForTesting: Task<Void, Never>?
     internal var onHandleDropletUploadURLForTesting: ((URL) -> Void)?
+    internal var destinationRouterForTesting: SystemDestinationRouter?
+    internal var isWarmLaunchOverrideForTesting: Bool?
     internal var pendingExternalOpenURLsForTesting: [URL] { pendingExternalOpenURLs }
     internal var pendingDropletUploadURLsForTesting: [URL] { pendingDropletUploadURLs }
+    internal var pendingSpotlightIdentifiersForTesting: [String] { pendingSpotlightIdentifiers }
 
     internal func setMainControllerForTesting(_ controller: MainWindowController?) {
         mainController = controller
@@ -218,6 +223,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             pendingDropletUploadURLs.removeAll()
             dispatchDropletUploadURLs(dropletURLs)
         }
+        replayPendingSpotlightIdentifiers()
 
         if let snapshotPrefix = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] {
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
@@ -226,6 +232,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             let didPresentRecovery = presentSettingsRecoveryAlertIfNeeded()
             presentWelcomeWindowIfNeeded(didPresentSettingsRecovery: didPresentRecovery)
             configureAndStartSyncletScheduler()
+            SystemIntegrationService.shared.spotlightCoordinator.syncAll(from: state.settings, immediate: true)
         }
     }
 
@@ -350,6 +357,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             controller.openExternalURLs(fileURLs)
         } else {
             pendingExternalOpenURLs.append(contentsOf: fileURLs)
+        }
+    }
+
+    public func application(
+        _ application: NSApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        guard userActivity.activityType == CSSearchableItemActionType,
+            let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+            SpotlightItemIdentifier.parse(identifier) != nil
+        else {
+            return false
+        }
+        let isWarm =
+            isWarmLaunchOverrideForTesting
+            ?? (hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil)
+        if isWarm {
+            let router = destinationRouterForTesting ?? SystemDestinationRouter.shared
+            return router.openSpotlightIdentifier(identifier)
+        } else {
+            pendingSpotlightIdentifiers.append(identifier)
+            return true
+        }
+    }
+
+    internal func replayPendingSpotlightIdentifiers() {
+        guard !pendingSpotlightIdentifiers.isEmpty else { return }
+        let identifiers = pendingSpotlightIdentifiers
+        pendingSpotlightIdentifiers.removeAll()
+        let router = destinationRouterForTesting ?? SystemDestinationRouter.shared
+        for identifier in identifiers {
+            _ = router.openSpotlightIdentifier(identifier)
         }
     }
 

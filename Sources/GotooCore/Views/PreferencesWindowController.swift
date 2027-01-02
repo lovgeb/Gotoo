@@ -2336,13 +2336,61 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 title: GotooL10n.text("prefs.general.shortcutsApp.title", defaultValue: "Apple Shortcuts & Siri"),
                 subtitle: GotooL10n.text(
                     "prefs.general.shortcutsApp.sub",
-                    defaultValue: "Use Open Workspace, Open Folder, New Workspace, Add Files to Stash, and Open Dedupe Studio in macOS Shortcuts"
+                    defaultValue: "Use Workspaces, Folders, Stash, Dedupe Studio, Smart Clean, Bookmark Collections, and Saved Links actions in macOS Shortcuts"
                 ),
                 buttons: [openShortcutsAppBtn]
             )
         )
 
         y = addSettingGroup(menuBarRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.spotlight", defaultValue: "Spotlight Search"),
+            to: doc, x: cardX, y: y, width: cardW, theme: theme
+        )
+        let spotlightRows: [SettingRow] = [
+            .toggle(
+                title: GotooL10n.text("prefs.general.spotlight.workspacesTitle", defaultValue: "Index Workspaces in Spotlight"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.spotlight.workspacesSub",
+                    defaultValue: "Search and launch saved Gotoo workspaces directly from macOS Spotlight"
+                ),
+                isOn: settings.spotlightIndexWorkspaces
+            ) { nextState in
+                AppState.shared.updateSettings { $0.spotlightIndexWorkspaces = nextState }
+            },
+            .toggle(
+                title: GotooL10n.text("prefs.general.spotlight.projectHubsTitle", defaultValue: "Index Project Hubs in Spotlight"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.spotlight.projectHubsSub",
+                    defaultValue: "Search and open active Project Hubs from Spotlight (archived hubs are excluded)"
+                ),
+                isOn: settings.spotlightIndexProjectHubs
+            ) { nextState in
+                AppState.shared.updateSettings { $0.spotlightIndexProjectHubs = nextState }
+            },
+            .toggle(
+                title: GotooL10n.text("prefs.general.spotlight.bookmarkCollectionsTitle", defaultValue: "Index Bookmark Collections in Spotlight"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.spotlight.bookmarkCollectionsSub",
+                    defaultValue: "Search and jump straight to Gotoo bookmark collections from Spotlight"
+                ),
+                isOn: settings.spotlightIndexBookmarkCollections
+            ) { nextState in
+                AppState.shared.updateSettings { $0.spotlightIndexBookmarkCollections = nextState }
+            },
+            .toggle(
+                title: GotooL10n.text("prefs.general.spotlight.savedLinksTitle", defaultValue: "Index Saved Links in Spotlight"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.spotlight.savedLinksSub",
+                    defaultValue: "Search saved web bookmarks in Spotlight and open them in your default browser"
+                ),
+                isOn: settings.spotlightIndexSavedLinks
+            ) { nextState in
+                AppState.shared.updateSettings { $0.spotlightIndexSavedLinks = nextState }
+            },
+        ]
+        y = addSettingGroup(spotlightRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
             GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"), to: doc, x: cardX, y: y, width: cardW,
