@@ -95,9 +95,38 @@ public struct UtilityWindowScaledLayout: Sendable {
 public final class FileInfoWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public struct RemotePermissionContext: Sendable {
+        public typealias ApplyPermissionsHandler = @Sendable (
+            _ mode: Int,
+            _ recursive: Bool,
+            _ scope: RemoteRecursiveScope,
+            _ addDirectoryExecuteBit: Bool
+        ) async -> OpResult
+        public typealias ApplyOwnershipHandler = @Sendable (
+            _ owner: String?,
+            _ group: String?,
+            _ recursive: Bool,
+            _ scope: RemoteRecursiveScope
+        ) async -> OpResult
+
         public let serverKind: ServerProtocolKind
         public let supportsRecursiveChmod: Bool
-        public let onApplyPermissions: @Sendable (_ mode: Int, _ recursive: Bool) async -> OpResult
+        public let supportsOwnershipChange: Bool
+        public let onApplyPermissions: ApplyPermissionsHandler
+        public let onApplyOwnership: ApplyOwnershipHandler?
+
+        public init(
+            serverKind: ServerProtocolKind,
+            supportsRecursiveChmod: Bool,
+            supportsOwnershipChange: Bool = false,
+            onApplyPermissions: @escaping ApplyPermissionsHandler,
+            onApplyOwnership: ApplyOwnershipHandler? = nil
+        ) {
+            self.serverKind = serverKind
+            self.supportsRecursiveChmod = supportsRecursiveChmod
+            self.supportsOwnershipChange = supportsOwnershipChange
+            self.onApplyPermissions = onApplyPermissions
+            self.onApplyOwnership = onApplyOwnership
+        }
 
         public init(
             serverKind: ServerProtocolKind,
@@ -106,7 +135,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         ) {
             self.serverKind = serverKind
             self.supportsRecursiveChmod = supportsRecursiveChmod
-            self.onApplyPermissions = onApplyPermissions
+            self.supportsOwnershipChange = false
+            self.onApplyPermissions = { mode, recursive, _, _ in
+                await onApplyPermissions(mode, recursive)
+            }
+            self.onApplyOwnership = nil
         }
     }
 
@@ -238,6 +271,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     public var isChangeAllEnabled: Bool { changeAllBtn.isEnabled }
     public var isApplyEnclosedEnabled: Bool { applyEnclosedBtn.isEnabled }
     public var isPermissionsEditable: Bool { applyPermBtn.isEnabled }
+    public var isRemoteRecursiveOptionsVisibleForTesting: Bool { !remoteRecursiveScopeControl.isHidden }
+    public var isRemoteOwnershipSectionVisibleForTesting: Bool { !remoteOwnerField.isHidden }
+    public var isApplyOwnershipEnabledForTesting: Bool { applyOwnershipBtn.isEnabled }
+    public var isApplyOwnershipEnclosedEnabledForTesting: Bool { applyOwnershipEnclosedBtn.isEnabled }
+    public var selectedRemoteRecursiveScopeForTesting: RemoteRecursiveScope { selectedRemoteRecursiveScope }
+    public var isAddDirectoryExecuteBitCheckedForTesting: Bool { addDirExecuteCheck.isChecked }
+    public var displayedRemoteOwnerText: String { remoteOwnerField.stringValue }
+    public var displayedRemoteGroupText: String { remoteGroupField.stringValue }
     public var isCommentEditable: Bool { commentField.isEnabled }
     public var isTimestampsEditable: Bool { applyTimestampsBtn.isEnabled }
     public var isCreatedDatePickerEnabled: Bool { createdDatePicker.isEnabled }
@@ -369,6 +410,43 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private var permChecks: [[GotooPillButton]] = []
     private let octalLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
     private let permOctalField = GotooCapsuleTextField(frame: .zero)
+    private let remoteRecursiveScopeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileInfo.permissions.recursiveScope", defaultValue: "Scope"),
+        font: DesignTokens.fontSmall(11.5)
+    )
+    private let remoteRecursiveScopeControl = GotooSegmentedPill(
+        titles: [
+            GotooL10n.text("fileInfo.permissions.scopeAll", defaultValue: "All"),
+            GotooL10n.text("fileInfo.permissions.scopeFilesOnly", defaultValue: "Files Only"),
+            GotooL10n.text("fileInfo.permissions.scopeDirectoriesOnly", defaultValue: "Directories Only"),
+        ]
+    )
+    private let addDirExecuteCheck = GotooCheckBox(
+        title: GotooL10n.text("fileInfo.permissions.addDirExecute", defaultValue: "Add X to directories"),
+        isChecked: false
+    )
+    private let remoteOwnerLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileInfo.ownership.owner", defaultValue: "Owner"),
+        font: DesignTokens.fontSmall(11.5)
+    )
+    private let remoteOwnerField = GotooCapsuleTextField(frame: .zero)
+    private let remoteGroupLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileInfo.ownership.group", defaultValue: "Group"),
+        font: DesignTokens.fontSmall(11.5)
+    )
+    private let remoteGroupField = GotooCapsuleTextField(frame: .zero)
+    private let applyOwnershipBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.ownership.apply", defaultValue: "Apply Owner"),
+        style: .neutral
+    )
+    private let applyOwnershipEnclosedBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.ownership.applyEnclosed", defaultValue: "Apply Owner to Enclosed…"),
+        style: .neutral
+    )
+    private var showRemoteRecursiveOptions = false
+    private var showRemoteOwnershipSection = false
+    private var canApplyRemoteOwnershipEnclosed = false
+    private var isWritingOwnership = false
     private var currentSpecialBits: Int = 0
     private var isUpdatingOctalField = false
     private var isMixedPermissionsDisplay = false
@@ -683,6 +761,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         metadataTask = nil
         selectionGeneration &+= 1
         isWritingPermissions = false
+        isWritingOwnership = false
         isWritingComment = false
         isWritingLock = false
         isWritingHideExtension = false
@@ -1063,6 +1142,61 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         GotooAccessibilityHelpers.associateLabel(octalLabel, with: permOctalField)
         metadataContainer.addSubview(permOctalField)
 
+        secondaryLabels.append(remoteRecursiveScopeLabel)
+        remoteRecursiveScopeLabel.isHidden = true
+        metadataContainer.addSubview(remoteRecursiveScopeLabel)
+
+        remoteRecursiveScopeControl.selectedIndex = 0
+        remoteRecursiveScopeControl.isHidden = true
+        remoteRecursiveScopeControl.onSelect = { [weak self] _ in
+            self?.syncAddDirExecuteEnabledState()
+        }
+        GotooAccessibilityHelpers.associateLabel(remoteRecursiveScopeLabel, with: remoteRecursiveScopeControl)
+        metadataContainer.addSubview(remoteRecursiveScopeControl)
+
+        addDirExecuteCheck.isHidden = true
+        metadataContainer.addSubview(addDirExecuteCheck)
+
+        secondaryLabels.append(remoteOwnerLabel)
+        remoteOwnerLabel.isHidden = true
+        metadataContainer.addSubview(remoteOwnerLabel)
+
+        remoteOwnerField.font = DesignTokens.fontSmall(12)
+        remoteOwnerField.placeholderString = GotooL10n.text("fileInfo.ownership.ownerPlaceholder", defaultValue: "Name or UID")
+        remoteOwnerField.setAccessibilityLabel(GotooL10n.text("fileInfo.ownership.owner", defaultValue: "Owner"))
+        remoteOwnerField.onSubmit = { [weak self] _ in
+            self?.applyRemoteOwnership()
+        }
+        remoteOwnerField.isHidden = true
+        GotooAccessibilityHelpers.associateLabel(remoteOwnerLabel, with: remoteOwnerField)
+        metadataContainer.addSubview(remoteOwnerField)
+
+        secondaryLabels.append(remoteGroupLabel)
+        remoteGroupLabel.isHidden = true
+        metadataContainer.addSubview(remoteGroupLabel)
+
+        remoteGroupField.font = DesignTokens.fontSmall(12)
+        remoteGroupField.placeholderString = GotooL10n.text("fileInfo.ownership.groupPlaceholder", defaultValue: "Name or GID")
+        remoteGroupField.setAccessibilityLabel(GotooL10n.text("fileInfo.ownership.group", defaultValue: "Group"))
+        remoteGroupField.onSubmit = { [weak self] _ in
+            self?.applyRemoteOwnership()
+        }
+        remoteGroupField.isHidden = true
+        GotooAccessibilityHelpers.associateLabel(remoteGroupLabel, with: remoteGroupField)
+        metadataContainer.addSubview(remoteGroupField)
+
+        applyOwnershipEnclosedBtn.controlSize = .small
+        applyOwnershipEnclosedBtn.target = self
+        applyOwnershipEnclosedBtn.action = #selector(applyRemoteOwnershipToEnclosedItems)
+        applyOwnershipEnclosedBtn.isHidden = true
+        metadataContainer.addSubview(applyOwnershipEnclosedBtn)
+
+        applyOwnershipBtn.controlSize = .small
+        applyOwnershipBtn.target = self
+        applyOwnershipBtn.action = #selector(applyRemoteOwnership)
+        applyOwnershipBtn.isHidden = true
+        metadataContainer.addSubview(applyOwnershipBtn)
+
         sectionDividers.append(div3)
         metadataContainer.addSubview(div3)
 
@@ -1378,7 +1512,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let tagsBlockH = tagRow1H + innerGap + tagTokenH
         let commentBlockH = labelH + layout.rowSpacing(6) + fieldRowH
         let openWithBlockH = labelH + layout.rowSpacing(6) + popUpRowH
-        let permBlockH = permHeaderH + innerGap + permGridH
+        let recursiveScopeRowH = layout.targetHeight(24)
+        let addDirExecRowH = max(layout.targetHeight(24), ceil(addDirExecuteCheck.intrinsicContentSize.height))
+        let remoteRecursiveOptionsBlockH: CGFloat =
+            showRemoteRecursiveOptions
+            ? (innerGap + recursiveScopeRowH + permRowGap + addDirExecRowH)
+            : 0
+        let ownershipInputRowH = max(layout.targetHeight(26), ceil(remoteOwnerField.intrinsicContentSize.height))
+        let ownershipBtnRowH = layout.targetHeight(24)
+        let remoteOwnershipBlockH: CGFloat =
+            showRemoteOwnershipSection
+            ? (innerGap + ownershipInputRowH + permRowGap + ownershipBtnRowH)
+            : 0
+        let permBlockH = permHeaderH + innerGap + permGridH + remoteRecursiveOptionsBlockH + remoteOwnershipBlockH
 
         let showXattrSection = isXattrSectionApplicable
         let xattrHeaderH = max(layout.targetHeight(24), labelH)
@@ -1746,6 +1892,74 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         permOctalField.frame = NSRect(x: octalX, y: octalFieldY, width: octalW, height: octalFieldH)
         octalLabel.frame = NSRect(x: octalX, y: permOctalField.frame.maxY + layout.rowSpacing(4), width: octalW, height: labelH)
 
+        remoteRecursiveScopeLabel.isHidden = !showRemoteRecursiveOptions
+        remoteRecursiveScopeControl.isHidden = !showRemoteRecursiveOptions
+        addDirExecuteCheck.isHidden = !showRemoteRecursiveOptions
+        if showRemoteRecursiveOptions {
+            y -= innerGap + recursiveScopeRowH
+            let scopeLabelW = layout.labelWidth(56)
+            remoteRecursiveScopeLabel.frame = NSRect(x: leftX, y: y, width: scopeLabelW, height: recursiveScopeRowH)
+            let scopeControlX = remoteRecursiveScopeLabel.frame.maxX + layout.dimension(8)
+            let scopeControlW = max(layout.dimension(180), W - leftX - scopeControlX)
+            remoteRecursiveScopeControl.frame = NSRect(x: scopeControlX, y: y, width: scopeControlW, height: recursiveScopeRowH)
+
+            y -= permRowGap + addDirExecRowH
+            let addDirExecW = min(contentW, max(layout.dimension(180), ceil(addDirExecuteCheck.intrinsicContentSize.width)))
+            addDirExecuteCheck.frame = NSRect(x: leftX, y: y, width: addDirExecW, height: addDirExecRowH)
+        } else {
+            remoteRecursiveScopeLabel.frame = .zero
+            remoteRecursiveScopeControl.frame = .zero
+            addDirExecuteCheck.frame = .zero
+        }
+
+        remoteOwnerLabel.isHidden = !showRemoteOwnershipSection
+        remoteOwnerField.isHidden = !showRemoteOwnershipSection
+        remoteGroupLabel.isHidden = !showRemoteOwnershipSection
+        remoteGroupField.isHidden = !showRemoteOwnershipSection
+        applyOwnershipBtn.isHidden = !showRemoteOwnershipSection
+        applyOwnershipEnclosedBtn.isHidden = !(showRemoteOwnershipSection && canApplyRemoteOwnershipEnclosed)
+        if showRemoteOwnershipSection {
+            y -= innerGap + ownershipInputRowH
+            let ownerLabelW = layout.labelWidth(48)
+            let groupLabelW = layout.labelWidth(48)
+            let colGap = layout.dimension(10)
+            let fieldLabelGap = layout.dimension(6)
+            let totalFieldsW = max(layout.dimension(120), contentW - ownerLabelW - groupLabelW - colGap - fieldLabelGap * 2)
+            let eachFieldW = floor(totalFieldsW / 2)
+
+            remoteOwnerLabel.frame = NSRect(x: leftX, y: y, width: ownerLabelW, height: ownershipInputRowH)
+            let ownerFieldX = remoteOwnerLabel.frame.maxX + fieldLabelGap
+            remoteOwnerField.frame = NSRect(x: ownerFieldX, y: y, width: eachFieldW, height: ownershipInputRowH)
+
+            let groupLabelX = remoteOwnerField.frame.maxX + colGap
+            remoteGroupLabel.frame = NSRect(x: groupLabelX, y: y, width: groupLabelW, height: ownershipInputRowH)
+            let groupFieldX = remoteGroupLabel.frame.maxX + fieldLabelGap
+            let groupFieldW = max(layout.dimension(60), W - leftX - groupFieldX)
+            remoteGroupField.frame = NSRect(x: groupFieldX, y: y, width: groupFieldW, height: ownershipInputRowH)
+
+            y -= permRowGap + ownershipBtnRowH
+            let applyOwnW = max(layout.dimension(96), ceil(applyOwnershipBtn.intrinsicContentSize.width))
+            applyOwnershipBtn.frame = NSRect(x: W - leftX - applyOwnW, y: y, width: applyOwnW, height: ownershipBtnRowH)
+            if !applyOwnershipEnclosedBtn.isHidden {
+                let applyOwnEncW = max(layout.dimension(148), ceil(applyOwnershipEnclosedBtn.intrinsicContentSize.width))
+                applyOwnershipEnclosedBtn.frame = NSRect(
+                    x: applyOwnershipBtn.frame.minX - layout.dimension(6) - applyOwnEncW,
+                    y: y,
+                    width: applyOwnEncW,
+                    height: ownershipBtnRowH
+                )
+            } else {
+                applyOwnershipEnclosedBtn.frame = .zero
+            }
+        } else {
+            remoteOwnerLabel.frame = .zero
+            remoteOwnerField.frame = .zero
+            remoteGroupLabel.frame = .zero
+            remoteGroupField.frame = .zero
+            applyOwnershipBtn.frame = .zero
+            applyOwnershipEnclosedBtn.frame = .zero
+        }
+
         y -= dividerPad + dividerH
         div3.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
         y -= dividerPad + checkRowH
@@ -1926,6 +2140,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             permCodeLabel.stringValue = "—"
             applyPermBtn.isEnabled = false
             applyEnclosedBtn.isEnabled = false
+            showRemoteRecursiveOptions = false
+            showRemoteOwnershipSection = false
+            canApplyRemoteOwnershipEnclosed = false
+            remoteRecursiveScopeControl.isEnabled = false
+            addDirExecuteCheck.isEnabled = false
+            remoteOwnerField.stringValue = ""
+            remoteOwnerField.isEnabled = false
+            remoteOwnerField.isEditable = false
+            remoteGroupField.stringValue = ""
+            remoteGroupField.isEnabled = false
+            remoteGroupField.isEditable = false
+            applyOwnershipBtn.isEnabled = false
+            applyOwnershipEnclosedBtn.isEnabled = false
             setPermissionChipsEnabled(false)
             lockedCheck.isChecked = false
             lockedCheck.isEnabled = false
@@ -2015,26 +2242,38 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private func permissionCapabilities(
         localTargets: [FileEntry],
         remoteTargets: [FileEntry]
-    ) -> (isLocalEditable: Bool, isRemoteEditable: Bool, canEdit: Bool, canApplyEnclosed: Bool) {
+    ) -> (isLocalEditable: Bool, isRemoteEditable: Bool, canEdit: Bool, canApplyEnclosed: Bool, canEditOwnership: Bool) {
         let isLocalPermissionEditable = !localTargets.isEmpty && remoteTargets.isEmpty
         let isRemotePermissionEditable: Bool
         let supportsRemoteRecursive: Bool
+        let supportsOwnership: Bool
         if entries.count == 1, let single = entries.first {
             let remoteScheme = single.url.scheme?.lowercased() ?? ""
             isRemotePermissionEditable =
                 single.isRemote
                 && !single.isArchiveMember
-                && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ftp" || remoteScheme == "ftps")
-            supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod ?? (remoteScheme == "sftp")
+                && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ssh" || remoteScheme == "ftp" || remoteScheme == "ftps")
+            supportsRemoteRecursive =
+                remotePermissionContext?.supportsRecursiveChmod
+                ?? (remoteScheme == "sftp" || remoteScheme == "ssh" || remoteScheme == "ftp" || remoteScheme == "ftps")
+            supportsOwnership =
+                remotePermissionContext?.supportsOwnershipChange == true
+                && remotePermissionContext?.onApplyOwnership != nil
+                && remotePermissionContext?.serverKind != .ftp
         } else {
             isRemotePermissionEditable = !remoteTargets.isEmpty && remoteTargets.count == entries.count && remotePermissionContext != nil
             supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod == true
+            supportsOwnership =
+                isRemotePermissionEditable
+                && remotePermissionContext?.supportsOwnershipChange == true
+                && remotePermissionContext?.onApplyOwnership != nil
+                && remotePermissionContext?.serverKind != .ftp
         }
         let canEditPermissions = isLocalPermissionEditable || isRemotePermissionEditable
         let canApplyEnclosed =
             (isLocalPermissionEditable && localTargets.contains(where: { $0.isEffectiveFolder }))
             || (isRemotePermissionEditable && supportsRemoteRecursive && remoteTargets.contains(where: { $0.isEffectiveFolder && !$0.isSymlink }))
-        return (isLocalPermissionEditable, isRemotePermissionEditable, canEditPermissions, canApplyEnclosed)
+        return (isLocalPermissionEditable, isRemotePermissionEditable, canEditPermissions, canApplyEnclosed, supportsOwnership)
     }
 
     private func updateImmediateMetadataControls() {
@@ -2081,6 +2320,56 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         permOctalField.isEnabled = permCaps.canEdit
         permOctalField.isEditable = permCaps.canEdit
         setPermissionChipsEnabled(permCaps.canEdit)
+
+        showRemoteRecursiveOptions = permCaps.isRemoteEditable && permCaps.canApplyEnclosed
+        remoteRecursiveScopeControl.isEnabled = showRemoteRecursiveOptions
+        syncAddDirExecuteEnabledState()
+
+        showRemoteOwnershipSection = permCaps.canEditOwnership
+        canApplyRemoteOwnershipEnclosed = permCaps.canEditOwnership && permCaps.canApplyEnclosed
+        remoteOwnerField.isEnabled = showRemoteOwnershipSection
+        remoteOwnerField.isEditable = showRemoteOwnershipSection
+        remoteGroupField.isEnabled = showRemoteOwnershipSection
+        remoteGroupField.isEditable = showRemoteOwnershipSection
+        applyOwnershipBtn.isEnabled = showRemoteOwnershipSection
+        applyOwnershipEnclosedBtn.isEnabled = canApplyRemoteOwnershipEnclosed
+
+        if showRemoteOwnershipSection {
+            let owners = remoteTargets.compactMap { entry -> String? in
+                let trimmed = entry.ownerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            let uniqueOwners = Set(owners)
+            if uniqueOwners.count == 1 && owners.count == remoteTargets.count, let uniformOwner = uniqueOwners.first {
+                remoteOwnerField.stringValue = uniformOwner
+                remoteOwnerField.placeholderString = GotooL10n.text("fileInfo.ownership.ownerPlaceholder", defaultValue: "Name or UID")
+            } else {
+                remoteOwnerField.stringValue = ""
+                remoteOwnerField.placeholderString =
+                    uniqueOwners.count > 1
+                    ? GotooL10n.text("fileInfo.ownership.mixedPlaceholder", defaultValue: "Mixed")
+                    : GotooL10n.text("fileInfo.ownership.ownerPlaceholder", defaultValue: "Name or UID")
+            }
+
+            let groups = remoteTargets.compactMap { entry -> String? in
+                let trimmed = entry.groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            let uniqueGroups = Set(groups)
+            if uniqueGroups.count == 1 && groups.count == remoteTargets.count, let uniformGroup = uniqueGroups.first {
+                remoteGroupField.stringValue = uniformGroup
+                remoteGroupField.placeholderString = GotooL10n.text("fileInfo.ownership.groupPlaceholder", defaultValue: "Name or GID")
+            } else {
+                remoteGroupField.stringValue = ""
+                remoteGroupField.placeholderString =
+                    uniqueGroups.count > 1
+                    ? GotooL10n.text("fileInfo.ownership.mixedPlaceholder", defaultValue: "Mixed")
+                    : GotooL10n.text("fileInfo.ownership.groupPlaceholder", defaultValue: "Name or GID")
+            }
+        } else {
+            remoteOwnerField.stringValue = ""
+            remoteGroupField.stringValue = ""
+        }
 
         if permCaps.isRemoteEditable {
             let rawModes = remoteTargets.compactMap(\.posixPermissions)
@@ -3017,6 +3306,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         nameField.applyTheme()
         commentField.applyTheme()
         permOctalField.applyTheme()
+        remoteOwnerField.applyTheme()
+        remoteGroupField.applyTheme()
         openWithPopUp.applyTheme()
         createdDatePicker.textColor = theme.inkPrimary
         createdDatePicker.backgroundColor = theme.controlBg
@@ -3027,11 +3318,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         metaCard.needsDisplay = true
         lockedCheck.needsDisplay = true
         hideExtensionCheck.needsDisplay = true
+        addDirExecuteCheck.needsDisplay = true
+        remoteRecursiveScopeControl.needsDisplay = true
         applyTimestampsBtn.needsDisplay = true
         saveCommentBtn.needsDisplay = true
         changeAllBtn.needsDisplay = true
         applyEnclosedBtn.needsDisplay = true
         applyPermBtn.needsDisplay = true
+        applyOwnershipBtn.needsDisplay = true
+        applyOwnershipEnclosedBtn.needsDisplay = true
         clearTagBtn.needsDisplay = true
         copyPathBtn.needsDisplay = true
         copyAllBtn.needsDisplay = true
@@ -3125,6 +3420,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         octalLabel.font = DesignTokens.fontSmall(11)
         permOctalField.font = DesignTokens.fontMonoDigits(12)
         permOctalField.applyTextScale()
+        remoteRecursiveScopeLabel.font = DesignTokens.fontSmall(11.5)
+        remoteRecursiveScopeControl.applyTextScale()
+        addDirExecuteCheck.applyTextScale()
+        remoteOwnerLabel.font = DesignTokens.fontSmall(11.5)
+        remoteOwnerField.font = DesignTokens.fontSmall(12)
+        remoteOwnerField.applyTextScale()
+        remoteGroupLabel.font = DesignTokens.fontSmall(11.5)
+        remoteGroupField.font = DesignTokens.fontSmall(12)
+        remoteGroupField.applyTextScale()
         lockedCheck.applyTextScale()
         hideExtensionCheck.applyTextScale()
         xattrToggleBtn.font = DesignTokens.fontSmall(11.5)
@@ -3153,6 +3457,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             changeAllBtn,
             applyEnclosedBtn,
             applyPermBtn,
+            applyOwnershipBtn,
+            applyOwnershipEnclosedBtn,
             xattrToggleBtn,
             clearQuarantineBtn,
             xattrCopyValueBtn,
@@ -3297,6 +3603,57 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
     public func triggerApplyPermissionsForTesting() {
         applyPermissions()
+    }
+
+    public func setRemoteRecursiveScopeForTesting(_ scope: RemoteRecursiveScope) {
+        switch scope {
+        case .all:
+            remoteRecursiveScopeControl.selectedIndex = 0
+        case .filesOnly:
+            remoteRecursiveScopeControl.selectedIndex = 1
+        case .directoriesOnly:
+            remoteRecursiveScopeControl.selectedIndex = 2
+        }
+        syncAddDirExecuteEnabledState()
+    }
+
+    public func setAddDirectoryExecuteBitForTesting(_ enabled: Bool) {
+        addDirExecuteCheck.isChecked = enabled
+    }
+
+    public func setRemoteOwnershipForTesting(owner: String, group: String) {
+        remoteOwnerField.stringValue = owner
+        remoteGroupField.stringValue = group
+    }
+
+    public func triggerApplyRemoteOwnershipForTesting() {
+        applyRemoteOwnership()
+    }
+
+    public func applyRemotePermissionsEnclosedForTesting() async -> OpResult? {
+        guard let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsRecursiveChmod,
+            let mode = resolveModeToApply()
+        else {
+            return nil
+        }
+        return await remoteCtx.onApplyPermissions(
+            mode,
+            true,
+            selectedRemoteRecursiveScope,
+            effectiveAddDirectoryExecuteBit
+        )
+    }
+
+    public func applyRemoteOwnershipEnclosedForTesting() async -> OpResult? {
+        guard let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsOwnershipChange,
+            let onApplyOwnership = remoteCtx.onApplyOwnership,
+            let spec = resolveRemoteOwnershipSpec()
+        else {
+            return nil
+        }
+        return await onApplyOwnership(spec.owner, spec.group, true, selectedRemoteRecursiveScope)
     }
 
     public func setCommentForTesting(_ text: String) {
@@ -3453,7 +3810,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             )
 
             trackWriteTask { [weak self] in
-                let result = await remoteCtx.onApplyPermissions(mode, false)
+                let result = await remoteCtx.onApplyPermissions(mode, false, .all, false)
                 guard let self else { return }
                 let isSameSelection = (self.selectionGeneration == generation)
                 if isSameSelection {
@@ -3563,6 +3920,36 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         }
     }
 
+    private var selectedRemoteRecursiveScope: RemoteRecursiveScope {
+        switch remoteRecursiveScopeControl.selectedIndex {
+        case 1:
+            return .filesOnly
+        case 2:
+            return .directoriesOnly
+        default:
+            return .all
+        }
+    }
+
+    private var effectiveAddDirectoryExecuteBit: Bool {
+        selectedRemoteRecursiveScope != .filesOnly && addDirExecuteCheck.isChecked
+    }
+
+    private func syncAddDirExecuteEnabledState() {
+        addDirExecuteCheck.isEnabled = showRemoteRecursiveOptions && selectedRemoteRecursiveScope != .filesOnly
+    }
+
+    private func localizedScopeSummary(_ scope: RemoteRecursiveScope) -> String {
+        switch scope {
+        case .all:
+            return GotooL10n.text("fileInfo.permissions.scopeAll", defaultValue: "All")
+        case .filesOnly:
+            return GotooL10n.text("fileInfo.permissions.scopeFilesOnly", defaultValue: "Files Only")
+        case .directoriesOnly:
+            return GotooL10n.text("fileInfo.permissions.scopeDirectoriesOnly", defaultValue: "Directories Only")
+        }
+    }
+
     @objc private func applyPermissionsToEnclosedItems() {
         guard !entries.isEmpty else { return }
         let localFolders = localEditableEntries.filter(\.isEffectiveFolder)
@@ -3575,18 +3962,30 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         guard isLocalRecursive || isRemoteRecursive else { return }
         guard let mode = resolveModeToApply() else { return }
         let formattedMode = FileService.formatPOSIXPermissions(mode)
+        let scope = selectedRemoteRecursiveScope
+        let addDirExec = effectiveAddDirectoryExecuteBit
+        let scopeTitle = localizedScopeSummary(scope)
         let folderURLs = localFolders.map(\.url)
         let confirmMessage: String
         if isRemoteRecursive {
             if remoteFolders.count == 1, let singleFolder = remoteFolders.first {
-                confirmMessage = "确定要将权限 \(formattedMode) 应用到「\(singleFolder.name)」内的所有项目吗？符号链接将被自动跳过。"
+                confirmMessage = String(
+                    format: GotooL10n.text(
+                        "fileInfo.permissions.confirmRecursiveScopedSingle",
+                        defaultValue: "Apply permissions %@ (%@) to \"%@\"? Symbolic links will be skipped."
+                    ),
+                    formattedMode,
+                    scopeTitle,
+                    singleFolder.name
+                )
             } else {
                 confirmMessage = String(
                     format: GotooL10n.text(
-                        "fileInfo.permissions.confirmRecursiveBatch",
-                        defaultValue: "Apply permissions %@ to all enclosed items in %d folders? Symbolic links will be skipped."
+                        "fileInfo.permissions.confirmRecursiveScopedBatch",
+                        defaultValue: "Apply permissions %@ (%@) to %d folders? Symbolic links will be skipped."
                     ),
                     formattedMode,
+                    scopeTitle,
                     remoteFolders.count
                 )
             }
@@ -3608,24 +4007,30 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             guard let self else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
                 in: self.window,
-                title: "应用权限到包含的项目",
+                title: GotooL10n.text("fileInfo.permissions.confirmRecursiveTitle", defaultValue: "Apply Permissions to Enclosed Items"),
                 message: confirmMessage,
-                confirmTitle: "应用",
-                cancelTitle: "取消",
+                confirmTitle: GotooL10n.text("fileInfo.permissions.confirmApply", defaultValue: "Apply"),
+                cancelTitle: GotooL10n.text("fileInfo.permissions.confirmCancel", defaultValue: "Cancel"),
                 style: .warning
             )
             guard confirmed else { return }
             let wasApplyPermEnabled = self.applyPermBtn.isEnabled
+            let wasScopeEnabled = self.remoteRecursiveScopeControl.isEnabled
             if self.selectionGeneration == generation {
                 self.isWritingPermissions = true
                 self.applyPermBtn.isEnabled = false
                 self.applyEnclosedBtn.isEnabled = false
-                self.setStatusHint("正在递归应用权限…", severity: .info)
+                self.remoteRecursiveScopeControl.isEnabled = false
+                self.addDirExecuteCheck.isEnabled = false
+                self.setStatusHint(
+                    GotooL10n.text("fileInfo.permissions.applyingRecursive", defaultValue: "Applying permissions recursively…"),
+                    severity: .info
+                )
             }
 
             let result: OpResult
             if isRemoteRecursive, let remoteCtx {
-                result = await remoteCtx.onApplyPermissions(mode, true)
+                result = await remoteCtx.onApplyPermissions(mode, true, scope, addDirExec)
             } else {
                 result = await Task.detached(priority: .utility) {
                     if folderURLs.count == 1 {
@@ -3639,9 +4044,187 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 self.isWritingPermissions = false
                 self.applyPermBtn.isEnabled = wasApplyPermEnabled
                 self.applyEnclosedBtn.isEnabled = true
+                self.remoteRecursiveScopeControl.isEnabled = wasScopeEnabled
+                self.syncAddDirExecuteEnabledState()
                 switch result {
                 case .success:
-                    self.setStatusHint("已递归应用权限：\(formattedMode)", severity: .success)
+                    let doneMsg = String(
+                        format: GotooL10n.text("fileInfo.permissions.updatedRecursive", defaultValue: "Applied permissions recursively: %@"),
+                        formattedMode
+                    )
+                    self.setStatusHint(doneMsg, severity: .success)
+                case .failure(let err):
+                    self.setStatusHint(err.inlineSummary, severity: .error)
+                }
+            }
+            self.onMetadataChanged?()
+        }
+    }
+
+    private func resolveRemoteOwnershipSpec() -> NetworkService.RemoteOwnershipSpec? {
+        let ownerText = remoteOwnerField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupText = remoteGroupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch NetworkService.validatedRemoteOwnershipSpec(
+            owner: ownerText.isEmpty ? nil : ownerText,
+            group: groupText.isEmpty ? nil : groupText
+        ) {
+        case .success(let spec):
+            return spec
+        case .failure(let err):
+            setStatusHint(err.inlineSummary, severity: .error)
+            return nil
+        }
+    }
+
+    @objc private func applyRemoteOwnership() {
+        guard !entries.isEmpty,
+            !isWritingOwnership,
+            let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsOwnershipChange,
+            let onApplyOwnership = remoteCtx.onApplyOwnership,
+            let spec = resolveRemoteOwnershipSpec()
+        else {
+            return
+        }
+        let targetCount = remoteEditableCandidateEntries.count
+        let generation = selectionGeneration
+        let wasEnclosedEnabled = applyOwnershipEnclosedBtn.isEnabled
+        isWritingOwnership = true
+        remoteOwnerField.isEnabled = false
+        remoteOwnerField.isEditable = false
+        remoteGroupField.isEnabled = false
+        remoteGroupField.isEditable = false
+        applyOwnershipBtn.isEnabled = false
+        applyOwnershipEnclosedBtn.isEnabled = false
+        setStatusHint(
+            GotooL10n.text("fileInfo.ownership.applying", defaultValue: "Updating remote ownership…"),
+            severity: .info
+        )
+
+        trackWriteTask { [weak self] in
+            let result = await onApplyOwnership(spec.owner, spec.group, false, .all)
+            guard let self else { return }
+            let isSameSelection = (self.selectionGeneration == generation)
+            if isSameSelection {
+                self.isWritingOwnership = false
+                self.remoteOwnerField.isEnabled = true
+                self.remoteOwnerField.isEditable = true
+                self.remoteGroupField.isEnabled = true
+                self.remoteGroupField.isEditable = true
+                self.applyOwnershipBtn.isEnabled = true
+                self.applyOwnershipEnclosedBtn.isEnabled = wasEnclosedEnabled
+            }
+            switch result {
+            case .success:
+                if isSameSelection {
+                    let message: String
+                    if targetCount > 1 {
+                        message = String(
+                            format: GotooL10n.text("fileInfo.ownership.updatedBatch", defaultValue: "Updated ownership for %d items: %@"),
+                            targetCount,
+                            spec.sshOwnershipArgument
+                        )
+                    } else {
+                        message = String(
+                            format: GotooL10n.text("fileInfo.ownership.updated", defaultValue: "Updated ownership: %@"),
+                            spec.sshOwnershipArgument
+                        )
+                    }
+                    self.setStatusHint(message, severity: .success)
+                }
+                self.onMetadataChanged?()
+            case .failure(let err):
+                if isSameSelection {
+                    self.setStatusHint(err.inlineSummary, severity: .error)
+                }
+            }
+        }
+    }
+
+    @objc private func applyRemoteOwnershipToEnclosedItems() {
+        guard !entries.isEmpty,
+            !isWritingOwnership,
+            let remoteCtx = remotePermissionContext,
+            remoteCtx.supportsOwnershipChange,
+            let onApplyOwnership = remoteCtx.onApplyOwnership
+        else {
+            return
+        }
+        let remoteFolders = remoteEditableCandidateEntries.filter { $0.isEffectiveFolder && !$0.isSymlink }
+        guard !remoteFolders.isEmpty else { return }
+        guard let spec = resolveRemoteOwnershipSpec() else { return }
+
+        let scope = selectedRemoteRecursiveScope
+        let scopeTitle = localizedScopeSummary(scope)
+        let confirmMessage: String
+        if remoteFolders.count == 1, let singleFolder = remoteFolders.first {
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "fileInfo.ownership.confirmRecursiveSingle",
+                    defaultValue: "Apply ownership %@ (%@) to \"%@\"? Symbolic links will be skipped."
+                ),
+                spec.sshOwnershipArgument,
+                scopeTitle,
+                singleFolder.name
+            )
+        } else {
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "fileInfo.ownership.confirmRecursiveBatch",
+                    defaultValue: "Apply ownership %@ (%@) to %d folders? Symbolic links will be skipped."
+                ),
+                spec.sshOwnershipArgument,
+                scopeTitle,
+                remoteFolders.count
+            )
+        }
+
+        let generation = selectionGeneration
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: GotooL10n.text("fileInfo.ownership.confirmRecursiveTitle", defaultValue: "Apply Ownership to Enclosed Items"),
+                message: confirmMessage,
+                confirmTitle: GotooL10n.text("fileInfo.permissions.confirmApply", defaultValue: "Apply"),
+                cancelTitle: GotooL10n.text("fileInfo.permissions.confirmCancel", defaultValue: "Cancel"),
+                style: .warning
+            )
+            guard confirmed else { return }
+            let wasApplyEnabled = self.applyOwnershipBtn.isEnabled
+            let wasScopeEnabled = self.remoteRecursiveScopeControl.isEnabled
+            if self.selectionGeneration == generation {
+                self.isWritingOwnership = true
+                self.remoteOwnerField.isEnabled = false
+                self.remoteOwnerField.isEditable = false
+                self.remoteGroupField.isEnabled = false
+                self.remoteGroupField.isEditable = false
+                self.applyOwnershipBtn.isEnabled = false
+                self.applyOwnershipEnclosedBtn.isEnabled = false
+                self.remoteRecursiveScopeControl.isEnabled = false
+                self.setStatusHint(
+                    GotooL10n.text("fileInfo.ownership.applyingRecursive", defaultValue: "Applying remote ownership recursively…"),
+                    severity: .info
+                )
+            }
+
+            let result = await onApplyOwnership(spec.owner, spec.group, true, scope)
+            if self.selectionGeneration == generation {
+                self.isWritingOwnership = false
+                self.remoteOwnerField.isEnabled = true
+                self.remoteOwnerField.isEditable = true
+                self.remoteGroupField.isEnabled = true
+                self.remoteGroupField.isEditable = true
+                self.applyOwnershipBtn.isEnabled = wasApplyEnabled
+                self.applyOwnershipEnclosedBtn.isEnabled = true
+                self.remoteRecursiveScopeControl.isEnabled = wasScopeEnabled
+                switch result {
+                case .success:
+                    let doneMsg = String(
+                        format: GotooL10n.text("fileInfo.ownership.updatedRecursive", defaultValue: "Applied ownership recursively: %@"),
+                        spec.sshOwnershipArgument
+                    )
+                    self.setStatusHint(doneMsg, severity: .success)
                 case .failure(let err):
                     self.setStatusHint(err.inlineSummary, severity: .error)
                 }

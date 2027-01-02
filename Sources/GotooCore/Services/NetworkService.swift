@@ -22,6 +22,13 @@ public enum KeychainHelper {
     }
 }
 
+/// Target scope for recursive remote permission and ownership operations.
+public enum RemoteRecursiveScope: String, CaseIterable, Sendable, Equatable, Hashable {
+    case all
+    case filesOnly
+    case directoriesOnly
+}
+
 /// 远程存储与网络盘服务：纯 Swift WebDAV PROPFIND + OpenSSH ControlMaster SFTP + curl FTP/FTPS + SMB 系统挂载。
 public enum NetworkService {
 
@@ -3634,15 +3641,40 @@ public enum NetworkService {
         ).map { _ in () }
     }
 
+    public static func effectiveDirectoryMode(from mode: Int, addDirectoryExecuteBit: Bool) -> Int {
+        guard addDirectoryExecuteBit else {
+            return mode
+        }
+        var dirMode = mode
+        if (dirMode & 0o400) != 0 {
+            dirMode |= 0o100
+        }
+        if (dirMode & 0o040) != 0 {
+            dirMode |= 0o010
+        }
+        if (dirMode & 0o004) != 0 {
+            dirMode |= 0o001
+        }
+        return dirMode
+    }
+
     public static func buildSFTPRecursiveChmodCommands(
         rootPath: String,
         mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
         isCancelled: () -> Bool = { false }
     ) -> Result<[String], FileOpError> {
-        let octalMode: String
+        let fileOctalMode: String
         switch validatedPOSIXMode(mode) {
-        case .success(let octal): octalMode = octal
+        case .success(let octal): fileOctalMode = octal
+        case .failure(let err): return .failure(err)
+        }
+        let dirMode = effectiveDirectoryMode(from: mode, addDirectoryExecuteBit: addDirectoryExecuteBit)
+        let dirOctalMode: String
+        switch validatedPOSIXMode(dirMode) {
+        case .success(let octal): dirOctalMode = octal
         case .failure(let err): return .failure(err)
         }
 
@@ -3673,7 +3705,9 @@ public enum NetworkService {
             case .success(let escaped): escDir = escaped
             case .failure(let err): return err
             }
-            commands.append("chmod \(octalMode) \(escDir)")
+            if scope == .all || scope == .directoriesOnly {
+                commands.append("chmod \(dirOctalMode) \(escDir)")
+            }
 
             let children: [FileEntry]
             switch childrenProvider(normalized) {
@@ -3714,10 +3748,10 @@ public enum NetworkService {
                     if let err = walk(directoryPath: childPath) {
                         return err
                     }
-                } else {
+                } else if scope == .all || scope == .filesOnly {
                     switch validatedSFTPPath(childPath) {
                     case .success(let escChild):
-                        commands.append("chmod \(octalMode) \(escChild)")
+                        commands.append("chmod \(fileOctalMode) \(escChild)")
                     case .failure(let err):
                         return err
                     }
@@ -3747,6 +3781,8 @@ public enum NetworkService {
         remotePath: String,
         mode: Int,
         recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         isCancelled: @Sendable () -> Bool = { false }
@@ -3772,6 +3808,8 @@ public enum NetworkService {
         let commandsResult = buildSFTPRecursiveChmodCommands(
             rootPath: remotePath,
             mode: mode,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit,
             childrenProvider: { dirPath in
                 listSFTP(
                     config: config,
@@ -3802,6 +3840,478 @@ public enum NetworkService {
                 timeoutSeconds: 120
             ).map { _ in () }
         }
+    }
+
+    public struct RemoteOwnershipSpec: Sendable, Equatable {
+        public let owner: String?
+        public let group: String?
+
+        public var numericUID: UInt32? {
+            guard let owner, !owner.isEmpty, owner.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                return nil
+            }
+            return UInt32(owner)
+        }
+
+        public var numericGID: UInt32? {
+            guard let group, !group.isEmpty, group.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                return nil
+            }
+            return UInt32(group)
+        }
+
+        public var isNumericOnly: Bool {
+            (owner == nil || numericUID != nil) && (group == nil || numericGID != nil)
+        }
+
+        public var sshOwnershipArgument: String {
+            switch (owner, group) {
+            case (let owner?, let group?):
+                return "\(owner):\(group)"
+            case (let owner?, nil):
+                return owner
+            case (nil, let group?):
+                return ":\(group)"
+            case (nil, nil):
+                return ""
+            }
+        }
+    }
+
+    private static func isValidOwnershipToken(_ token: String) -> Bool {
+        guard !token.isEmpty, token.count <= 64 else {
+            return false
+        }
+        guard let first = token.unicodeScalars.first else {
+            return false
+        }
+        let isFirstValid =
+            (first.value >= 0x41 && first.value <= 0x5A)
+            || (first.value >= 0x61 && first.value <= 0x7A)
+            || (first.value >= 0x30 && first.value <= 0x39)
+            || first.value == 0x5F
+        guard isFirstValid else {
+            return false
+        }
+        return token.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || scalar.value == 0x5F
+                || scalar.value == 0x2D
+                || scalar.value == 0x2E
+        }
+    }
+
+    public static func validatedRemoteOwnershipSpec(
+        owner rawOwner: String?,
+        group rawGroup: String?
+    ) -> Result<RemoteOwnershipSpec, FileOpError> {
+        let owner: String?
+        if let rawOwner, !rawOwner.isEmpty {
+            guard isValidOwnershipToken(rawOwner) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "sftp.error.invalidOwnershipSpec",
+                            defaultValue: "Invalid owner or group name. Use letters, digits, '_', '.', or '-' without spaces, colons, or leading '-'."
+                        )
+                    )
+                )
+            }
+            owner = rawOwner
+        } else {
+            owner = nil
+        }
+
+        let group: String?
+        if let rawGroup, !rawGroup.isEmpty {
+            guard isValidOwnershipToken(rawGroup) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "sftp.error.invalidOwnershipSpec",
+                            defaultValue: "Invalid owner or group name. Use letters, digits, '_', '.', or '-' without spaces, colons, or leading '-'."
+                        )
+                    )
+                )
+            }
+            group = rawGroup
+        } else {
+            group = nil
+        }
+
+        guard owner != nil || group != nil else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.emptyOwnershipSpec",
+                        defaultValue: "Specify at least an owner or a group to update."
+                    )
+                )
+            )
+        }
+
+        return .success(RemoteOwnershipSpec(owner: owner, group: group))
+    }
+
+    private static func normalizedRemoteChownPath(_ rawPath: String) -> Result<String, FileOpError> {
+        if case .failure(let err) = validatedSFTPPath(rawPath) {
+            return .failure(err)
+        }
+        var p = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while p.contains("//") {
+            p = p.replacingOccurrences(of: "//", with: "/")
+        }
+        if p.count > 1 && p.hasSuffix("/") {
+            p.removeLast()
+        }
+        return .success(p.isEmpty ? "/" : p)
+    }
+
+    public static func buildSSHChownCommand(
+        remotePath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool,
+        scope: RemoteRecursiveScope = .all
+    ) -> Result<String, FileOpError> {
+        let spec: RemoteOwnershipSpec
+        switch validatedRemoteOwnershipSpec(owner: owner, group: group) {
+        case .success(let valid): spec = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        let normalizedPath: String
+        switch normalizedRemoteChownPath(remotePath) {
+        case .success(let valid): normalizedPath = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        if recursive && normalizedPath == "/" {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.refuseRecursiveRootChown",
+                        defaultValue: "Refusing to recursively change ownership on remote root '/'"
+                    )
+                )
+            )
+        }
+
+        let quotedSpec = QuickLaunchService.shellQuote(spec.sshOwnershipArgument)
+        let quotedPath = QuickLaunchService.shellQuote(normalizedPath)
+        if !recursive {
+            return .success("chown -h -- \(quotedSpec) \(quotedPath)")
+        }
+
+        switch scope {
+        case .all:
+            return .success("find \(quotedPath) ! -type l -exec chown -- \(quotedSpec) {} +")
+        case .filesOnly:
+            return .success("find \(quotedPath) -type f -exec chown -- \(quotedSpec) {} +")
+        case .directoriesOnly:
+            return .success("find \(quotedPath) -type d -exec chown -- \(quotedSpec) {} +")
+        }
+    }
+
+    public static func buildSFTPRecursiveChownCommands(
+        rootPath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool,
+        scope: RemoteRecursiveScope = .all,
+        childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
+        isCancelled: () -> Bool = { false }
+    ) -> Result<[String], FileOpError> {
+        let spec: RemoteOwnershipSpec
+        switch validatedRemoteOwnershipSpec(owner: owner, group: group) {
+        case .success(let valid): spec = valid
+        case .failure(let err): return .failure(err)
+        }
+        guard spec.isNumericOnly else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.chownNumericRequired",
+                        defaultValue: "SSH shell access is unavailable on this server. Use numeric UID/GID values to change ownership over SFTP."
+                    )
+                )
+            )
+        }
+
+        let normalizedRoot: String
+        switch normalizedRemoteChownPath(rootPath) {
+        case .success(let valid): normalizedRoot = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        var commands: [String] = []
+
+        func appendOwnershipCommands(forEscapedPath escPath: String) {
+            if let uid = spec.numericUID {
+                commands.append("chown \(uid) \(escPath)")
+            }
+            if let gid = spec.numericGID {
+                commands.append("chgrp \(gid) \(escPath)")
+            }
+        }
+
+        if !recursive {
+            switch validatedSFTPPath(normalizedRoot) {
+            case .success(let escRoot):
+                appendOwnershipCommands(forEscapedPath: escRoot)
+                return .success(commands)
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        guard normalizedRoot != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.refuseRecursiveRootChown",
+                        defaultValue: "Refusing to recursively change ownership on remote root '/'"
+                    )
+                )
+            )
+        }
+
+        var visited: Set<String> = []
+
+        func normalizePath(_ raw: String) -> String {
+            var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while p.contains("//") {
+                p = p.replacingOccurrences(of: "//", with: "/")
+            }
+            if p.count > 1 && p.hasSuffix("/") {
+                p.removeLast()
+            }
+            return p.isEmpty ? "/" : p
+        }
+
+        func walk(directoryPath: String) -> FileOpError? {
+            if isCancelled() {
+                return FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+            }
+            let normalized = normalizePath(directoryPath)
+            guard visited.insert(normalized).inserted else {
+                return nil
+            }
+            let escDir: String
+            switch validatedSFTPPath(normalized) {
+            case .success(let escaped): escDir = escaped
+            case .failure(let err): return err
+            }
+            if scope == .all || scope == .directoriesOnly {
+                appendOwnershipCommands(forEscapedPath: escDir)
+            }
+
+            let children: [FileEntry]
+            switch childrenProvider(normalized) {
+            case .success(let list):
+                children = list
+            case .failure(let err):
+                return err
+            }
+            for child in children {
+                if isCancelled() {
+                    return FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+                }
+                if child.name == "." || child.name == ".." || child.name.isEmpty {
+                    continue
+                }
+                if child.isSymlink {
+                    continue
+                }
+                let childPath: String
+                if let parsed = RemoteLocationURL.parse(child.url) {
+                    childPath = normalizePath(parsed.remotePath)
+                } else if !child.url.path.isEmpty && child.url.path != "/" {
+                    childPath = normalizePath(child.url.path)
+                } else {
+                    let prefix = normalized == "/" ? "" : normalized
+                    childPath = normalizePath("\(prefix)/\(child.name)")
+                }
+                let expectedPrefix = normalized == "/" ? "/" : "\(normalized)/"
+                guard childPath != "/", childPath != normalized, childPath.hasPrefix(expectedPrefix) else {
+                    return FileOpError(
+                        message: String(
+                            format: GotooL10n.text("sftp.error.outOfBoundsChild", defaultValue: "Detected out-of-bounds or invalid SFTP child path: %@"),
+                            child.name
+                        )
+                    )
+                }
+                if child.isDirectory {
+                    if let err = walk(directoryPath: childPath) {
+                        return err
+                    }
+                } else if scope == .all || scope == .filesOnly {
+                    switch validatedSFTPPath(childPath) {
+                    case .success(let escChild):
+                        appendOwnershipCommands(forEscapedPath: escChild)
+                    case .failure(let err):
+                        return err
+                    }
+                }
+            }
+            return nil
+        }
+
+        if let err = walk(directoryPath: normalizedRoot) {
+            return .failure(err)
+        }
+        return .success(commands)
+    }
+
+    internal static func shouldFallbackToSFTPChown(sshErrorMessage: String) -> Bool {
+        if isSSHShellUnavailableError(stderr: sshErrorMessage) {
+            return true
+        }
+        let localizedUnavailable = GotooL10n.text(
+            "remoteArchive.error.sshShellUnavailable",
+            defaultValue: "SSH shell access is unavailable on this server. Remote archive commands require SSH command execution."
+        )
+        if sshErrorMessage == localizedUnavailable {
+            return true
+        }
+        return sshErrorMessage.lowercased().contains("ssh shell access is unavailable")
+    }
+
+    internal static func chownSFTPWithExecutors(
+        remotePath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        runSSH: @escaping @Sendable (String) async -> Result<String, FileOpError>,
+        listDirectory: @escaping @Sendable (String) -> Result<[FileEntry], FileOpError>,
+        runSFTPBatchCommands: @escaping @Sendable ([String]) async -> OpResult,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> OpResult {
+        if isCancelled() || Task.isCancelled {
+            return .failure(
+                FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+            )
+        }
+        let spec: RemoteOwnershipSpec
+        switch validatedRemoteOwnershipSpec(owner: owner, group: group) {
+        case .success(let valid): spec = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        let sshCommand: String
+        switch buildSSHChownCommand(
+            remotePath: remotePath,
+            owner: spec.owner,
+            group: spec.group,
+            recursive: recursive,
+            scope: scope
+        ) {
+        case .success(let cmd): sshCommand = cmd
+        case .failure(let err): return .failure(err)
+        }
+
+        let sshResult = await runSSH(sshCommand)
+        if isCancelled() || Task.isCancelled {
+            return .failure(
+                FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+            )
+        }
+        switch sshResult {
+        case .success:
+            return .success(())
+        case .failure(let sshErr):
+            guard shouldFallbackToSFTPChown(sshErrorMessage: sshErr.message) else {
+                return .failure(sshErr)
+            }
+            guard spec.isNumericOnly else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "sftp.error.chownNumericRequired",
+                            defaultValue: "SSH shell access is unavailable on this server. Use numeric UID/GID values to change ownership over SFTP."
+                        )
+                    )
+                )
+            }
+            let batchResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+                buildSFTPRecursiveChownCommands(
+                    rootPath: remotePath,
+                    owner: spec.owner,
+                    group: spec.group,
+                    recursive: recursive,
+                    scope: scope,
+                    childrenProvider: listDirectory,
+                    isCancelled: isCancelled
+                )
+            }
+            switch batchResult {
+            case .failure(let err):
+                return .failure(err)
+            case .success(let commands):
+                guard !commands.isEmpty else {
+                    return .success(())
+                }
+                if isCancelled() || Task.isCancelled {
+                    return .failure(
+                        FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+                    )
+                }
+                return await runSFTPBatchCommands(commands)
+            }
+        }
+    }
+
+    public static func chownSFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> OpResult {
+        await chownSFTPWithExecutors(
+            remotePath: remotePath,
+            owner: owner,
+            group: group,
+            recursive: recursive,
+            scope: scope,
+            runSSH: { command in
+                await runSSHCommand(
+                    config: config,
+                    remoteCommand: command,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: recursive ? 120 : 30
+                )
+            },
+            listDirectory: { dirPath in
+                listSFTP(
+                    config: config,
+                    remotePath: dirPath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            },
+            runSFTPBatchCommands: { commands in
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    runSFTPBatch(
+                        config: config,
+                        commands: commands,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        timeoutSeconds: recursive ? 120 : 25,
+                        isCancelled: isCancelled
+                    ).map { _ in () }
+                }
+            },
+            isCancelled: isCancelled
+        )
     }
 
     public static func buildSFTPSymlinkCommand(targetPath: String, linkPath: String) -> Result<String, FileOpError> {
@@ -5330,15 +5840,23 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         mode: Int,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
         FTPService.chmodFTP(
             config: config,
             remotePath: remotePath,
             mode: mode,
+            recursive: recursive,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit,
             password: password,
-            tailscaleRoute: tailscaleRoute
+            tailscaleRoute: tailscaleRoute,
+            isCancelled: isCancelled
         )
     }
 
