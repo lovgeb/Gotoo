@@ -180,6 +180,8 @@ public struct SearchQuery: Sendable {
     public let rawQuery: String
     /// Minimal `URLResourceKey` set required for directory traversal and matching this query.
     public let requiredResourceKeys: [URLResourceKey]
+    /// Unique regular expression patterns in this query that failed `NSRegularExpression` compilation.
+    public let invalidRegexPatterns: [String]
     private let evaluationRootGroup: SearchRuleGroup
     private let compiledRegexes: [String: NSRegularExpression]
     private let resolvedTagAliases: [String: [String]]
@@ -309,7 +311,9 @@ public struct SearchQuery: Sendable {
         self.rootGroup = builtRoot
         self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: builtRoot)
-        self.compiledRegexes = Self.compileRegexes(in: evaluationRoot)
+        let regexCompilation = Self.compileRegexes(in: evaluationRoot)
+        self.compiledRegexes = regexCompilation.compiled
+        self.invalidRegexPatterns = regexCompilation.invalidPatterns
         self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
@@ -320,7 +324,9 @@ public struct SearchQuery: Sendable {
         self.orGroups = Self.extractOrGroups(from: ruleGroup)
         self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: ruleGroup)
-        self.compiledRegexes = Self.compileRegexes(in: evaluationRoot)
+        let regexCompilation = Self.compileRegexes(in: evaluationRoot)
+        self.compiledRegexes = regexCompilation.compiled
+        self.invalidRegexPatterns = regexCompilation.invalidPatterns
         self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
@@ -397,16 +403,31 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private static func compileRegexes(in group: SearchRuleGroup) -> [String: NSRegularExpression] {
+    /// Validates whether a regular expression pattern compiles with the same options used during search evaluation.
+    public static func validateRegexPattern(_ pattern: String) -> Bool {
+        do {
+            _ = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func compileRegexes(in group: SearchRuleGroup) -> (compiled: [String: NSRegularExpression], invalidPatterns: [String]) {
         var regexMap: [String: NSRegularExpression] = [:]
+        var invalidPatterns: [String] = []
+        var seenInvalid: Set<String> = []
         for term in group.allTerms() {
-            if case .regex(let pattern, _) = term, regexMap[pattern] == nil,
-                let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-            {
-                regexMap[pattern] = re
+            guard case .regex(let pattern, _) = term else { continue }
+            guard regexMap[pattern] == nil, !seenInvalid.contains(pattern) else { continue }
+            do {
+                regexMap[pattern] = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            } catch {
+                seenInvalid.insert(pattern)
+                invalidPatterns.append(pattern)
             }
         }
-        return regexMap
+        return (regexMap, invalidPatterns)
     }
 
     private static func resolveTagAliases(in group: SearchRuleGroup) -> [String: [String]] {

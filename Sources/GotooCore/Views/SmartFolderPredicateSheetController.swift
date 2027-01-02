@@ -265,6 +265,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         case emptyExtension
         case emptyName
         case emptyRegex
+        case invalidRegex
         case invalidSize
         case invalidDays
         case invalidDate
@@ -279,6 +280,8 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 return GotooL10n.text("smartFolder.validation.emptyName", defaultValue: "Enter filename text")
             case .emptyRegex:
                 return GotooL10n.text("smartFolder.validation.emptyRegex", defaultValue: "Enter a regular expression")
+            case .invalidRegex:
+                return GotooL10n.text("smartFolder.validation.invalidRegex", defaultValue: "Enter a valid regular expression")
             case .invalidSize:
                 return GotooL10n.text("smartFolder.validation.invalidSize", defaultValue: "Enter a valid non-negative file size")
             case .invalidDays:
@@ -532,6 +535,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                     return .success(.name(op: .exact, value: cleaned, negated: resolvedOp.isNegated))
                 case .regex, .doesNotMatchRegex:
                     guard !cleaned.isEmpty else { return .failure(.emptyRegex) }
+                    guard SearchQuery.validateRegexPattern(cleaned) else { return .failure(.invalidRegex) }
                     return .success(.regex(cleaned, negated: resolvedOp.isNegated))
                 }
             case .size:
