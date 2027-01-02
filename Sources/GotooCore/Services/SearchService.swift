@@ -1781,6 +1781,78 @@ public enum SearchService {
         ).entries
     }
 
+    /// Canonicalizes local directory URLs and drops duplicates or subdirectories already covered by an ancestor root.
+    public static func deduplicatedLocalRoots(_ urls: [URL]) -> [URL] {
+        struct NormalizedRoot {
+            let url: URL
+            let canonicalPath: String
+            let componentCount: Int
+            let originalIndex: Int
+        }
+
+        let normalized: [NormalizedRoot] = urls.enumerated().compactMap { idx, url in
+            guard url.isFileURL else { return nil }
+            let standardized = url.standardizedFileURL
+            var canonical = standardized.resolvingSymlinksInPath().path
+            while canonical.count > 1 && canonical.hasSuffix("/") {
+                canonical.removeLast()
+            }
+            let components = canonical == "/" ? 0 : canonical.split(separator: "/").count
+            return NormalizedRoot(
+                url: standardized,
+                canonicalPath: canonical,
+                componentCount: components,
+                originalIndex: idx
+            )
+        }
+
+        let sorted = normalized.sorted { lhs, rhs in
+            if lhs.componentCount != rhs.componentCount {
+                return lhs.componentCount < rhs.componentCount
+            }
+            return lhs.originalIndex < rhs.originalIndex
+        }
+
+        var accepted: [NormalizedRoot] = []
+        for candidate in sorted {
+            let isCovered = accepted.contains { ancestor in
+                if candidate.canonicalPath == ancestor.canonicalPath {
+                    return true
+                }
+                if ancestor.canonicalPath == "/" {
+                    return true
+                }
+                return candidate.canonicalPath.hasPrefix(ancestor.canonicalPath + "/")
+            }
+            if !isCovered {
+                accepted.append(candidate)
+            }
+        }
+
+        return accepted.sorted { $0.originalIndex < $1.originalIndex }.map(\.url)
+    }
+
+    /// Cancellable recursive multi-root folder search supporting full SearchQuery syntax and optional direct file targets.
+    public static func searchDirectoriesPage(
+        at roots: [URL],
+        directFiles: [URL] = [],
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400,
+        isCancelled: @Sendable @escaping () -> Bool
+    ) -> SearchResultPage {
+        searchDirectoriesInternalWithPage(
+            at: roots,
+            directFiles: directFiles,
+            query: query,
+            showHidden: showHidden,
+            maxDepth: maxDepth,
+            limit: limit,
+            isCancelled: isCancelled
+        ).page
+    }
+
     /// Cancellable recursive folder search returning a `SearchResultPage` with truncation metadata.
     public static func searchDirectoryPage(
         at root: URL,
@@ -1827,6 +1899,26 @@ public enum SearchService {
         limit: Int = 400,
         isCancelled: @Sendable @escaping () -> Bool
     ) -> (page: SearchResultPage, diagnostics: SearchDiagnostics) {
+        searchDirectoriesInternalWithPage(
+            at: [root],
+            directFiles: [],
+            query: query,
+            showHidden: showHidden,
+            maxDepth: maxDepth,
+            limit: limit,
+            isCancelled: isCancelled
+        )
+    }
+
+    private static func searchDirectoriesInternalWithPage(
+        at roots: [URL],
+        directFiles: [URL],
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400,
+        isCancelled: @Sendable @escaping () -> Bool
+    ) -> (page: SearchResultPage, diagnostics: SearchDiagnostics) {
         struct DirIdentity: Hashable {
             let dev: dev_t
             let ino: ino_t
@@ -1846,7 +1938,9 @@ public enum SearchService {
         }
 
         let fm = FileManager.default
+        let dedupedRoots = deduplicatedLocalRoots(roots)
         var results: [FileEntry] = []
+        var seenResultPaths = Set<String>()
         let prefetchKeys = query.requiredResourceKeys
         let prefetchKeySet = Set(prefetchKeys)
         let standardKeySet = Set(FileService.standardResourceKeys)
@@ -1858,8 +1952,39 @@ public enum SearchService {
         var reachedLimit = false
         var reachedDepthLimit = false
         var visitedDirs = Set<DirIdentity>()
-        if let rootID = rootDirIdentity(for: root) {
-            visitedDirs.insert(rootID)
+
+        func appendIfNew(_ entry: FileEntry) {
+            let key = entry.url.standardizedFileURL.path
+            guard seenResultPaths.insert(key).inserted else { return }
+            results.append(entry)
+        }
+
+        for fileURL in directFiles {
+            if isCancelled() { break }
+            if results.count >= limit {
+                reachedLimit = true
+                break
+            }
+            guard fileURL.isFileURL else { continue }
+            let standardized = fileURL.standardizedFileURL
+            if !showHidden && standardized.lastPathComponent.hasPrefix(".") {
+                continue
+            }
+            guard fm.fileExists(atPath: standardized.path) else { continue }
+            visitedItemCount += 1
+            if isQueryEmpty {
+                let entry = FileService.makeEntry(for: standardized, keys: standardKeySet)
+                hydratedEntryCount += 1
+                appendIfNew(entry)
+            } else {
+                let values = try? standardized.resourceValues(forKeys: prefetchKeySet)
+                let candidate = SearchQuery.Candidate(url: standardized, resourceValues: values)
+                if evaluator.matches(candidate) {
+                    let entry = FileService.makeEntry(for: standardized, keys: standardKeySet)
+                    hydratedEntryCount += 1
+                    appendIfNew(entry)
+                }
+            }
         }
 
         func walk(_ dir: URL, depth: Int) {
@@ -1889,7 +2014,7 @@ public enum SearchService {
                 if isQueryEmpty {
                     let entry = FileService.makeEntry(for: item, keys: standardKeySet)
                     hydratedEntryCount += 1
-                    results.append(entry)
+                    appendIfNew(entry)
                     isDirectory = entry.isDirectory
                     isPackage = entry.isPackage
                     isKnownSymlink = entry.isSymlink
@@ -1897,7 +2022,7 @@ public enum SearchService {
                     let values = try? item.resourceValues(forKeys: prefetchKeySet)
                     let candidate = SearchQuery.Candidate(url: item, resourceValues: values)
                     if evaluator.matches(candidate) {
-                        results.append(FileService.makeEntry(for: item, keys: standardKeySet))
+                        appendIfNew(FileService.makeEntry(for: item, keys: standardKeySet))
                         hydratedEntryCount += 1
                     }
                     isDirectory = candidate.isDirectory
@@ -1935,7 +2060,17 @@ public enum SearchService {
             }
         }
 
-        walk(root, depth: 0)
+        for root in dedupedRoots {
+            if isCancelled() { break }
+            if results.count >= limit {
+                reachedLimit = true
+                break
+            }
+            if let rootID = rootDirIdentity(for: root) {
+                guard visitedDirs.insert(rootID).inserted else { continue }
+            }
+            walk(root, depth: 0)
+        }
         let page = SearchResultPage(
             entries: results,
             isTruncated: reachedLimit || reachedDepthLimit,

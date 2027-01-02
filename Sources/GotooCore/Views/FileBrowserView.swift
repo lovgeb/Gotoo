@@ -54,7 +54,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
     public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
     public var onRevealHubActivityItem: ((ProjectHubActivityItem) -> Void)?
+    public var onAddItemsToHub: ((UUID) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onPerformHubItemAction: ((ProjectHubItem, ProjectHubItemAction) -> Void)?
     public var onHomeNavigateURL: ((URL) -> Void)?
     public var onHomeQuickLookEntry: ((FileEntry) -> Void)?
     public var onHomeTrashEntry: ((FileEntry) -> Void)?
@@ -514,7 +516,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.onSetPinnedSlot = { [weak self] itemID, hubID, slot in self?.onSetHubItemPinnedSlot?(hubID, itemID, slot) }
         projectHubView.onPinItemToNextSlot = { [weak self] itemID, hubID in self?.onPinHubItemToNextSlot?(hubID, itemID) }
         projectHubView.onRevealActivityItem = { [weak self] item in self?.onRevealHubActivityItem?(item) }
+        projectHubView.onAddItemsRequested = { [weak self] hubID in self?.onAddItemsToHub?(hubID) }
         projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
+        projectHubView.onPerformItemAction = { [weak self] item, action in self?.onPerformHubItemAction?(item, action) }
         projectHubView.onFocused = { [weak self] in self?.onFocused?() }
         projectHubView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.notifyKeyViewLoopNeedsRebuild()
@@ -742,6 +746,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView, bookmarksView]
     }
 
+    public var isShowingProjectHubView: Bool {
+        lastPane.map { ProjectHubLocationURL.isHubURL($0.currentURL) } == true
+            && lastPane?.isSearching != true
+            && lastPane?.activeSmartFolderID == nil
+    }
+
     public var isShowingHomeStartView: Bool {
         lastPane?.isShowingHome == true
             && lastPane?.isSearching != true
@@ -782,7 +792,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
-        let isHub = lastPane.map { ProjectHubLocationURL.isHubURL($0.currentURL) } ?? false
+        let isHub = isShowingProjectHubView
         let hasLocalError = (lastPane?.localLoadError != nil)
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
         let showingHome = isShowingHomeStartView
@@ -896,7 +906,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             )
         }
         showMode(pane.viewMode, pushEntries: false)
-        if ProjectHubLocationURL.isHubURL(pane.currentURL) || BookmarksLocationURL.isBookmarksURL(pane.currentURL) {
+        if isShowingProjectHubView || isShowingBookmarksView {
             needsEntriesPushOnReveal = false
         } else if pane.localLoadError == nil && !loadStateOverlay.isFullPaneOverlay {
             needsEntriesPushOnReveal = false

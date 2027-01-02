@@ -1822,7 +1822,8 @@ public final class StatusBarView: NSView {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        searchBackend: PaneSearchBackend
+        searchBackend: PaneSearchBackend,
+        activeProjectHubName: String? = nil
     ) {
         compactSearchHost.syncSearchState(
             query: query,
@@ -1830,7 +1831,8 @@ public final class StatusBarView: NSView {
             isSearching: isSearching,
             matchContent: matchContent,
             hasActiveSmartFolder: hasActiveSmartFolder,
-            searchBackend: searchBackend
+            searchBackend: searchBackend,
+            activeProjectHubName: activeProjectHubName
         )
         applyCompactButtonAppearance()
         refreshShortcutTooltips()
@@ -2607,6 +2609,14 @@ public final class StatusBarView: NSView {
             searchTriggerBtn.toolTip = String(
                 format: GotooL10n.text("statusBar.search.activeTooltip", defaultValue: "Searching: \"%@\" · Click to edit"),
                 trimmedQuery
+            )
+        } else if let hubName = compactSearchHost.state.activeProjectHubName, !hubName.isEmpty {
+            searchTriggerBtn.toolTip = GotooTooltipController.tooltipText(
+                String(
+                    format: GotooL10n.text("statusBar.search.tooltipInHubFormat", defaultValue: "Search in %@"),
+                    hubName
+                ),
+                action: .focusSearch
             )
         } else {
             searchTriggerBtn.toolTip = GotooTooltipController.tooltipText(

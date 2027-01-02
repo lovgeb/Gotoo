@@ -2423,8 +2423,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRevealHubActivityItem = { [weak self] pid, item in
             self?.revealProjectHubActivityItem(item, inPane: pid)
         }
+        paneProxy.onAddItemsToHub = { [weak self] hubID in
+            self?.addItemsToProjectHub(hubID: hubID)
+        }
         paneProxy.onPasteLinkToHub = { [weak self] hubID in
             self?.pasteClipboardToProjectHub(hubID: hubID)
+        }
+        paneProxy.onPerformHubItemAction = { [weak self] pid, item, action in
+            self?.performProjectHubItemAction(action, for: item, inPane: pid)
         }
         paneProxy.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             guard let self,
@@ -3958,13 +3964,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let isSearching = pane.isSearching
             let searchMatchContent = searchBackend.allowsMatchContent ? pane.searchMatchContent : false
             let hasActiveSmartFolder = pane.activeSmartFolderID != nil
+            let activeHubName = ProjectHubLocationURL.parse(pane.currentURL).flatMap { state.projectHub(id: $0)?.name }
             sidebarView.syncSearchState(
                 query: searchQuery,
                 scope: searchScope,
                 isSearching: isSearching,
                 matchContent: searchMatchContent,
                 hasActiveSmartFolder: hasActiveSmartFolder,
-                searchBackend: searchBackend
+                searchBackend: searchBackend,
+                activeProjectHubName: activeHubName
             )
             statusBar.syncSearchState(
                 query: searchQuery,
@@ -3972,7 +3980,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 isSearching: isSearching,
                 matchContent: searchMatchContent,
                 hasActiveSmartFolder: hasActiveSmartFolder,
-                searchBackend: searchBackend
+                searchBackend: searchBackend,
+                activeProjectHubName: activeHubName
             )
             let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
             sidebarView.highlightMatching(path: highlightKey)
@@ -7514,11 +7523,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         maxLimit: Int,
         currentDepth: Int? = nil,
         maxDepth: Int? = nil,
+        skippedOfflinePaths: [String] = [],
         onLoadMore: @escaping (Int, Int?) -> Void
     ) {
+        let offlineSuffix = Self.formattedSkippedOfflineSuffix(skippedOfflinePaths)
         guard page.isTruncated else {
             statusBar.clearInlineAction()
-            state.setStatus("\(prefix)命中 \(displayedCount) 项", severity: .info)
+            state.setStatus("\(prefix)命中 \(displayedCount) 项\(offlineSuffix)", severity: .info)
             return
         }
 
@@ -7534,19 +7545,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let statusMessage: String
         if let total = page.totalAvailableCount, total > displayedCount {
             let suffix = canLoadMore ? "（结果已截断）" : "（已达最大显示上限）"
-            statusMessage = "\(prefix)显示前 \(displayedCount) / 共 \(total) 项\(suffix)"
+            statusMessage = "\(prefix)显示前 \(displayedCount) / 共 \(total) 项\(suffix)\(offlineSuffix)"
         } else if page.reachedLimit && page.reachedDepthLimit {
             let suffix = canLoadMore ? "（已达数量与深度上限）" : "（已达最大搜索上限）"
-            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)"
+            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)\(offlineSuffix)"
         } else if page.reachedLimit {
             let suffix = canLoadMore ? "（已达数量上限）" : "（已达最大显示上限）"
-            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)"
+            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)\(offlineSuffix)"
         } else if let currentDepth {
             let suffix = canLoadMore ? "（已达目录深度上限 \(currentDepth)）" : "（已达最大目录深度上限）"
-            statusMessage = "\(prefix)命中 \(displayedCount) 项\(suffix)"
+            statusMessage = "\(prefix)命中 \(displayedCount) 项\(suffix)\(offlineSuffix)"
         } else {
             let suffix = canLoadMore ? "（结果已截断）" : "（已达最大显示上限）"
-            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)"
+            statusMessage = "\(prefix)显示前 \(displayedCount) 项\(suffix)\(offlineSuffix)"
         }
 
         state.setStatus(statusMessage, severity: .info)
@@ -7557,6 +7568,117 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else {
             statusBar.clearInlineAction()
         }
+    }
+
+    internal struct ProjectHubSearchScope: Equatable, Sendable {
+        let hubID: UUID
+        let hubName: String
+        let folderURLs: [URL]
+        let directFileURLs: [URL]
+        let skippedOfflinePaths: [String]
+    }
+
+    internal static func formattedSkippedOfflineSuffix(_ skippedOfflinePaths: [String]) -> String {
+        guard !skippedOfflinePaths.isEmpty else { return "" }
+        return String(
+            format: GotooL10n.text("hub.search.skippedOfflineSuffixFormat", defaultValue: " · Skipped offline: %@"),
+            skippedOfflinePaths.joined(separator: ", ")
+        )
+    }
+
+    internal static func resolveProjectHubSearchScope(
+        for hub: ProjectHub,
+        mountedVolumes: [ProjectHubMountedVolumeSnapshot] = ProjectHubItem.currentMountedVolumeSnapshots()
+    ) -> ProjectHubSearchScope {
+        let fm = FileManager.default
+        var candidateFolders: [URL] = []
+        var candidateFiles: [URL] = []
+        var skippedOfflinePaths: [String] = []
+        var seenSkippedKeys = Set<String>()
+
+        func recordSkipped(_ label: String) {
+            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let display =
+                trimmed.isEmpty
+                ? GotooL10n.text("hub.volume.externalFallback", defaultValue: "External Drive")
+                : trimmed
+            if seenSkippedKeys.insert(display.lowercased()).inserted {
+                skippedOfflinePaths.append(display)
+            }
+        }
+
+        for item in hub.items {
+            guard item.isLocalDiskReference else { continue }
+            switch item.resolveAvailability(mountedVolumes: mountedVolumes) {
+            case .available:
+                guard let url = item.resolvedURL, url.isFileURL else {
+                    recordSkipped(item.displayTitle)
+                    continue
+                }
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                    recordSkipped(item.displayTitle)
+                    continue
+                }
+                let standardized = url.standardizedFileURL
+                if isDir.boolValue {
+                    candidateFolders.append(standardized)
+                } else {
+                    candidateFiles.append(standardized)
+                }
+            case .driveDisconnected(let volumeName):
+                recordSkipped(volumeName)
+            case .missingMoved:
+                recordSkipped(item.displayTitle)
+            }
+        }
+
+        let dedupedFolders = SearchService.deduplicatedLocalRoots(candidateFolders)
+        let folderCanonicalPaths: [String] = dedupedFolders.map { folderURL in
+            var canonical = folderURL.standardizedFileURL.resolvingSymlinksInPath().path
+            while canonical.count > 1 && canonical.hasSuffix("/") {
+                canonical.removeLast()
+            }
+            return canonical
+        }
+
+        var dedupedFiles: [URL] = []
+        var seenFileCanonicalPaths = Set<String>()
+        for fileURL in candidateFiles {
+            var canonical = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
+            while canonical.count > 1 && canonical.hasSuffix("/") {
+                canonical.removeLast()
+            }
+            let coveredByFolder = folderCanonicalPaths.contains { folderPath in
+                if folderPath == "/" { return true }
+                return canonical == folderPath || canonical.hasPrefix(folderPath + "/")
+            }
+            guard !coveredByFolder, seenFileCanonicalPaths.insert(canonical).inserted else { continue }
+            dedupedFiles.append(fileURL)
+        }
+
+        return ProjectHubSearchScope(
+            hubID: hub.id,
+            hubName: hub.name,
+            folderURLs: dedupedFolders,
+            directFileURLs: dedupedFiles,
+            skippedOfflinePaths: skippedOfflinePaths
+        )
+    }
+
+    internal func resolvedProjectHubSearchScope(
+        for pane: PaneState,
+        mountedVolumes: [ProjectHubMountedVolumeSnapshot]? = nil
+    ) -> ProjectHubSearchScope? {
+        guard let hubID = ProjectHubLocationURL.parse(pane.currentURL),
+            let hub = state.projectHub(id: hubID)
+        else {
+            return nil
+        }
+        return Self.resolveProjectHubSearchScope(
+            for: hub,
+            mountedVolumes: mountedVolumes ?? ProjectHubItem.currentMountedVolumeSnapshots()
+        )
     }
 
     private func resolvedLocalSearchRootURL(for pane: PaneState) -> URL {
@@ -8127,21 +8249,60 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 return
             }
+            let hubScope = resolvedProjectHubSearchScope(for: pane)
             let rootURL = pane.currentURL
             let scopeDirectory = rootURL.isFileURL ? rootURL : nil
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
             spotlightSession.stop()
+            if let hubScope, hubScope.folderURLs.isEmpty {
+                state.updatePane(id: pid) { $0.entries = [] }
+                syncWorkspace()
+                syncToolbarAndStatus()
+                let offlineSuffix = Self.formattedSkippedOfflineSuffix(hubScope.skippedOfflinePaths)
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("hub.search.semanticZeroFormat", defaultValue: "Semantic search \"%@\" matched 0 items%@"),
+                        trimmed,
+                        offlineSuffix
+                    ),
+                    severity: .info
+                )
+                return
+            }
             toolbarView.setAIActivity(true)
             Task { [weak self] in
                 guard let self else { return }
-                if let scopeDirectory {
-                    await self.state.aiCoordinator.indexStore?.indexDirectory(
-                        scopeDirectory, settings: self.state.settings.ai, recursive: true, maxFiles: 400, respectAllowedRoots: true
-                    )
+                let hits: [SearchHit]
+                if let hubScope {
+                    let perFolderBudget = max(50, 400 / max(1, hubScope.folderURLs.count))
+                    var bestByPath: [String: SearchHit] = [:]
+                    for folder in hubScope.folderURLs {
+                        await self.state.aiCoordinator.indexStore?.indexDirectory(
+                            folder, settings: self.state.settings.ai, recursive: true, maxFiles: perFolderBudget, respectAllowedRoots: true
+                        )
+                        let folderHits = await self.state.aiCoordinator.searchSemantic(query: trimmed, scopeDirectory: folder, limit: 80)
+                        for hit in folderHits {
+                            let key = hit.url.standardizedFileURL.path
+                            if let existing = bestByPath[key] {
+                                if hit.score > existing.score {
+                                    bestByPath[key] = hit
+                                }
+                            } else {
+                                bestByPath[key] = hit
+                            }
+                        }
+                    }
+                    hits = Array(bestByPath.values.sorted { $0.score > $1.score }.prefix(80))
+                } else {
+                    if let scopeDirectory {
+                        await self.state.aiCoordinator.indexStore?.indexDirectory(
+                            scopeDirectory, settings: self.state.settings.ai, recursive: true, maxFiles: 400, respectAllowedRoots: true
+                        )
+                    }
+                    hits = await self.state.aiCoordinator.searchSemantic(query: trimmed, scopeDirectory: scopeDirectory, limit: 80)
                 }
-                let hits = await self.state.aiCoordinator.searchSemantic(query: trimmed, scopeDirectory: scopeDirectory, limit: 80)
                 let entries = hits.map { FileService.makeEntry(for: $0.url) }
                 await MainActor.run {
                     self.toolbarView.setAIActivity(false)
@@ -8149,11 +8310,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.updatePane(id: pid) { $0.entries = entries }
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
-                    self.state.setStatus("语义检索「\(trimmed)」命中 \(entries.count) 项", severity: .info)
+                    let offlineSuffix = Self.formattedSkippedOfflineSuffix(hubScope?.skippedOfflinePaths ?? [])
+                    self.state.setStatus("语义检索「\(trimmed)」命中 \(entries.count) 项\(offlineSuffix)", severity: .info)
                 }
             }
         } else if effectiveMatchContent {
-            let localRootURL = resolvedLocalSearchRootURL(for: pane)
+            let hubScope = resolvedProjectHubSearchScope(for: pane)
             let activeLimit = min(
                 max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
                 SearchPaginationDefaults.spotlightMaxLimit
@@ -8161,17 +8323,83 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
+            if let hubScope, hubScope.folderURLs.isEmpty {
+                spotlightSession.stop()
+                let showHidden = state.settings.showHiddenFiles
+                let directPage = SearchService.searchDirectoriesPage(
+                    at: [],
+                    directFiles: hubScope.directFileURLs,
+                    query: parsed,
+                    showHidden: showHidden,
+                    maxDepth: 0,
+                    limit: activeLimit,
+                    isCancelled: { false }
+                )
+                let combined = appendProjectHubAndBookmarkSearchMatches(
+                    to: directPage.entries,
+                    query: trimmed,
+                    scopedHubID: hubScope.hubID
+                )
+                let sorted = FileService.sortEntries(
+                    combined,
+                    by: pane.sortKey,
+                    ascending: pane.sortAscending,
+                    folderPlacement: state.settings.folderPlacement
+                )
+                state.updatePane(id: pid) { p in
+                    p.entries = sorted
+                    if !isPagination {
+                        p.searchSnippets = [:]
+                    }
+                }
+                syncWorkspace()
+                syncToolbarAndStatus()
+                applySearchResultStatus(
+                    prefix: String(
+                        format: GotooL10n.text("hub.search.contentPrefixFormat", defaultValue: "Content search \"%@\" "),
+                        trimmed
+                    ),
+                    displayedCount: sorted.count,
+                    page: directPage,
+                    currentLimit: activeLimit,
+                    maxLimit: SearchPaginationDefaults.spotlightMaxLimit,
+                    skippedOfflinePaths: hubScope.skippedOfflinePaths
+                ) { [weak self] nextLimit, _ in
+                    self?.performSearch(
+                        query: trimmed,
+                        scope: effectiveScope,
+                        matchContent: true,
+                        smartFolder: smartFolder,
+                        paneID: pid,
+                        limitOverride: nextLimit
+                    )
+                }
+                return
+            }
+            let localRootURL: URL? = (hubScope == nil) ? resolvedLocalSearchRootURL(for: pane) : nil
+            let hubScopeURLs: [URL]? = hubScope?.folderURLs
             runSpotlightSearchPage(
                 queryText: trimmed,
                 scopeURL: localRootURL,
                 searchQuery: parsed,
                 matchContent: true,
+                scopeURLs: hubScopeURLs,
                 limit: activeLimit
             ) { [weak self] page in
                 guard let self, self.directorySearchToken == token else { return }
                 let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
+                let baseEntries: [FileEntry]
+                if let hubScope {
+                    baseEntries = self.appendProjectHubAndBookmarkSearchMatches(
+                        to: page.entries,
+                        query: trimmed,
+                        scopedHubID: hubScope.hubID
+                    )
+                } else {
+                    baseEntries = page.entries
+                }
                 let sorted = FileService.sortEntries(
-                    page.entries,
+                    baseEntries,
                     by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
                     ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
@@ -8189,7 +8417,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     displayedCount: sorted.count,
                     page: page,
                     currentLimit: activeLimit,
-                    maxLimit: SearchPaginationDefaults.spotlightMaxLimit
+                    maxLimit: SearchPaginationDefaults.spotlightMaxLimit,
+                    skippedOfflinePaths: hubScope?.skippedOfflinePaths ?? []
                 ) { [weak self] nextLimit, _ in
                     self?.performSearch(
                         query: trimmed,
@@ -8223,21 +8452,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cancelToken = CancellationToken()
             directorySearchCancellation = cancelToken
             spotlightSession.stop()
-            let rootURL = resolvedLocalSearchRootURL(for: pane)
+            let hubScope = resolvedProjectHubSearchScope(for: pane)
+            let rootURL: URL? = (hubScope == nil) ? resolvedLocalSearchRootURL(for: pane) : nil
             let showHidden = state.settings.showHiddenFiles
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let page = SearchService.searchDirectoryPage(
-                    at: rootURL,
-                    query: parsed,
-                    showHidden: showHidden,
-                    maxDepth: activeDepth,
-                    limit: activeLimit,
-                    isCancelled: { cancelToken.isCancelled }
-                )
+                let page: SearchResultPage
+                if let hubScope {
+                    page = SearchService.searchDirectoriesPage(
+                        at: hubScope.folderURLs,
+                        directFiles: hubScope.directFileURLs,
+                        query: parsed,
+                        showHidden: showHidden,
+                        maxDepth: activeDepth,
+                        limit: activeLimit,
+                        isCancelled: { cancelToken.isCancelled }
+                    )
+                } else if let rootURL {
+                    page = SearchService.searchDirectoryPage(
+                        at: rootURL,
+                        query: parsed,
+                        showHidden: showHidden,
+                        maxDepth: activeDepth,
+                        limit: activeLimit,
+                        isCancelled: { cancelToken.isCancelled }
+                    )
+                } else {
+                    page = SearchResultPage(entries: [])
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
                     let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
-                    let combined = self.appendProjectHubAndBookmarkSearchMatches(to: page.entries, query: trimmed)
+                    let combined = self.appendProjectHubAndBookmarkSearchMatches(
+                        to: page.entries,
+                        query: trimmed,
+                        scopedHubID: hubScope?.hubID
+                    )
                     let sorted = FileService.sortEntries(
                         combined,
                         by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
@@ -8254,7 +8503,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         currentLimit: activeLimit,
                         maxLimit: SearchPaginationDefaults.localMaxLimit,
                         currentDepth: activeDepth,
-                        maxDepth: SearchPaginationDefaults.localMaxDepth
+                        maxDepth: SearchPaginationDefaults.localMaxDepth,
+                        skippedOfflinePaths: hubScope?.skippedOfflinePaths ?? []
                     ) { [weak self] nextLimit, nextDepth in
                         self?.performSearch(
                             query: trimmed,
@@ -19051,12 +19301,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             return
         }
-        guard pane.currentURL.isFileURL else {
+        let localSel = (overrideEntries ?? activeSelection).filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let targets: [URL]
+        if !localSel.isEmpty {
+            targets = localSel
+        } else if pane.currentURL.isFileURL {
+            targets = [pane.currentURL]
+        } else {
             state.setStatus("仅支持在编辑器中打开本地目录或文件", severity: .info)
             return
         }
-        let localSel = (overrideEntries ?? activeSelection).filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
-        let targets = localSel.isEmpty ? [pane.currentURL] : localSel
         let launchResult = QuickLaunchService.openInEditors(
             urls: targets,
             rules: state.settings.fileTypeEditorRules,
@@ -26105,6 +26359,67 @@ extension MainWindowController {
         syncWorkspace()
     }
 
+    public func addItemsToProjectHub(hubID: UUID) {
+        guard state.projectHub(id: hubID) != nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = GotooL10n.text("hub.action.addPrompt", defaultValue: "Add")
+        panel.message = GotooL10n.text("hub.add.message", defaultValue: "Choose local files or folders to add to this project hub.")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let self,
+                let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow),
+                !urls.isEmpty
+            else { return }
+            self.pinURLsToProjectHub(urls, hubID: hubID)
+        }
+    }
+
+    public func performProjectHubItemAction(_ action: ProjectHubItemAction, for item: ProjectHubItem, inPane paneID: UUID) {
+        guard let targetURL = item.resolvedURL, targetURL.isFileURL else { return }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir) else {
+            state.setStatus(
+                GotooL10n.text("hub.status.itemOffline", defaultValue: "Item is currently offline or unavailable"),
+                severity: .info
+            )
+            return
+        }
+        state.setActivePane(id: paneID)
+        switch action {
+        case .openInOtherPane:
+            if state.activeTab?.isMultiPane != true {
+                state.setActiveTabLayout(.vertical)
+            }
+            let panes = state.activeTab?.visiblePanes ?? []
+            guard panes.count >= 2 else { return }
+            let srcIdx = panes.firstIndex(where: { $0.id == paneID }) ?? 0
+            let otherPane = panes[(srcIdx + 1) % panes.count]
+            if isDir.boolValue {
+                navigatePane(otherPane.id, to: targetURL)
+            } else {
+                navigatePane(otherPane.id, to: targetURL.deletingLastPathComponent(), selecting: [targetURL])
+            }
+        case .openInTerminal:
+            let dirURL = isDir.boolValue ? targetURL : targetURL.deletingLastPathComponent()
+            openInTerminal(dirURL)
+        case .openInEditor:
+            let entry = FileService.makeEntry(for: targetURL)
+            openActiveOrSelectionInEditor(entries: [entry], inPane: paneID)
+        case .quickLook:
+            previewURLInQuickLook(targetURL)
+        case .showInFolder:
+            navigatePane(paneID, to: targetURL.deletingLastPathComponent(), selecting: [targetURL])
+        case .showInFinder:
+            DefaultFileManagerService.shared.revealInFinder([targetURL])
+        case .copy:
+            state.clipboardService.copy([targetURL])
+            state.setStatus(GotooL10n.text("hub.status.copiedOneItem", defaultValue: "Copied 1 item"), severity: .info)
+        }
+    }
+
     public func pasteClipboardToProjectHub(hubID: UUID) {
         let payload = state.clipboardService.readPayload()
         let plan = PasteRoutingService.plan(payload: payload, destination: .projectHub(hubID: hubID), mode: .copy)
@@ -26241,15 +26556,26 @@ extension MainWindowController {
         syncPreviewPanel(entries: [], suppressVisualPreviewForGallery: false)
     }
 
-    internal func appendProjectHubAndBookmarkSearchMatches(to entries: [FileEntry], query: String) -> [FileEntry] {
+    internal func appendProjectHubAndBookmarkSearchMatches(
+        to entries: [FileEntry],
+        query: String,
+        scopedHubID: UUID? = nil
+    ) -> [FileEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return entries }
 
-        var seen = Set(entries.map(\.url.absoluteString))
+        var seen = Set(entries.map { $0.url.isFileURL ? $0.url.standardizedFileURL.path : $0.url.absoluteString })
         var result = entries
 
-        for hub in state.settings.projectHubs {
-            if hub.name.lowercased().contains(needle), !seen.contains(hub.hubURL.absoluteString) {
+        let hubsToSearch: [ProjectHub]
+        if let scopedHubID {
+            hubsToSearch = state.projectHub(id: scopedHubID).map { [$0] } ?? []
+        } else {
+            hubsToSearch = state.settings.projectHubs
+        }
+
+        for hub in hubsToSearch {
+            if scopedHubID == nil, hub.name.lowercased().contains(needle), !seen.contains(hub.hubURL.absoluteString) {
                 seen.insert(hub.hubURL.absoluteString)
                 result.append(
                     FileEntry(
@@ -26272,8 +26598,9 @@ extension MainWindowController {
                     item.tags.joined(separator: " "),
                 ].joined(separator: " ").lowercased()
                 guard haystack.contains(needle), let url = item.resolvedURL else { continue }
-                guard !seen.contains(url.absoluteString) else { continue }
-                seen.insert(url.absoluteString)
+                let dedupeKey = url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+                guard !seen.contains(dedupeKey) else { continue }
+                seen.insert(dedupeKey)
                 if url.isFileURL, FileManager.default.fileExists(atPath: url.path) {
                     result.append(FileService.makeEntry(for: url))
                 } else {
@@ -26293,6 +26620,10 @@ extension MainWindowController {
                     )
                 }
             }
+        }
+
+        if scopedHubID != nil {
+            return result
         }
 
         for bm in state.settings.bookmarks where bm.isWebLink {

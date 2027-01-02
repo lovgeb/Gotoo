@@ -9,6 +9,7 @@ internal struct CompactSearchState {
     var matchContent: Bool = false
     var hasActiveSmartFolder: Bool = false
     var searchBackend: PaneSearchBackend = .local
+    var activeProjectHubName: String? = nil
 
     var hasActiveSearch: Bool {
         hasActiveSearch(effectiveQuery: query)
@@ -27,7 +28,8 @@ internal struct CompactSearchState {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        searchBackend: PaneSearchBackend
+        searchBackend: PaneSearchBackend,
+        activeProjectHubName: String? = nil
     ) {
         self.query = query
         self.scope = searchBackend.normalizedScope(scope)
@@ -35,6 +37,8 @@ internal struct CompactSearchState {
         self.matchContent = searchBackend.allowsMatchContent ? matchContent : false
         self.hasActiveSmartFolder = hasActiveSmartFolder
         self.searchBackend = searchBackend
+        let trimmedHubName = activeProjectHubName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeProjectHubName = (trimmedHubName?.isEmpty == false) ? trimmedHubName : nil
     }
 
     mutating func setQueryText(_ text: String, scope: SearchScope? = nil) {
@@ -180,7 +184,8 @@ internal final class CompactSearchPopoverHost {
             query: query,
             scope: state.scope,
             matchContent: state.matchContent,
-            searchBackend: state.searchBackend
+            searchBackend: state.searchBackend,
+            activeProjectHubName: state.activeProjectHubName
         )
         configuration.onRefreshUI()
     }
@@ -191,7 +196,8 @@ internal final class CompactSearchPopoverHost {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        searchBackend: PaneSearchBackend
+        searchBackend: PaneSearchBackend,
+        activeProjectHubName: String? = nil
     ) {
         state.sync(
             query: query,
@@ -199,14 +205,16 @@ internal final class CompactSearchPopoverHost {
             isSearching: isSearching,
             matchContent: matchContent,
             hasActiveSmartFolder: hasActiveSmartFolder,
-            searchBackend: searchBackend
+            searchBackend: searchBackend,
+            activeProjectHubName: activeProjectHubName
         )
         if popover?.isShown == true {
             popover?.updateState(
                 query: query,
                 scope: state.scope,
                 matchContent: state.matchContent,
-                searchBackend: searchBackend
+                searchBackend: searchBackend,
+                activeProjectHubName: state.activeProjectHubName
             )
         }
     }
@@ -218,7 +226,8 @@ internal final class CompactSearchPopoverHost {
                 query: text,
                 scope: state.scope,
                 matchContent: state.matchContent,
-                searchBackend: state.searchBackend
+                searchBackend: state.searchBackend,
+                activeProjectHubName: state.activeProjectHubName
             )
         }
     }

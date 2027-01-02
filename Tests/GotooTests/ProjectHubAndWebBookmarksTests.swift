@@ -1475,4 +1475,272 @@ struct ProjectHubAndWebBookmarksTests {
         #expect(cardC.availabilityForTesting == .missingMoved)
         #expect(!view.activityItems.map(\.fileName).contains("gamma.txt"))
     }
+
+    // MARK: - 14. Multi-Root Hub Search, Offline Skipping, Visibility, Placeholders, Add Button & Card Menu
+
+    @Test("SearchService.searchDirectoriesPage deduplicates nested directories and searches multiple hub roots plus direct files")
+    func multiRootHubSearchDeduplicatesNestedDirectoriesAndDirectFiles() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let nestedA = folderA.appendingPathComponent("Nested", isDirectory: true)
+        let folderB = root.appendingPathComponent("Beta", isDirectory: true)
+        let looseDir = root.appendingPathComponent("Loose", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: looseDir, withIntermediateDirectories: true)
+
+        let specA = nestedA.appendingPathComponent("launch-spec.md")
+        let specB = folderB.appendingPathComponent("beta-spec.md")
+        let directSpec = looseDir.appendingPathComponent("direct-spec.md")
+        let ignoredNote = folderB.appendingPathComponent("notes.txt")
+        try "alpha".write(to: specA, atomically: true, encoding: .utf8)
+        try "beta".write(to: specB, atomically: true, encoding: .utf8)
+        try "direct".write(to: directSpec, atomically: true, encoding: .utf8)
+        try "notes".write(to: ignoredNote, atomically: true, encoding: .utf8)
+
+        let deduped = SearchService.deduplicatedLocalRoots([nestedA, folderA, folderB, folderA])
+        #expect(deduped.map(\.standardizedFileURL.path) == [folderA.standardizedFileURL.path, folderB.standardizedFileURL.path])
+
+        let page = SearchService.searchDirectoriesPage(
+            at: [nestedA, folderA, folderB],
+            directFiles: [directSpec],
+            query: SearchQuery(rawQuery: "spec ext:md"),
+            showHidden: false,
+            maxDepth: 5,
+            limit: 50,
+            isCancelled: { false }
+        )
+
+        let matchedNames = page.entries.map(\.name).sorted()
+        #expect(matchedNames == ["beta-spec.md", "direct-spec.md", "launch-spec.md"])
+
+        let limitedPage = SearchService.searchDirectoriesPage(
+            at: [folderA, folderB],
+            directFiles: [directSpec],
+            query: SearchQuery(rawQuery: "spec ext:md"),
+            showHidden: false,
+            maxDepth: 5,
+            limit: 2,
+            isCancelled: { false }
+        )
+        #expect(limitedPage.entries.count == 2)
+        #expect(limitedPage.reachedLimit == true)
+        #expect(limitedPage.isTruncated == true)
+    }
+
+    @MainActor
+    @Test("resolveProjectHubSearchScope deduplicates nested folders and reports skipped offline and missing paths")
+    func projectHubSearchScopeSkipsOfflineAndMissingPaths() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let parentFolder = root.appendingPathComponent("Workspace", isDirectory: true)
+        let nestedFolder = parentFolder.appendingPathComponent("Specs", isDirectory: true)
+        let insideFile = nestedFolder.appendingPathComponent("inside.md")
+        let standaloneFile = root.appendingPathComponent("standalone.md")
+        let missingFolder = root.appendingPathComponent("DeletedFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedFolder, withIntermediateDirectories: true)
+        try "inside".write(to: insideFile, atomically: true, encoding: .utf8)
+        try "standalone".write(to: standaloneFile, atomically: true, encoding: .utf8)
+
+        let mountedInternal = ProjectHubMountedVolumeSnapshot(uuid: "INTERNAL-UUID", name: "Macintosh HD", path: "/")
+        let hub = ProjectHub(
+            name: "Product Launch",
+            items: [
+                ProjectHubItem(kind: .folder, title: "Workspace", target: parentFolder.path, isDirectory: true),
+                ProjectHubItem(kind: .folder, title: "Specs", target: nestedFolder.path, isDirectory: true),
+                ProjectHubItem(kind: .file, title: "inside.md", target: insideFile.path, isDirectory: false),
+                ProjectHubItem(kind: .file, title: "standalone.md", target: standaloneFile.path, isDirectory: false),
+                ProjectHubItem(
+                    kind: .folder,
+                    title: "ArchiveDrive",
+                    target: "/Volumes/ArchiveSSD/Assets",
+                    isDirectory: true,
+                    volumeUUID: "OFFLINE-UUID",
+                    volumeName: "ArchiveSSD"
+                ),
+                ProjectHubItem(kind: .folder, title: "DeletedFolder", target: missingFolder.path, isDirectory: true),
+                ProjectHubItem(kind: .webLink, title: "Figma", target: "https://figma.com/file/123", isDirectory: false),
+            ]
+        )
+
+        let scope = MainWindowController.resolveProjectHubSearchScope(for: hub, mountedVolumes: [mountedInternal])
+        #expect(scope.hubID == hub.id)
+        #expect(scope.hubName == "Product Launch")
+        #expect(scope.folderURLs.map(\.standardizedFileURL.path) == [parentFolder.standardizedFileURL.path])
+        #expect(scope.directFileURLs.map(\.standardizedFileURL.path) == [standaloneFile.standardizedFileURL.path])
+        #expect(scope.skippedOfflinePaths == ["ArchiveSSD", "DeletedFolder"])
+        #expect(MainWindowController.formattedSkippedOfflineSuffix(scope.skippedOfflinePaths).contains("ArchiveSSD"))
+    }
+
+    @MainActor
+    @Test("FileBrowserView hides ProjectHubView while searching and restores it when search is cleared")
+    func fileBrowserViewHidesProjectHubDuringSearchAndRestoresOnClear() throws {
+        _ = NSApplication.shared
+
+        let hub = ProjectHub(name: "Product Launch", items: [])
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 800, height: 520))
+
+        var pane = PaneState(currentURL: hub.hubURL)
+        pane.viewMode = .list
+        pane.isSearching = false
+        browser.update(pane: pane)
+
+        #expect(browser.isShowingProjectHubView == true)
+        #expect(browser.projectHubView.isHidden == false)
+        #expect(browser.listView.isHidden == true)
+
+        pane.isSearching = true
+        pane.searchQuery = "spec"
+        browser.update(pane: pane)
+
+        #expect(browser.isShowingProjectHubView == false)
+        #expect(browser.projectHubView.isHidden == true)
+        #expect(browser.listView.isHidden == false)
+
+        pane.isSearching = false
+        pane.searchQuery = ""
+        browser.update(pane: pane)
+
+        #expect(browser.isShowingProjectHubView == true)
+        #expect(browser.projectHubView.isHidden == false)
+        #expect(browser.listView.isHidden == true)
+    }
+
+    @MainActor
+    @Test("Bottom-left search controls display hub-scoped placeholders and tooltips when a project hub is active")
+    func bottomLeftSearchControlsShowHubScopedPlaceholders() throws {
+        _ = NSApplication.shared
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 240, height: 500))
+        sidebar.syncSearchState(
+            query: "",
+            scope: .currentFolder,
+            isSearching: false,
+            matchContent: false,
+            hasActiveSmartFolder: false,
+            searchBackend: .local,
+            activeProjectHubName: "Product Launch"
+        )
+        sidebar.layoutSubtreeIfNeeded()
+
+        let sidebarPlaceholder = sidebar.searchFieldForTesting.placeholderAttributedString?.string ?? ""
+        #expect(sidebarPlaceholder.contains("Product Launch"))
+        #expect((sidebar.searchTriggerButtonForTesting.toolTip ?? "").contains("Product Launch"))
+
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 720, height: 28))
+        statusBar.syncSearchState(
+            query: "",
+            scope: .currentFolder,
+            isSearching: false,
+            matchContent: false,
+            hasActiveSmartFolder: false,
+            searchBackend: .local,
+            activeProjectHubName: "Product Launch"
+        )
+        #expect((statusBar.searchTriggerButtonForTesting.toolTip ?? "").contains("Product Launch"))
+
+        let popover = CompactSearchPopoverController()
+        _ = popover.view
+        popover.updateState(
+            query: "",
+            scope: .currentFolder,
+            matchContent: false,
+            searchBackend: .local,
+            activeProjectHubName: "Product Launch"
+        )
+        let popoverPlaceholder = popover.searchFieldForTesting.placeholderAttributedString?.string ?? ""
+        #expect(popoverPlaceholder.contains("Product Launch"))
+        #expect((popover.folderScopeButtonForTesting.toolTip ?? "").contains("Product Launch"))
+    }
+
+    @MainActor
+    @Test("ProjectHubView exposes header Add button and card context menu includes standard local file actions")
+    func projectHubHeaderAddButtonAndCardContextMenuActions() throws {
+        _ = NSApplication.shared
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localFolder = root.appendingPathComponent("Design", isDirectory: true)
+        try FileManager.default.createDirectory(at: localFolder, withIntermediateDirectories: true)
+
+        let folderItem = ProjectHubItem(kind: .folder, title: "Design", target: localFolder.path, isDirectory: true)
+        let webItem = ProjectHubItem(kind: .webLink, title: "Spec Doc", target: "https://example.com/spec", isDirectory: false)
+        let hub = ProjectHub(name: "Product Launch", items: [folderItem, webItem])
+
+        let view = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 820, height: 520))
+        var requestedAddHubID: UUID?
+        var performedActions: [ProjectHubItemAction] = []
+        view.onAddItemsRequested = { hubID in
+            requestedAddHubID = hubID
+        }
+        view.onPerformItemAction = { _, action in
+            performedActions.append(action)
+        }
+        view.update(hub: hub)
+        view.layoutSubtreeIfNeeded()
+        defer { view.stopActivityMonitoring() }
+
+        let addBtn = view.addItemsButtonForTesting
+        #expect(addBtn.isHidden == false)
+        #expect(addBtn.frame.width >= DesignTokens.minPointerTarget)
+        _ = addBtn.target?.perform(addBtn.action, with: addBtn)
+        #expect(requestedAddHubID == hub.id)
+
+        let localCard = try #require(view.itemCardViewsForTesting.first(where: { $0.item.id == folderItem.id }))
+        let webCard = try #require(view.itemCardViewsForTesting.first(where: { $0.item.id == webItem.id }))
+
+        let dummyEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+
+        let localMenu = try #require(localCard.menu(for: dummyEvent))
+        let localTitles = localMenu.items.map(\.title)
+        let expectedTitles = [
+            GotooL10n.text("hub.menu.openInOtherPane", defaultValue: "Open in Other Pane"),
+            GotooL10n.text("contextMenu.openInTerminal", defaultValue: "Open in Terminal"),
+            GotooL10n.text("contextMenu.openInEditor", defaultValue: "Open in Editor"),
+            GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"),
+            GotooL10n.text("hub.menu.showInFolder", defaultValue: "Show in Folder"),
+            GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Show in Finder"),
+            GotooL10n.text("contextMenu.copy", defaultValue: "Copy"),
+        ]
+        for expected in expectedTitles {
+            #expect(localTitles.contains(expected))
+            if let menuItem = localMenu.items.first(where: { $0.title == expected }),
+                let action = menuItem.action
+            {
+                _ = menuItem.target?.perform(action, with: menuItem)
+            }
+        }
+        #expect(
+            performedActions == [
+                .openInOtherPane,
+                .openInTerminal,
+                .openInEditor,
+                .quickLook,
+                .showInFolder,
+                .showInFinder,
+                .copy,
+            ]
+        )
+
+        let webMenu = try #require(webCard.menu(for: dummyEvent))
+        let webTitles = webMenu.items.map(\.title)
+        #expect(!webTitles.contains(GotooL10n.text("hub.menu.openInOtherPane", defaultValue: "Open in Other Pane")))
+        #expect(!webTitles.contains(GotooL10n.text("contextMenu.openInTerminal", defaultValue: "Open in Terminal")))
+    }
 }

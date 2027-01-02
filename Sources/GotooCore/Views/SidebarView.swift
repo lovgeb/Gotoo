@@ -675,15 +675,18 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSearching: Bool,
         matchContent: Bool,
         hasActiveSmartFolder: Bool,
-        searchBackend: PaneSearchBackend
+        searchBackend: PaneSearchBackend,
+        activeProjectHubName: String? = nil
     ) {
+        let previousHubName = compactSearchHost.state.activeProjectHubName
         compactSearchHost.syncSearchState(
             query: query,
             scope: scope,
             isSearching: isSearching,
             matchContent: matchContent,
             hasActiveSmartFolder: hasActiveSmartFolder,
-            searchBackend: searchBackend
+            searchBackend: searchBackend,
+            activeProjectHubName: activeProjectHubName
         )
 
         if searchField.currentEditor() == nil && searchField.stringValue != query {
@@ -703,6 +706,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
 
         syncSearchContainerVisibility()
+        if previousHubName != compactSearchHost.state.activeProjectHubName {
+            updateSearchPlaceholder(forFieldWidth: searchField.bounds.width, force: true)
+        }
         refreshSearchUIState()
         needsLayout = true
     }
@@ -911,7 +917,15 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         searchClearBtn.needsDisplay = true
 
-        let baseTooltip = GotooL10n.text("sidebar.search.tooltip", defaultValue: "Search Files")
+        let baseTooltip: String
+        if let hubName = compactSearchHost.state.activeProjectHubName, !hubName.isEmpty {
+            baseTooltip = String(
+                format: GotooL10n.text("sidebar.search.tooltipInHubFormat", defaultValue: "Search in %@"),
+                hubName
+            )
+        } else {
+            baseTooltip = GotooL10n.text("sidebar.search.tooltip", defaultValue: "Search Files")
+        }
         if usesCompactSearchChrome {
             searchTriggerBtn.isToggledOn = active || compactSearchHost.isShown
             if !query.isEmpty {
@@ -937,10 +951,18 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         let theme = AppState.shared.resolvedTheme
         let searchFont = DesignTokens.typography(for: typographyTier).controlFont
-        let text =
-            fieldW >= 132
-            ? GotooL10n.text("sidebar.search.placeholderLong", defaultValue: "Search files… (ext: kind: -exclude)")
-            : GotooL10n.text("sidebar.search.placeholderShort", defaultValue: "Search files…")
+        let text: String
+        if let hubName = compactSearchHost.state.activeProjectHubName, !hubName.isEmpty {
+            text = String(
+                format: GotooL10n.text("sidebar.search.placeholderInHubFormat", defaultValue: "Search in %@…"),
+                hubName
+            )
+        } else {
+            text =
+                fieldW >= 132
+                ? GotooL10n.text("sidebar.search.placeholderLong", defaultValue: "Search files… (ext: kind: -exclude)")
+                : GotooL10n.text("sidebar.search.placeholderShort", defaultValue: "Search files…")
+        }
         let color = theme.inkTertiary
         if !force,
             lastPlaceholderText == text,
