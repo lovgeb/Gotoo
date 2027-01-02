@@ -53,6 +53,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     public var tableViewForTesting: NSTableView { tableView }
     public var toolbarVisibleForTesting: Bool { !toolbarContainer.isHidden }
     public var hasHorizontalScrollerForTesting: Bool { scrollView.hasHorizontalScroller }
+    internal var pageCacheForTesting: HexPageCache { pageCache }
+    internal var pasteboardWriterForTesting: ((String) -> Void)?
 
     public var isEditingTextInput: Bool {
         guard let responder = window?.firstResponder else { return false }
@@ -72,7 +74,10 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     private var baseMonoFontSize: CGFloat = 11.5
     private var offsetHexDigits: Int = 8
     private var totalRowCount: Int = 0
+    private var loadGeneration: UInt64 = 0
     nonisolated(unsafe) private var searchTask: Task<Void, Never>?
+    nonisolated(unsafe) private var loadTask: Task<Void, Never>?
+    nonisolated(unsafe) private var copyTask: Task<Void, Never>?
 
     // MARK: - Subviews
 
@@ -157,6 +162,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     deinit {
         searchTask?.cancel()
+        loadTask?.cancel()
+        copyTask?.cancel()
     }
 
     // MARK: - Setup
@@ -258,6 +265,13 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         emptyStateLabel.isHidden = true
         addSubview(emptyStateLabel)
 
+        pageCache.onPageLoaded = { [weak self] pageIndex, updatedSize in
+            self?.handlePageLoaded(pageIndex: pageIndex, updatedFileSize: updatedSize)
+        }
+        pageCache.onPageLoadFailed = { [weak self] _, _ in
+            self?.showUnreadableState()
+        }
+
         applyTheme()
         applyTextScale()
     }
@@ -274,49 +288,68 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     // MARK: - Public API
 
-    /// Loads a local materialized regular file by reading only page 0 (64 KiB) via `POSIXRegularFileIO`.
+    /// Asynchronously loads a local materialized regular file by reading only page 0 (64 KiB)
+    /// on `BlockingIOExecutor` without blocking `@MainActor`.
     @discardableResult
-    public func load(url: URL) -> Bool {
-        cancelSearch()
+    public func load(url: URL, onFailure: (@MainActor () -> Void)? = nil) -> Bool {
+        cancelPendingIO()
+        loadGeneration &+= 1
+        let expectedGeneration = loadGeneration
+
+        currentURL = url
+        fileSize = 0
+        totalRowCount = 0
         selectedByteRange = nil
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
+        copyHexBtn.isEnabled = false
+        copyASCIIBtn.isEnabled = false
         setStatusMessage("")
+        emptyStateLabel.stringValue = ""
+        emptyStateLabel.isHidden = true
+        scrollView.isHidden = false
+        headerBar.isHidden = false
+        headerDivider.isHidden = false
+        tableView.reloadData()
 
-        do {
-            let size = try pageCache.open(url: url)
-            currentURL = url
-            fileSize = size
-            offsetHexDigits = HexInspectionService.offsetHexDigits(forFileSize: size)
-            updateEffectiveBytesPerRow(forceReload: false)
-            recomputeRowCount()
-            updateEmptyStateVisibility()
-            copyHexBtn.isEnabled = false
-            copyASCIIBtn.isEnabled = false
-            tableView.reloadData()
-            if totalRowCount > 0 {
-                tableView.scrollRowToVisible(0)
+        loadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let size = try await self.pageCache.openAsync(url: url)
+                guard !Task.isCancelled, self.loadGeneration == expectedGeneration, self.currentURL == url else {
+                    return
+                }
+                self.loadTask = nil
+                self.fileSize = size
+                self.offsetHexDigits = HexInspectionService.offsetHexDigits(forFileSize: size)
+                self.updateEffectiveBytesPerRow(forceReload: false)
+                self.recomputeRowCount()
+                self.updateEmptyStateVisibility()
+                self.copyHexBtn.isEnabled = false
+                self.copyASCIIBtn.isEnabled = false
+                self.tableView.reloadData()
+                if self.totalRowCount > 0 {
+                    self.tableView.scrollRowToVisible(0)
+                }
+                self.needsLayout = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.loadGeneration == expectedGeneration, self.currentURL == url else {
+                    return
+                }
+                self.loadTask = nil
+                self.showUnreadableState()
+                onFailure?()
             }
-            needsLayout = true
-            return true
-        } catch {
-            clear()
-            emptyStateLabel.stringValue = GotooL10n.text(
-                "hex.empty.unreadable",
-                defaultValue: "Unable to read local regular file"
-            )
-            emptyStateLabel.isHidden = false
-            scrollView.isHidden = true
-            headerBar.isHidden = true
-            headerDivider.isHidden = true
-            return false
         }
+        return true
     }
 
     public func clear() {
-        cancelSearch()
-        pageCache.reset()
+        loadGeneration &+= 1
+        cancelPendingIO()
         currentURL = nil
         fileSize = 0
         totalRowCount = 0
@@ -338,6 +371,25 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     public func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+    }
+
+    internal func waitForPendingLoadForTesting() async {
+        await loadTask?.value
+    }
+
+    internal func waitForPendingCopyForTesting() async {
+        await copyTask?.value
+    }
+
+    internal func waitForPendingPrefetchesForTesting() async {
+        await pageCache.waitForInFlightPrefetchesForTesting()
+    }
+
+    internal func isRowPlaceholderForTesting(_ row: Int) -> Bool {
+        guard let cell = tableView(tableView, viewFor: rowColumn, row: row) as? HexRowCellView else {
+            return false
+        }
+        return cell.isPlaceholder
     }
 
     public func selectByteRange(_ range: Range<Int64>?) {
@@ -382,8 +434,9 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         guard let range = selectedByteRange else { return nil }
         let count = Int(min(Int64(1024 * 1024), range.upperBound - range.lowerBound))
         guard count > 0 else { return nil }
-        let bytes = pageCache.bytes(at: range.lowerBound, length: count)
-        guard !bytes.isEmpty else { return nil }
+        guard let bytes = pageCache.cachedBytes(at: range.lowerBound, length: count), !bytes.isEmpty else {
+            return nil
+        }
         return HexInspectionService.formatHexSelection(bytes, uppercase: true)
     }
 
@@ -391,29 +444,105 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         guard let range = selectedByteRange else { return nil }
         let count = Int(min(Int64(1024 * 1024), range.upperBound - range.lowerBound))
         guard count > 0 else { return nil }
-        let bytes = pageCache.bytes(at: range.lowerBound, length: count)
+        guard let bytes = pageCache.cachedBytes(at: range.lowerBound, length: count), !bytes.isEmpty else {
+            return nil
+        }
+        return HexInspectionService.formatASCIISelection(bytes)
+    }
+
+    public func selectedHexStringAsync() async throws -> String? {
+        guard let range = selectedByteRange else { return nil }
+        let count = Int(min(Int64(1024 * 1024), range.upperBound - range.lowerBound))
+        guard count > 0 else { return nil }
+        let bytes = try await pageCache.bytesAsync(at: range.lowerBound, length: count)
+        guard !bytes.isEmpty else { return nil }
+        return HexInspectionService.formatHexSelection(bytes, uppercase: true)
+    }
+
+    public func selectedASCIIStringAsync() async throws -> String? {
+        guard let range = selectedByteRange else { return nil }
+        let count = Int(min(Int64(1024 * 1024), range.upperBound - range.lowerBound))
+        guard count > 0 else { return nil }
+        let bytes = try await pageCache.bytesAsync(at: range.lowerBound, length: count)
         guard !bytes.isEmpty else { return nil }
         return HexInspectionService.formatASCIISelection(bytes)
     }
 
     @discardableResult
     public func copySelectedAsHex() -> Bool {
-        guard let text = selectedHexString() else { return false }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        setStatusMessage(GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex"))
-        return true
+        copySelected(asASCII: false)
     }
 
     @discardableResult
     public func copySelectedAsASCII() -> Bool {
-        guard let text = selectedASCIIString() else { return false }
+        copySelected(asASCII: true)
+    }
+
+    private func copySelected(asASCII: Bool) -> Bool {
+        guard let range = selectedByteRange, let targetURL = currentURL else { return false }
+        let count = Int(min(Int64(1024 * 1024), range.upperBound - range.lowerBound))
+        guard count > 0 else { return false }
+
+        copyTask?.cancel()
+        copyTask = nil
+
+        if let cached = pageCache.cachedBytes(at: range.lowerBound, length: count) {
+            guard !cached.isEmpty else { return false }
+            let text =
+                asASCII
+                ? HexInspectionService.formatASCIISelection(cached)
+                : HexInspectionService.formatHexSelection(cached, uppercase: true)
+            writeToPasteboard(text)
+            setStatusMessage(
+                asASCII
+                    ? GotooL10n.text("hex.status.copiedASCII", defaultValue: "Copied ASCII")
+                    : GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex")
+            )
+            return true
+        }
+
+        let expectedGeneration = loadGeneration
+        let startOffset = range.lowerBound
+        copyTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let bytes = try await self.pageCache.bytesAsync(at: startOffset, length: count)
+                guard !Task.isCancelled, self.loadGeneration == expectedGeneration, self.currentURL == targetURL else {
+                    return
+                }
+                self.copyTask = nil
+                guard !bytes.isEmpty else { return }
+                let text =
+                    asASCII
+                    ? HexInspectionService.formatASCIISelection(bytes)
+                    : HexInspectionService.formatHexSelection(bytes, uppercase: true)
+                self.writeToPasteboard(text)
+                self.setStatusMessage(
+                    asASCII
+                        ? GotooL10n.text("hex.status.copiedASCII", defaultValue: "Copied ASCII")
+                        : GotooL10n.text("hex.status.copiedHex", defaultValue: "Copied Hex")
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.loadGeneration == expectedGeneration, self.currentURL == targetURL else {
+                    return
+                }
+                self.copyTask = nil
+                self.showUnreadableState()
+            }
+        }
+        return true
+    }
+
+    private func writeToPasteboard(_ text: String) {
+        if let writer = pasteboardWriterForTesting {
+            writer(text)
+            return
+        }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-        setStatusMessage(GotooL10n.text("hex.status.copiedASCII", defaultValue: "Copied ASCII"))
-        return true
     }
 
     @objc public func copy(_ sender: Any?) {
@@ -686,23 +815,49 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         }
 
         let rowOffset = Int64(row) * Int64(activeBytesPerRow)
-        let rowBytes = pageCache.bytes(at: rowOffset, length: activeBytesPerRow)
-        let formatted = HexInspectionService.formatRow(
-            bytes: rowBytes[...],
-            baseOffset: rowOffset,
-            bytesPerRow: activeBytesPerRow,
-            uppercaseHex: true,
-            offsetHexDigits: effectiveOffsetDigits(),
-            insertEightByteGroupGap: activeBytesPerRow == 16
-        )
-
-        cell.configure(
-            row: formatted,
-            offsetHexDigits: effectiveOffsetDigits(),
-            baseFontSize: baseMonoFontSize,
-            selectedByteRange: selectedByteRange,
-            highlightedMatchRange: highlightedMatchRange
-        )
+        let digits = effectiveOffsetDigits()
+        if let rowBytes = pageCache.cachedBytes(at: rowOffset, length: activeBytesPerRow) {
+            let formatted = HexInspectionService.formatRow(
+                bytes: rowBytes[...],
+                baseOffset: rowOffset,
+                bytesPerRow: activeBytesPerRow,
+                uppercaseHex: true,
+                offsetHexDigits: digits,
+                insertEightByteGroupGap: activeBytesPerRow == 16
+            )
+            cell.configure(
+                row: formatted,
+                offsetHexDigits: digits,
+                baseFontSize: baseMonoFontSize,
+                selectedByteRange: selectedByteRange,
+                highlightedMatchRange: highlightedMatchRange,
+                isPlaceholder: false,
+                placeholderByteCount: 0
+            )
+        } else {
+            let remaining = max(0, fileSize - rowOffset)
+            let expectedBytes = Int(min(Int64(activeBytesPerRow), remaining))
+            let placeholder = HexInspectionService.formatRow(
+                bytes: ArraySlice<UInt8>(),
+                baseOffset: rowOffset,
+                bytesPerRow: activeBytesPerRow,
+                uppercaseHex: true,
+                offsetHexDigits: digits,
+                insertEightByteGroupGap: activeBytesPerRow == 16
+            )
+            cell.configure(
+                row: placeholder,
+                offsetHexDigits: digits,
+                baseFontSize: baseMonoFontSize,
+                selectedByteRange: selectedByteRange,
+                highlightedMatchRange: highlightedMatchRange,
+                isPlaceholder: true,
+                placeholderByteCount: expectedBytes
+            )
+            for pageIndex in pageCache.missingPageIndices(for: rowOffset, length: activeBytesPerRow) {
+                pageCache.prefetchPage(pageIndex: pageIndex)
+            }
+        }
         cell.onBytePointerDown = { [weak self] byteOffset, extend in
             self?.handleBytePointerDown(at: byteOffset, extend: extend)
         }
@@ -713,6 +868,77 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     }
 
     // MARK: - Internal Helpers
+
+    private func cancelPendingIO() {
+        loadTask?.cancel()
+        loadTask = nil
+        copyTask?.cancel()
+        copyTask = nil
+        cancelSearch()
+        pageCache.reset()
+    }
+
+    private func showUnreadableState() {
+        loadGeneration &+= 1
+        cancelPendingIO()
+        currentURL = nil
+        fileSize = 0
+        totalRowCount = 0
+        selectedByteRange = nil
+        highlightedMatchRange = nil
+        selectionAnchorByte = nil
+        lastSearchOffset = 0
+        copyHexBtn.isEnabled = false
+        copyASCIIBtn.isEnabled = false
+        setStatusMessage("")
+        tableView.reloadData()
+        emptyStateLabel.stringValue = GotooL10n.text(
+            "hex.empty.unreadable",
+            defaultValue: "Unable to read local regular file"
+        )
+        emptyStateLabel.isHidden = false
+        scrollView.isHidden = true
+        headerBar.isHidden = true
+        headerDivider.isHidden = true
+    }
+
+    private func handlePageLoaded(pageIndex: Int64, updatedFileSize: Int64) {
+        guard currentURL != nil else { return }
+        if updatedFileSize != fileSize {
+            fileSize = updatedFileSize
+            offsetHexDigits = HexInspectionService.offsetHexDigits(forFileSize: updatedFileSize)
+            recomputeRowCount()
+            updateEmptyStateVisibility()
+            if let sel = selectedByteRange {
+                if sel.lowerBound >= updatedFileSize {
+                    selectByteRange(nil)
+                } else if sel.upperBound > updatedFileSize {
+                    selectByteRange(sel.lowerBound..<updatedFileSize)
+                }
+            }
+            tableView.reloadData()
+            needsLayout = true
+            return
+        }
+
+        let visibleRange = tableView.rows(in: tableView.visibleRect)
+        guard visibleRange.length > 0, activeBytesPerRow > 0, totalRowCount > 0 else { return }
+
+        let pageStartByte = pageIndex * Int64(pageCache.pageSize)
+        let pageEndByte = pageStartByte + Int64(pageCache.pageSize)
+        let width64 = Int64(activeBytesPerRow)
+        let pageFirstRow = Int(pageStartByte / width64)
+        let pageLastRow = Int((pageEndByte - 1) / width64)
+
+        let visStart = visibleRange.location
+        let visEnd = visibleRange.location + visibleRange.length - 1
+        let overlapStart = max(visStart, pageFirstRow)
+        let overlapEnd = min(visEnd, min(pageLastRow, totalRowCount - 1))
+        guard overlapStart <= overlapEnd else { return }
+
+        let affectedRows = IndexSet(integersIn: overlapStart...overlapEnd)
+        tableView.reloadData(forRowIndexes: affectedRows, columnIndexes: IndexSet(integer: 0))
+    }
 
     private func handleBytePointerDown(at byteOffset: Int64, extend: Bool) {
         window?.makeFirstResponder(tableView)
@@ -920,6 +1146,8 @@ private final class HexRowCellView: NSTableCellView {
     private var baseFontSize: CGFloat = 11.5
     private var selectedByteRange: Range<Int64>?
     private var highlightedMatchRange: Range<Int64>?
+    private(set) var isPlaceholder: Bool = false
+    private var placeholderByteCount: Int = 0
 
     override var isFlipped: Bool { true }
 
@@ -928,18 +1156,22 @@ private final class HexRowCellView: NSTableCellView {
         offsetHexDigits: Int,
         baseFontSize: CGFloat,
         selectedByteRange: Range<Int64>?,
-        highlightedMatchRange: Range<Int64>?
+        highlightedMatchRange: Range<Int64>?,
+        isPlaceholder: Bool = false,
+        placeholderByteCount: Int = 0
     ) {
         self.rowData = row
         self.offsetHexDigits = offsetHexDigits
         self.baseFontSize = baseFontSize
         self.selectedByteRange = selectedByteRange
         self.highlightedMatchRange = highlightedMatchRange
+        self.isPlaceholder = isPlaceholder
+        self.placeholderByteCount = placeholderByteCount
         needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let rowData else {
+        guard !isPlaceholder, let rowData else {
             super.mouseDown(with: event)
             return
         }
@@ -957,7 +1189,7 @@ private final class HexRowCellView: NSTableCellView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let rowData else {
+        guard !isPlaceholder, let rowData else {
             super.mouseDragged(with: event)
             return
         }
@@ -1022,6 +1254,21 @@ private final class HexRowCellView: NSTableCellView {
             .font: metrics.font,
             .foregroundColor: theme.inkTertiary,
         ]
+        if isPlaceholder {
+            for idx in 0..<placeholderByteCount {
+                let hexRect = metrics.hexByteRect(index: idx, rowHeight: bounds.height)
+                ("··" as NSString).draw(
+                    at: NSPoint(x: hexRect.minX, y: textY),
+                    withAttributes: dimAttrs
+                )
+                let asciiRect = metrics.asciiCharRect(index: idx, rowHeight: bounds.height)
+                ("·" as NSString).draw(
+                    at: NSPoint(x: asciiRect.minX, y: textY),
+                    withAttributes: dimAttrs
+                )
+            }
+            return
+        }
         let asciiChars = Array(rowData.asciiText)
         for idx in 0..<rowData.bytes.count {
             let b = rowData.bytes[idx]

@@ -388,6 +388,70 @@ public enum HexInspectionService {
         totalRows: Int = 8,
         bytesPerRow: Int = 16
     ) -> BinaryDiffExcerpt? {
+        loadBinaryDiffExcerpt(
+            leftURL: leftURL,
+            rightURL: rightURL,
+            around: offset,
+            contextRowsBefore: contextRowsBefore,
+            totalRows: totalRows,
+            bytesPerRow: bytesPerRow,
+            readRange: { try POSIXRegularFileIO.readRangeNoFollow(at: $0, offset: $1, length: $2) }
+        )
+    }
+
+    /// Asynchronously loads a synchronized hex excerpt window around `offset` for two local regular files
+    /// on `BlockingIOExecutor` without blocking `@MainActor` or the Swift cooperative thread pool.
+    public static func loadBinaryDiffExcerptAsync(
+        leftURL: URL,
+        rightURL: URL,
+        around offset: Int64,
+        contextRowsBefore: Int = 2,
+        totalRows: Int = 8,
+        bytesPerRow: Int = 16
+    ) async -> BinaryDiffExcerpt? {
+        await loadBinaryDiffExcerptAsync(
+            leftURL: leftURL,
+            rightURL: rightURL,
+            around: offset,
+            contextRowsBefore: contextRowsBefore,
+            totalRows: totalRows,
+            bytesPerRow: bytesPerRow,
+            readRange: { try POSIXRegularFileIO.readRangeNoFollow(at: $0, offset: $1, length: $2) }
+        )
+    }
+
+    internal static func loadBinaryDiffExcerptAsync(
+        leftURL: URL,
+        rightURL: URL,
+        around offset: Int64,
+        contextRowsBefore: Int = 2,
+        totalRows: Int = 8,
+        bytesPerRow: Int = 16,
+        readRange: @escaping @Sendable (URL, Int64, Int) throws -> (data: Data, fileSize: Int64)
+    ) async -> BinaryDiffExcerpt? {
+        guard !Task.isCancelled else { return nil }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            loadBinaryDiffExcerpt(
+                leftURL: leftURL,
+                rightURL: rightURL,
+                around: offset,
+                contextRowsBefore: contextRowsBefore,
+                totalRows: totalRows,
+                bytesPerRow: bytesPerRow,
+                readRange: readRange
+            )
+        }
+    }
+
+    internal static func loadBinaryDiffExcerpt(
+        leftURL: URL,
+        rightURL: URL,
+        around offset: Int64,
+        contextRowsBefore: Int = 2,
+        totalRows: Int = 8,
+        bytesPerRow: Int = 16,
+        readRange: (URL, Int64, Int) throws -> (data: Data, fileSize: Int64)
+    ) -> BinaryDiffExcerpt? {
         let clampedWidth = bytesPerRow == 8 ? 8 : 16
         let clampedRows = max(1, totalRows)
         let targetRow = max(0, offset) / Int64(clampedWidth)
@@ -396,14 +460,14 @@ public enum HexInspectionService {
         let windowLength = clampedRows * clampedWidth
 
         guard
-            let leftRead = readWindowClamped(at: leftURL, offset: startOffset, length: windowLength),
-            let rightRead = readWindowClamped(at: rightURL, offset: startOffset, length: windowLength)
+            let leftData = readWindowClamped(at: leftURL, offset: startOffset, length: windowLength, readRange: readRange),
+            let rightData = readWindowClamped(at: rightURL, offset: startOffset, length: windowLength, readRange: readRange)
         else {
             return nil
         }
 
-        let leftArray = Array(leftRead.data)
-        let rightArray = Array(rightRead.data)
+        let leftArray = Array(leftData)
+        let rightArray = Array(rightData)
         let maxBytes = max(leftArray.count, rightArray.count)
         let rowCount = max(1, min(clampedRows, (maxBytes + clampedWidth - 1) / clampedWidth))
 
@@ -450,14 +514,17 @@ public enum HexInspectionService {
     private static func readWindowClamped(
         at url: URL,
         offset: Int64,
-        length: Int
-    ) -> (data: Data, fileSize: Int64)? {
+        length: Int,
+        readRange: (URL, Int64, Int) throws -> (data: Data, fileSize: Int64)
+    ) -> Data? {
+        guard offset >= 0, length >= 0 else { return nil }
         do {
-            let probe = try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: 0, length: 0)
-            if offset >= probe.fileSize {
-                return (Data(), probe.fileSize)
-            }
-            return try POSIXRegularFileIO.readRangeNoFollow(at: url, offset: offset, length: length)
+            let result = try readRange(url, offset, length)
+            return result.data
+        } catch POSIXRegularFileIO.ReadError.invalidRange {
+            // `open`, `fstat`, and `S_IFREG` checks already succeeded; `invalidRange` with non-negative
+            // `offset` and `length` indicates `offset` exceeds the file size.
+            return Data()
         } catch {
             return nil
         }
@@ -469,13 +536,29 @@ public enum HexInspectionService {
 @MainActor
 public final class HexPageCache {
 
+    private struct PageReadResult: Sendable {
+        let data: Data
+        let fileSize: Int64
+    }
+
     public let pageSize: Int
     public let maxCachedPages: Int
     public private(set) var url: URL?
     public private(set) var fileSize: Int64 = 0
 
+    /// Invoked on `@MainActor` when a background page prefetch finishes with `(pageIndex, updatedFileSize)`.
+    public var onPageLoaded: ((Int64, Int64) -> Void)?
+    /// Invoked on `@MainActor` when a background page prefetch fails (e.g. file removed or unreadable).
+    public var onPageLoadFailed: ((Int64, Error) -> Void)?
+
+    internal var readRangeProviderForTesting: (@Sendable (URL, Int64, Int) throws -> (data: Data, fileSize: Int64))?
+    internal var inFlightPageCountForTesting: Int { inFlightPages.count }
+
     private var pages: [Int64: Data] = [:]
     private var accessOrder: [Int64] = []
+    private var generation: UInt64 = 0
+    private var inFlightPages: Set<Int64> = []
+    nonisolated(unsafe) private var prefetchTasks: [Int64: Task<Void, Never>] = [:]
 
     public var cachedPageCount: Int { pages.count }
     public var cachedByteCount: Int { pages.values.reduce(0) { $0 + $1.count } }
@@ -488,7 +571,19 @@ public final class HexPageCache {
         self.maxCachedPages = max(2, maxCachedPages)
     }
 
+    deinit {
+        for task in prefetchTasks.values {
+            task.cancel()
+        }
+    }
+
     public func reset() {
+        generation &+= 1
+        for task in prefetchTasks.values {
+            task.cancel()
+        }
+        prefetchTasks.removeAll(keepingCapacity: false)
+        inFlightPages.removeAll(keepingCapacity: false)
         url = nil
         fileSize = 0
         pages.removeAll(keepingCapacity: false)
@@ -499,17 +594,220 @@ public final class HexPageCache {
     @discardableResult
     public func open(url fileURL: URL) throws -> Int64 {
         reset()
-        let (firstPage, totalSize) = try POSIXRegularFileIO.readRangeNoFollow(
-            at: fileURL,
-            offset: 0,
-            length: pageSize
-        )
+        let readRange = effectiveReadRangeProvider()
+        let (firstPage, totalSize) = try readRange(fileURL, 0, pageSize)
         self.url = fileURL
         self.fileSize = totalSize
         if !firstPage.isEmpty {
             insertPage(firstPage, forIndex: 0)
         }
         return totalSize
+    }
+
+    /// Asynchronously opens `fileURL` by reading page 0 on `BlockingIOExecutor`.
+    /// Drops stale results if `reset()` or another `openAsync(url:)` occurred while in flight.
+    @discardableResult
+    public func openAsync(url fileURL: URL) async throws -> Int64 {
+        reset()
+        try Task.checkCancellation()
+        let expectedGeneration = generation
+        let targetPageSize = pageSize
+        let readRange = effectiveReadRangeProvider()
+
+        let result = try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+            let (firstPage, totalSize) = try readRange(fileURL, 0, targetPageSize)
+            return PageReadResult(data: firstPage, fileSize: totalSize)
+        }
+
+        try Task.checkCancellation()
+        guard generation == expectedGeneration else {
+            throw CancellationError()
+        }
+
+        self.url = fileURL
+        self.fileSize = result.fileSize
+        if !result.data.isEmpty {
+            insertPage(result.data, forIndex: 0)
+        }
+        return result.fileSize
+    }
+
+    /// Reads bytes strictly from the in-memory page cache on `@MainActor` without performing disk I/O.
+    /// Returns `nil` if any page covering the requested range is not currently cached.
+    public func cachedBytes(at offset: Int64, length: Int) -> [UInt8]? {
+        guard url != nil, offset >= 0, length > 0, offset < fileSize else {
+            return []
+        }
+        let targetCount = Int(min(Int64(length), fileSize - offset))
+        guard targetCount > 0 else { return [] }
+
+        let firstPage = offset / Int64(pageSize)
+        let lastPage = (offset + Int64(targetCount) - 1) / Int64(pageSize)
+        for pageIndex in firstPage...lastPage where pages[pageIndex] == nil {
+            return nil
+        }
+
+        var result: [UInt8] = []
+        result.reserveCapacity(targetCount)
+
+        var remaining = targetCount
+        var cursor = offset
+        while remaining > 0 {
+            let pageIndex = cursor / Int64(pageSize)
+            let offsetInPage = Int(cursor % Int64(pageSize))
+            guard let pageData = pages[pageIndex] else {
+                return nil
+            }
+            touchPage(pageIndex)
+            guard offsetInPage < pageData.count else { break }
+            let available = pageData.count - offsetInPage
+            let take = min(remaining, available)
+            let start = pageData.index(pageData.startIndex, offsetBy: offsetInPage)
+            let end = pageData.index(start, offsetBy: take)
+            result.append(contentsOf: pageData[start..<end])
+            cursor += Int64(take)
+            remaining -= take
+        }
+        return result
+    }
+
+    /// Returns the page indices covering `offset..<(offset + length)` that are not currently cached.
+    public func missingPageIndices(for offset: Int64, length: Int) -> [Int64] {
+        guard url != nil, offset >= 0, length > 0, offset < fileSize else {
+            return []
+        }
+        let targetCount = Int(min(Int64(length), fileSize - offset))
+        guard targetCount > 0 else { return [] }
+        let firstPage = offset / Int64(pageSize)
+        let lastPage = (offset + Int64(targetCount) - 1) / Int64(pageSize)
+        return (firstPage...lastPage).filter { pages[$0] == nil }
+    }
+
+    /// Deduplicated asynchronous page prefetch dispatched onto `BlockingIOExecutor`.
+    /// Returns `true` if a new background read was started, or `false` if already cached, in-flight, or out of bounds.
+    @discardableResult
+    public func prefetchPage(pageIndex: Int64) -> Bool {
+        guard let targetURL = url, pageIndex >= 0 else { return false }
+        let pageOffset = pageIndex * Int64(pageSize)
+        guard pageOffset >= 0, pageOffset < fileSize else { return false }
+        guard pages[pageIndex] == nil, !inFlightPages.contains(pageIndex) else { return false }
+
+        inFlightPages.insert(pageIndex)
+        let expectedGeneration = generation
+        let targetPageSize = pageSize
+        let readRange = effectiveReadRangeProvider()
+
+        let task = Task { @MainActor [weak self] in
+            do {
+                let result = try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+                    do {
+                        let (data, updatedSize) = try readRange(targetURL, pageOffset, targetPageSize)
+                        return PageReadResult(data: data, fileSize: updatedSize)
+                    } catch POSIXRegularFileIO.ReadError.invalidRange {
+                        // File was truncated below `pageOffset`; probe size so the cache can clamp cleanly.
+                        let (_, updatedSize) = try readRange(targetURL, 0, 0)
+                        return PageReadResult(data: Data(), fileSize: updatedSize)
+                    }
+                }
+                guard let self, !Task.isCancelled, self.generation == expectedGeneration else { return }
+                self.inFlightPages.remove(pageIndex)
+                self.prefetchTasks.removeValue(forKey: pageIndex)
+                self.fileSize = result.fileSize
+                if pageOffset < result.fileSize, !result.data.isEmpty {
+                    self.insertPage(result.data, forIndex: pageIndex)
+                }
+                self.onPageLoaded?(pageIndex, result.fileSize)
+            } catch is CancellationError {
+                guard let self, self.generation == expectedGeneration else { return }
+                self.inFlightPages.remove(pageIndex)
+                self.prefetchTasks.removeValue(forKey: pageIndex)
+            } catch {
+                guard let self, !Task.isCancelled, self.generation == expectedGeneration else { return }
+                self.inFlightPages.remove(pageIndex)
+                self.prefetchTasks.removeValue(forKey: pageIndex)
+                self.onPageLoadFailed?(pageIndex, error)
+            }
+        }
+        prefetchTasks[pageIndex] = task
+        return true
+    }
+
+    /// Asynchronously reads up to `length` bytes starting at `offset`, returning immediately from cache
+    /// when all pages are resident or fetching missing pages on `BlockingIOExecutor`.
+    public func bytesAsync(at offset: Int64, length: Int) async throws -> [UInt8] {
+        guard let targetURL = url, offset >= 0, length > 0, offset < fileSize else {
+            return []
+        }
+        if let cached = cachedBytes(at: offset, length: length) {
+            return cached
+        }
+
+        let expectedGeneration = generation
+        let targetPageSize = pageSize
+        let readRange = effectiveReadRangeProvider()
+        let initialCount = Int(min(Int64(length), fileSize - offset))
+        guard initialCount > 0 else { return [] }
+
+        var result: [UInt8] = []
+        result.reserveCapacity(initialCount)
+
+        var remaining = initialCount
+        var cursor = offset
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard generation == expectedGeneration else {
+                throw CancellationError()
+            }
+            guard cursor < fileSize else { break }
+
+            let pageIndex = cursor / Int64(targetPageSize)
+            let offsetInPage = Int(cursor % Int64(targetPageSize))
+            let pageData: Data
+            if let existing = pages[pageIndex] {
+                touchPage(pageIndex)
+                pageData = existing
+            } else {
+                let pageOffset = pageIndex * Int64(targetPageSize)
+                let fetched = try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+                    do {
+                        let (data, updatedSize) = try readRange(targetURL, pageOffset, targetPageSize)
+                        return PageReadResult(data: data, fileSize: updatedSize)
+                    } catch POSIXRegularFileIO.ReadError.invalidRange {
+                        let (_, updatedSize) = try readRange(targetURL, 0, 0)
+                        return PageReadResult(data: Data(), fileSize: updatedSize)
+                    }
+                }
+                try Task.checkCancellation()
+                guard generation == expectedGeneration else {
+                    throw CancellationError()
+                }
+                fileSize = fetched.fileSize
+                if pageOffset < fetched.fileSize, !fetched.data.isEmpty {
+                    insertPage(fetched.data, forIndex: pageIndex)
+                }
+                pageData = fetched.data
+            }
+
+            let clampedRemaining = min(remaining, Int(max(0, fileSize - cursor)))
+            guard clampedRemaining > 0, offsetInPage < pageData.count else { break }
+            let available = pageData.count - offsetInPage
+            let take = min(clampedRemaining, available)
+            let start = pageData.index(pageData.startIndex, offsetBy: offsetInPage)
+            let end = pageData.index(start, offsetBy: take)
+            result.append(contentsOf: pageData[start..<end])
+            cursor += Int64(take)
+            remaining = clampedRemaining - take
+        }
+        return result
+    }
+
+    internal func waitForInFlightPrefetchesForTesting() async {
+        while !prefetchTasks.isEmpty {
+            let tasks = Array(prefetchTasks.values)
+            for task in tasks {
+                await task.value
+            }
+        }
     }
 
     /// Reads up to `length` bytes starting at `offset`, populating pages on demand within the bounded cache.
@@ -543,6 +841,13 @@ public final class HexPageCache {
         return result
     }
 
+    private func effectiveReadRangeProvider() -> @Sendable (URL, Int64, Int) throws -> (data: Data, fileSize: Int64) {
+        if let provider = readRangeProviderForTesting {
+            return provider
+        }
+        return { try POSIXRegularFileIO.readRangeNoFollow(at: $0, offset: $1, length: $2) }
+    }
+
     private func loadPageIfNeeded(pageIndex: Int64, url: URL) -> Data? {
         if let existing = pages[pageIndex] {
             touchPage(pageIndex)
@@ -550,12 +855,9 @@ public final class HexPageCache {
         }
         let pageOffset = pageIndex * Int64(pageSize)
         guard pageOffset >= 0, pageOffset < fileSize else { return nil }
+        let readRange = effectiveReadRangeProvider()
         guard
-            let (data, updatedSize) = try? POSIXRegularFileIO.readRangeNoFollow(
-                at: url,
-                offset: pageOffset,
-                length: pageSize
-            )
+            let (data, updatedSize) = try? readRange(url, pageOffset, pageSize)
         else {
             return nil
         }

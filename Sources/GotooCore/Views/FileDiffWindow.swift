@@ -98,6 +98,8 @@ public final class FileDiffWindowController:
     private let externalInvocation: DiffToolInvocation?
     private let externalToolLauncher: ExternalToolLauncher
     private var diffTask: Task<Void, Never>?
+    private var binaryExcerptTask: Task<Void, Never>?
+    private var binaryExcerptToken: UInt64 = 0
     private var didFireCloseCallback = false
     private var intraLineSpanCache: [Int: (left: [FileDiffService.IntraLineSpan], right: [FileDiffService.IntraLineSpan])] = [:]
 
@@ -309,6 +311,7 @@ public final class FileDiffWindowController:
 
     internal func waitForDiffLoadForTesting() async {
         await diffTask?.value
+        await binaryExcerptTask?.value
     }
 
     public init(
@@ -385,6 +388,7 @@ public final class FileDiffWindowController:
     public override func close() {
         diffTask?.cancel()
         diffTask = nil
+        cancelBinaryExcerptTask()
         announcementService.cancelPending(for: .fileDiff)
         fireCloseCallbackIfNeeded()
         super.close()
@@ -393,6 +397,7 @@ public final class FileDiffWindowController:
     public func windowWillClose(_ notification: Notification) {
         diffTask?.cancel()
         diffTask = nil
+        cancelBinaryExcerptTask()
         announcementService.cancelPending(for: .fileDiff)
         fireCloseCallbackIfNeeded()
     }
@@ -1027,6 +1032,7 @@ public final class FileDiffWindowController:
 
     public func reloadDiff() {
         diffTask?.cancel()
+        cancelBinaryExcerptTask()
         intraLineSpanCache.removeAll()
         loadErrorMessage = nil
         showLoadingState()
@@ -1052,6 +1058,7 @@ public final class FileDiffWindowController:
     }
 
     public func applyDiffResult(_ result: FileDiffService.DiffResult, announce: Bool = false) {
+        cancelBinaryExcerptTask()
         intraLineSpanCache.removeAll()
         diffResult = result
         loadErrorMessage = nil
@@ -1458,26 +1465,45 @@ public final class FileDiffWindowController:
 
         binaryHexLeftHeading.stringValue = leftDisplayName
         binaryHexRightHeading.stringValue = rightDisplayName
-        if !summary.areIdentical,
-            let diffOffset = summary.firstDifferingByteOffset,
-            let excerpt = HexInspectionService.loadBinaryDiffExcerpt(
-                leftURL: leftURL,
-                rightURL: rightURL,
-                around: diffOffset,
-                contextRowsBefore: 2,
-                totalRows: 6,
-                bytesPerRow: 16
-            )
-        {
-            currentBinaryHexExcerpt = excerpt
-            binaryHexExcerptCard.isHidden = false
-            renderBinaryHexExcerptIfNeeded()
-        } else {
-            currentBinaryHexExcerpt = nil
-            binaryHexExcerptCard.isHidden = true
-            binaryHexLeftField.stringValue = ""
-            binaryHexRightField.stringValue = ""
+        cancelBinaryExcerptTask()
+        currentBinaryHexExcerpt = nil
+        binaryHexExcerptCard.isHidden = true
+        binaryHexLeftField.stringValue = ""
+        binaryHexRightField.stringValue = ""
+
+        if !summary.areIdentical, let diffOffset = summary.firstDifferingByteOffset {
+            let token = binaryExcerptToken
+            let left = leftURL
+            let right = rightURL
+            binaryExcerptTask = Task { @MainActor [weak self] in
+                let excerpt = await HexInspectionService.loadBinaryDiffExcerptAsync(
+                    leftURL: left,
+                    rightURL: right,
+                    around: diffOffset,
+                    contextRowsBefore: 2,
+                    totalRows: 6,
+                    bytesPerRow: 16
+                )
+                guard let self, !Task.isCancelled, self.binaryExcerptToken == token else { return }
+                self.binaryExcerptTask = nil
+                if let excerpt {
+                    self.currentBinaryHexExcerpt = excerpt
+                    self.binaryHexExcerptCard.isHidden = false
+                    self.renderBinaryHexExcerptIfNeeded()
+                } else {
+                    self.currentBinaryHexExcerpt = nil
+                    self.binaryHexExcerptCard.isHidden = true
+                    self.binaryHexLeftField.stringValue = ""
+                    self.binaryHexRightField.stringValue = ""
+                }
+            }
         }
+    }
+
+    private func cancelBinaryExcerptTask() {
+        binaryExcerptToken &+= 1
+        binaryExcerptTask?.cancel()
+        binaryExcerptTask = nil
     }
 
     private func renderBinaryHexExcerptIfNeeded() {

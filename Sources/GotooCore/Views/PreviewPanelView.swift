@@ -2072,7 +2072,15 @@ public final class PreviewPanelView: NSView {
             codeCard.isHidden = true
             previewSurface.isHidden = false
             previewSurface.setHexCompactRows(isCompactInspector)
-            if !previewSurface.displayHex(for: entry) {
+            let targetEntryID = entry.id
+            if !previewSurface.displayHex(
+                for: entry,
+                onLoadFailure: { [weak self] in
+                    guard let self, self.currentEntries.first?.id == targetEntryID else { return }
+                    self.isHexModeEnabled = false
+                    self.hexBtn.isToggledOn = false
+                }
+            ) {
                 isHexModeEnabled = false
                 hexBtn.isToggledOn = false
             }
@@ -2587,7 +2595,15 @@ public final class PreviewPanelView: NSView {
             lazyPreviewBox.isHidden = true
             previewSurface.isHidden = false
             previewSurface.setHexCompactRows(isCompactInspector)
-            if !previewSurface.displayHex(for: entry) {
+            let targetEntryID = entry.id
+            if !previewSurface.displayHex(
+                for: entry,
+                onLoadFailure: { [weak self] in
+                    guard let self, self.currentEntries.first?.id == targetEntryID else { return }
+                    self.isHexModeEnabled = false
+                    self.hexBtn.isToggledOn = false
+                }
+            ) {
                 isHexModeEnabled = false
                 hexBtn.isToggledOn = false
             }
