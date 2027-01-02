@@ -527,7 +527,333 @@ struct HexViewerTests {
         #expect(diffRow.differingByteIndices == Set([2]))
     }
 
-    // MARK: - 5. BlockingIOExecutor Offload, Deduplication, Edge Cases & Benchmarks
+    // MARK: - 5. Batched Row Rendering, Metric Caching & In-Place Selection Updates
+
+    @MainActor
+    private func drawCellOffscreen(_ cell: HexRowCellView) throws {
+        let width = max(1, Int(ceil(cell.bounds.width)))
+        let height = max(1, Int(ceil(cell.bounds.height)))
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: width,
+                pixelsHigh: height,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        rep.size = cell.bounds.size
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let bitmapCtx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmapCtx.cgContext, flipped: cell.isFlipped)
+        cell.draw(cell.bounds)
+    }
+
+    @Test("HexViewerView reuses cached HexRowMetrics across rows and invalidates on theme/scale changes")
+    @MainActor
+    func hexRowMetricsCacheReuseAcrossRows() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-metrics-cache")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("metrics.bin", isDirectory: false)
+        let payload = Data((0..<1600).map { UInt8($0 & 0xFF) })
+        try payload.write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        #expect(viewer.load(url: fileURL) == true)
+        await viewer.waitForPendingLoadForTesting()
+        viewer.layoutSubtreeIfNeeded()
+
+        let cachedMetrics = try #require(viewer.cachedRowMetricsForTesting)
+        let initialStyleGeneration = viewer.cachedRowStyleGenerationForTesting
+
+        HexRowMetrics.computeCountForTesting = 0
+        var cells: [HexRowCellView] = []
+        for row in 0..<20 {
+            let cell = try #require(
+                viewer.tableView(viewer.tableViewForTesting, viewFor: nil, row: row) as? HexRowCellView
+            )
+            cell.frame = NSRect(x: 0, y: 0, width: cachedMetrics.width, height: 20)
+            let drawsBefore = cell.textDrawCallCountForTesting
+            let loopsBefore = cell.highlightLoopExecutionCountForTesting
+            let buildsBefore = cell.attributedStringBuildCountForTesting
+            try drawCellOffscreen(cell)
+            #expect(cell.cachedMetricsForTesting == cachedMetrics)
+            #expect(cell.textDrawCallCountForTesting - drawsBefore == 3)
+            #expect(cell.highlightLoopExecutionCountForTesting - loopsBefore == 0)
+            #expect(cell.attributedStringBuildCountForTesting - buildsBefore == 1)
+            cells.append(cell)
+        }
+        // Zero metric recomputations while configuring and drawing 20 rows at the cached width
+        #expect(HexRowMetrics.computeCountForTesting == 0)
+
+        // Redrawing an already-configured cell reuses its cached NSAttributedStrings
+        let buildsBeforeRedraw = cells[0].attributedStringBuildCountForTesting
+        try drawCellOffscreen(cells[0])
+        #expect(cells[0].attributedStringBuildCountForTesting == buildsBeforeRedraw)
+        #expect(HexRowMetrics.computeCountForTesting == 0)
+
+        // Rendering a cell at a different width recomputes metrics once and caches the new width
+        cells[0].frame = NSRect(x: 0, y: 0, width: 300, height: 20)
+        try drawCellOffscreen(cells[0])
+        #expect(HexRowMetrics.computeCountForTesting == 1)
+        #expect(cells[0].attributedStringBuildCountForTesting == buildsBeforeRedraw + 1)
+        try drawCellOffscreen(cells[0])
+        #expect(HexRowMetrics.computeCountForTesting == 1)
+
+        // Theme and text scale updates invalidate cached text style generation
+        viewer.applyTheme()
+        #expect(viewer.cachedRowStyleGenerationForTesting > initialStyleGeneration)
+        let postThemeGeneration = viewer.cachedRowStyleGenerationForTesting
+        viewer.applyTextScale()
+        #expect(viewer.cachedRowStyleGenerationForTesting > postThemeGeneration)
+    }
+
+    @Test("HexRowCellView preserves dimming, partial-row bounds, highlight skipping, and hit testing")
+    @MainActor
+    func batchedRowDimmingAndHitTestingOnFullAndPartialRows() throws {
+        _ = NSApplication.shared
+        let theme = AppState.shared.resolvedTheme
+        let metrics = HexRowMetrics.compute(width: 640, bytesPerRow: 16, offsetHexDigits: 8, baseFontSize: 11.5)
+        let style = HexRowTextStyle.make(font: metrics.font, theme: theme, generation: 1)
+
+        // Full 16-byte row with zero bytes before and after the 8-byte group gap
+        let fullBytes: [UInt8] = [
+            0x4D, 0x5A, 0x90, 0x00, 0x03, 0x20, 0x41, 0x7E,
+            0x00, 0x42, 0x43, 0x7F, 0x00, 0xFF, 0x44, 0x00,
+        ]
+        let fullRow = HexInspectionService.formatRow(
+            bytes: fullBytes[...],
+            baseOffset: 0,
+            bytesPerRow: 16,
+            uppercaseHex: true,
+            offsetHexDigits: 8,
+            insertEightByteGroupGap: true
+        )
+
+        let fullCell = HexRowCellView(frame: NSRect(x: 0, y: 0, width: 640, height: 20))
+        fullCell.configure(
+            row: fullRow,
+            offsetHexDigits: 8,
+            baseFontSize: 11.5,
+            metrics: metrics,
+            style: style,
+            selectedByteRange: 32..<36,
+            highlightedMatchRange: nil
+        )
+        try drawCellOffscreen(fullCell)
+        #expect(fullCell.textDrawCallCountForTesting == 3)
+        #expect(fullCell.highlightLoopExecutionCountForTesting == 0)
+
+        let fullHexAttr = try #require(fullCell.hexAttributedStringForTesting)
+        let fullASCIIAttr = try #require(fullCell.asciiAttributedStringForTesting)
+        #expect(fullHexAttr.string == fullRow.hexText)
+        #expect(fullASCIIAttr.string == fullRow.asciiText)
+
+        let hexColor0 = fullHexAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let hexColor3 = fullHexAttr.attribute(.foregroundColor, at: 9, effectiveRange: nil) as? NSColor
+        let hexColor8 = fullHexAttr.attribute(.foregroundColor, at: 25, effectiveRange: nil) as? NSColor
+        let hexColor9 = fullHexAttr.attribute(.foregroundColor, at: 28, effectiveRange: nil) as? NSColor
+        #expect(hexColor0 == theme.inkPrimary)
+        #expect(hexColor3 == theme.inkTertiary)
+        #expect(hexColor8 == theme.inkTertiary)
+        #expect(hexColor9 == theme.inkPrimary)
+
+        let asciiColor0 = fullASCIIAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let asciiColor3 = fullASCIIAttr.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor
+        let asciiColor8 = fullASCIIAttr.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? NSColor
+        let asciiColor9 = fullASCIIAttr.attribute(.foregroundColor, at: 9, effectiveRange: nil) as? NSColor
+        let asciiColor11 = fullASCIIAttr.attribute(.foregroundColor, at: 11, effectiveRange: nil) as? NSColor
+        #expect(asciiColor0 == theme.inkPrimary)
+        #expect(asciiColor3 == theme.inkTertiary)
+        #expect(asciiColor8 == theme.inkTertiary)
+        #expect(asciiColor9 == theme.inkPrimary)
+        #expect(asciiColor11 == theme.inkTertiary)
+
+        // Updating selection to intersect the row executes the highlight loop
+        fullCell.updateSelection(selectedByteRange: 2..<5, highlightedMatchRange: nil, markNeedsDisplay: true)
+        try drawCellOffscreen(fullCell)
+        #expect(fullCell.highlightLoopExecutionCountForTesting == 1)
+
+        // Partial final row (4 bytes in 16-byte mode)
+        let partialBytes: [UInt8] = [0xDE, 0x00, 0x41, 0xFF]
+        let partialRow = HexInspectionService.formatRow(
+            bytes: partialBytes[...],
+            baseOffset: 16,
+            bytesPerRow: 16,
+            uppercaseHex: true,
+            offsetHexDigits: 8,
+            insertEightByteGroupGap: true
+        )
+        let partialCell = HexRowCellView(frame: NSRect(x: 0, y: 0, width: 640, height: 20))
+        partialCell.configure(
+            row: partialRow,
+            offsetHexDigits: 8,
+            baseFontSize: 11.5,
+            metrics: metrics,
+            style: style,
+            selectedByteRange: nil,
+            highlightedMatchRange: nil
+        )
+        try drawCellOffscreen(partialCell)
+        let partialHexAttr = try #require(partialCell.hexAttributedStringForTesting)
+        let partialASCIIAttr = try #require(partialCell.asciiAttributedStringForTesting)
+        #expect(partialASCIIAttr.length == 4)
+        #expect((partialHexAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == theme.inkPrimary)
+        #expect((partialHexAttr.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor) == theme.inkTertiary)
+        #expect((partialASCIIAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == theme.inkTertiary)
+        #expect((partialASCIIAttr.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor) == theme.inkPrimary)
+        #expect((partialASCIIAttr.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor) == theme.inkTertiary)
+
+        // Hit testing matches byte rects on both full and partial rows
+        for idx in [0, 3, 7, 8, 12, 15] {
+            let hexMidX = metrics.hexByteRect(index: idx, rowHeight: 20).midX
+            let asciiMidX = metrics.asciiCharRect(index: idx, rowHeight: 20).midX
+            #expect(metrics.byteIndex(at: hexMidX, byteCount: fullBytes.count) == idx)
+            #expect(metrics.byteIndex(at: asciiMidX, byteCount: fullBytes.count) == idx)
+        }
+        let partialByte2X = metrics.asciiCharRect(index: 2, rowHeight: 20).midX
+        let partialOutOfBoundsX = metrics.asciiCharRect(index: 10, rowHeight: 20).midX
+        #expect(metrics.byteIndex(at: partialByte2X, byteCount: partialBytes.count) == 2)
+        #expect(metrics.byteIndex(at: partialOutOfBoundsX, byteCount: partialBytes.count) == nil)
+    }
+
+    @Test("HexViewerView updates affected visible cells in place during selection drags without full reloads")
+    @MainActor
+    func inPlaceSelectionUpdatesWithoutFullVisibleRowReloads() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-inplace")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("selection.bin", isDirectory: false)
+        let bytes = Data((0..<1024).map { UInt8($0 & 0xFF) })
+        try bytes.write(to: fileURL)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 680, height: 480))
+        window.contentView = viewer
+        #expect(viewer.load(url: fileURL) == true)
+        await viewer.waitForPendingLoadForTesting()
+        viewer.layoutSubtreeIfNeeded()
+        viewer.tableViewForTesting.layoutSubtreeIfNeeded()
+
+        var callbackCount = 0
+        viewer.onSelectionChanged = { _ in
+            callbackCount += 1
+        }
+
+        let baselineReloads = viewer.visibleRowReloadCountForTesting
+        viewer.selectByteRange(0..<4)
+        #expect(viewer.selectedByteRange == 0..<4)
+        #expect(viewer.visibleRowReloadCountForTesting == baselineReloads)
+        #expect(callbackCount == 1)
+        #expect(viewer.selectedHexString() == "00 01 02 03")
+        #expect(viewer.selectedASCIIString() == "....")
+
+        if let row0Cell = viewer.visibleCellForTesting(row: 0) {
+            #expect(row0Cell.selectedByteRangeForTesting == 0..<4)
+        }
+
+        // Selecting the exact same range returns early without notifying or redrawing
+        let updatesAfterFirst = viewer.inPlaceSelectionUpdateCountForTesting
+        viewer.selectByteRange(0..<4)
+        #expect(callbackCount == 1)
+        #expect(viewer.inPlaceSelectionUpdateCountForTesting == updatesAfterFirst)
+        #expect(viewer.visibleRowReloadCountForTesting == baselineReloads)
+
+        // Extending selection from 0..<20 to 0..<21 only invalidates row 1 for display
+        viewer.selectByteRange(0..<20)
+        let displaysBeforeSingleByteTick = viewer.inPlaceSelectionDisplayCountForTesting
+        viewer.selectByteRange(0..<21)
+        #expect(viewer.visibleRowReloadCountForTesting == baselineReloads)
+        if let row0Cell = viewer.visibleCellForTesting(row: 0),
+            let row1Cell = viewer.visibleCellForTesting(row: 1)
+        {
+            #expect(row0Cell.selectedByteRangeForTesting == 0..<21)
+            #expect(row1Cell.selectedByteRangeForTesting == 0..<21)
+            #expect(viewer.inPlaceSelectionDisplayCountForTesting - displaysBeforeSingleByteTick == 1)
+        }
+    }
+
+    @Test("Benchmark: 50 visible rows draw in 3 batched calls per row and 100-tick drag avoids reloads")
+    @MainActor
+    func benchmark50VisibleRowsAnd100TickSelectionDrag() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-bench")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("bench.bin", isDirectory: false)
+        let payload = Data((0..<4096).map { UInt8(($0 * 37) & 0xFF) })
+        try payload.write(to: fileURL)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 1080),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 680, height: 1080))
+        window.contentView = viewer
+        #expect(viewer.load(url: fileURL) == true)
+        await viewer.waitForPendingLoadForTesting()
+        viewer.layoutSubtreeIfNeeded()
+        viewer.tableViewForTesting.layoutSubtreeIfNeeded()
+
+        let cachedMetrics = try #require(viewer.cachedRowMetricsForTesting)
+        let clock = ContinuousClock()
+
+        HexRowMetrics.computeCountForTesting = 0
+        var totalTextDraws = 0
+        var totalHighlightLoops = 0
+        let renderElapsed = try clock.measure {
+            for row in 0..<50 {
+                let cell = try #require(
+                    viewer.tableView(viewer.tableViewForTesting, viewFor: nil, row: row) as? HexRowCellView
+                )
+                cell.frame = NSRect(x: 0, y: 0, width: cachedMetrics.width, height: 20)
+                let drawsBefore = cell.textDrawCallCountForTesting
+                let loopsBefore = cell.highlightLoopExecutionCountForTesting
+                try drawCellOffscreen(cell)
+                totalTextDraws += cell.textDrawCallCountForTesting - drawsBefore
+                totalHighlightLoops += cell.highlightLoopExecutionCountForTesting - loopsBefore
+            }
+        }
+
+        // 50 rows * 3 batched draws = 150 (down from 1,650), 0 metric recomputations, 0 highlight loops
+        #expect(totalTextDraws == 150)
+        #expect(totalHighlightLoops == 0)
+        #expect(HexRowMetrics.computeCountForTesting == 0)
+        #expect(renderElapsed < .seconds(5))
+
+        // 100-tick selection drag across visible rows
+        let reloadsBeforeDrag = viewer.visibleRowReloadCountForTesting
+        let displaysBeforeDrag = viewer.inPlaceSelectionDisplayCountForTesting
+        let dragElapsed = clock.measure {
+            for tick in 1...100 {
+                viewer.selectByteRange(0..<Int64(tick))
+            }
+        }
+
+        #expect(viewer.visibleRowReloadCountForTesting == reloadsBeforeDrag)
+        #expect(HexRowMetrics.computeCountForTesting == 0)
+        #expect(viewer.inPlaceSelectionDisplayCountForTesting - displaysBeforeDrag <= 100)
+        #expect(dragElapsed < .seconds(5))
+    }
+
+    // MARK: - 6. BlockingIOExecutor Offload, Deduplication, Edge Cases & Benchmarks
 
     private final class LockedRecorder<T: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
@@ -937,7 +1263,7 @@ struct HexViewerTests {
         #expect(asyncDiffMainThreadDuration < syncDiffDuration)
     }
 
-    // MARK: - 6. Accessibility: Keyboard Navigation, Focus Rings, VoiceOver, Announcements & 200% Scale
+    // MARK: - 7. Accessibility: Keyboard Navigation, Focus Rings, VoiceOver, Announcements & 200% Scale
 
     @MainActor
     private final class HexKeyableTestWindow: NSWindow {
@@ -1061,14 +1387,33 @@ struct HexViewerTests {
         #expect(viewer.selectedByteRange == 1..<2)
         #expect(viewer.tableViewForTesting.selectedRow == 0)
 
-        // Page Down advances by visible rows; End jumps to final byte; Home jumps to byte 0
+        // Page Down advances by visible rows without shrinking the standard 720x140 viewport;
+        // in a 140pt view (22pt header + hairline => ~117pt scroll viewport, 20pt rows => 5 visible rows,
+        // pageStride = 80 bytes), Page Down from byte 1 lands at 1 + pageStride (81 < 127), so Page Up
+        // returns symmetrically to byte 1 and a subsequent Page Up clamps to byte 0.
+        #expect(viewer.hasHorizontalScrollerForTesting == false)
+        let scrollView = try #require(viewer.tableViewForTesting.enclosingScrollView)
+        let rowHeight = max(1, viewer.tableViewForTesting.rowHeight)
+        let expectedPageRows = max(1, Int(floor(scrollView.contentView.bounds.height / rowHeight)))
+        #expect(expectedPageRows >= 4 && expectedPageRows < 8)
+        let expectedPageStride = Int64(expectedPageRows) * 16
+        let expectedAfterPageDown = min(127, 1 + expectedPageStride)
+        let expectedAfterPageUp = max(0, expectedAfterPageDown - expectedPageStride)
+
         #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 121)))
-        let afterPageDown = try #require(viewer.focusedByteOffset)
-        #expect(afterPageDown > 1)
+        #expect(viewer.focusedByteOffset == expectedAfterPageDown)
+        #expect(viewer.selectedByteRange == expectedAfterPageDown..<(expectedAfterPageDown + 1))
 
         #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 116)))
-        #expect(viewer.focusedByteOffset == 0)
+        #expect(viewer.focusedByteOffset == expectedAfterPageUp)
+        #expect(viewer.selectedByteRange == expectedAfterPageUp..<(expectedAfterPageUp + 1))
 
+        // Another Page Up from byte 1 clamps cleanly to byte 0
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 116)))
+        #expect(viewer.focusedByteOffset == 0)
+        #expect(viewer.selectedByteRange == 0..<1)
+
+        // End jumps to final byte; Home jumps to byte 0
         #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 119)))
         #expect(viewer.focusedByteOffset == 127)
         #expect(viewer.selectedByteRange == 127..<128)
@@ -1342,7 +1687,7 @@ struct HexViewerTests {
         #expect(viewer.statusLabelForTesting.frame.width > 0)
     }
 
-    // MARK: - 6. Search State Reset, Wrap-Around, Cancellation & Narrow Status
+    // MARK: - 8. Search State Reset, Wrap-Around, Cancellation & Narrow Status
 
     @MainActor
     private func waitForSearchCompletion(in viewer: HexViewerView, timeout: Duration = .seconds(2)) async throws {

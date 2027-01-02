@@ -16331,6 +16331,38 @@
         }
       }
     },
+    "connectServer.status.testing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testing %@ connection…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测试 %@ 连接…"
+          }
+        }
+      }
+    },
+    "connectServer.status.verifying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying %@ connection…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在验证 %@ 连接…"
+          }
+        }
+      }
+    },
     "connectServer.ungroupedHeader": {
       "localizations": {
         "en": {
@@ -61315,6 +61347,38 @@
         }
       }
     },
+    "prefs.general.tasks.verifyChecksumsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare server-native digests after SFTP, FTP, and WebDAV uploads and downloads (skips unsupported servers without re-downloading)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SFTP、FTP 和 WebDAV 上传与下载完成后比对服务器原生校验和（不支持的服务器将直接跳过，不重新下载）"
+          }
+        }
+      }
+    },
+    "prefs.general.tasks.verifyChecksumsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify Transfer Checksums"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输后校验校验和"
+          }
+        }
+      }
+    },
     "prefs.interface.aboutMacLayout.sub": {
       "localizations": {
         "en": {
@@ -83436,6 +83500,22 @@
         }
       }
     },
+    "smartFolder.validation.invalidRegex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid regular expression"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的正则表达式"
+          }
+        }
+      }
+    },
     "smartFolder.validation.invalidSize": {
       "localizations": {
         "en": {
@@ -88271,6 +88351,198 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务队列"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.badge.mismatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mismatch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验不匹配"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.badge.unverified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unverified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未校验"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.badge.verifiedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已校验 · %@"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.badge.verifying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验中…"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.localHashFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local checksum calculation failed for %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地校验和计算失败（%@）：%@"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.mismatchDetailFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checksum mismatch (%@) — expected %@, actual %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验和不匹配（%@）— 期望 %@，实际 %@"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.mismatchSummaryFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checksum mismatch (%@) for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验和不匹配（%@）：%@"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.probeFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checksum verification failed for %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远端校验和验证失败（%@）：%@"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.state.verifying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying checksum…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在校验校验和…"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.tooltip.unverified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server does not expose protocol-native checksums"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器未提供协议原生校验和接口"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.tooltip.verifiedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checksum verified using %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已使用 %@ 完成校验"
+          }
+        }
+      }
+    },
+    "taskQueue.checksum.tooltip.verifying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying file integrity against remote checksum…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在比对远端校验和以验证文件完整性…"
           }
         }
       }
@@ -104722,6 +104994,54 @@
         }
       }
     },
+    "enum.serverChecksumOverride.disabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁用"
+          }
+        }
+      }
+    },
+    "enum.serverChecksumOverride.enabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用"
+          }
+        }
+      }
+    },
+    "enum.serverChecksumOverride.inherit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inherit Global"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随全局"
+          }
+        }
+      }
+    },
     "ftp.transcript.optionalMetadataIgnored": {
       "localizations": {
         "en": {
@@ -105438,6 +105758,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "可选代理用户名"
+          }
+        }
+      }
+    },
+    "connectServer.checksumVerifyLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify Checksums"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验传输校验和"
           }
         }
       }
