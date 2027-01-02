@@ -646,6 +646,56 @@ struct LocalizationAndEnumCompatibilityTests {
         }
     }
 
+    @Test("GotooL10n.format interpolates String and Int arguments cleanly in en and zh-Hans")
+    func gotooL10nFormatInterpolatesBilingualArguments() {
+        #expect(
+            GotooL10n.format("terminal.connector.hintNew", defaultValue: "New %@", "⌃⌥N")
+                == String(format: GotooL10n.text("terminal.connector.hintNew", defaultValue: "New %@"), "⌃⌥N")
+        )
+        #expect(
+            GotooL10n.format("terminal.connector.hintNew", localeIdentifier: "en", "⌃⌥N")
+                == "New ⌃⌥N"
+        )
+        #expect(
+            GotooL10n.format("terminal.connector.hintNew", localeIdentifier: "zh-Hans", "⌃⌥N")
+                == "新建 ⌃⌥N"
+        )
+
+        #expect(
+            GotooL10n.format("browser.quickFilter.filteredCountFormat", defaultValue: "Filtered %lld / %lld items", 3, 12)
+                == String(
+                    format: GotooL10n.text("browser.quickFilter.filteredCountFormat", defaultValue: "Filtered %lld / %lld items"),
+                    Int64(3),
+                    Int64(12)
+                )
+        )
+        #expect(
+            GotooL10n.format("browser.quickFilter.filteredCountFormat", localeIdentifier: "en", 3, 12)
+                == "Filtered 3 / 12 items"
+        )
+        #expect(
+            GotooL10n.format("browser.quickFilter.filteredCountFormat", localeIdentifier: "zh-Hans", 3, 12)
+                == "已筛选 3 / 12 项"
+        )
+
+        #expect(
+            GotooL10n.format("stash.stack.a11yLabel", defaultValue: "%@, %lld items total", "report.pdf", 4)
+                == String(
+                    format: GotooL10n.text("stash.stack.a11yLabel", defaultValue: "%@, %lld items total"),
+                    "report.pdf",
+                    Int64(4)
+                )
+        )
+        #expect(
+            GotooL10n.format("stash.stack.a11yLabel", localeIdentifier: "en", "report.pdf", 4)
+                == "report.pdf, 4 items total"
+        )
+        #expect(
+            GotooL10n.format("stash.stack.a11yLabel", localeIdentifier: "zh-Hans", "report.pdf", 4)
+                == "report.pdf，共 4 项"
+        )
+    }
+
     @Test("SearchScope.shortLabel resolves localized compact labels while preserving ASCII rawValue persistence")
     func searchScopeShortLabelLocalized() throws {
         for scope in SearchScope.allCases {
