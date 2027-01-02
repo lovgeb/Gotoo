@@ -194,6 +194,11 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
       `ai-agents mcp share (${locale})`
     );
     assertLabelInName(
+      agentsI18n.t("localhost.openBrowser"),
+      agentsI18n.t("localhost.openBrowserTitle", { url: "http://localhost:3000" }),
+      `ai-agents localhost openBrowser (${locale})`
+    );
+    assertLabelInName(
       agentsI18n.t("localhost.copyUrl"),
       agentsI18n.t("localhost.copyUrlTitle", { url: "http://localhost:3000" }),
       `ai-agents localhost copyUrl (${locale})`
@@ -202,6 +207,36 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
       agentsI18n.t("localhost.stop"),
       agentsI18n.t("localhost.stopTitle", { name: "node", port: 3000 }),
       `ai-agents localhost stop (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.preview"),
+      agentsI18n.t("configs.previewTitle", { path: "CLAUDE.md" }),
+      `ai-agents configs preview (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.edit"),
+      agentsI18n.t("configs.editTitle", { path: "CLAUDE.md" }),
+      `ai-agents configs edit (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.revert"),
+      agentsI18n.t("configs.revertTitle"),
+      `ai-agents configs revert (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.save"),
+      agentsI18n.t("configs.saveTitle"),
+      `ai-agents configs save (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("configs.close"),
+      agentsI18n.t("configs.closeTitle"),
+      `ai-agents configs close (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("action.undo"),
+      agentsI18n.t("configs.undoTitle"),
+      `ai-agents configs undo (${locale})`
     );
 
     calcI18n.setLocale(locale);
@@ -995,4 +1030,250 @@ test("ai-agents style.css defines disabled states for mini-btn and launcher-item
   const css = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/style.css"), "utf8");
   assert.match(css, /\.mini-btn:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
   assert.match(css, /\.launcher-item:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
+});
+
+test("ai-agents inline config drawer supports Preview/Edit, Revert, Cmd-S Save, Undo toast, and omits drawer on directory configs", async () => {
+  let fileContent = "# Claude Rules\nOriginal line\n";
+  const savedHistory = [];
+  const bridge = {
+    locale: "en",
+    localhost: { list: async () => ({ servers: [] }) },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/demo",
+        workspaceName: "demo",
+        configs: [
+          {
+            id: "claudeCode:CLAUDE.md",
+            agent: "claudeCode",
+            agentDisplayName: "Claude Code",
+            kind: "instructions",
+            relativePath: "CLAUDE.md",
+            absolutePath: "/tmp/demo/CLAUDE.md",
+            isDirectory: false
+          },
+          {
+            id: "claudeCode:.claude/commands",
+            agent: "claudeCode",
+            agentDisplayName: "Claude Code",
+            kind: "commands",
+            relativePath: ".claude/commands",
+            absolutePath: "/tmp/demo/.claude/commands",
+            isDirectory: true
+          }
+        ],
+        mcpServers: [],
+        launchableAgents: [],
+        shareTargets: []
+      }),
+      usage: async () => null,
+      readConfig: async ({ relativePath }) => ({
+        relativePath,
+        absolutePath: "/tmp/demo/" + relativePath,
+        content: fileContent,
+        sizeBytes: fileContent.length
+      }),
+      writeConfig: async ({ relativePath, content }) => {
+        const previous = fileContent;
+        fileContent = content;
+        const writeId = "write-" + (savedHistory.length + 1);
+        savedHistory.push({ writeId, relativePath, previous });
+        return { writeId, relativePath, absolutePath: "/tmp/demo/" + relativePath, sizeBytes: content.length, canUndo: true };
+      },
+      undoConfigWrite: async ({ writeId }) => {
+        const entry = savedHistory.find((s) => s.writeId === writeId);
+        fileContent = entry.previous;
+        return {
+          undone: true,
+          writeId,
+          relativePath: entry.relativePath,
+          absolutePath: "/tmp/demo/" + entry.relativePath,
+          content: fileContent,
+          sizeBytes: fileContent.length
+        };
+      }
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  const cards = elements.get("configs-list").querySelectorAll(".item-card");
+  assert.equal(cards.length, 2);
+  // Directory card must not render Preview or Edit buttons
+  const dirCard = cards[1];
+  assert.equal(
+    dirCard.querySelectorAll("button").filter((b) => b.dataset.action === "preview-config" || b.dataset.action === "edit-config").length,
+    0,
+    "directory config card must not show inline Preview/Edit buttons"
+  );
+
+  // Open Preview on CLAUDE.md
+  const fileCard = cards[0];
+  const previewBtn = fileCard.querySelectorAll("button").find((b) => b.dataset.action === "preview-config");
+  assert.ok(previewBtn, "non-directory config card must have Preview button");
+  previewBtn.click();
+  await flushMicrotasks();
+
+  const previewPre = elements.get("configs-list").querySelector(".config-preview");
+  assert.ok(previewPre, "Preview mode must render .config-preview");
+  assert.equal(previewPre.textContent, "# Claude Rules\nOriginal line\n");
+
+  // Switch to Edit mode
+  const editBtn = elements.get("configs-list").querySelectorAll("button").find((b) => b.dataset.action === "edit-config");
+  editBtn.click();
+  await flushMicrotasks();
+
+  const editor = elements.get("configs-list").querySelector(".config-editor");
+  assert.ok(editor, "Edit mode must render .config-editor textarea");
+  const dirtyBadge = elements.get("configs-list").querySelector(".config-dirty-indicator");
+  assert.equal(dirtyBadge.hidden, true, "dirty indicator starts hidden");
+
+  // Edit content -> dirty indicator appears, Revert restores original
+  editor.value = "# Claude Rules\nUnsaved edit\n";
+  editor.dispatchEvent({ type: "input", target: editor });
+  assert.equal(dirtyBadge.hidden, false, "dirty indicator must appear after edit");
+
+  const revertBtn = elements.get("configs-list").querySelectorAll("button").find((b) => b.dataset.action === "revert-config");
+  assert.equal(revertBtn.disabled, false);
+  revertBtn.click();
+  await flushMicrotasks();
+  assert.equal(elements.get("configs-list").querySelector(".config-editor").value, "# Claude Rules\nOriginal line\n");
+
+  // Edit again and save via Cmd-S
+  const editor2 = elements.get("configs-list").querySelector(".config-editor");
+  editor2.value = "# Claude Rules\nSaved via Cmd-S\n";
+  editor2.dispatchEvent({ type: "input", target: editor2 });
+  let prevented = false;
+  editor2.dispatchEvent({
+    type: "keydown",
+    key: "s",
+    metaKey: true,
+    preventDefault: () => {
+      prevented = true;
+    }
+  });
+  await flushMicrotasks();
+
+  assert.equal(prevented, true, "Cmd-S must call preventDefault");
+  assert.equal(fileContent, "# Claude Rules\nSaved via Cmd-S\n");
+  assert.equal(elements.get("toast").hidden, false, "save must show toast");
+  assert.equal(elements.get("toast-action-btn").hidden, false, "save toast must offer Undo button");
+
+  // Click Undo on toast -> restores previous bytes and updates open editor
+  elements.get("toast-action-btn").click();
+  await flushMicrotasks();
+  assert.equal(fileContent, "# Claude Rules\nOriginal line\n");
+  assert.equal(elements.get("configs-list").querySelector(".config-editor").value, "# Claude Rules\nOriginal line\n");
+});
+
+test("ai-agents renders localhost project/uptime/commandSummary with Open in Browser and flags missing stdio MCP binaries", async () => {
+  const openedUrls = [];
+  const bridge = {
+    locale: "en",
+    localhost: {
+      list: async () => ({
+        servers: [
+          {
+            pid: 1234,
+            processName: "node",
+            port: 3000,
+            host: "127.0.0.1",
+            url: "http://localhost:3000",
+            canStop: true,
+            workingDirectory: "/tmp/my-web-app",
+            projectName: "my-web-app",
+            commandSummary: "node vite --port 3000",
+            uptimeSeconds: 3720
+          }
+        ]
+      }),
+      openBrowser: async ({ url }) => {
+        openedUrls.push(url);
+        return { opened: true, url };
+      }
+    },
+    agents: {
+      inspect: async () => ({
+        workspacePath: "/tmp/my-web-app",
+        workspaceName: "my-web-app",
+        configs: [],
+        mcpServers: [
+          {
+            id: "workspace:claudeCode:broken",
+            name: "broken-mcp",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace",
+            transport: "stdio",
+            command: "missing-binary-cmd",
+            args: ["--serve"],
+            configPath: "/tmp/my-web-app/.mcp.json",
+            envKeys: [],
+            executableStatus: "missing",
+            resolvedExecutablePath: null
+          },
+          {
+            id: "workspace:claudeCode:healthy",
+            name: "healthy-mcp",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace",
+            transport: "stdio",
+            command: "node",
+            args: ["server.js"],
+            configPath: "/tmp/my-web-app/.mcp.json",
+            envKeys: [],
+            executableStatus: "ok",
+            resolvedExecutablePath: "/opt/homebrew/bin/node"
+          },
+          {
+            id: "workspace:claudeCode:remote",
+            name: "remote-http",
+            clientId: "claudeCode",
+            clientDisplayName: "Claude Code",
+            scope: "workspace",
+            transport: "http",
+            url: "https://mcp.example.com",
+            configPath: "/tmp/my-web-app/.mcp.json",
+            envKeys: [],
+            executableStatus: "unverified",
+            resolvedExecutablePath: null
+          }
+        ],
+        launchableAgents: [],
+        shareTargets: []
+      }),
+      usage: async () => null
+    }
+  };
+
+  const { elements } = bootAIAgentsApp(bridge);
+  await flushMicrotasks();
+
+  // Localhost card assertions
+  const localhostList = elements.get("localhost-list");
+  const localhostText = collectText(localhostList);
+  assert.ok(localhostText.includes("my-web-app"), "must display projectName");
+  assert.ok(localhostText.includes("1h 2m"), "must display formatted uptime");
+  assert.ok(localhostText.includes("node vite --port 3000"), "must display commandSummary");
+
+  const openBtn = localhostList.querySelectorAll("button").find((b) => b.dataset.action === "open-browser");
+  assert.ok(openBtn, "must render Open in Browser button");
+  openBtn.click();
+  await flushMicrotasks();
+  assert.deepEqual(openedUrls, ["http://localhost:3000"]);
+
+  // MCP warning assertions
+  const mcpCards = elements.get("mcp-list").querySelectorAll(".item-card");
+  assert.equal(mcpCards.length, 3);
+
+  const brokenCard = mcpCards[0];
+  assert.ok(brokenCard.classList.contains("is-warning"), "missing-executable MCP card must have .is-warning");
+  const warnBadge = brokenCard.querySelector(".meta-badge.is-warning");
+  assert.ok(warnBadge, "missing-executable MCP card must render warning badge");
+  assert.ok(warnBadge.title.includes("missing-binary-cmd"), "warning tooltip must mention missing command");
+
+  assert.equal(mcpCards[1].querySelector(".meta-badge.is-warning"), null, "healthy stdio MCP card must not show warning");
+  assert.equal(mcpCards[2].querySelector(".meta-badge.is-warning"), null, "HTTP MCP card must not show false warning");
 });

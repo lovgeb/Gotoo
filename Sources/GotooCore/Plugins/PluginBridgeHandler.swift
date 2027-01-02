@@ -188,7 +188,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     public var packagesExportSavePanelForTesting: (@MainActor (NSSavePanel) -> URL?)?
     public var localhostListerForTesting: (@Sendable () async -> [LocalhostServerItem])?
     public var localhostStopperForTesting: (@Sendable (Int32, Int?) async -> LocalhostStopResult)?
+    public var localhostBrowserOpenerForTesting: (@MainActor (URL) -> Bool)?
     public var agentSetupCopierForTesting: (@Sendable (URL, URL, [String]?, Bool) -> Result<AgentSetupCopyResult, PluginBridgeError>)?
+    public var agentConfigReaderForTesting: (@Sendable (URL, String) -> Result<AgentConfigReadResult, PluginBridgeError>)?
+    public var agentConfigWriterForTesting: (@Sendable (URL, String, String) -> Result<AgentConfigWriteResult, PluginBridgeError>)?
+    public var agentConfigUndoerForTesting: (@Sendable (URL, String) -> Result<AgentConfigUndoResult, PluginBridgeError>)?
     public var agentUsageInspectorForTesting: (@Sendable () -> AgentUsageReport)?
     public var agentLaunchOptionResolverForTesting: (@Sendable (AIAgentKind) -> AgentLaunchOption?)?
     public var agentTerminalLauncherForTesting: (@MainActor (URL, String, String) -> Result<String, PluginBridgeError>)?
@@ -850,6 +854,10 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   },
                   stop: function(options) {
                     return invoke("localhost.stop", options || {});
+                  },
+                  openBrowser: function(options) {
+                    const normalized = typeof options === "string" ? { url: options } : (options || {});
+                    return invoke("localhost.openBrowser", normalized);
                   }
                 }),
                 agents: Object.freeze({
@@ -861,6 +869,17 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                   },
                   copySetup: function(options) {
                     return invoke("agents.copySetup", options || {});
+                  },
+                  readConfig: function(options) {
+                    const normalized = typeof options === "string" ? { relativePath: options } : (options || {});
+                    return invoke("agents.readConfig", normalized);
+                  },
+                  writeConfig: function(options) {
+                    return invoke("agents.writeConfig", options || {});
+                  },
+                  undoConfigWrite: function(options) {
+                    const normalized = typeof options === "string" ? { writeId: options } : (options || {});
+                    return invoke("agents.undoConfigWrite", normalized);
                   },
                   launch: function(options) {
                     return invoke("agents.launch", options || {});
@@ -1277,6 +1296,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 return await handleLocalhostStop(params: params)
             }
 
+        case "localhost.openBrowser":
+            switch requirePermission(.systemLocalhostRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleLocalhostOpenBrowser(params: params)
+            }
+
         case "agents.inspect":
             switch requirePermission(.agentsConfigRead) {
             case .failure(let error):
@@ -1328,6 +1355,30 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 return .failure(error)
             case .success:
                 return await handleAgentsUndoMCPShare(params: params)
+            }
+
+        case "agents.readConfig":
+            switch requirePermission(.agentsConfigRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsReadConfig(params: params)
+            }
+
+        case "agents.writeConfig":
+            switch requirePermission(.agentsConfigWrite) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsWriteConfig(params: params)
+            }
+
+        case "agents.undoConfigWrite":
+            switch requirePermission(.agentsConfigWrite) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handleAgentsUndoConfigWrite(params: params)
             }
 
         default:
@@ -2488,6 +2539,61 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return .success(stopResult.toBridgePayload())
     }
 
+    private func handleLocalhostOpenBrowser(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let rawURL = (params["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawURL.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidLocalhostUrl",
+                        defaultValue: "Only active http://localhost:<port> or http://127.0.0.1:<port> URLs can be opened"
+                    )
+                )
+            )
+        }
+
+        let activeServers: [LocalhostServerItem]
+        if let mock = localhostListerForTesting {
+            activeServers = await mock()
+        } else {
+            activeServers = await AIAgentWorkspaceInspectorService.listLocalhostServers()
+        }
+
+        let validated: URL
+        switch AIAgentWorkspaceInspectorService.validatedLocalhostBrowserURL(from: rawURL, activeServers: activeServers) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let url):
+            validated = url
+        }
+
+        let opened: Bool
+        if let openerMock = localhostBrowserOpenerForTesting {
+            opened = openerMock(validated)
+        } else {
+            opened = NSWorkspace.shared.open(validated)
+        }
+
+        guard opened else {
+            return .failure(
+                PluginBridgeError(
+                    code: "io_error",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.openBrowserFailed",
+                        defaultValue: "Unable to open localhost URL in the default browser"
+                    )
+                )
+            )
+        }
+
+        return .success([
+            "opened": true,
+            "url": validated.absoluteString,
+        ])
+    }
+
     private func handleAgentsInspect(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         let includeGlobalMCP = (params["includeGlobalMCP"] as? Bool) ?? true
         let includeUsage = (params["includeUsage"] as? Bool) ?? true
@@ -2737,6 +2843,131 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         } else {
             result = await BlockingIOExecutor.run(qos: .userInitiated) {
                 AIAgentWorkspaceInspectorService.undoMCPShare(shareId: shareId)
+            }
+        }
+        return result.map { $0.toBridgePayload() }
+    }
+
+    private func handleAgentsReadConfig(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let activeDir = hostContext?.activeLocalDirectory() else {
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.noActiveWorkspace",
+                        defaultValue: "No active local workspace folder is open"
+                    )
+                )
+            )
+        }
+        guard let relativePath = (params["relativePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !relativePath.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.missingConfigPath",
+                        defaultValue: "Missing or invalid configuration file path"
+                    )
+                )
+            )
+        }
+
+        let readerMock = agentConfigReaderForTesting
+        let result: Result<AgentConfigReadResult, PluginBridgeError>
+        if let readerMock {
+            result = readerMock(activeDir, relativePath)
+        } else {
+            result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.readWorkspaceConfig(
+                    relativePath: relativePath,
+                    in: activeDir
+                )
+            }
+        }
+        return result.map { $0.toBridgePayload() }
+    }
+
+    private func handleAgentsWriteConfig(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let activeDir = hostContext?.activeLocalDirectory() else {
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.noActiveWorkspace",
+                        defaultValue: "No active local workspace folder is open"
+                    )
+                )
+            )
+        }
+        guard let relativePath = (params["relativePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !relativePath.isEmpty,
+            let content = params["content"] as? String
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.missingConfigPath",
+                        defaultValue: "Missing or invalid configuration file path"
+                    )
+                )
+            )
+        }
+
+        let writerMock = agentConfigWriterForTesting
+        let result: Result<AgentConfigWriteResult, PluginBridgeError>
+        if let writerMock {
+            result = writerMock(activeDir, relativePath, content)
+        } else {
+            result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.writeWorkspaceConfig(
+                    relativePath: relativePath,
+                    content: content,
+                    in: activeDir
+                )
+            }
+        }
+        return result.map { $0.toBridgePayload() }
+    }
+
+    private func handleAgentsUndoConfigWrite(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        guard let activeDir = hostContext?.activeLocalDirectory() else {
+            return .failure(
+                PluginBridgeError(
+                    code: "host_unavailable",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.noActiveWorkspace",
+                        defaultValue: "No active local workspace folder is open"
+                    )
+                )
+            )
+        }
+        guard let writeId = (params["writeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !writeId.isEmpty
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.undoNotFound",
+                        defaultValue: "Undo snapshot is no longer available"
+                    )
+                )
+            )
+        }
+
+        let undoMock = agentConfigUndoerForTesting
+        let result: Result<AgentConfigUndoResult, PluginBridgeError>
+        if let undoMock {
+            result = undoMock(activeDir, writeId)
+        } else {
+            result = await BlockingIOExecutor.run(qos: .userInitiated) {
+                AIAgentWorkspaceInspectorService.undoWorkspaceConfigWrite(
+                    writeId: writeId,
+                    in: activeDir
+                )
             }
         }
         return result.map { $0.toBridgePayload() }

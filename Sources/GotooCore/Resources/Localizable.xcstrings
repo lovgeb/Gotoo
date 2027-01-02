@@ -50275,6 +50275,125 @@
         }
       }
     },
+    "plugin.agents.error.configIsDirectory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directory agent configs cannot be edited inline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录类型的代理配置无法在线编辑"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.configNotUTF8": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration file is not valid UTF-8 text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置文件不是有效的 UTF-8 文本"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.configTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration file exceeds the 512 KB inline editor limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置文件超过 512 KB 在线编辑限制"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidConfigPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration path is outside the active workspace or blocked by privacy rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置路径超出当前工作区或被隐私规则拦截"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidLocalhostUrl": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only active http://localhost:<port> or http://127.0.0.1:<port> URLs can be opened"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅允许打开活跃的 http://localhost:<port> 或 http://127.0.0.1:<port> 地址"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.missingConfigPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing or invalid configuration file path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少或无效的配置文件路径"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.openBrowserFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to open localhost URL in the default browser"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在默认浏览器中打开本地服务器地址"
+          }
+        }
+      }
+    },
     "plugin.agents.error.undoNotFound": {
       "extractionState": "manual",
       "localizations": {
