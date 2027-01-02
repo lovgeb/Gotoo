@@ -15531,6 +15531,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 remotePath: remotePath,
                                 password: password,
                                 to: destURL,
+                                tailscaleRoute: tailscaleRoute,
                                 onProgress: onProgress
                             )
                         default:
@@ -16472,7 +16473,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             let res = await NetworkService.listS3(
                                 config: cfg,
                                 remotePath: targetPath,
-                                password: pwd
+                                password: pwd,
+                                tailscaleRoute: route
                             )
                             if case .success = res {
                                 exists = true
@@ -16758,7 +16760,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let res = await NetworkService.listS3(
                         config: config,
                         remotePath: requestedPath,
-                        password: pwd
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
                     )
                     guard let self else { return }
                     switch res {
@@ -17443,6 +17446,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     remotePath: remotePath,
                     password: password,
                     to: destination,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress
                 )
             case .webdav:
@@ -17729,7 +17733,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let res = await NetworkService.createS3Directory(
                     config: config,
                     remotePath: remoteTarget,
-                    password: pwd
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
                 )
                 guard let self else { return }
                 switch res {
@@ -17813,7 +17818,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: cfg,
                     sourcePath: fromPath,
                     destinationPath: toPath,
-                    password: pwd
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
                 )
                 switch res {
                 case .success:
@@ -17907,7 +17913,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         res = await NetworkService.deleteS3(
                             config: cfg,
                             remotePath: spec.path,
-                            password: pwd
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
                         )
                     } else {
                         res = await NetworkService.deleteWebDAV(
@@ -23586,6 +23593,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             remotePath: remotePath,
                             password: pwd,
                             to: destURL,
+                            tailscaleRoute: tailscaleRoute,
                             onProgress: wrappedProgress
                         )
                     case .webdav:

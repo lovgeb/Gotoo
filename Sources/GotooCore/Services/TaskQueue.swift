@@ -2335,6 +2335,7 @@ public final class TaskQueue {
                     remotePath: remotePath,
                     password: password,
                     to: localDest,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: report
                 )
             case .smb:
@@ -2438,6 +2439,7 @@ public final class TaskQueue {
                     config: config,
                     remotePath: targetRemotePath,
                     password: password,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: report
                 )
             case .smb:

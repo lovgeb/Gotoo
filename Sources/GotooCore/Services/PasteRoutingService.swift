@@ -598,7 +598,8 @@ public enum PasteRoutingService {
             let res = await NetworkService.listS3(
                 config: config,
                 remotePath: remotePath,
-                password: password
+                password: password,
+                tailscaleRoute: tailscaleRoute
             )
             return (try? res.get()) ?? []
         default:
@@ -636,12 +637,19 @@ public enum PasteRoutingService {
                 isCancelled: isCancelled
             )
         case .s3:
-            return await NetworkService.copyS3(
+            let res = await NetworkService.copyS3(
                 config: config,
                 sourcePath: fromPath,
                 destinationPath: toPath,
-                password: password
+                password: password,
+                tailscaleRoute: tailscaleRoute
             )
+            switch res {
+            case .success:
+                return .success(())
+            case .failure(let err):
+                return .failure(.failed(err))
+            }
         case .ftp:
             return .failure(
                 .unsupported(
@@ -704,7 +712,8 @@ public enum PasteRoutingService {
                 config: config,
                 sourcePath: fromPath,
                 destinationPath: toPath,
-                password: password
+                password: password,
+                tailscaleRoute: tailscaleRoute
             )
         default:
             return .failure(
@@ -934,7 +943,8 @@ public enum PasteRoutingService {
             return await NetworkService.deleteS3(
                 config: config,
                 remotePath: remotePath,
-                password: password
+                password: password,
+                tailscaleRoute: tailscaleRoute
             )
         default:
             return .failure(
@@ -1207,6 +1217,7 @@ public enum PasteRoutingService {
                 remotePath: remotePath,
                 password: password,
                 to: destination,
+                tailscaleRoute: tailscaleRoute,
                 onProgress: onProgress
             )
         default:
