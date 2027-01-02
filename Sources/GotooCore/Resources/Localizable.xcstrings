@@ -40342,6 +40342,22 @@
         }
       }
     },
+    "hex.action.cancelSearch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
     "hex.action.copyASCII": {
       "localizations": {
         "en": {
@@ -40774,6 +40790,22 @@
         }
       }
     },
+    "hex.status.searchCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消搜索"
+          }
+        }
+      }
+    },
     "hex.status.searchFailed": {
       "localizations": {
         "en": {
@@ -40802,6 +40834,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在搜索…"
+          }
+        }
+      }
+    },
+    "hex.status.wrappedFoundAtOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match at 0x%llX (wrapped)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配位置 0x%llX（已回绕）"
+          }
+        }
+      }
+    },
+    "hex.tooltip.cancelSearch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel active byte search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消当前字节搜索"
           }
         }
       }

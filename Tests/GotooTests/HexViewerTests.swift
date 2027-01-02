@@ -1686,4 +1686,329 @@ struct HexViewerTests {
         #expect(viewer.statusLabelForTesting.isHidden == false)
         #expect(viewer.statusLabelForTesting.frame.width > 0)
     }
+
+    // MARK: - 8. Search State Reset, Wrap-Around, Cancellation & Narrow Status
+
+    @MainActor
+    private func waitForSearchCompletion(in viewer: HexViewerView, timeout: Duration = .seconds(2)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while viewer.isSearchingForTesting && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+            await Task.yield()
+        }
+        #expect(viewer.isSearchingForTesting == false)
+    }
+
+    @Test("HexInspectionService searchBytes respects endingBefore across chunk boundaries")
+    func searchBytesRespectsEndingBeforeAcrossChunkBoundaries() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-bounded")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("bounded.bin", isDirectory: false)
+        var data = Data(repeating: 0x11, count: 12_288)
+        let marker: [UInt8] = [0xCA, 0xFE, 0xBA, 0xBE]
+        let firstOffset = 4094
+        let secondOffset = 8192
+        data.replaceSubrange(firstOffset..<(firstOffset + marker.count), with: marker)
+        data.replaceSubrange(secondOffset..<(secondOffset + marker.count), with: marker)
+        try data.write(to: fileURL)
+
+        let foundBeforeBoundary = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: 0,
+            endingBefore: Int64(firstOffset + 1),
+            chunkSize: 4096
+        )
+        #expect(foundBeforeBoundary == Int64(firstOffset))
+
+        let excludedAtExactOffset = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: 0,
+            endingBefore: Int64(firstOffset),
+            chunkSize: 4096
+        )
+        #expect(excludedAtExactOffset == nil)
+
+        let excludedSecondMatch = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: Int64(firstOffset + 1),
+            endingBefore: Int64(secondOffset),
+            chunkSize: 4096
+        )
+        #expect(excludedSecondMatch == nil)
+
+        let includedSecondMatch = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: Int64(firstOffset + 1),
+            endingBefore: Int64(secondOffset + 1),
+            chunkSize: 4096
+        )
+        #expect(includedSecondMatch == Int64(secondOffset))
+
+        let emptyRange = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: 4096,
+            endingBefore: 4096,
+            chunkSize: 4096
+        )
+        #expect(emptyRange == nil)
+    }
+
+    @Test("HexViewerView resets lastSearchOffset on searchField edits, programmatic changes, and mode toggles")
+    @MainActor
+    func searchStateResetsOnEditAndModeToggle() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-reset")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("reset.bin", isDirectory: false)
+        var data = Data(repeating: 0x00, count: 64)
+        data.replaceSubrange(4..<6, with: [0xAA, 0xBB])
+        data.replaceSubrange(8..<13, with: Array("HELLO".utf8))
+        data.replaceSubrange(48..<50, with: [0xCC, 0xDD])
+        try data.write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 320))
+        viewer.showsToolbar = true
+        #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
+
+        // Find later match first
+        viewer.searchFieldForTesting.stringValue = "CC DD"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 48..<50)
+        #expect(viewer.lastSearchOffsetForTesting == 49)
+
+        // Interactive edit via onTextChanged resets cursor, highlight, and stale search status
+        viewer.searchFieldForTesting.stringValue = "AA BB"
+        viewer.searchFieldForTesting.onTextChanged?("AA BB")
+        #expect(viewer.lastSearchOffsetForTesting == 0)
+        #expect(viewer.highlightedMatchRange == nil)
+        #expect(viewer.lastStatusMessage.isEmpty)
+
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 4..<6)
+
+        // Programmatic query change without onTextChanged still resets cursor and finds earlier match
+        viewer.searchFieldForTesting.stringValue = "CC DD"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 48..<50)
+
+        viewer.searchFieldForTesting.stringValue = "AA BB"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 4..<6)
+
+        // Toggling searchMode resets cursor, highlight, and stale search status
+        viewer.toggleSearchModeForTesting()
+        #expect(viewer.searchMode == .utf8)
+        #expect(viewer.lastSearchOffsetForTesting == 0)
+        #expect(viewer.highlightedMatchRange == nil)
+        #expect(viewer.lastStatusMessage.isEmpty)
+
+        viewer.searchFieldForTesting.stringValue = "HELLO"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 8..<13)
+    }
+
+    @Test("HexViewerView wraps around EOF on Find Next and reports Not found only when absent")
+    @MainActor
+    func findNextWrapsAroundEOFAndReportsNotFoundWhenAbsent() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-wrap")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("wrap.bin", isDirectory: false)
+        var data = Data(repeating: 0x10, count: 64)
+        data.replaceSubrange(2..<4, with: [0xDE, 0xAD])
+        data.replaceSubrange(30..<32, with: [0xDE, 0xAD])
+        data[63] = 0xFF
+        try data.write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 320))
+        viewer.showsToolbar = true
+        #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
+
+        let notFoundText = GotooL10n.text("hex.status.notFound", defaultValue: "Not found")
+        let wrappedFmt = GotooL10n.text("hex.status.wrappedFoundAtOffset", defaultValue: "Match at 0x%llX (wrapped)")
+
+        viewer.searchFieldForTesting.stringValue = "DE AD"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 2..<4)
+
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 30..<32)
+
+        // Third find wraps to offset 2 instead of reporting Not found
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 2..<4)
+        #expect(viewer.lastStatusMessage == String(format: wrappedFmt, Int64(2)))
+        #expect(viewer.lastStatusMessage != notFoundText)
+
+        // Match at final byte (EOF) wraps cleanly back to itself
+        viewer.searchFieldForTesting.stringValue = "FF"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 63..<64)
+
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == 63..<64)
+        #expect(viewer.lastStatusMessage == String(format: wrappedFmt, Int64(63)))
+
+        // Absent pattern reports Not found
+        viewer.searchFieldForTesting.stringValue = "BA AD F0 0D"
+        viewer.findNextForTesting()
+        try await waitForSearchCompletion(in: viewer)
+        #expect(viewer.highlightedMatchRange == nil)
+        #expect(viewer.lastSearchOffsetForTesting == 0)
+        #expect(viewer.lastStatusMessage == notFoundText)
+    }
+
+    @Test("HexViewerView clicking findNextBtn during active search cancels scan and restores Find button")
+    @MainActor
+    func clickingFindNextCancelsActiveSearch() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-ui-cancel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("large.bin", isDirectory: false)
+        try Data(repeating: 0x22, count: 512 * 1024).write(to: fileURL)
+
+        let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: 720, height: 320))
+        viewer.showsToolbar = true
+        #expect(viewer.load(url: fileURL))
+        await viewer.waitForPendingLoadForTesting()
+
+        let chunkStarted = OSAllocatedUnfairLock(initialState: false)
+        let releaseChunk = DispatchSemaphore(value: 0)
+        defer { releaseChunk.signal() }
+
+        viewer.onSearchChunkReadForTesting = {
+            let shouldWait = chunkStarted.withLock { started -> Bool in
+                if !started {
+                    started = true
+                    return true
+                }
+                return false
+            }
+            if shouldWait {
+                _ = releaseChunk.wait(timeout: .now() + .seconds(2))
+            }
+        }
+
+        viewer.searchFieldForTesting.stringValue = "DE AD BE EF"
+        viewer.findNextForTesting()
+
+        let startDeadline = ContinuousClock.now + .seconds(2)
+        while !chunkStarted.withLock({ $0 }) && ContinuousClock.now < startDeadline {
+            try await Task.sleep(for: .milliseconds(1))
+            await Task.yield()
+        }
+
+        let findBtn = viewer.findNextButtonForTesting
+        #expect(viewer.isSearchingForTesting == true)
+        #expect(findBtn.title == GotooL10n.text("hex.action.cancelSearch", defaultValue: "Cancel"))
+        #expect(findBtn.symbolName == "xmark")
+        #expect(viewer.lastStatusMessage == GotooL10n.text("hex.status.searching", defaultValue: "Searching…"))
+
+        findBtn.performClick(nil)
+        releaseChunk.signal()
+
+        #expect(viewer.isSearchingForTesting == false)
+        #expect(findBtn.title == GotooL10n.text("hex.action.findNext", defaultValue: "Find"))
+        #expect(findBtn.symbolName == "magnifyingglass")
+        #expect(viewer.lastStatusMessage == GotooL10n.text("hex.status.searchCancelled", defaultValue: "Search cancelled"))
+    }
+
+    @Test("HexViewerView keeps statusLabel visible on narrow Peek widths and uses hairline status strip fallback")
+    @MainActor
+    func narrowPeekWidthsKeepStatusVisible() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-hex-narrow-status")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("narrow.bin", isDirectory: false)
+        try Data([0x4D, 0x5A, 0x90, 0x00, 0x41, 0x42, 0x43, 0x44]).write(to: fileURL)
+
+        for width in [CGFloat(420), CGFloat(320)] {
+            let viewer = HexViewerView(frame: NSRect(x: 0, y: 0, width: width, height: 320))
+            viewer.showsToolbar = true
+            #expect(viewer.load(url: fileURL))
+            await viewer.waitForPendingLoadForTesting()
+            viewer.layoutSubtreeIfNeeded()
+
+            #expect(viewer.copyHexButtonForTesting.compactIconOnly == true)
+            #expect(viewer.copyASCIIButtonForTesting.compactIconOnly == true)
+            #expect(!(viewer.copyHexButtonForTesting.toolTip ?? "").isEmpty)
+            #expect(!(viewer.copyASCIIButtonForTesting.toolTip ?? "").isEmpty)
+
+            // Invalid offset
+            #expect(viewer.jumpToOffset(input: "0xZZZZ") == false)
+            viewer.layoutSubtreeIfNeeded()
+            #expect(viewer.statusLabelForTesting.isHidden == false)
+            #expect(!viewer.statusLabelForTesting.stringValue.isEmpty)
+            #expect(viewer.statusLabelForTesting.frame.width > 0)
+
+            // Invalid pattern
+            viewer.searchFieldForTesting.stringValue = "4D5"
+            viewer.findNextForTesting()
+            viewer.layoutSubtreeIfNeeded()
+            #expect(viewer.statusLabelForTesting.isHidden == false)
+            #expect(!viewer.statusLabelForTesting.stringValue.isEmpty)
+            #expect(viewer.statusLabelForTesting.frame.width > 0)
+
+            // Copy confirmation
+            viewer.selectByteRange(0..<2)
+            #expect(viewer.copySelectedAsHex() == true)
+            viewer.layoutSubtreeIfNeeded()
+            #expect(viewer.statusLabelForTesting.isHidden == false)
+            #expect(!viewer.statusLabelForTesting.stringValue.isEmpty)
+            #expect(viewer.statusLabelForTesting.frame.width > 0)
+
+            // Search result
+            viewer.searchFieldForTesting.stringValue = "4D 5A"
+            viewer.findNextForTesting()
+            try await waitForSearchCompletion(in: viewer)
+            viewer.layoutSubtreeIfNeeded()
+            #expect(viewer.statusLabelForTesting.isHidden == false)
+            #expect(!viewer.statusLabelForTesting.stringValue.isEmpty)
+            #expect(viewer.statusLabelForTesting.frame.width > 0)
+        }
+
+        // Ultra-narrow width triggers compact hairline-separated status strip below toolbar
+        let ultraNarrow = HexViewerView(frame: NSRect(x: 0, y: 0, width: 100, height: 320))
+        ultraNarrow.showsToolbar = true
+        #expect(ultraNarrow.load(url: fileURL))
+        await ultraNarrow.waitForPendingLoadForTesting()
+        #expect(ultraNarrow.jumpToOffset(input: "0xZZZZ") == false)
+        ultraNarrow.layoutSubtreeIfNeeded()
+
+        #expect(ultraNarrow.statusStripContainerForTesting.isHidden == false)
+        #expect(ultraNarrow.statusStripDividerForTesting.isHidden == false)
+        #expect(ultraNarrow.statusStripDividerForTesting.frame.height == DesignTokens.strokeHairline)
+        #expect(ultraNarrow.statusLabelForTesting.superview === ultraNarrow.statusStripContainerForTesting)
+        #expect(ultraNarrow.statusLabelForTesting.isHidden == false)
+        #expect(ultraNarrow.statusLabelForTesting.frame.width > 0)
+
+        // Inspector (showsToolbar = false) never shows toolbar or status strip
+        ultraNarrow.showsToolbar = false
+        ultraNarrow.layoutSubtreeIfNeeded()
+        #expect(ultraNarrow.toolbarContainerForTesting.isHidden == true)
+        #expect(ultraNarrow.statusStripContainerForTesting.isHidden == true)
+        #expect(ultraNarrow.statusStripDividerForTesting.isHidden == true)
+    }
 }
