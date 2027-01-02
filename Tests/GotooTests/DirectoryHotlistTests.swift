@@ -205,6 +205,7 @@ struct DirectoryHotlistTests {
         #expect(isolatedState.activeTab?.layout == .single)
 
         // 1. Selecting a paired entry in single-pane layout expands to .vertical and loads both destinations
+        let initialActivePaneID = try #require(isolatedState.activePane?.id)
         let pairEntry = DirectoryHotlistEntry.item(
             title: "A <-> B",
             primaryPath: dirA.path,
@@ -214,6 +215,7 @@ struct DirectoryHotlistTests {
 
         #expect(isolatedState.tabs.count == initialTabCount)
         #expect(isolatedState.activeTab?.layout == .vertical)
+        #expect(isolatedState.activePane?.id == initialActivePaneID)
         let expandedPanes = try #require(isolatedState.activeTab?.visiblePanes)
         #expect(expandedPanes.count == 2)
         #expect(expandedPanes[0].currentURL.standardizedFileURL.path == dirA.standardizedFileURL.path)
@@ -221,6 +223,7 @@ struct DirectoryHotlistTests {
 
         // 2. Shift+Return (swapPanes: true) swaps primary and target between active and opposite panes
         controller.navigateHotlistEntry(pairEntry, swapPanes: true)
+        #expect(isolatedState.activePane?.id == initialActivePaneID)
         let swappedPanes = try #require(isolatedState.activeTab?.visiblePanes)
         #expect(swappedPanes[0].currentURL.standardizedFileURL.path == dirB.standardizedFileURL.path)
         #expect(swappedPanes[1].currentURL.standardizedFileURL.path == dirA.standardizedFileURL.path)

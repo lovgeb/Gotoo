@@ -22204,16 +22204,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let visiblePanes = tab.visiblePanes
         guard let activePaneID = state.activePane?.id ?? visiblePanes.first?.id else { return }
 
-        dispatchHotlistLocation(serverID: primaryServerID, path: primaryPath, to: activePaneID)
-
         if entry.hasTarget, visiblePanes.count >= 2 {
             let activeIdx = visiblePanes.firstIndex(where: { $0.id == activePaneID }) ?? 0
             let oppositePaneID = visiblePanes[(activeIdx + 1) % visiblePanes.count].id
-            dispatchHotlistLocation(serverID: targetServerID, path: targetPath, to: oppositePaneID)
+            dispatchHotlistLocation(serverID: targetServerID, path: targetPath, to: oppositePaneID, preserveFocus: true)
         }
+
+        dispatchHotlistLocation(serverID: primaryServerID, path: primaryPath, to: activePaneID, preserveFocus: false)
     }
 
-    private func dispatchHotlistLocation(serverID: UUID?, path: String?, to paneID: UUID) {
+    private func dispatchHotlistLocation(serverID: UUID?, path: String?, to paneID: UUID, preserveFocus: Bool) {
         if let serverID {
             let config = state.settings.savedServers.first(where: { $0.id == serverID }) ?? transientRemoteServers[serverID]
             guard let config else {
@@ -22227,7 +22227,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
             let remotePath = (path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? path! : "/"
-            loadRemoteDirectory(config: config, path: remotePath, into: paneID, propagateSync: false)
+            loadRemoteDirectory(config: config, path: remotePath, into: paneID, propagateSync: false, fromSync: preserveFocus)
             return
         }
 
@@ -22235,7 +22235,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         let expanded = (rawPath as NSString).expandingTildeInPath
-        navigatePane(paneID, to: URL(fileURLWithPath: expanded), propagateSync: false)
+        navigatePane(paneID, to: URL(fileURLWithPath: expanded), propagateSync: false, fromSync: preserveFocus)
     }
 
     private func hotlistLocationSnapshot(for pane: PaneState) -> (serverID: UUID?, path: String?, displayName: String) {

@@ -6099,8 +6099,8 @@ struct ComprehensiveOptimizationTests {
             let bpr = rep.bytesPerRow
             let spp = rep.samplesPerPixel
             let ph = rep.pixelsHigh
-            let xInset = 8
-            let yPad = ph >= 44 ? 8 : 6
+            let xInset = 10
+            let yPad = ph >= 44 ? 10 : 8
             let bgX = min(rep.pixelsWide - 1, xInset)
             let bgY = ph / 2
             let bgOff = bgY * bpr + bgX * spp
@@ -6119,7 +6119,7 @@ struct ComprehensiveOptimizationTests {
                 for y in yStart...yEnd {
                     let off = y * bpr + x * spp
                     let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
-                    if diff > 60 && data[off + 3] > 60 {
+                    if diff > 90 && data[off + 3] > 60 {
                         ys.append(y)
                     }
                 }
@@ -6157,7 +6157,8 @@ struct ComprehensiveOptimizationTests {
                 }
             }
 
-            #expect(clusters.count >= 2)
+            let btnLabel = "\(btn.title) (\(btn.symbolName ?? "none"))"
+            #expect(clusters.count >= 2, "Expected icon and text clusters for \(btnLabel)")
             let midTargetY = Double(ph - 1) / 2.0
             if let icon = clusters.first,
                 let firstText = clusters.dropFirst().first
@@ -6167,11 +6168,11 @@ struct ComprehensiveOptimizationTests {
                 }
                 let leftMargin = icon.minX
                 let rightMargin = (rep.pixelsWide - 1) - text.maxX
-                #expect(abs(leftMargin - rightMargin) <= 2)
+                #expect(abs(leftMargin - rightMargin) <= 2, "Horizontal centering mismatch for \(btnLabel)")
                 let iconMidY = Double(icon.minY + icon.maxY) / 2.0
                 let textMidY = Double(text.minY + text.maxY) / 2.0
-                #expect(abs(iconMidY - textMidY) <= 0.5)
-                #expect(abs(textMidY - midTargetY) <= 1.0)
+                #expect(abs(iconMidY - textMidY) <= 0.5, "Icon/text optical midline mismatch for \(btnLabel)")
+                #expect(abs(textMidY - midTargetY) <= 1.0, "Vertical centering mismatch for \(btnLabel)")
             }
         }
 
