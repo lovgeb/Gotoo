@@ -1378,4 +1378,3 @@ private final class AncestorDropPayload: NSObject {
         self.isCopy = isCopy
     }
 }
-
