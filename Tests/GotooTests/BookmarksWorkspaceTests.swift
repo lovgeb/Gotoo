@@ -870,4 +870,420 @@ struct BookmarksWorkspaceTests {
             Issue.record("Expected .noValidURL outcome, got \(noURLOutcome)")
         }
     }
+
+    // MARK: - 10. Accessibility: Focus Rings, Keyboard Actions, VoiceOver, Target Sizes & Text Scale
+
+    @MainActor
+    private final class KeyableBookmarksTestWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
+    @MainActor
+    private func makeKeyableTestWindow(contentView: NSView, width: CGFloat = 820, height: CGFloat = 560) -> NSWindow {
+        let win = KeyableBookmarksTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        contentView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        win.contentView = contentView
+        return win
+    }
+
+    @MainActor
+    @Test("BookmarksView and BookmarkItemCardView draw keyboard focus rings, handle Shift+F10 and Cmd+C, and respect filter focus")
+    func bookmarksViewFocusRingsAndKeyboardActions() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let colID = UUID()
+        let bookmarks = makeSampleWebBookmarks(count: 3)
+        let collections = [BookmarkCollection(id: colID, name: "Reading List")]
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 820, height: 560))
+        let window = makeKeyableTestWindow(contentView: view)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.pasteboardForTesting = pasteboard
+
+        var openedURLs: [URL] = []
+        var poppedMenus: [(menu: NSMenu, card: BookmarkItemCardView)] = []
+        view.onOpenURL = { openedURLs.append($0) }
+        view.onContextMenuPopUpForTesting = { menu, card in
+            poppedMenus.append((menu, card))
+        }
+
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: collections,
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        // BookmarksView itself is a GotooFocusableView and shows keyboard focus ring when focused
+        #expect(window.makeFirstResponder(view))
+        #expect(view.showsKeyboardFocusRing == true)
+        #expect(view.isKeyboardFocused == true)
+
+        // Select first bookmark via Right arrow, then Cmd+C copies URL and Shift+F10 opens its context menu
+        view.keyDown(with: makeKeyEvent(keyCode: 124))
+        #expect(view.selectedBookmarkID == bookmarks[0].id)
+
+        let copied = view.performKeyEquivalent(with: makeKeyEvent(keyCode: 8, characters: "c", modifiers: [.command]))
+        #expect(copied == true)
+        #expect(pasteboard.string(forType: .string) == bookmarks[0].webURL)
+
+        view.keyDown(with: makeKeyEvent(keyCode: 109, modifiers: [.shift]))
+        #expect(poppedMenus.count == 1)
+        #expect(poppedMenus.first?.card.bookmark.id == bookmarks[0].id)
+        let menuItemCount = poppedMenus.first?.menu.items.count ?? 0
+        #expect(menuItemCount >= 6)
+
+        // When filterField is focused, Cmd+C must NOT be intercepted by BookmarksView
+        pasteboard.clearContents()
+        pasteboard.setString("untouched", forType: .string)
+        view.focusSearchField()
+        _ = view.performKeyEquivalent(with: makeKeyEvent(keyCode: 8, characters: "c", modifiers: [.command]))
+        #expect(pasteboard.string(forType: .string) != bookmarks[0].webURL)
+
+        // Focusing a BookmarkItemCardView directly shows its focus ring and activates on Return, Space, and Shift+F10
+        let firstCard = try #require(view.cardViewsForTesting.first)
+        #expect(window.makeFirstResponder(firstCard))
+        #expect(firstCard.showsKeyboardFocusRing == true)
+        #expect(firstCard.isKeyboardFocused == true)
+
+        firstCard.keyDown(with: makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(openedURLs.count == 1)
+        firstCard.keyDown(with: makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(openedURLs.count == 2)
+        firstCard.keyDown(with: makeKeyEvent(keyCode: 109, modifiers: [.shift]))
+        #expect(poppedMenus.count == 2)
+    }
+
+    @MainActor
+    @Test("BookmarksView maintains GotooKeyViewLoop order and triggers rebuilds on card, tag, and empty-state mutations")
+    func bookmarksViewKeyViewLoopAndRebuildNotifications() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let bookmarks = makeSampleWebBookmarks(count: 3)
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 820, height: 560))
+        _ = makeKeyableTestWindow(contentView: view)
+
+        var rebuildCount = 0
+        view.onKeyViewLoopNeedsRebuild = { rebuildCount += 1 }
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+        #expect(rebuildCount >= 1)
+
+        let focusable = GotooKeyViewLoop.focusableViews(in: view)
+        let firstCard = try #require(view.cardViewsForTesting.first)
+        let hasFilterField = focusable.contains { $0 === view.filterFieldForTesting }
+        let hasFirstCard = focusable.contains { $0 === firstCard }
+        let hasStarButton = focusable.contains { $0 === firstCard.starButtonForTesting }
+        #expect(hasFilterField)
+        #expect(hasFirstCard)
+        #expect(hasStarButton)
+
+        // Filtering to empty triggers rebuild when empty state and Clear Filters button appear
+        let beforeEmptyRebuilds = rebuildCount
+        view.setInlineQueryForTesting("no-match-anywhere")
+        #expect(rebuildCount > beforeEmptyRebuilds)
+        let emptyFocusable = GotooKeyViewLoop.focusableViews(in: view)
+        let hasClearFilters = emptyFocusable.contains { $0 === view.clearFiltersButtonForTesting }
+        #expect(hasClearFilters)
+
+        // FileBrowserView propagates bookmarksView.onKeyViewLoopNeedsRebuild
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        var browserRebuildCount = 0
+        browser.onKeyViewLoopNeedsRebuild = { browserRebuildCount += 1 }
+        browser.bookmarksView.onKeyViewLoopNeedsRebuild?()
+        #expect(browserRebuildCount == 1)
+    }
+
+    @MainActor
+    @Test("BookmarkItemCardView exposes VoiceOver selection, press, custom actions, star toggle, 24pt targets, hairline borders, and tag editor label")
+    func bookmarksCardVoiceOverSemanticsTargetsAndHairlineBorder() throws {
+        _ = NSApplication.shared
+        let colID = UUID()
+        let collections = [BookmarkCollection(id: colID, name: "Work")]
+        let bookmarks = makeSampleWebBookmarks(count: 2)
+
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 820, height: 560))
+        _ = makeKeyableTestWindow(contentView: view)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.pasteboardForTesting = pasteboard
+
+        var openedURLs: [URL] = []
+        var toggledStarIDs: [UUID] = []
+        var assignedCollections: [(UUID, UUID?)] = []
+        var removedIDs: [UUID] = []
+        view.onOpenURL = { openedURLs.append($0) }
+        view.onToggleStar = { toggledStarIDs.append($0) }
+        view.onAssignCollection = { assignedCollections.append(($0, $1)) }
+        view.onRemoveBookmark = { removedIDs.append($0) }
+
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: collections,
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        // Verify starButton target size >= 24x24pt across all 4 layouts
+        for mode in BookmarkLayoutMode.allCases {
+            view.selectLayoutForTesting(mode)
+            view.layoutSubtreeIfNeeded()
+            for card in view.cardViewsForTesting {
+                let starFrame = card.starButtonForTesting.frame
+                #expect(
+                    starFrame.width >= DesignTokens.minPointerTarget && starFrame.height >= DesignTokens.minPointerTarget,
+                    "Star button frame \(starFrame) is below 24x24pt in \(mode.rawValue)"
+                )
+            }
+        }
+
+        view.selectLayoutForTesting(.grid)
+        view.layoutSubtreeIfNeeded()
+
+        let starredCard = try #require(view.cardViewsForTesting.first)
+        let unstarredCard = try #require(view.cardViewsForTesting.last)
+
+        // Hairline 0.5pt border guardrail on unfocused cards in default contrast mode
+        let expectedBorder =
+            AppState.shared.resolvedTheme.isIncreasedContrast
+            ? DesignTokens.strokeRegular
+            : DesignTokens.strokeHairline
+        #expect(view.cardBorderWidthForTesting == expectedBorder)
+        #expect(unstarredCard.layer?.borderWidth == expectedBorder)
+
+        // Star button toggle semantics & bookmark-scoped accessibilityLabel
+        #expect(starredCard.starButtonForTesting.isToggleable == true)
+        #expect(starredCard.starButtonForTesting.accessibilitySubrole() == .toggle)
+        #expect((starredCard.starButtonForTesting.accessibilityValue() as? Int) == 1)
+        let starredLabelContainsTitle =
+            starredCard.starButtonForTesting.accessibilityLabel()?.contains(starredCard.bookmark.displayTitle) == true
+        #expect(starredLabelContainsTitle)
+
+        #expect(unstarredCard.starButtonForTesting.isToggleable == true)
+        #expect(unstarredCard.starButtonForTesting.accessibilitySubrole() == .toggle)
+        #expect((unstarredCard.starButtonForTesting.accessibilityValue() as? Int) == 0)
+
+        // Selection state & accessibilityPerformPress()
+        #expect(starredCard.isAccessibilitySelected() == false)
+        starredCard.setSelected(true)
+        #expect(starredCard.isAccessibilitySelected() == true)
+        #expect(starredCard.accessibilityPerformPress() == true)
+        #expect(openedURLs.count == 1)
+
+        // Custom actions cover Open, Copy URL, Favourite, Edit Tags, Move to Collection, and Remove
+        let actions = try #require(starredCard.accessibilityCustomActions())
+        let actionNames = actions.map(\.name)
+        let hasOpenAction = actionNames.contains {
+            $0 == GotooL10n.text("bookmarks.menu.openInBrowser", defaultValue: "Open in Browser")
+        }
+        let hasCopyAction = actionNames.contains {
+            $0 == GotooL10n.text("bookmarks.menu.copyURL", defaultValue: "Copy URL")
+        }
+        let hasUnfavAction = actionNames.contains {
+            $0 == GotooL10n.text("bookmarks.menu.unfavourite", defaultValue: "Remove from Favourites")
+        }
+        let hasEditTagsAction = actionNames.contains {
+            $0 == GotooL10n.text("bookmarks.menu.editTags", defaultValue: "Edit Tags…")
+        }
+        let hasMoveAction = actionNames.contains { $0.contains("Work") }
+        let hasRemoveAction = actionNames.contains {
+            $0 == GotooL10n.text("bookmarks.menu.remove", defaultValue: "Remove Bookmark")
+        }
+        #expect(hasOpenAction)
+        #expect(hasCopyAction)
+        #expect(hasUnfavAction)
+        #expect(hasEditTagsAction)
+        #expect(hasMoveAction)
+        #expect(hasRemoveAction)
+
+        // Execute Copy URL, Toggle Favourite, Move to Collection, and Remove custom actions
+        if let copyAction = actions.first(where: { $0.name == GotooL10n.text("bookmarks.menu.copyURL", defaultValue: "Copy URL") }) {
+            #expect(copyAction.handler?() == true)
+            #expect(pasteboard.string(forType: .string) == starredCard.bookmark.webURL)
+        }
+        if let favAction = actions.first(where: {
+            $0.name == GotooL10n.text("bookmarks.menu.unfavourite", defaultValue: "Remove from Favourites")
+        }) {
+            #expect(favAction.handler?() == true)
+            #expect(toggledStarIDs == [starredCard.bookmark.id])
+        }
+        if let moveAction = actions.first(where: { $0.name.contains("Work") }) {
+            #expect(moveAction.handler?() == true)
+            #expect(assignedCollections.last?.0 == starredCard.bookmark.id)
+            #expect(assignedCollections.last?.1 == colID)
+        }
+        if let removeAction = actions.first(where: {
+            $0.name == GotooL10n.text("bookmarks.menu.remove", defaultValue: "Remove Bookmark")
+        }) {
+            #expect(removeAction.handler?() == true)
+            #expect(removedIDs == [starredCard.bookmark.id])
+        }
+
+        // Tag editor input exposes an explicit accessibilityLabel
+        let tagInput = view.makeTagEditorInputForTesting(for: bookmarks[0])
+        let tagInputLabel = tagInput.accessibilityLabel() ?? ""
+        #expect(!tagInputLabel.isEmpty)
+        #expect(tagInputLabel == GotooL10n.text("bookmarks.tags.inputAccessibility", defaultValue: "Bookmark tags"))
+    }
+
+    @MainActor
+    @Test("BookmarksView announces debounced filter counts and empty states without shifting focus, and cancels on window removal")
+    func bookmarksViewDebouncedStatusAnnouncements() {
+        _ = NSApplication.shared
+
+        @MainActor
+        final class RecordingPoster: AccessibilityAnnouncementPosting {
+            var messages: [String] = []
+            func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+                messages.append(message)
+            }
+        }
+
+        @MainActor
+        final class CancellableTestScheduler: AccessibilityAnnouncementScheduling {
+            final class Token: AccessibilityScheduledWork {
+                var isCancelled = false
+                func cancel() { isCancelled = true }
+            }
+            var fireImmediately = true
+            var lastToken: Token?
+            func schedule(after delay: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> AccessibilityScheduledWork {
+                let token = Token()
+                lastToken = token
+                if fireImmediately {
+                    action()
+                }
+                return token
+            }
+        }
+
+        #expect(AccessibilityAnnouncementChannel.bookmarks.defaultDebounceInterval == 0.20)
+
+        let poster = RecordingPoster()
+        let scheduler = CancellableTestScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0
+        )
+
+        let bookmarks = makeSampleWebBookmarks(count: 3)
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 820, height: 560))
+        view.announcementService = service
+        let window = makeKeyableTestWindow(contentView: view)
+
+        // Initial update() must suppress announcements
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        #expect(poster.messages.isEmpty)
+
+        // Focus filter field and verify filter announcements do not move focus
+        _ = window.makeFirstResponder(view.filterFieldForTesting)
+        let activeResponder = window.firstResponder
+
+        view.setInlineQueryForTesting("Bookmark 0")
+        #expect(poster.messages.count == 1)
+        #expect(poster.messages.last == GotooL10n.text("bookmarks.filter.announce.singleResult", defaultValue: "1 matching bookmark"))
+        #expect(window.firstResponder === activeResponder)
+
+        view.setInlineQueryForTesting("nonexistent-bookmark-query")
+        #expect(poster.messages.count == 2)
+        #expect(poster.messages.last == GotooL10n.text("bookmarks.empty.filteredTitle", defaultValue: "No Matching Bookmarks"))
+        #expect(window.firstResponder === activeResponder)
+
+        view.clearAllFilters()
+        #expect(poster.messages.count == 3)
+        #expect(window.firstResponder === activeResponder)
+
+        // Pending announcement is cancelled when the view leaves its window
+        scheduler.fireImmediately = false
+        view.setInlineQueryForTesting("Bookmark 1")
+        let pendingToken = scheduler.lastToken
+        #expect(pendingToken?.isCancelled == false)
+        view.removeFromSuperview()
+        #expect(pendingToken?.isCancelled == true)
+    }
+
+    @MainActor
+    @Test("BookmarksView scales header, empty state, and all 4 card layouts cleanly at textScale = 2.0 without clipping")
+    func bookmarksViewTextScale200PercentLayout() throws {
+        _ = NSApplication.shared
+        let previousScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(previousScale) }
+
+        let bookmarks = makeSampleWebBookmarks(count: 3)
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 820, height: 640))
+        _ = makeKeyableTestWindow(contentView: view, width: 820, height: 640)
+
+        DesignTokens.configureTextScale(1.0)
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.applyTextScale()
+        let baseHeaderH = view.headerContainerForTesting.frame.height
+        let baseGridCardH = try #require(view.cardViewsForTesting.first).frame.height
+
+        DesignTokens.configureTextScale(2.0)
+        view.applyTextScale()
+        let scaledHeaderH = view.headerContainerForTesting.frame.height
+        #expect(scaledHeaderH > baseHeaderH)
+
+        for mode in BookmarkLayoutMode.allCases {
+            view.selectLayoutForTesting(mode)
+            view.applyTextScale()
+            let card = try #require(view.cardViewsForTesting.first)
+            if mode == .grid {
+                #expect(card.frame.height > baseGridCardH)
+            }
+            #expect(card.titleLabelForTesting.frame.maxY <= card.bounds.height + 0.5)
+            #expect(card.domainLabelForTesting.frame.maxY <= card.bounds.height + 0.5)
+            if !card.tagsLabelForTesting.isHidden && card.tagsLabelForTesting.frame.height > 0 {
+                #expect(card.tagsLabelForTesting.frame.maxY <= card.bounds.height + 0.5)
+            }
+            #expect(card.starButtonForTesting.frame.width >= DesignTokens.minPointerTarget)
+            #expect(card.starButtonForTesting.frame.height >= DesignTokens.minPointerTarget)
+        }
+
+        // Empty state labels & action button do not overlap or clip at 200% text scale
+        view.setInlineQueryForTesting("unmatched-text-scale-check")
+        view.applyTextScale()
+        let titleFrame = view.emptyTitleLabelForTesting.frame
+        let hintFrame = view.emptyHintLabelForTesting.frame
+        let clearFrame = view.clearFiltersButtonForTesting.frame
+        let boxH = view.emptyStateBoxForTesting.bounds.height
+        #expect(titleFrame.maxY <= hintFrame.minY + 0.5)
+        #expect(hintFrame.maxY <= clearFrame.minY + 0.5)
+        #expect(clearFrame.maxY <= boxH + 0.5)
+    }
 }

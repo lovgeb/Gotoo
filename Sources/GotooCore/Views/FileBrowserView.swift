@@ -544,6 +544,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.onBookmarksCreateCollection?()
         }
         bookmarksView.onFocused = { [weak self] in self?.onFocused?() }
+        bookmarksView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
 
         let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
             guard let self else { return }
