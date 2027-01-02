@@ -16331,6 +16331,38 @@
         }
       }
     },
+    "connectServer.status.testing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testing %@ connection…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测试 %@ 连接…"
+          }
+        }
+      }
+    },
+    "connectServer.status.verifying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifying %@ connection…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在验证 %@ 连接…"
+          }
+        }
+      }
+    },
     "connectServer.ungroupedHeader": {
       "localizations": {
         "en": {
