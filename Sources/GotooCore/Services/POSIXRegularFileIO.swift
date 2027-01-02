@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 internal enum POSIXRegularFileIO {
 
@@ -12,13 +13,79 @@ internal enum POSIXRegularFileIO {
         case posix(Int32)
     }
 
-    static func readRangeNoFollow(
-        at targetURL: URL,
-        offset: Int64,
-        length: Int
-    ) throws(ReadError) -> (data: Data, fileSize: Int64) {
-        guard offset >= 0, length >= 0 else {
-            throw .invalidRange
+    struct OpenedRegularFile {
+        private let fd: Int32
+        let fileSize: Int64
+
+        fileprivate init(fd: Int32, fileSize: Int64) {
+            self.fd = fd
+            self.fileSize = fileSize
+        }
+
+        /// Reads up to `buffer.count` bytes starting at `offset` directly into `buffer`,
+        /// retrying on `EINTR` and stopping early on EOF.
+        func pread(
+            at offset: Int64,
+            into buffer: UnsafeMutableRawBufferPointer
+        ) throws(ReadError) -> Int {
+            guard offset >= 0, offset <= fileSize else {
+                throw .invalidRange
+            }
+            if buffer.isEmpty || offset == fileSize {
+                return 0
+            }
+            guard let base = buffer.baseAddress else {
+                return 0
+            }
+
+            let targetCount = Int(min(Int64(buffer.count), fileSize - offset))
+            guard targetCount > 0 else {
+                return 0
+            }
+
+            var totalRead = 0
+            while totalRead < targetCount {
+                let currentOffset = off_t(offset + Int64(totalRead))
+                let bytesRead = Darwin.pread(
+                    fd,
+                    base.advanced(by: totalRead),
+                    targetCount - totalRead,
+                    currentOffset
+                )
+                if bytesRead < 0 {
+                    let err = errno
+                    if err == EINTR { continue }
+                    throw .posix(err)
+                }
+                if bytesRead == 0 {
+                    break
+                }
+                totalRead += bytesRead
+            }
+            return totalRead
+        }
+    }
+
+    private static let openObserversLock = OSAllocatedUnfairLock<[UUID: @Sendable (URL) -> Void]>(initialState: [:])
+
+    internal static func addOpenObserverForTesting(_ observer: @escaping @Sendable (URL) -> Void) -> UUID {
+        let id = UUID()
+        openObserversLock.withLock { $0[id] = observer }
+        return id
+    }
+
+    internal static func removeOpenObserverForTesting(_ id: UUID) {
+        _ = openObserversLock.withLock { $0.removeValue(forKey: id) }
+    }
+
+    private static func openRegularFileNoFollow(at targetURL: URL) throws(ReadError) -> (fd: Int32, fileSize: Int64) {
+        let observers: [@Sendable (URL) -> Void]? = openObserversLock.withLock {
+            $0.isEmpty ? nil : Array($0.values)
+        }
+        if let observers {
+            for observer in observers {
+                observer(targetURL)
+            }
         }
 
         let fd = Darwin.open(targetURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
@@ -32,17 +99,47 @@ internal enum POSIXRegularFileIO {
             }
             throw .posix(err)
         }
-        defer { _ = Darwin.close(fd) }
 
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0 else {
-            throw .posix(errno)
+            let err = errno
+            _ = Darwin.close(fd)
+            throw .posix(err)
         }
         guard (st.st_mode & S_IFMT) == S_IFREG else {
+            _ = Darwin.close(fd)
             throw .notRegularFile
         }
         let fileSize = Int64(st.st_size)
-        guard fileSize >= 0, offset <= fileSize else {
+        guard fileSize >= 0 else {
+            _ = Darwin.close(fd)
+            throw .invalidRange
+        }
+        return (fd, fileSize)
+    }
+
+    static func withOpenedRegularFileNoFollow<T>(
+        at targetURL: URL,
+        _ body: (OpenedRegularFile) throws -> T
+    ) throws -> T {
+        let (fd, fileSize) = try openRegularFileNoFollow(at: targetURL)
+        defer { _ = Darwin.close(fd) }
+        return try body(OpenedRegularFile(fd: fd, fileSize: fileSize))
+    }
+
+    static func readRangeNoFollow(
+        at targetURL: URL,
+        offset: Int64,
+        length: Int
+    ) throws(ReadError) -> (data: Data, fileSize: Int64) {
+        guard offset >= 0, length >= 0 else {
+            throw .invalidRange
+        }
+
+        let (fd, fileSize) = try openRegularFileNoFollow(at: targetURL)
+        defer { _ = Darwin.close(fd) }
+
+        guard offset <= fileSize else {
             throw .invalidRange
         }
         if length == 0 || offset == fileSize {
