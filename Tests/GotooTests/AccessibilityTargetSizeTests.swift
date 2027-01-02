@@ -470,6 +470,8 @@ struct AccessibilityTargetSizeTests {
             #expect(swatchFrames[i].minX >= swatchFrames[i - 1].maxX - 0.5)
         }
 
+        let selectedValue = GotooL10n.text("cloud.accessibility.selected", defaultValue: "Selected")
+        let unselectedValue = GotooL10n.text("cloud.accessibility.unselected", defaultValue: "Not Selected")
         let firstHex = try #require(LocationColorPalette.options.first?.hex)
         googleWC.selectColorForTesting(firstHex)
         for item in colorItems {
@@ -480,7 +482,7 @@ struct AccessibilityTargetSizeTests {
                 let expectedMatch = (hex.caseInsensitiveCompare(firstHex) == .orderedSame)
                 #expect(hoverBtn.state == (expectedMatch ? .on : .off))
                 #expect(hoverBtn.tagSelectionState == (expectedMatch ? .on : .off))
-                #expect((hoverBtn.accessibilityValue() as? String) == (expectedMatch ? "已选" : "未选"))
+                #expect((hoverBtn.accessibilityValue() as? String) == (expectedMatch ? selectedValue : unselectedValue))
             }
         }
     }
