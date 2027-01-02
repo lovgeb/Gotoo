@@ -10009,6 +10009,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private enum InlineRenameReloadTarget {
+        case pane(UUID?)
+        case column(paneID: UUID, depth: Int)
+    }
+
+    private struct InlineRenamePromptContent {
+        let title: String
+        let message: String
+        let confirmTitle: String
+        let cancelTitle: String
+    }
+
     private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
         if entry.isArchiveMember || (paneID.flatMap { pid in state.activeTab?.panes.first(where: { $0.id == pid })?.isBrowsingArchive } == true) {
             state.setStatus(
@@ -10018,6 +10030,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 ),
                 severity: .info
             )
+            revertInlineRenameLabel(for: entry, target: .pane(paneID))
             return
         }
         if let pid = paneID,
@@ -10034,25 +10047,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             renameCloudEntry(entry, to: newName, account: account, paneID: paneID)
             return
         }
-        switch FileService.rename(entry, to: newName) {
-        case .success(let newURL):
-            seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
-            state.undoService.record(
-                .renames(
-                    [(entry.url, newURL)],
-                    label: GotooL10n.format("workspace.undo.rename", defaultValue: "Rename %@", entry.name)
-                )
-            )
-            state.setStatus(
-                GotooL10n.format("workspace.status.renamed", defaultValue: "Renamed: %@", newURL.lastPathComponent),
-                severity: .success
-            )
-            if let pid = paneID {
-                reloadAndSelect(urls: [newURL], inPane: pid, directory: newURL.deletingLastPathComponent())
-            }
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
-        }
+        commitLocalInlineRename(entry: entry, to: newName, target: .pane(paneID))
     }
 
     private func seedEmptyNewFileFormatIfNeeded(originalURL: URL, renamedURL: URL) {
@@ -10086,7 +10081,222 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             commitInlineRename(entry: entry, to: newName, paneID: paneID)
             return
         }
-        switch FileService.rename(entry, to: newName) {
+        commitLocalInlineRename(entry: entry, to: newName, target: .column(paneID: paneID, depth: depth))
+    }
+
+    internal func commitInlineRenameForTesting(entry: FileEntry, to newName: String, paneID: UUID?) async {
+        if entry.isArchiveMember || (paneID.flatMap { pid in state.activeTab?.panes.first(where: { $0.id == pid })?.isBrowsingArchive } == true) {
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.archiveCannotRename",
+                    defaultValue: "Archives are read-only and items cannot be renamed"
+                ),
+                severity: .info
+            )
+            revertInlineRenameLabel(for: entry, target: .pane(paneID))
+            return
+        }
+        await commitLocalInlineRenameAsync(entry: entry, to: newName, target: .pane(paneID))
+    }
+
+    internal func commitInlineRenameInColumnForTesting(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) async {
+        if entry.isArchiveMember {
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.archiveCannotRename",
+                    defaultValue: "Archives are read-only and items cannot be renamed"
+                ),
+                severity: .info
+            )
+            return
+        }
+        if depth == 0 {
+            await commitInlineRenameForTesting(entry: entry, to: newName, paneID: paneID)
+            return
+        }
+        await commitLocalInlineRenameAsync(entry: entry, to: newName, target: .column(paneID: paneID, depth: depth))
+    }
+
+    private func commitLocalInlineRename(entry: FileEntry, to newName: String, target: InlineRenameReloadTarget) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != entry.name else {
+            revertInlineRenameLabel(for: entry, target: target)
+            return
+        }
+        guard FileService.isValidItemName(trimmed) else {
+            state.setStatus(FileService.invalidItemNameMessage(for: trimmed), severity: .error)
+            revertInlineRenameLabel(for: entry, target: target)
+            return
+        }
+
+        let skipExtensionGuardrail = pendingNewFileFormatSeedURLs.contains(entry.url.standardizedFileURL.path)
+        let warnings = FileService.inlineRenameGuardrailWarnings(
+            for: entry,
+            proposedName: trimmed,
+            skipExtensionGuardrail: skipExtensionGuardrail
+        )
+        if warnings.isEmpty {
+            performLocalInlineRename(entry: entry, to: trimmed, target: target)
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.confirmAndPerformLocalInlineRename(entry: entry, to: trimmed, warnings: warnings, target: target)
+        }
+    }
+
+    private func commitLocalInlineRenameAsync(entry: FileEntry, to newName: String, target: InlineRenameReloadTarget) async {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != entry.name else {
+            revertInlineRenameLabel(for: entry, target: target)
+            return
+        }
+        guard FileService.isValidItemName(trimmed) else {
+            state.setStatus(FileService.invalidItemNameMessage(for: trimmed), severity: .error)
+            revertInlineRenameLabel(for: entry, target: target)
+            return
+        }
+
+        let skipExtensionGuardrail = pendingNewFileFormatSeedURLs.contains(entry.url.standardizedFileURL.path)
+        let warnings = FileService.inlineRenameGuardrailWarnings(
+            for: entry,
+            proposedName: trimmed,
+            skipExtensionGuardrail: skipExtensionGuardrail
+        )
+        if warnings.isEmpty {
+            performLocalInlineRename(entry: entry, to: trimmed, target: target)
+            return
+        }
+
+        await confirmAndPerformLocalInlineRename(entry: entry, to: trimmed, warnings: warnings, target: target)
+    }
+
+    private func confirmAndPerformLocalInlineRename(
+        entry: FileEntry,
+        to trimmedName: String,
+        warnings: [FileService.RenameGuardrailWarning],
+        target: InlineRenameReloadTarget
+    ) async {
+        for warning in warnings {
+            let prompt = inlineRenamePromptContent(for: warning)
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: window,
+                title: prompt.title,
+                message: prompt.message,
+                confirmTitle: prompt.confirmTitle,
+                cancelTitle: prompt.cancelTitle,
+                style: .warning,
+                isDestructive: false
+            )
+            guard confirmed else {
+                revertInlineRenameLabel(for: entry, target: target)
+                return
+            }
+        }
+        performLocalInlineRename(entry: entry, to: trimmedName, target: target)
+    }
+
+    private func inlineRenamePromptContent(for warning: FileService.RenameGuardrailWarning) -> InlineRenamePromptContent {
+        switch warning {
+        case .hidingWithLeadingDot(let currentName, let newName):
+            return InlineRenamePromptContent(
+                title: GotooL10n.text(
+                    "workspace.rename.guardrail.leadingDot.title",
+                    defaultValue: "Are you sure you want to use a name that begins with a dot “.”?"
+                ),
+                message: String(
+                    format: GotooL10n.text(
+                        "workspace.rename.guardrail.leadingDot.message",
+                        defaultValue:
+                            "Items whose names start with “.” are hidden by default. Renaming “%@” to “%@” will hide it when hidden files are off."
+                    ),
+                    currentName,
+                    newName
+                ),
+                confirmTitle: GotooL10n.text("workspace.rename.guardrail.useLeadingDot", defaultValue: "Use “.”"),
+                cancelTitle: GotooL10n.text("workspace.rename.guardrail.keepOriginal", defaultValue: "Keep Original")
+            )
+        case .changingExtension(let oldExtension, let newExtension):
+            return InlineRenamePromptContent(
+                title: String(
+                    format: GotooL10n.text(
+                        "workspace.rename.guardrail.changeExtension.title",
+                        defaultValue: "Are you sure you want to change the extension from “.%@” to “.%@”?"
+                    ),
+                    oldExtension,
+                    newExtension
+                ),
+                message: GotooL10n.text(
+                    "workspace.rename.guardrail.changeExtension.message",
+                    defaultValue: "If you make this change, your document may open in a different app."
+                ),
+                confirmTitle: String(
+                    format: GotooL10n.text("workspace.rename.guardrail.useExtension", defaultValue: "Use .%@"),
+                    newExtension
+                ),
+                cancelTitle: String(
+                    format: GotooL10n.text("workspace.rename.guardrail.keepExtension", defaultValue: "Keep .%@"),
+                    oldExtension
+                )
+            )
+        case .addingExtension(let newExtension):
+            return InlineRenamePromptContent(
+                title: String(
+                    format: GotooL10n.text(
+                        "workspace.rename.guardrail.addExtension.title",
+                        defaultValue: "Are you sure you want to add the extension “.%@” to the end of the name?"
+                    ),
+                    newExtension
+                ),
+                message: GotooL10n.text(
+                    "workspace.rename.guardrail.addExtension.message",
+                    defaultValue: "If you make this change, your document may open in a different app."
+                ),
+                confirmTitle: String(
+                    format: GotooL10n.text("workspace.rename.guardrail.useExtension", defaultValue: "Use .%@"),
+                    newExtension
+                ),
+                cancelTitle: GotooL10n.text("workspace.rename.guardrail.keepOriginal", defaultValue: "Keep Original")
+            )
+        case .removingExtension(let oldExtension):
+            return InlineRenamePromptContent(
+                title: String(
+                    format: GotooL10n.text(
+                        "workspace.rename.guardrail.removeExtension.title",
+                        defaultValue: "Are you sure you want to remove the extension “.%@”?"
+                    ),
+                    oldExtension
+                ),
+                message: GotooL10n.text(
+                    "workspace.rename.guardrail.removeExtension.message",
+                    defaultValue: "If you remove the extension, macOS may not know which app should open this item."
+                ),
+                confirmTitle: GotooL10n.text(
+                    "workspace.rename.guardrail.useWithoutExtension",
+                    defaultValue: "Use Without Extension"
+                ),
+                cancelTitle: String(
+                    format: GotooL10n.text("workspace.rename.guardrail.keepExtension", defaultValue: "Keep .%@"),
+                    oldExtension
+                )
+            )
+        }
+    }
+
+    private func revertInlineRenameLabel(for entry: FileEntry, target: InlineRenameReloadTarget) {
+        switch target {
+        case .pane(let paneID):
+            if let pid = paneID, let pv = workspaceGrid.paneView(for: pid) {
+                pv.browserView.listView.revertInlineRenameLabel(for: entry.url)
+            }
+        case .column:
+            break
+        }
+    }
+
+    private func performLocalInlineRename(entry: FileEntry, to trimmedName: String, target: InlineRenameReloadTarget) {
+        switch FileService.rename(entry, to: trimmedName) {
         case .success(let newURL):
             seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
             state.undoService.record(
@@ -10099,16 +10309,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 GotooL10n.format("workspace.status.renamed", defaultValue: "Renamed: %@", newURL.lastPathComponent),
                 severity: .success
             )
-            if let pv = workspaceGrid.paneView(for: paneID) {
-                let parentDir = entry.url.deletingLastPathComponent()
-                pv.browserView.columnsView.reloadColumn(at: depth, directory: parentDir, selecting: newURL)
-                let updatedSelection = pv.browserView.columnsView.selectedEntries
-                handleSelectionChanged(paneID: paneID, entries: updatedSelection)
-            } else {
-                reloadPane(paneID)
+            switch target {
+            case .pane(let paneID):
+                if let pid = paneID {
+                    reloadAndSelect(urls: [newURL], inPane: pid, directory: newURL.deletingLastPathComponent())
+                }
+            case .column(let paneID, let depth):
+                if let pv = workspaceGrid.paneView(for: paneID) {
+                    let parentDir = entry.url.deletingLastPathComponent()
+                    pv.browserView.columnsView.reloadColumn(at: depth, directory: parentDir, selecting: newURL)
+                    let updatedSelection = pv.browserView.columnsView.selectedEntries
+                    handleSelectionChanged(paneID: paneID, entries: updatedSelection)
+                } else {
+                    reloadPane(paneID)
+                }
             }
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
+            revertInlineRenameLabel(for: entry, target: target)
         }
     }
 

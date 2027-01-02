@@ -2062,8 +2062,87 @@ public enum FileService {
 
     // MARK: - 基础文件操作
 
+    public enum RenameGuardrailWarning: Equatable, Sendable {
+        case hidingWithLeadingDot(currentName: String, newName: String)
+        case changingExtension(oldExtension: String, newExtension: String)
+        case addingExtension(newExtension: String)
+        case removingExtension(oldExtension: String)
+    }
+
     public static func isValidItemName(_ trimmed: String) -> Bool {
-        !trimmed.isEmpty && trimmed != "." && trimmed != ".." && !trimmed.contains("/") && !trimmed.contains("\0")
+        !trimmed.isEmpty
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains("/")
+            && !trimmed.contains(":")
+            && !trimmed.contains("\0")
+    }
+
+    public static func invalidItemNameMessage(for trimmed: String) -> String {
+        if trimmed.contains("/") || trimmed.contains(":") {
+            return GotooL10n.text(
+                "fileOp.error.invalidFileNameCharacters",
+                defaultValue: "Item names cannot contain \"/\" or \":\""
+            )
+        }
+        return GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name")
+    }
+
+    private static func fileExtensionForRenameGuardrail(_ fileName: String) -> String {
+        guard let dotIndex = fileName.lastIndex(of: "."), dotIndex > fileName.startIndex else {
+            return ""
+        }
+        let afterDot = fileName.index(after: dotIndex)
+        guard afterDot < fileName.endIndex else {
+            return ""
+        }
+        return String(fileName[afterDot...])
+    }
+
+    public static func inlineRenameGuardrailWarnings(
+        for entry: FileEntry,
+        proposedName: String,
+        skipExtensionGuardrail: Bool = false
+    ) -> [RenameGuardrailWarning] {
+        inlineRenameGuardrailWarnings(
+            currentName: entry.name,
+            proposedName: proposedName,
+            isPlainFolder: entry.isEffectiveFolder,
+            skipExtensionGuardrail: skipExtensionGuardrail
+        )
+    }
+
+    public static func inlineRenameGuardrailWarnings(
+        currentName: String,
+        proposedName: String,
+        isPlainFolder: Bool,
+        skipExtensionGuardrail: Bool = false
+    ) -> [RenameGuardrailWarning] {
+        let trimmed = proposedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != currentName, isValidItemName(trimmed) else {
+            return []
+        }
+
+        var warnings: [RenameGuardrailWarning] = []
+        if !currentName.hasPrefix(".") && trimmed.hasPrefix(".") {
+            warnings.append(.hidingWithLeadingDot(currentName: currentName, newName: trimmed))
+        }
+
+        if !isPlainFolder && !skipExtensionGuardrail {
+            let oldExtension = fileExtensionForRenameGuardrail(currentName)
+            let newExtension = fileExtensionForRenameGuardrail(trimmed)
+            if oldExtension.caseInsensitiveCompare(newExtension) != .orderedSame {
+                if oldExtension.isEmpty && !newExtension.isEmpty {
+                    warnings.append(.addingExtension(newExtension: newExtension))
+                } else if !oldExtension.isEmpty && newExtension.isEmpty {
+                    warnings.append(.removingExtension(oldExtension: oldExtension))
+                } else {
+                    warnings.append(.changingExtension(oldExtension: oldExtension, newExtension: newExtension))
+                }
+            }
+        }
+
+        return warnings
     }
 
     public static func itemExistsAtPath(_ path: String, fm: FileManager = .default) -> Bool {
@@ -2310,7 +2389,7 @@ public enum FileService {
         let fm = FileManager.default
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidItemName(trimmed) else {
-            return .failure(FileOpError(message: GotooL10n.text("fileOp.error.invalidFileName", defaultValue: "Invalid file name")))
+            return .failure(FileOpError(message: invalidItemNameMessage(for: trimmed)))
         }
         let parent = url.deletingLastPathComponent()
         let target = parent.appendingPathComponent(trimmed)

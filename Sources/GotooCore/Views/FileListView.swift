@@ -2141,6 +2141,24 @@ public final class FileListView: NSView {
         return false
     }
 
+    public func revertInlineRenameLabel(for entryURL: URL) {
+        let nameCol = nameColumnIndex
+        guard nameCol >= 0 else { return }
+        let targetPath = entryURL.standardizedFileURL.path
+        for row in 0..<table.numberOfRows {
+            guard let entry = entryAtRow(row),
+                entry.url.standardizedFileURL.path == targetPath
+            else {
+                continue
+            }
+            if let cell = table.view(atColumn: nameCol, row: row, makeIfNecessary: false) as? FileNameCellView {
+                cell.nameField.stringValue = entry.name
+            }
+            table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: nameCol))
+            break
+        }
+    }
+
     private func updateActiveRenameHeight(_ height: CGFloat, forEntryID entryID: String) {
         guard activeRenameEntryID == entryID else { return }
         let previous = activeRenameRowHeight

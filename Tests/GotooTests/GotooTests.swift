@@ -1520,6 +1520,8 @@ struct GotooTests {
         #expect(!FileService.isValidItemName(".."))
         #expect(!FileService.isValidItemName("."))
         #expect(!FileService.isValidItemName("a/b.txt"))
+        #expect(!FileService.isValidItemName("a:b.txt"))
+        #expect(!FileService.isValidItemName(":"))
         #expect(!FileService.isValidItemName(""))
 
         let dir = try makeTempDir()
@@ -1528,6 +1530,17 @@ struct GotooTests {
         let targetDir = dir.appendingPathComponent("Target", isDirectory: true)
         try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
         try Data("new-content".utf8).write(to: src)
+        let expectedCharError = FileService.invalidItemNameMessage(for: "bad:name.txt")
+        if case .failure(let err) = FileService.rename(url: src, to: "bad:name.txt") {
+            #expect(err.message == expectedCharError)
+        } else {
+            Issue.record("Expected FileService.rename to reject colon in filename")
+        }
+        if case .failure(let err) = FileService.rename(url: src, to: "bad/name.txt") {
+            #expect(err.message == expectedCharError)
+        } else {
+            Issue.record("Expected FileService.rename to reject slash in filename")
+        }
         let targetDst = targetDir.appendingPathComponent("src.txt")
         try Data("older".utf8).write(to: targetDst)
         if case .failure(let err) = FileService.copyURLs([src], to: targetDir, conflict: .overwrite) {
@@ -1543,6 +1556,190 @@ struct GotooTests {
             Issue.record("Case rename failed: \(err.message)")
         }
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("report.txt").path))
+    }
+
+    @Test("FileService.inlineRenameGuardrailWarnings covers extension, leading-dot, folder, package, and case-only rules")
+    func inlineRenameGuardrailPolicy() {
+        let regularFile = FileEntry(url: URL(fileURLWithPath: "/tmp/report.txt"), isDirectory: false)
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: "report.md")
+                == [.changingExtension(oldExtension: "txt", newExtension: "md")]
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: "report")
+                == [.removingExtension(oldExtension: "txt")]
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: "Report.TXT").isEmpty
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: ".report.txt")
+                == [.hidingWithLeadingDot(currentName: "report.txt", newName: ".report.txt")]
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: ".report.md")
+                == [
+                    .hidingWithLeadingDot(currentName: "report.txt", newName: ".report.md"),
+                    .changingExtension(oldExtension: "txt", newExtension: "md"),
+                ]
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: "report.rtf", skipExtensionGuardrail: true).isEmpty
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: regularFile, proposedName: ".report.rtf", skipExtensionGuardrail: true)
+                == [.hidingWithLeadingDot(currentName: "report.txt", newName: ".report.rtf")]
+        )
+
+        let noExtFile = FileEntry(url: URL(fileURLWithPath: "/tmp/README"), isDirectory: false)
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: noExtFile, proposedName: "README.md")
+                == [.addingExtension(newExtension: "md")]
+        )
+
+        let hiddenFile = FileEntry(url: URL(fileURLWithPath: "/tmp/.env"), isDirectory: false, isHidden: true)
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: hiddenFile, proposedName: ".env.local")
+                == [.addingExtension(newExtension: "local")]
+        )
+
+        let plainFolder = FileEntry(url: URL(fileURLWithPath: "/tmp/Docs.2026"), isDirectory: true, isPackage: false)
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: plainFolder, proposedName: "Docs.2027").isEmpty
+        )
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: plainFolder, proposedName: ".Docs.2026")
+                == [.hidingWithLeadingDot(currentName: "Docs.2026", newName: ".Docs.2026")]
+        )
+
+        let packageEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/Demo.app"), isDirectory: true, isPackage: true)
+        #expect(
+            FileService.inlineRenameGuardrailWarnings(for: packageEntry, proposedName: "Demo.bundle")
+                == [.changingExtension(oldExtension: "app", newExtension: "bundle")]
+        )
+    }
+
+    @MainActor
+    @Test("MainWindowController inline rename prompts on extension and leading-dot changes, blocks colons, and reverts label on cancel")
+    func mainWindowControllerInlineRenameGuardrails() async throws {
+        _ = NSApplication.shared
+        let origConfirmHook = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirmHook }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let notesURL = dir.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: notesURL)
+        let subDir = dir.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let nestedURL = subDir.appendingPathComponent("nested.txt")
+        try Data("nested".utf8).write(to: nestedURL)
+
+        let settingsURL = dir.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        let paneID = try #require(state.activePane?.id)
+        let browser = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView)
+        browser.showMode(.list, pushEntries: false)
+        let notesEntry = FileService.makeEntry(for: notesURL)
+        browser.listView.setEntries([notesEntry], sortKey: .name, ascending: true)
+        browser.listView.layoutSubtreeIfNeeded()
+
+        // 1. Colon in name is rejected before any confirmation sheet and leaves file untouched.
+        var promptCalls: [(title: String, confirmTitle: String, cancelTitle: String)] = []
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return true
+        }
+        await controller.commitInlineRenameForTesting(entry: notesEntry, to: "notes:bad.txt", paneID: paneID)
+        #expect(promptCalls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: notesURL.path))
+        #expect(state.statusMessage == FileService.invalidItemNameMessage(for: "notes:bad.txt"))
+        #expect(!state.undoService.canUndo)
+
+        // 2. Cancelling extension change aborts rename, records no undo, and reverts the inline list label.
+        if let cell = browser.listView.nameCellViewForTesting(at: 0) {
+            cell.nameField.stringValue = "notes.md"
+        }
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return false
+        }
+        await controller.commitInlineRenameForTesting(entry: notesEntry, to: "notes.md", paneID: paneID)
+        #expect(promptCalls.count == 1)
+        #expect(promptCalls[0].confirmTitle.contains(".md"))
+        #expect(promptCalls[0].cancelTitle.contains(".txt"))
+        #expect(FileManager.default.fileExists(atPath: notesURL.path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("notes.md").path))
+        #expect(!state.undoService.canUndo)
+        if let cell = browser.listView.nameCellViewForTesting(at: 0) {
+            #expect(cell.nameField.stringValue == "notes.txt")
+        }
+
+        // 3. Confirming extension change renames the file and records undo.
+        promptCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return true
+        }
+        await controller.commitInlineRenameForTesting(entry: notesEntry, to: "notes.md", paneID: paneID)
+        let mdURL = dir.appendingPathComponent("notes.md")
+        #expect(promptCalls.count == 1)
+        #expect(FileManager.default.fileExists(atPath: mdURL.path))
+        #expect(!FileManager.default.fileExists(atPath: notesURL.path))
+        #expect(state.undoService.canUndo)
+
+        // 4. Combined leading-dot + extension change aborts immediately on first cancel without showing second prompt.
+        let mdEntry = FileService.makeEntry(for: mdURL)
+        promptCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return false
+        }
+        await controller.commitInlineRenameForTesting(entry: mdEntry, to: ".notes.txt", paneID: paneID)
+        #expect(promptCalls.count == 1)
+        #expect(FileManager.default.fileExists(atPath: mdURL.path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(".notes.txt").path))
+
+        // 5. Confirming both leading-dot and extension prompts in fixed order commits the rename.
+        promptCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return true
+        }
+        await controller.commitInlineRenameForTesting(entry: mdEntry, to: ".notes.txt", paneID: paneID)
+        #expect(promptCalls.count == 2)
+        #expect(promptCalls[1].confirmTitle.contains(".txt"))
+        #expect(promptCalls[1].cancelTitle.contains(".md"))
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".notes.txt").path))
+
+        // 6. Nested column inline rename uses the same guardrail and respects cancel vs confirm.
+        let nestedEntry = FileService.makeEntry(for: nestedURL)
+        promptCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return false
+        }
+        await controller.commitInlineRenameInColumnForTesting(entry: nestedEntry, to: "nested.log", paneID: paneID, depth: 1)
+        #expect(promptCalls.count == 1)
+        #expect(FileManager.default.fileExists(atPath: nestedURL.path))
+        #expect(!FileManager.default.fileExists(atPath: subDir.appendingPathComponent("nested.log").path))
+
+        promptCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, confirmTitle, cancelTitle, _, _ in
+            promptCalls.append((title: title, confirmTitle: confirmTitle, cancelTitle: cancelTitle))
+            return true
+        }
+        await controller.commitInlineRenameInColumnForTesting(entry: nestedEntry, to: "nested.log", paneID: paneID, depth: 1)
+        #expect(promptCalls.count == 1)
+        #expect(FileManager.default.fileExists(atPath: subDir.appendingPathComponent("nested.log").path))
     }
 
     @MainActor
