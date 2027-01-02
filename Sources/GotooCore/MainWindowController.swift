@@ -17924,138 +17924,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 recordHistory: recordHistory,
                 propagateSync: propagateSync
             )
+            let finish: @MainActor @Sendable (Result<(entries: [FileEntry], resolvedPath: String), FileOpError>) -> Void = { [weak self] result in
+                self?.completeRemoteDirectoryLoad(
+                    result,
+                    descriptor: descriptor,
+                    config: config,
+                    paneID: paneID,
+                    reqToken: reqToken,
+                    propagateSync: propagateSync
+                )
+            }
             switch config.kind {
             case .ftp:
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let res = NetworkService.listFTP(
-                        config: config,
-                        remotePath: requestedPath,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
-                        switch res {
-                        case .success(let items):
-                            self.completeRemoteDirectoryLoadSuccess(
-                                descriptor: descriptor,
-                                config: config,
-                                paneID: paneID,
-                                reqToken: reqToken,
-                                resolvedPath: requestedPath,
-                                resolvedURL: targetURL,
-                                items: items,
-                                propagateSync: propagateSync
-                            )
-                        case .failure(let err):
-                            self.completeRemoteDirectoryLoadFailure(
-                                descriptor: descriptor,
-                                config: config,
-                                paneID: paneID,
-                                reqToken: reqToken,
-                                error: err
-                            )
-                        }
-                    }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = NetworkService.listFTP(config: config, remotePath: requestedPath, password: pwd, tailscaleRoute: tailscaleRoute)
+                    DispatchQueue.main.async { finish(res.map { (entries: $0, resolvedPath: requestedPath) }) }
                 }
 
             case .webdav:
-                Task { [weak self] in
-                    let res = await NetworkService.listWebDAV(
-                        config: config,
-                        remotePath: requestedPath,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
-                    guard let self else { return }
-                    switch res {
-                    case .success(let items):
-                        self.completeRemoteDirectoryLoadSuccess(
-                            descriptor: descriptor,
-                            config: config,
-                            paneID: paneID,
-                            reqToken: reqToken,
-                            resolvedPath: requestedPath,
-                            resolvedURL: targetURL,
-                            items: items,
-                            propagateSync: propagateSync
-                        )
-                    case .failure(let err):
-                        self.completeRemoteDirectoryLoadFailure(
-                            descriptor: descriptor,
-                            config: config,
-                            paneID: paneID,
-                            reqToken: reqToken,
-                            error: err
-                        )
-                    }
+                Task {
+                    let res = await NetworkService.listWebDAV(config: config, remotePath: requestedPath, password: pwd, tailscaleRoute: tailscaleRoute)
+                    finish(res.map { (entries: $0, resolvedPath: requestedPath) })
                 }
 
             case .sftp:
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let res = NetworkService.listSFTPWithResolvedPath(
-                        config: config,
-                        remotePath: path,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
-                        switch res {
-                        case .success(let payload):
-                            let resolvedPath = payload.resolvedPath
-                            let resolvedURL = RemoteLocationURL.make(serverID: config.id, remotePath: resolvedPath)
-                            self.completeRemoteDirectoryLoadSuccess(
-                                descriptor: descriptor,
-                                config: config,
-                                paneID: paneID,
-                                reqToken: reqToken,
-                                resolvedPath: resolvedPath,
-                                resolvedURL: resolvedURL,
-                                items: payload.entries,
-                                propagateSync: propagateSync
-                            )
-                        case .failure(let err):
-                            self.completeRemoteDirectoryLoadFailure(
-                                descriptor: descriptor,
-                                config: config,
-                                paneID: paneID,
-                                reqToken: reqToken,
-                                error: err
-                            )
-                        }
-                    }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = NetworkService.listSFTPWithResolvedPath(config: config, remotePath: path, password: pwd, tailscaleRoute: tailscaleRoute)
+                    DispatchQueue.main.async { finish(res) }
                 }
 
             case .s3:
-                Task { [weak self] in
-                    let res = await NetworkService.listS3(
-                        config: config,
-                        remotePath: requestedPath,
-                        password: pwd
-                    )
-                    guard let self else { return }
-                    switch res {
-                    case .success(let items):
-                        self.completeRemoteDirectoryLoadSuccess(
-                            descriptor: descriptor,
-                            config: config,
-                            paneID: paneID,
-                            reqToken: reqToken,
-                            resolvedPath: requestedPath,
-                            resolvedURL: targetURL,
-                            items: items,
-                            propagateSync: propagateSync
-                        )
-                    case .failure(let err):
-                        self.completeRemoteDirectoryLoadFailure(
-                            descriptor: descriptor,
-                            config: config,
-                            paneID: paneID,
-                            reqToken: reqToken,
-                            error: err
-                        )
-                    }
+                Task {
+                    let res = await NetworkService.listS3(config: config, remotePath: requestedPath, password: pwd)
+                    finish(res.map { (entries: $0, resolvedPath: requestedPath) })
                 }
 
             case .ssh, .smb:
@@ -18114,6 +18015,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         state.setStatus(descriptor.loadingStatusMessage, severity: .info)
+    }
+
+    private func completeRemoteDirectoryLoad(
+        _ result: Result<(entries: [FileEntry], resolvedPath: String), FileOpError>,
+        descriptor: RemoteDirectoryLoadDescriptor,
+        config: ServerConnectionConfig,
+        paneID: UUID,
+        reqToken: UUID,
+        propagateSync: Bool
+    ) {
+        switch result {
+        case .success(let payload):
+            completeRemoteDirectoryLoadSuccess(
+                descriptor: descriptor,
+                config: config,
+                paneID: paneID,
+                reqToken: reqToken,
+                resolvedPath: payload.resolvedPath,
+                resolvedURL: RemoteLocationURL.make(serverID: config.id, remotePath: payload.resolvedPath),
+                items: payload.entries,
+                propagateSync: propagateSync
+            )
+        case .failure(let err):
+            completeRemoteDirectoryLoadFailure(
+                descriptor: descriptor,
+                config: config,
+                paneID: paneID,
+                reqToken: reqToken,
+                error: err
+            )
+        }
     }
 
     private func completeRemoteDirectoryLoadSuccess(
@@ -18531,28 +18463,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard localTarget.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL else {
                     continue
                 }
-                if entry.isDirectory && cfg.kind == .webdav {
-                    self.enqueueWebDAVDirectoryDownload(
-                        config: cfg,
-                        remotePath: remotePath,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute,
-                        destinationDir: localTarget,
-                        title: "下载目录 \(entry.name)"
-                    )
-                } else if entry.isDirectory && cfg.kind == .ftp {
+                if entry.isDirectory && (cfg.kind == .webdav || cfg.kind == .ftp) {
                     let dirTitle = String(
                         format: GotooL10n.text("transfer.downloadFolderTitle", defaultValue: "Download folder %@"),
                         entry.name
                     )
-                    self.enqueueFTPDirectoryDownload(
+                    self.enqueueRemoteDirectoryDownload(
                         config: cfg,
                         remotePath: remotePath,
                         password: pwd,
-                        tailscaleRoute: tailscaleRoute,
                         destinationDir: localTarget,
                         title: dirTitle
-                    )
+                    ) { taskItem, onProgress in
+                        if cfg.kind == .webdav {
+                            return await NetworkService.downloadWebDAVDirectory(
+                                config: cfg,
+                                remotePath: remotePath,
+                                password: pwd,
+                                to: localTarget,
+                                tailscaleRoute: tailscaleRoute,
+                                taskItem: taskItem,
+                                isCancelled: { taskItem.isCancelled },
+                                onProgress: onProgress
+                            )
+                        }
+                        return await NetworkService.downloadFTPDirectory(
+                            config: cfg,
+                            remotePath: remotePath,
+                            to: localTarget,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            isCancelled: { taskItem.isCancelled },
+                            isPaused: { taskItem.isPaused },
+                            waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                            }
+                        )
+                    }
                 } else {
                     self.enqueueRemoteDownload(
                         config: cfg,
@@ -18574,60 +18523,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func enqueueWebDAVDirectoryDownload(
+    private func enqueueRemoteDirectoryDownload(
         config: ServerConnectionConfig,
         remotePath: String,
         password: String?,
-        tailscaleRoute: TailscaleDialRoute?,
         destinationDir: URL,
-        title: String
-    ) {
-        let spec = PersistedTransferSpec(
-            kind: .download,
-            title: title,
-            destinationPath: destinationDir.path,
-            remoteServerID: config.id,
-            remoteTargetKind: .serverDownload,
-            remoteSourcePaths: [remotePath],
-            isRemoteDirectory: true,
-            requiresKeychainPassword: !(password?.isEmpty ?? true)
-        )
-        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
-            kind: .download,
-            title: title,
-            destination: destinationDir,
-            persistedSpec: spec
-        ) { [weak self] taskItem, report in
-            let res = await NetworkService.downloadWebDAVDirectory(
-                config: config,
-                remotePath: remotePath,
-                password: password,
-                to: destinationDir,
-                tailscaleRoute: tailscaleRoute,
-                taskItem: taskItem,
-                isCancelled: { taskItem.isCancelled },
-                onProgress: report
-            )
-            if case .failure(let err) = res {
-                await MainActor.run { [weak self] in
-                    self?.state.setStatus("下载远程目录失败：\(err.message)", severity: .error)
-                }
-                return .failure(err)
-            }
-            await MainActor.run { [weak self] in
-                self?.state.setStatus("已下载远程目录：\(destinationDir.lastPathComponent)", severity: .success)
-            }
-            return .success(())
-        }
-    }
-
-    private func enqueueFTPDirectoryDownload(
-        config: ServerConnectionConfig,
-        remotePath: String,
-        password: String?,
-        tailscaleRoute: TailscaleDialRoute?,
-        destinationDir: URL,
-        title: String
+        title: String,
+        download: @escaping @Sendable (TaskQueue.TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult
     ) {
         let spec = PersistedTransferSpec(
             kind: .download,
@@ -18645,20 +18547,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             destination: destinationDir,
             persistedSpec: spec
         ) { [weak self] taskItem, onProgress in
-            let res = await NetworkService.downloadFTPDirectory(
-                config: config,
-                remotePath: remotePath,
-                to: destinationDir,
-                password: password,
-                tailscaleRoute: tailscaleRoute,
-                isCancelled: { taskItem.isCancelled },
-                isPaused: { taskItem.isPaused },
-                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                onProgress: onProgress,
-                onProcessCreated: { proc in
-                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                }
-            )
+            let res = await download(taskItem, onProgress)
             let wasCancelled = taskItem.isCancelled
             await MainActor.run { [weak self] in
                 guard let self, !wasCancelled else { return }
