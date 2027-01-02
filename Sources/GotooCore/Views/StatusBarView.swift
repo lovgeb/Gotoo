@@ -130,8 +130,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
         accessibilityLabel: GotooL10n.text("statusBar.path.iconA11y", defaultValue: "Current Path")
     )
     private let breadcrumbContainer = NSView(frame: .zero)
-    private let ellipsisButton = StatusBarBreadcrumbEllipsisButton(frame: .zero)
-    private var segmentViews: [StatusBarBreadcrumbSegmentView] = []
+    private let ellipsisButton = BreadcrumbEllipsisButton(frame: .zero, style: .statusBar)
+    private var segmentViews: [BreadcrumbSegmentView] = []
     private var truncatedAncestors: [PathBarView.AncestorItem] = []
     private var overflowAncestors: [PathBarView.AncestorItem] = []
     private var lastResolvedChain: PathBarBreadcrumbChain?
@@ -196,10 +196,10 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     public var visibleSegmentTitles: [String] {
         segmentViews.compactMap { $0.isHidden ? nil : $0.segmentTitle }
     }
-    internal var visibleSegmentButtonsForTesting: [StatusBarBreadcrumbSegmentView] {
+    internal var visibleSegmentButtonsForTesting: [BreadcrumbSegmentView] {
         segmentViews.filter { !$0.isHidden }
     }
-    internal var ellipsisButtonForTesting: StatusBarBreadcrumbEllipsisButton? {
+    internal var ellipsisButtonForTesting: BreadcrumbEllipsisButton? {
         (!ellipsisButton.isHidden && ellipsisButton.superview === breadcrumbContainer) ? ellipsisButton : nil
     }
     public var trailingEditRectForTesting: NSRect { trailingEditRect }
@@ -493,7 +493,7 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         for (index, item) in chain.visibleSegments.enumerated() {
             let isLast = (index == chain.visibleSegments.count - 1)
-            let segmentView = StatusBarBreadcrumbSegmentView(
+            let segmentView = BreadcrumbSegmentView(
                 title: item.title,
                 url: item.url,
                 isLast: isLast,
@@ -501,7 +501,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
                 cloudAccountID: item.cloudAccountID,
                 cloudFolderID: item.cloudFolderID,
                 leadingSymbol: item.leadingSymbol,
-                leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil
+                leadingSymbolTint: item.isArchiveRoot ? archiveTint : nil,
+                style: .statusBar
             )
             segmentView.typographyTier = typographyTier
             segmentView.opticalReferenceText = initialOpticalRef
@@ -1382,12 +1383,8 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
 
         let focusables = focusableBreadcrumbViews()
         for (idx, view) in focusables.enumerated() {
-            if let seg = view as? StatusBarBreadcrumbSegmentView {
-                seg.onMoveFocus = { [weak self] delta in
-                    self?.moveSegmentFocus(from: idx, delta: delta)
-                }
-            } else if let ellipsis = view as? StatusBarBreadcrumbEllipsisButton {
-                ellipsis.onMoveFocus = { [weak self] delta in
+            if let control = view as? BreadcrumbControlBaseView {
+                control.onMoveFocus = { [weak self] delta in
                     self?.moveSegmentFocus(from: idx, delta: delta)
                 }
             }
