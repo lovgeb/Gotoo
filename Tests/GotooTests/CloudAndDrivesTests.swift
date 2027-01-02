@@ -383,6 +383,48 @@ struct CloudAndDrivesTests {
         #expect(parts[1] == html)
     }
 
+    @Test("LoopbackOAuthListener binds fixed preferred port, reports conflict clearly, and stops on cancellation")
+    func loopbackOAuthListenerFixedPortConflictAndCancellation() async throws {
+        let primary = LoopbackOAuthListener(providerDisplayName: "Dropbox")
+        defer { primary.stop() }
+        let primaryURL = try await primary.start()
+        let boundPort = try #require(primaryURL.port)
+        let preferredPort = UInt16(boundPort)
+
+        // Attempting to bind the same port while primary is active returns a clear localized port-conflict error
+        let conflicting = LoopbackOAuthListener(providerDisplayName: "OneDrive")
+        defer { conflicting.stop() }
+        var conflictMessage = ""
+        do {
+            _ = try await conflicting.start(preferredPort: preferredPort)
+            Issue.record("Expected port conflict error when preferred port \(preferredPort) is already in use")
+        } catch let err as FileOpError {
+            conflictMessage = err.message
+        }
+        #expect(conflictMessage.contains("\(preferredPort)"))
+
+        // Once primary stops, a new listener can bind the exact preferred port and cancels cleanly
+        primary.stop()
+        let fixedListener = LoopbackOAuthListener(providerDisplayName: "Dropbox")
+        defer { fixedListener.stop() }
+        let fixedURL = try await fixedListener.start(preferredPort: preferredPort)
+        #expect(fixedURL.absoluteString == "http://127.0.0.1:\(preferredPort)/oauth2callback")
+
+        let waitTask = Task {
+            try await fixedListener.waitForCallback(expectedState: "state-cancel-test", timeout: 30)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        waitTask.cancel()
+        do {
+            _ = try await waitTask.value
+            Issue.record("Expected waitForCallback to throw when task is cancelled")
+        } catch let err as FileOpError {
+            #expect(!err.message.isEmpty)
+        } catch is CancellationError {
+            // Also acceptable if cancelled before entering continuation
+        }
+    }
+
     @Test("Google Drive auto-refreshes expired token and retries once on HTTP 401")
     func googleDriveAutoRefreshOnExpiryAnd401() async throws {
         let transport = MockCloudTransport()

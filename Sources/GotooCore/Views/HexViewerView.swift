@@ -18,6 +18,10 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             guard showsToolbar != oldValue else { return }
             toolbarContainer.isHidden = !showsToolbar
             toolbarDivider.isHidden = !showsToolbar
+            if !showsToolbar {
+                statusStripContainer.isHidden = true
+                statusStripDivider.isHidden = true
+            }
             needsLayout = true
         }
     }
@@ -63,10 +67,16 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     internal var offsetFieldForTesting: GotooCapsuleTextField { offsetField }
     internal var searchFieldForTesting: GotooCapsuleTextField { searchField }
     internal var searchModeButtonForTesting: GotooPillButton { searchModeBtn }
+    internal var findNextButtonForTesting: GotooPillButton { findNextBtn }
     internal var copyHexButtonForTesting: GotooPillButton { copyHexBtn }
     internal var copyASCIIButtonForTesting: GotooPillButton { copyASCIIBtn }
     internal var statusLabelForTesting: NSTextField { statusLabel }
     internal var toolbarContainerForTesting: NSView { toolbarContainer }
+    internal var statusStripContainerForTesting: NSView { statusStripContainer }
+    internal var statusStripDividerForTesting: HairlineView { statusStripDivider }
+    internal var lastSearchOffsetForTesting: Int64 { lastSearchOffset }
+    internal var isSearchingForTesting: Bool { searchTask != nil }
+    internal var onSearchChunkReadForTesting: (@Sendable () -> Void)?
     internal var effectiveMonoFontSizeForTesting: CGFloat {
         ensureCachedRowMetricsAndStyle().0.font.pointSize
     }
@@ -94,6 +104,10 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     private let pageCache = HexPageCache()
     private var selectionAnchorByte: Int64?
     private var lastSearchOffset: Int64 = 0
+    private var lastSearchQuery: String?
+    private var lastSearchMode: HexInspectionService.SearchMode?
+    private var lastStatusIsSearch: Bool = false
+    private var searchGeneration: UInt64 = 0
     private var baseRowHeight: CGFloat = 20
     private var baseMonoFontSize: CGFloat = 11.5
     private var offsetHexDigits: Int = 8
@@ -147,6 +161,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         lineBreakMode: .byTruncatingTail
     )
     private let toolbarDivider = HairlineView(frame: .zero)
+    private let statusStripContainer = BackgroundView(frame: .zero)
+    private let statusStripDivider = HairlineView(frame: .zero)
 
     private let headerBar = BackgroundView(frame: .zero)
     private let offsetHeaderLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -230,8 +246,11 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         searchField.setAccessibilityLabel(
             GotooL10n.text("hex.a11y.searchField", defaultValue: "Search bytes")
         )
+        searchField.onTextChanged = { [weak self] _ in
+            self?.resetSearchState(clearSearchStatus: true)
+        }
         searchField.onSubmit = { [weak self] _ in
-            self?.actFindNext()
+            self?.startFindNext()
         }
         toolbarContainer.addSubview(searchField)
 
@@ -257,6 +276,14 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
         toolbarDivider.isHidden = !showsToolbar
         addSubview(toolbarDivider)
+
+        statusStripContainer.cornerRadius = 0
+        statusStripContainer.borderWidth = 0
+        statusStripContainer.isHidden = true
+        addSubview(statusStripContainer)
+
+        statusStripDivider.isHidden = true
+        addSubview(statusStripDivider)
 
         // Column header bar
         headerBar.cornerRadius = 0
@@ -361,6 +388,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
+        lastSearchQuery = nil
+        lastSearchMode = nil
         copyHexBtn.isEnabled = false
         copyASCIIBtn.isEnabled = false
         setStatusMessage("")
@@ -417,6 +446,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
+        lastSearchQuery = nil
+        lastSearchMode = nil
         copyHexBtn.isEnabled = false
         copyASCIIBtn.isEnabled = false
         setStatusMessage("")
@@ -429,8 +460,10 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     }
 
     public func cancelSearch() {
+        searchGeneration &+= 1
         searchTask?.cancel()
         searchTask = nil
+        updateFindButtonState(isSearching: false)
     }
 
     internal func waitForPendingLoadForTesting() async {
@@ -662,9 +695,45 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             searchField.placeholderString = GotooL10n.text("hex.placeholder.searchUTF8", defaultValue: "UTF-8 text")
         }
         searchModeBtn.isToggledOn = (searchMode == .utf8)
+        resetSearchState(clearSearchStatus: true)
         updateSearchModeAccessibility()
         searchModeBtn.invalidateIntrinsicContentSize()
         needsLayout = true
+    }
+
+    private func resetSearchState(clearSearchStatus: Bool) {
+        cancelSearch()
+        lastSearchOffset = 0
+        lastSearchQuery = nil
+        lastSearchMode = nil
+        if let previousMatch = highlightedMatchRange {
+            highlightedMatchRange = nil
+            updateVisibleCellsInPlace(previousRange: previousMatch, newRange: nil)
+        }
+        if clearSearchStatus && lastStatusIsSearch {
+            setStatusMessage("")
+        }
+    }
+
+    private func updateFindButtonState(isSearching: Bool) {
+        if isSearching {
+            findNextBtn.title = GotooL10n.text("hex.action.cancelSearch", defaultValue: "Cancel")
+            findNextBtn.symbolName = "xmark"
+            findNextBtn.toolTip = GotooL10n.text(
+                "hex.tooltip.cancelSearch",
+                defaultValue: "Cancel active byte search"
+            )
+        } else {
+            findNextBtn.title = GotooL10n.text("hex.action.findNext", defaultValue: "Find")
+            findNextBtn.symbolName = "magnifyingglass"
+            findNextBtn.toolTip = GotooL10n.text(
+                "hex.tooltip.findNext",
+                defaultValue: "Find next matching byte sequence"
+            )
+        }
+        if showsToolbar {
+            needsLayout = true
+        }
     }
 
     internal func toggleSearchModeForTesting() {
@@ -700,65 +769,123 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     }
 
     @objc private func actFindNext() {
+        if searchTask != nil {
+            cancelSearch()
+            setStatusMessage(
+                GotooL10n.text("hex.status.searchCancelled", defaultValue: "Search cancelled"),
+                severity: .info,
+                isSearchStatus: true
+            )
+            return
+        }
+        startFindNext()
+    }
+
+    private func startFindNext() {
         guard let url = currentURL else { return }
         let query = searchField.stringValue
         let mode = searchMode
+
+        if lastSearchQuery != query || lastSearchMode != mode {
+            lastSearchOffset = 0
+            if let previousMatch = highlightedMatchRange {
+                highlightedMatchRange = nil
+                updateVisibleCellsInPlace(previousRange: previousMatch, newRange: nil)
+            }
+        }
+        lastSearchQuery = query
+        lastSearchMode = mode
+
         guard let pattern = HexInspectionService.targetBytes(for: query, mode: mode) else {
+            cancelSearch()
+            lastSearchOffset = 0
+            if let previousMatch = highlightedMatchRange {
+                highlightedMatchRange = nil
+                updateVisibleCellsInPlace(previousRange: previousMatch, newRange: nil)
+            }
             setStatusMessage(
                 GotooL10n.text("hex.status.invalidPattern", defaultValue: "Invalid pattern"),
-                severity: .error
+                severity: .error,
+                isSearchStatus: true
             )
             return
         }
 
         cancelSearch()
-        let startAt = lastSearchOffset < fileSize ? lastSearchOffset : 0
+        let generation = searchGeneration
+        let currentFileSize = fileSize
+        let wrappedFromEOF = lastSearchOffset >= currentFileSize && currentFileSize > 0
+        let startAt: Int64 = wrappedFromEOF ? 0 : lastSearchOffset
+        let chunkObserver = onSearchChunkReadForTesting
+
+        updateFindButtonState(isSearching: true)
         setStatusMessage(
             GotooL10n.text("hex.status.searching", defaultValue: "Searching…"),
-            severity: .info
+            severity: .info,
+            isSearchStatus: true
         )
 
         searchTask = Task { @MainActor [weak self] in
-            let result: Result<Int64?, Error>
+            let result: Result<(offset: Int64, didWrap: Bool)?, Error>
             do {
-                let found = try await HexInspectionService.searchBytes(
+                if let found = try await HexInspectionService.searchBytes(
                     in: url,
                     pattern: pattern,
-                    startingAt: startAt
-                )
-                result = .success(found)
+                    startingAt: startAt,
+                    onChunkReadForTesting: chunkObserver
+                ) {
+                    result = .success((offset: found, didWrap: wrappedFromEOF))
+                } else if !wrappedFromEOF && startAt > 0,
+                    let wrapped = try await HexInspectionService.searchBytes(
+                        in: url,
+                        pattern: pattern,
+                        startingAt: 0,
+                        endingBefore: startAt,
+                        onChunkReadForTesting: chunkObserver
+                    )
+                {
+                    result = .success((offset: wrapped, didWrap: true))
+                } else {
+                    result = .success(nil)
+                }
             } catch is CancellationError {
                 return
             } catch {
                 result = .failure(error)
             }
-            guard let self, !Task.isCancelled, self.currentURL == url else { return }
+            guard let self, !Task.isCancelled, self.searchGeneration == generation, self.currentURL == url else { return }
             self.searchTask = nil
+            self.updateFindButtonState(isSearching: false)
 
             switch result {
-            case .success(let matchOffset):
+            case .success(let match):
                 let previousMatch = self.highlightedMatchRange
-                if let matchOffset {
-                    let newMatch = matchOffset..<min(self.fileSize, matchOffset + Int64(pattern.count))
+                if let match {
+                    let newMatch = match.offset..<min(self.fileSize, match.offset + Int64(pattern.count))
                     self.highlightedMatchRange = newMatch
-                    self.lastSearchOffset = min(self.fileSize, matchOffset + 1)
-                    self.scrollToByteOffset(matchOffset, highlightLength: pattern.count)
+                    self.lastSearchOffset = min(self.fileSize, match.offset + 1)
+                    self.scrollToByteOffset(match.offset, highlightLength: pattern.count)
                     self.updateVisibleCellsInPlace(previousRange: previousMatch, newRange: newMatch)
-                    let format = GotooL10n.text("hex.status.foundAtOffset", defaultValue: "Match at 0x%llX")
-                    self.setStatusMessage(String(format: format, matchOffset), severity: .success)
+                    let format =
+                        match.didWrap
+                        ? GotooL10n.text("hex.status.wrappedFoundAtOffset", defaultValue: "Match at 0x%llX (wrapped)")
+                        : GotooL10n.text("hex.status.foundAtOffset", defaultValue: "Match at 0x%llX")
+                    self.setStatusMessage(String(format: format, match.offset), severity: .success, isSearchStatus: true)
                 } else {
                     self.highlightedMatchRange = nil
                     self.lastSearchOffset = 0
                     self.updateVisibleCellsInPlace(previousRange: previousMatch, newRange: nil)
                     self.setStatusMessage(
                         GotooL10n.text("hex.status.notFound", defaultValue: "Not found"),
-                        severity: .success
+                        severity: .success,
+                        isSearchStatus: true
                     )
                 }
             case .failure:
                 self.setStatusMessage(
                     GotooL10n.text("hex.status.searchFailed", defaultValue: "Search failed"),
-                    severity: .error
+                    severity: .error,
+                    isSearchStatus: true
                 )
             }
         }
@@ -776,6 +903,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     private struct ToolbarLayout {
         let isWrapped: Bool
+        let useCompactCopyButtons: Bool
+        let useStatusStrip: Bool
         let totalHeight: CGFloat
         let offsetFrame: NSRect
         let jumpFrame: NSRect
@@ -805,9 +934,43 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             let divH = DesignTokens.strokeHairline
             topY = max(0, topY - divH)
             toolbarDivider.frame = NSRect(x: 0, y: topY, width: b.width, height: divH)
+
+            if tbLayout.useStatusStrip {
+                let stripH = max(
+                    DesignTokens.scaledDimension(22),
+                    GotooScaledSheetLayout.singleLineHeight(
+                        for: statusLabel.font ?? DesignTokens.fontMicro(10.5),
+                        minimum: 22
+                    )
+                )
+                topY = max(0, topY - stripH)
+                statusStripContainer.frame = NSRect(x: 0, y: topY, width: b.width, height: stripH)
+                statusStripContainer.isHidden = false
+                if statusLabel.superview !== statusStripContainer {
+                    statusLabel.removeFromSuperview()
+                    statusStripContainer.addSubview(statusLabel)
+                }
+                statusLabel.alignment = .left
+                statusLabel.isHidden = false
+                statusLabel.frame = NSRect(x: 10, y: 0, width: max(0, b.width - 20), height: stripH)
+
+                let stripDivH = DesignTokens.strokeHairline
+                topY = max(0, topY - stripDivH)
+                statusStripDivider.frame = NSRect(x: 0, y: topY, width: b.width, height: stripDivH)
+                statusStripDivider.isHidden = false
+            } else {
+                statusStripContainer.isHidden = true
+                statusStripContainer.frame = .zero
+                statusStripDivider.isHidden = true
+                statusStripDivider.frame = .zero
+            }
         } else {
             toolbarContainer.frame = .zero
             toolbarDivider.frame = .zero
+            statusStripContainer.isHidden = true
+            statusStripContainer.frame = .zero
+            statusStripDivider.isHidden = true
+            statusStripDivider.frame = .zero
         }
 
         let headerH = max(
@@ -861,6 +1024,18 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         )
     }
 
+    private func measuredButtonWidth(_ button: GotooPillButton, compactIconOnly: Bool) -> CGFloat {
+        let previous = button.compactIconOnly
+        if previous != compactIconOnly {
+            button.compactIconOnly = compactIconOnly
+        }
+        let measured = ceil(button.intrinsicContentSize.width)
+        if previous != compactIconOnly {
+            button.compactIconOnly = previous
+        }
+        return measured
+    }
+
     private func computeToolbarLayout(width: CGFloat) -> ToolbarLayout {
         let padX: CGFloat = 10
         let padY: CGFloat = 5
@@ -871,19 +1046,19 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         let jumpW = ceil(jumpBtn.intrinsicContentSize.width)
         let modeW = ceil(searchModeBtn.intrinsicContentSize.width)
         let findW = ceil(findNextBtn.intrinsicContentSize.width)
-        let copyHexW = ceil(copyHexBtn.intrinsicContentSize.width)
-        let copyASCIIW = ceil(copyASCIIBtn.intrinsicContentSize.width)
-        let rightClusterW = copyHexW + gap + copyASCIIW
+        let fullCopyHexW = measuredButtonWidth(copyHexBtn, compactIconOnly: false)
+        let fullCopyASCIIW = measuredButtonWidth(copyASCIIBtn, compactIconOnly: false)
+        let fullRightClusterW = fullCopyHexW + gap + fullCopyASCIIW
 
         let desiredOffsetW = min(
             DesignTokens.scaledDimension(116),
             max(DesignTokens.scaledDimension(74), floor(width * 0.16))
         )
         let minSearchW = DesignTokens.scaledDimension(80)
-        let hasStatus = !statusLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasStatus = !lastStatusMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let minStatusW: CGFloat = hasStatus ? max(48, ceil(statusLabel.fittingSize.width)) : 0
 
-        let singleRowMinWidth =
+        let fixedLeftMinWidth =
             padX * 2
             + desiredOffsetW + gap
             + jumpW + gap * 1.5
@@ -891,7 +1066,13 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             + modeW + gap
             + findW + gap
             + (hasStatus ? (minStatusW + gap) : 0)
-            + rightClusterW
+
+        let singleRowMinWidthFull = fixedLeftMinWidth + fullRightClusterW
+        let useCompactCopyButtons = width < singleRowMinWidthFull
+        let copyHexW = useCompactCopyButtons ? measuredButtonWidth(copyHexBtn, compactIconOnly: true) : fullCopyHexW
+        let copyASCIIW = useCompactCopyButtons ? measuredButtonWidth(copyASCIIBtn, compactIconOnly: true) : fullCopyASCIIW
+        let rightClusterW = copyHexW + gap + copyASCIIW
+        let singleRowMinWidth = fixedLeftMinWidth + rightClusterW
 
         let needsWrap = width < singleRowMinWidth
 
@@ -925,11 +1106,14 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             let copyASCIIFrame = NSRect(x: rightStart + copyHexW + gap, y: y, width: copyASCIIW, height: controlH)
 
             let statusW = max(0, rightStart - x - gap)
-            let statusHidden = statusW <= 36
+            let useStatusStrip = hasStatus && statusW <= 36
+            let statusHidden = !hasStatus || statusW <= 36
             let statusFrame = statusHidden ? .zero : NSRect(x: x, y: y, width: statusW, height: controlH)
 
             return ToolbarLayout(
                 isWrapped: false,
+                useCompactCopyButtons: useCompactCopyButtons,
+                useStatusStrip: useStatusStrip,
                 totalHeight: totalH,
                 offsetFrame: offsetFrame,
                 jumpFrame: jumpFrame,
@@ -981,10 +1165,14 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         let copyASCIIFrame = NSRect(x: rightStart + copyHexW + gap, y: bottomRowY, width: copyASCIIW, height: controlH)
 
         let statusW = max(0, rightStart - padX - gap)
-        let statusFrame = NSRect(x: padX, y: bottomRowY, width: statusW, height: controlH)
+        let useStatusStrip = hasStatus && statusW <= 36
+        let statusHidden = !hasStatus || statusW <= 36
+        let statusFrame = statusHidden ? .zero : NSRect(x: padX, y: bottomRowY, width: statusW, height: controlH)
 
         return ToolbarLayout(
             isWrapped: true,
+            useCompactCopyButtons: useCompactCopyButtons,
+            useStatusStrip: useStatusStrip,
             totalHeight: totalH,
             offsetFrame: offsetFrame,
             jumpFrame: jumpFrame,
@@ -995,11 +1183,17 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
             copyASCIIFrame: copyASCIIFrame,
             statusFrame: statusFrame,
             statusAlignment: .left,
-            statusHidden: false
+            statusHidden: statusHidden
         )
     }
 
     private func layoutToolbarControls(using layout: ToolbarLayout) {
+        if copyHexBtn.compactIconOnly != layout.useCompactCopyButtons {
+            copyHexBtn.compactIconOnly = layout.useCompactCopyButtons
+        }
+        if copyASCIIBtn.compactIconOnly != layout.useCompactCopyButtons {
+            copyASCIIBtn.compactIconOnly = layout.useCompactCopyButtons
+        }
         offsetField.frame = layout.offsetFrame
         jumpBtn.frame = layout.jumpFrame
         searchField.frame = layout.searchFrame
@@ -1007,9 +1201,15 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         findNextBtn.frame = layout.findFrame
         copyHexBtn.frame = layout.copyHexFrame
         copyASCIIBtn.frame = layout.copyASCIIFrame
-        statusLabel.alignment = layout.statusAlignment
-        statusLabel.isHidden = layout.statusHidden
-        statusLabel.frame = layout.statusFrame
+        if !layout.useStatusStrip {
+            if statusLabel.superview !== toolbarContainer {
+                statusLabel.removeFromSuperview()
+                toolbarContainer.addSubview(statusLabel)
+            }
+            statusLabel.alignment = layout.statusAlignment
+            statusLabel.isHidden = layout.statusHidden
+            statusLabel.frame = layout.statusFrame
+        }
     }
 
     private func layoutHeaderLabels(metrics: HexRowMetrics? = nil) {
@@ -1045,6 +1245,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         layer?.backgroundColor = theme.surfaceBackground.cgColor
         toolbarContainer.backgroundColor = theme.surfaceRaised
         toolbarDivider.lineColor = theme.hairline
+        statusStripContainer.backgroundColor = theme.surfaceRaised
+        statusStripDivider.lineColor = theme.hairline
         headerBar.backgroundColor = theme.surfaceRaised
         headerDivider.lineColor = theme.hairline
 
@@ -1213,6 +1415,8 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         highlightedMatchRange = nil
         selectionAnchorByte = nil
         lastSearchOffset = 0
+        lastSearchQuery = nil
+        lastSearchMode = nil
         copyHexBtn.isEnabled = false
         copyASCIIBtn.isEnabled = false
         setStatusMessage("")
@@ -1655,13 +1859,14 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         tableView.reloadData(forRowIndexes: rowIndexes, columnIndexes: IndexSet(integer: 0))
     }
 
-    private func setStatusMessage(_ message: String, severity: StatusSeverity = .info) {
+    private func setStatusMessage(_ message: String, severity: StatusSeverity = .info, isSearchStatus: Bool = false) {
         lastStatusMessage = message
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastStatusIsSearch = isSearchStatus && !trimmed.isEmpty
         statusLabel.stringValue = message
         if showsToolbar {
             needsLayout = true
         }
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             announcementService.cancelPending(for: .hexViewer)
             return

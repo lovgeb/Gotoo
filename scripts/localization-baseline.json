@@ -57,7 +57,6 @@
     "Sources/GotooCore/Services/TransferDelegateHelpers.swift": 3,
     "Sources/GotooCore/Services/UndoService.swift": 7,
     "Sources/GotooCore/Views/ArchiveInspectorWindow.swift": 34,
-    "Sources/GotooCore/Views/CloudDriveWindowController.swift": 72,
     "Sources/GotooCore/Views/DedupeStudioWindow.swift": 27,
     "Sources/GotooCore/Views/ExtraToolWindows.swift": 107,
     "Sources/GotooCore/Views/FileToolsSheets.swift": 98,
