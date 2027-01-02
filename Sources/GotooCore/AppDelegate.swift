@@ -514,6 +514,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             primary.showStashShelf()
         }
         menuBarController = controller
+        GlobalBookmarkCaptureService.shared.menuBarAnchorRectProvider = { [weak self] in
+            guard let self, self.state.settings.menuBarEnabled else { return nil }
+            return self.menuBarController?.statusItemScreenFrame
+        }
         if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil {
             controller.setEnabled(state.settings.menuBarEnabled)
         }

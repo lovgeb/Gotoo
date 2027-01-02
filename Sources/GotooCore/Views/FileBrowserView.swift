@@ -555,12 +555,28 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             AppState.shared.toggleBookmarkStar(id: id)
             self?.refreshBookmarksViewIfVisible()
         }
+        bookmarksView.onEditTitle = { [weak self] id, title in
+            AppState.shared.renameBookmark(id: id, title: title)
+            self?.refreshBookmarksViewIfVisible()
+        }
         bookmarksView.onEditTags = { [weak self] id, tags in
             AppState.shared.setBookmarkTags(id: id, tags: tags)
             self?.refreshBookmarksViewIfVisible()
         }
         bookmarksView.onAssignCollection = { [weak self] id, colID in
             AppState.shared.assignBookmark(id: id, toCollection: colID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onToggleCollection = { [weak self] id, colID in
+            _ = AppState.shared.toggleBookmarkCollection(id: id, collectionID: colID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onPinToProjectHub = { [weak self] url, hubID in
+            _ = AppState.shared.pinURLs([url], toHub: hubID)
+            self?.refreshBookmarksViewIfVisible()
+        }
+        bookmarksView.onAddLink = { [weak self] url, colID in
+            _ = AppState.shared.captureWebBookmark(url: url, collectionID: colID)
             self?.refreshBookmarksViewIfVisible()
         }
         bookmarksView.onRemoveBookmark = { [weak self] id in
@@ -777,6 +793,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             target: target,
             bookmarks: settings.bookmarks,
             collections: settings.bookmarkCollections,
+            projectHubs: settings.projectHubs.filter { !$0.isArchived },
             layoutMode: settings.bookmarksLayoutMode,
             sortOrder: settings.bookmarksSortOrder
         )
@@ -901,6 +918,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 target: bookmarksTarget,
                 bookmarks: settings.bookmarks,
                 collections: settings.bookmarkCollections,
+                projectHubs: settings.projectHubs.filter { !$0.isArchived },
                 layoutMode: settings.bookmarksLayoutMode,
                 sortOrder: settings.bookmarksSortOrder
             )

@@ -3805,6 +3805,22 @@ public final class AppState {
         rebuildSidebarNodes()
     }
 
+    public func renameBookmark(id: UUID, title: String) {
+        if let sharedParent {
+            sharedParent.renameBookmark(id: id, title: title)
+            return
+        }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].title = trimmed
+            s.bookmarks[idx].hasCustomTitle = true
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
     public func assignBookmark(id: UUID, toCollection collectionID: UUID?) {
         if let sharedParent {
             sharedParent.assignBookmark(id: id, toCollection: collectionID)
@@ -3819,6 +3835,47 @@ public final class AppState {
             s.bookmarks[idx].updatedAt = Date()
         }
         rebuildSidebarNodes()
+    }
+
+    public func setBookmarkCollections(id: UUID, collectionIDs: [UUID]) {
+        if let sharedParent {
+            sharedParent.setBookmarkCollections(id: id, collectionIDs: collectionIDs)
+            return
+        }
+        let validIDs = Set(settings.bookmarkCollections.map(\.id))
+        let filtered = SavedBookmark.deduplicatedCollectionIDs(collectionIDs.filter { validIDs.contains($0) })
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].collectionIDs = filtered
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func toggleBookmarkCollection(id: UUID, collectionID: UUID) -> Bool {
+        if let sharedParent {
+            return sharedParent.toggleBookmarkCollection(id: id, collectionID: collectionID)
+        }
+        guard settings.bookmarkCollections.contains(where: { $0.id == collectionID }) else {
+            return false
+        }
+        var isNowMember = false
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            if s.bookmarks[idx].belongsToCollection(collectionID) {
+                s.bookmarks[idx].collectionIDs.removeAll { $0 == collectionID }
+                isNowMember = false
+            } else {
+                s.bookmarks[idx].collectionIDs = SavedBookmark.deduplicatedCollectionIDs(
+                    s.bookmarks[idx].collectionIDs + [collectionID]
+                )
+                isNowMember = true
+            }
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+        return isNowMember
     }
 
     public func setBookmarksLayoutMode(_ mode: BookmarkLayoutMode) {
@@ -3928,11 +3985,13 @@ public final class AppState {
         let abs = url.absoluteString
         if let existingIdx = settings.bookmarks.firstIndex(where: { $0.isWebLink && ($0.webURL == abs || $0.path == abs) }) {
             if let collectionID,
-                settings.bookmarks[existingIdx].collectionID == nil,
+                !settings.bookmarks[existingIdx].belongsToCollection(collectionID),
                 settings.bookmarkCollections.contains(where: { $0.id == collectionID })
             {
                 updateSettings { s in
-                    s.bookmarks[existingIdx].collectionID = collectionID
+                    s.bookmarks[existingIdx].collectionIDs = SavedBookmark.deduplicatedCollectionIDs(
+                        s.bookmarks[existingIdx].collectionIDs + [collectionID]
+                    )
                     s.bookmarks[existingIdx].updatedAt = Date()
                 }
                 rebuildSidebarNodes()
@@ -4007,8 +4066,9 @@ public final class AppState {
         }
         updateSettings { s in
             s.bookmarkCollections.removeAll { $0.id == id }
-            for idx in s.bookmarks.indices where s.bookmarks[idx].collectionID == id {
-                s.bookmarks[idx].collectionID = nil
+            for idx in s.bookmarks.indices where s.bookmarks[idx].belongsToCollection(id) {
+                s.bookmarks[idx].collectionIDs.removeAll { $0 == id }
+                s.bookmarks[idx].updatedAt = Date()
             }
         }
         rebuildSidebarNodes()
@@ -4479,7 +4539,7 @@ public final class AppState {
                     && (s.bookmarks[bIdx].webURL == urlString || s.bookmarks[bIdx].path == urlString)
                 {
                     s.bookmarks[bIdx].linkMetadata = metadata
-                    if let title = metadata.title, !title.isEmpty {
+                    if !s.bookmarks[bIdx].hasCustomTitle, let title = metadata.title, !title.isEmpty {
                         s.bookmarks[bIdx].title = title
                     }
                     didChange = true
@@ -6046,7 +6106,7 @@ public final class AppState {
         }
         for col in settings.bookmarkCollections {
             guard matches(col.name) else { continue }
-            let count = webBookmarks.filter { $0.collectionID == col.id }.count
+            let count = webBookmarks.filter { $0.belongsToCollection(col.id) }.count
             bookmarkChildren.append(
                 SidebarNode(
                     id: "bm-col-\(col.id.uuidString)",
