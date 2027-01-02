@@ -1449,7 +1449,7 @@ public enum GotooSymbolMetrics {
             for y in 0..<ph {
                 let row = data.advanced(by: y * bpr)
                 for x in 0..<pw {
-                    if row[x * spp + (spp - 1)] > 60 {
+                    if row[x * spp + (spp - 1)] > 16 {
                         if x < minX { minX = x }
                         if x > maxX { maxX = x }
                         if y < minY { minY = y }
@@ -1460,12 +1460,10 @@ public enum GotooSymbolMetrics {
         }
         let rect: NSRect
         if maxX >= minX && maxY >= minY {
-            let scaleX = CGFloat(pw) / s.width
-            let scaleY = CGFloat(ph) / s.height
-            let l = CGFloat(minX) / scaleX
-            let r = CGFloat(maxX + 1) / scaleX
-            let b = s.height - CGFloat(maxY + 1) / scaleY
-            let t = s.height - CGFloat(minY) / scaleY
+            let l = CGFloat(minX) / CGFloat(scale)
+            let r = CGFloat(maxX + 1) / CGFloat(scale)
+            let b = s.height - CGFloat(maxY + 1) / CGFloat(scale)
+            let t = s.height - CGFloat(minY) / CGFloat(scale)
             rect = NSRect(x: l, y: b, width: r - l, height: t - b)
         } else {
             rect = NSRect(origin: .zero, size: s)

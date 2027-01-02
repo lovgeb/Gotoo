@@ -57,7 +57,7 @@ public final class DirectoryHotlistPopover: AccessibleFloatingPanel, NSTextField
             defaultValue: "Add Current Folder",
             comment: "Footer button to save the active pane folder to hotlist"
         ),
-        symbol: "folder.badge.plus",
+        symbol: "plus.circle",
         style: .neutral
     )
     private let addPairButton = GotooPillButton(
