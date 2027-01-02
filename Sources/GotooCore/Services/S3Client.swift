@@ -529,7 +529,7 @@ private final class S3ListBucketsXMLDelegate: NSObject, XMLParserDelegate {
             if elementName == "Name" {
                 currentName = trimmed
             } else if elementName == "CreationDate" {
-                currentDate = ISO8601DateParser.parse(trimmed)
+                currentDate = LockedISO8601DateParser.parse(trimmed)
             } else if elementName == "Bucket" {
                 if !currentName.isEmpty {
                     buckets.append(S3BucketInfo(name: currentName, creationDate: currentDate))
@@ -594,7 +594,7 @@ private final class S3ListObjectsXMLDelegate: NSObject, XMLParserDelegate {
             case "Size":
                 currentSize = Int64(trimmed) ?? 0
             case "LastModified":
-                currentDate = ISO8601DateParser.parse(trimmed)
+                currentDate = LockedISO8601DateParser.parse(trimmed)
             case "ETag":
                 currentETag = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             case "Contents":
