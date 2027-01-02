@@ -95,6 +95,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var activeSnippetPaneID: UUID?
     internal var spotlightSearchPageHandlerForTesting: ((SpotlightSearchPageRequest, @escaping @MainActor (SearchResultPage) -> Void) -> Void)?
     internal var remoteSearchPageHandlerForTesting: (@Sendable (RemoteSearchPageRequest) async -> Result<SearchResultPage, FileOpError>)?
+    internal var remotePastePasswordLoaderForTesting: RemotePasteCredentialResolver.PasswordLoader?
     internal var spotlightSessionForTesting: SpotlightSearchSession { spotlightSession }
     private let homeStartDataService = HomeStartDataService()
     private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
@@ -10699,22 +10700,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let targetName: String
         }
 
-        let resolvedItems: [DownloadItem] = sources.compactMap { source in
-            guard let cfg = resolveServerConfig(id: source.serverID) else { return nil }
-            let entry = resolveRemoteEntry(for: source)
-            let pwd = resolveServerPassword(for: cfg.id)
-            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
-            let targetName = sanitizedLocalDownloadFilename(entry.name)
-            return DownloadItem(
-                source: source,
-                entry: entry,
-                config: cfg,
-                password: pwd,
-                tailscaleRoute: route,
-                targetName: targetName
-            )
+        struct PreparedDownloadSource: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+            let targetName: String
         }
-        guard !resolvedItems.isEmpty else {
+
+        let snapshot = prepareRemotePasteCredentialSnapshot(for: sources)
+        guard snapshot.hasAnyResolvedServer else {
             state.setStatus(
                 GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
                 severity: .error
@@ -10722,12 +10715,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        let targetNames = resolvedItems.map(\.targetName)
-        let policyOption =
-            resolvedItems.first?.config.effectiveConflictPolicy(globalDefault: state.settings.defaultConflictPolicy)
-            ?? state.settings.defaultConflictPolicy
+        let preparedSources: [PreparedDownloadSource] = sources.compactMap { source in
+            guard snapshot.configsByID[source.serverID] != nil else { return nil }
+            let entry = resolveRemoteEntry(for: source)
+            let targetName = sanitizedLocalDownloadFilename(entry.name)
+            return PreparedDownloadSource(
+                source: source,
+                entry: entry,
+                targetName: targetName
+            )
+        }
+        guard !preparedSources.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
+                severity: .error
+            )
+            return
+        }
+
+        let passwordLoader = remotePastePasswordLoader
         Task { @MainActor [weak self] in
+            let serverBatch = await RemotePasteCredentialResolver.resolveBatch(
+                snapshot: snapshot,
+                passwordLoader: passwordLoader
+            )
             guard let self else { return }
+            let resolvedItems: [DownloadItem] = preparedSources.compactMap { prepared in
+                guard let server = serverBatch[prepared.source.serverID] else { return nil }
+                return DownloadItem(
+                    source: prepared.source,
+                    entry: prepared.entry,
+                    config: server.config,
+                    password: server.password,
+                    tailscaleRoute: server.tailscaleRoute,
+                    targetName: prepared.targetName
+                )
+            }
+            guard !resolvedItems.isEmpty else {
+                self.state.setStatus(
+                    GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+
+            let targetNames = resolvedItems.map(\.targetName)
+            let policyOption =
+                resolvedItems.first?.config.effectiveConflictPolicy(globalDefault: self.state.settings.defaultConflictPolicy)
+                ?? self.state.settings.defaultConflictPolicy
             let probe = await self.localExistingEntriesByName(in: destination, forNames: targetNames)
             guard
                 let planned = await RemoteTransferConflictPlanner.resolveAsync(
@@ -11818,24 +11853,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let preplannedName: String?
         }
 
-        let resolved: [StagedRemoteItem] = sources.enumerated().compactMap { idx, source in
-            guard let srcCfg = resolveServerConfig(id: source.serverID) else { return nil }
+        struct PreparedStagedRemoteSource: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
             let preplannedName: String?
-            if let preplannedResolvedNames, idx < preplannedResolvedNames.count {
-                preplannedName = preplannedResolvedNames[idx]
-            } else {
-                preplannedName = nil
-            }
-            return StagedRemoteItem(
-                source: source,
-                entry: resolveRemoteEntry(for: source),
-                sourceConfig: srcCfg,
-                sourcePassword: resolveServerPassword(for: srcCfg.id),
-                sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus),
-                preplannedName: preplannedName
-            )
         }
-        guard !resolved.isEmpty else {
+
+        let snapshot = prepareRemotePasteCredentialSnapshot(for: sources, destinationConfig: destCfg)
+        guard snapshot.hasAnyResolvedServer else {
             state.setStatus(
                 GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
                 severity: .error
@@ -11843,123 +11868,173 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        let destPassword = resolveServerPassword(for: destCfg.id)
-        let destRoute = TailscaleService.resolveDialRoute(forHost: destCfg.host, snapshot: state.tailscaleStatus)
-        let destConcurrency = PasteRoutingService.defaultBatchConcurrency(for: destCfg.kind)
-        let sourceConcurrency = resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.sourceConfig.kind) }.min() ?? destConcurrency
-        let outerConcurrency = min(destConcurrency, sourceConcurrency)
-
-        let startTransfer: @MainActor ([PlannedRemoteStagedTarget<StagedRemoteItem>]) -> Void = { [weak self] transferTargets in
-            guard let self else { return }
-            self.enqueueStagedTransfer(
-                items: transferTargets,
-                configuration: StagedTransferConfiguration(
-                    stagingDirectoryPrefix: "GotooRemoteStaging",
-                    taskKind: deleteSourceOnSuccess ? .move : .copy,
-                    destinationURL: FileManager.default.temporaryDirectory,
-                    destinationDisplayName: destCfg.name,
-                    paneID: paneID,
-                    deleteSourceOnSuccess: deleteSourceOnSuccess,
-                    expectedCutPaths: expectedCutPaths,
-                    progressMode: .weightedTwoPhase,
-                    trackStagedErrorEntries: true,
-                    reloadPaneOnPartialFailure: true,
-                    reportDeleteFailures: true,
-                    maxConcurrency: outerConcurrency
-                ),
-                stagedFilename: { $0.stagedName },
-                itemName: { $0.item.entry.name },
-                sourcePath: { $0.item.source.remotePath },
-                download: { target, stagedURL, context, onProgress in
-                    await PasteRoutingService.downloadRemoteItem(
-                        config: target.item.sourceConfig,
-                        remotePath: target.item.source.remotePath,
-                        isDirectory: target.item.entry.isDirectory,
-                        password: target.item.sourcePassword,
-                        tailscaleRoute: target.item.sourceRoute,
-                        to: stagedURL,
-                        taskItem: context.taskItem,
-                        maxConcurrency: context.innerConcurrency,
-                        processRegistry: context.processRegistry,
-                        urlTaskRegistry: context.urlTaskRegistry,
-                        onProgress: onProgress
-                    )
-                },
-                upload: { target, stagedURL, context, onProgress in
-                    await PasteRoutingService.uploadLocalItemToRemote(
-                        localURL: stagedURL,
-                        config: destCfg,
-                        remotePath: target.remoteTarget,
-                        password: destPassword,
-                        tailscaleRoute: destRoute,
-                        taskItem: context.taskItem,
-                        maxConcurrency: context.innerConcurrency,
-                        processRegistry: context.processRegistry,
-                        onProgress: onProgress
-                    )
-                },
-                deleteSourcesBatch: { targets, taskItem in
-                    var serverOrder: [UUID] = []
-                    var groupedByServer: [UUID: [PlannedRemoteStagedTarget<StagedRemoteItem>]] = [:]
-                    for target in targets {
-                        let serverID = target.item.sourceConfig.id
-                        if groupedByServer[serverID] == nil {
-                            serverOrder.append(serverID)
-                        }
-                        groupedByServer[serverID, default: []].append(target)
-                    }
-                    var deleteFailures: [String] = []
-                    for serverID in serverOrder {
-                        guard let groupTargets = groupedByServer[serverID], let first = groupTargets.first else { continue }
-                        let remoteTargets = groupTargets.map {
-                            PasteRoutingService.RemoteDeleteTarget(
-                                remotePath: $0.item.source.remotePath,
-                                isDirectory: $0.item.entry.isDirectory,
-                                isSymlink: $0.item.entry.isSymlink,
-                                name: $0.item.entry.name
-                            )
-                        }
-                        let res = await PasteRoutingService.deleteRemoteItemsBatch(
-                            config: first.item.sourceConfig,
-                            targets: remoteTargets,
-                            password: first.item.sourcePassword,
-                            tailscaleRoute: first.item.sourceRoute,
-                            isCancelled: { taskItem.isCancelled }
-                        )
-                        if res.wasCancelled || taskItem.isCancelled || Task.isCancelled {
-                            return (deleteFailures, true)
-                        }
-                        for failure in res.failures {
-                            deleteFailures.append("\(failure.name): \(failure.error.message)")
-                        }
-                    }
-                    return (deleteFailures, false)
-                }
+        let preparedSources: [PreparedStagedRemoteSource] = sources.enumerated().compactMap { idx, source in
+            guard snapshot.configsByID[source.serverID] != nil else { return nil }
+            let preplannedName: String?
+            if let preplannedResolvedNames, idx < preplannedResolvedNames.count {
+                preplannedName = preplannedResolvedNames[idx]
+            } else {
+                preplannedName = nil
+            }
+            return PreparedStagedRemoteSource(
+                source: source,
+                entry: resolveRemoteEntry(for: source),
+                preplannedName: preplannedName
             )
         }
-
-        if preplannedResolvedNames != nil, resolved.allSatisfy({ $0.preplannedName != nil }) {
-            let preplannedTargets = resolved.map { item -> PlannedRemoteStagedTarget<StagedRemoteItem> in
-                let targetName = item.preplannedName ?? item.entry.name
-                return PlannedRemoteStagedTarget(
-                    item: item,
-                    remoteTarget: joinedRemotePath(parent: destinationRemotePath, child: targetName),
-                    stagedName: sanitizedLocalDownloadFilename(targetName)
-                )
-            }
-            startTransfer(preplannedTargets)
+        guard !preparedSources.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
+                severity: .error
+            )
             return
         }
 
-        planRemoteStagedTransfer(
-            items: resolved,
-            entryForItem: { $0.entry },
-            destinationConfig: destCfg,
-            destinationRemotePath: destinationRemotePath,
-            password: destPassword,
-            tailscaleRoute: destRoute,
-            onPlanned: startTransfer
-        )
+        let passwordLoader = remotePastePasswordLoader
+        Task { @MainActor [weak self] in
+            let serverBatch = await RemotePasteCredentialResolver.resolveBatch(
+                snapshot: snapshot,
+                passwordLoader: passwordLoader
+            )
+            guard let self else { return }
+            let resolved: [StagedRemoteItem] = preparedSources.compactMap { prepared in
+                guard let server = serverBatch[prepared.source.serverID] else { return nil }
+                return StagedRemoteItem(
+                    source: prepared.source,
+                    entry: prepared.entry,
+                    sourceConfig: server.config,
+                    sourcePassword: server.password,
+                    sourceRoute: server.tailscaleRoute,
+                    preplannedName: prepared.preplannedName
+                )
+            }
+            guard !resolved.isEmpty else {
+                self.state.setStatus(
+                    GotooL10n.text("paste.error.missingSourceRemoteServer", defaultValue: "Source remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+
+            let destServer = serverBatch[destCfg.id]
+            let destPassword = destServer?.password
+            let destRoute = destServer?.tailscaleRoute ?? TailscaleService.resolveDialRoute(forHost: destCfg.host, snapshot: self.state.tailscaleStatus)
+            let destConcurrency = PasteRoutingService.defaultBatchConcurrency(for: destCfg.kind)
+            let sourceConcurrency = resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.sourceConfig.kind) }.min() ?? destConcurrency
+            let outerConcurrency = min(destConcurrency, sourceConcurrency)
+
+            let startTransfer: @MainActor ([PlannedRemoteStagedTarget<StagedRemoteItem>]) -> Void = { [weak self] transferTargets in
+                guard let self else { return }
+                self.enqueueStagedTransfer(
+                    items: transferTargets,
+                    configuration: StagedTransferConfiguration(
+                        stagingDirectoryPrefix: "GotooRemoteStaging",
+                        taskKind: deleteSourceOnSuccess ? .move : .copy,
+                        destinationURL: FileManager.default.temporaryDirectory,
+                        destinationDisplayName: destCfg.name,
+                        paneID: paneID,
+                        deleteSourceOnSuccess: deleteSourceOnSuccess,
+                        expectedCutPaths: expectedCutPaths,
+                        progressMode: .weightedTwoPhase,
+                        trackStagedErrorEntries: true,
+                        reloadPaneOnPartialFailure: true,
+                        reportDeleteFailures: true,
+                        maxConcurrency: outerConcurrency
+                    ),
+                    stagedFilename: { $0.stagedName },
+                    itemName: { $0.item.entry.name },
+                    sourcePath: { $0.item.source.remotePath },
+                    download: { target, stagedURL, context, onProgress in
+                        await PasteRoutingService.downloadRemoteItem(
+                            config: target.item.sourceConfig,
+                            remotePath: target.item.source.remotePath,
+                            isDirectory: target.item.entry.isDirectory,
+                            password: target.item.sourcePassword,
+                            tailscaleRoute: target.item.sourceRoute,
+                            to: stagedURL,
+                            taskItem: context.taskItem,
+                            maxConcurrency: context.innerConcurrency,
+                            processRegistry: context.processRegistry,
+                            urlTaskRegistry: context.urlTaskRegistry,
+                            onProgress: onProgress
+                        )
+                    },
+                    upload: { target, stagedURL, context, onProgress in
+                        await PasteRoutingService.uploadLocalItemToRemote(
+                            localURL: stagedURL,
+                            config: destCfg,
+                            remotePath: target.remoteTarget,
+                            password: destPassword,
+                            tailscaleRoute: destRoute,
+                            taskItem: context.taskItem,
+                            maxConcurrency: context.innerConcurrency,
+                            processRegistry: context.processRegistry,
+                            onProgress: onProgress
+                        )
+                    },
+                    deleteSourcesBatch: { targets, taskItem in
+                        var serverOrder: [UUID] = []
+                        var groupedByServer: [UUID: [PlannedRemoteStagedTarget<StagedRemoteItem>]] = [:]
+                        for target in targets {
+                            let serverID = target.item.sourceConfig.id
+                            if groupedByServer[serverID] == nil {
+                                serverOrder.append(serverID)
+                            }
+                            groupedByServer[serverID, default: []].append(target)
+                        }
+                        var deleteFailures: [String] = []
+                        for serverID in serverOrder {
+                            guard let groupTargets = groupedByServer[serverID], let first = groupTargets.first else { continue }
+                            let remoteTargets = groupTargets.map {
+                                PasteRoutingService.RemoteDeleteTarget(
+                                    remotePath: $0.item.source.remotePath,
+                                    isDirectory: $0.item.entry.isDirectory,
+                                    isSymlink: $0.item.entry.isSymlink,
+                                    name: $0.item.entry.name
+                                )
+                            }
+                            let res = await PasteRoutingService.deleteRemoteItemsBatch(
+                                config: first.item.sourceConfig,
+                                targets: remoteTargets,
+                                password: first.item.sourcePassword,
+                                tailscaleRoute: first.item.sourceRoute,
+                                isCancelled: { taskItem.isCancelled }
+                            )
+                            if res.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                                return (deleteFailures, true)
+                            }
+                            for failure in res.failures {
+                                deleteFailures.append("\(failure.name): \(failure.error.message)")
+                            }
+                        }
+                        return (deleteFailures, false)
+                    }
+                )
+            }
+
+            if preplannedResolvedNames != nil, resolved.allSatisfy({ $0.preplannedName != nil }) {
+                let preplannedTargets = resolved.map { item -> PlannedRemoteStagedTarget<StagedRemoteItem> in
+                    let targetName = item.preplannedName ?? item.entry.name
+                    return PlannedRemoteStagedTarget(
+                        item: item,
+                        remoteTarget: self.joinedRemotePath(parent: destinationRemotePath, child: targetName),
+                        stagedName: self.sanitizedLocalDownloadFilename(targetName)
+                    )
+                }
+                startTransfer(preplannedTargets)
+                return
+            }
+
+            self.planRemoteStagedTransfer(
+                items: resolved,
+                entryForItem: { $0.entry },
+                destinationConfig: destCfg,
+                destinationRemotePath: destinationRemotePath,
+                password: destPassword,
+                tailscaleRoute: destRoute,
+                onPlanned: startTransfer
+            )
+        }
     }
 
     private func stagedTransferRemoteToCloud(
@@ -11978,124 +12053,149 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let route: TailscaleDialRoute?
         }
 
-        let resolved: [RemoteToCloudItem] = sources.compactMap { source in
-            guard let cfg = resolveServerConfig(id: source.serverID) else { return nil }
-            return RemoteToCloudItem(
+        struct PreparedRemoteToCloudSource: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+        }
+
+        let snapshot = prepareRemotePasteCredentialSnapshot(for: sources)
+        guard snapshot.hasAnyResolvedServer else { return }
+
+        let preparedSources: [PreparedRemoteToCloudSource] = sources.compactMap { source in
+            guard snapshot.configsByID[source.serverID] != nil else { return nil }
+            return PreparedRemoteToCloudSource(
                 source: source,
-                entry: resolveRemoteEntry(for: source),
-                config: cfg,
-                password: resolveServerPassword(for: cfg.id),
-                route: TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+                entry: resolveRemoteEntry(for: source)
             )
         }
-        guard !resolved.isEmpty else { return }
+        guard !preparedSources.isEmpty else { return }
 
-        let service = state.cloudDriveService
-        let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
-        let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: targetFolderID)
-        let sourceConcurrency =
-            resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.config.kind) }.min()
-            ?? PasteRoutingService.defaultCloudBatchConcurrency
-        let outerConcurrency = min(PasteRoutingService.defaultCloudBatchConcurrency, sourceConcurrency)
-
-        enqueueStagedTransfer(
-            items: resolved,
-            configuration: StagedTransferConfiguration(
-                stagingDirectoryPrefix: "GotooRemoteToCloud",
-                taskKind: .upload,
-                destinationURL: destURL,
-                destinationDisplayName: account.displayName,
-                paneID: paneID,
-                deleteSourceOnSuccess: deleteSourceOnSuccess,
-                expectedCutPaths: expectedCutPaths,
-                progressMode: .direct,
-                trackStagedErrorEntries: false,
-                reloadPaneOnPartialFailure: false,
-                reportDeleteFailures: false,
-                maxConcurrency: outerConcurrency
-            ),
-            stagedFilename: { $0.source.filename },
-            itemName: { $0.entry.name },
-            download: { item, stagedURL, context, onProgress in
-                await PasteRoutingService.downloadRemoteItem(
-                    config: item.config,
-                    remotePath: item.source.remotePath,
-                    isDirectory: item.entry.isDirectory,
-                    password: item.password,
-                    tailscaleRoute: item.route,
-                    to: stagedURL,
-                    taskItem: context.taskItem,
-                    maxConcurrency: context.innerConcurrency,
-                    processRegistry: context.processRegistry,
-                    urlTaskRegistry: context.urlTaskRegistry,
-                    onProgress: onProgress
+        let passwordLoader = remotePastePasswordLoader
+        Task { @MainActor [weak self] in
+            let serverBatch = await RemotePasteCredentialResolver.resolveBatch(
+                snapshot: snapshot,
+                passwordLoader: passwordLoader
+            )
+            guard let self else { return }
+            let resolved: [RemoteToCloudItem] = preparedSources.compactMap { prepared in
+                guard let server = serverBatch[prepared.source.serverID] else { return nil }
+                return RemoteToCloudItem(
+                    source: prepared.source,
+                    entry: prepared.entry,
+                    config: server.config,
+                    password: server.password,
+                    route: server.tailscaleRoute
                 )
-            },
-            upload: { item, stagedURL, context, onProgress in
-                if item.entry.isDirectory {
-                    return await service.uploadDirectoryTree(
-                        account: account,
-                        localURLs: [stagedURL],
-                        parentFolderID: targetFolderID
-                    ).map { _ in () }
-                }
-                let registeredID = StagedTaskIDBox()
-                let res = await service.uploadFile(
-                    account: account,
-                    localURL: stagedURL,
-                    parentFolderID: targetFolderID,
-                    filename: item.entry.name,
-                    onProgress: onProgress,
-                    onTaskCreated: { urlTask in
-                        let key = urlTask.taskIdentifier
-                        if let prev = registeredID.replace(with: key) {
-                            context.urlTaskRegistry.unregister(key: prev)
-                        }
-                        context.urlTaskRegistry.register(urlTask, key: key)
-                    }
-                ).map { _ in () }
-                if let key = registeredID.value {
-                    context.urlTaskRegistry.unregister(key: key)
-                }
-                return res
-            },
-            deleteSourcesBatch: { items, taskItem in
-                var serverOrder: [UUID] = []
-                var groupedByServer: [UUID: [RemoteToCloudItem]] = [:]
-                for item in items {
-                    if groupedByServer[item.config.id] == nil {
-                        serverOrder.append(item.config.id)
-                    }
-                    groupedByServer[item.config.id, default: []].append(item)
-                }
-                var deleteFailures: [String] = []
-                for serverID in serverOrder {
-                    guard let groupItems = groupedByServer[serverID], let first = groupItems.first else { continue }
-                    let remoteTargets = groupItems.map {
-                        PasteRoutingService.RemoteDeleteTarget(
-                            remotePath: $0.source.remotePath,
-                            isDirectory: $0.entry.isDirectory,
-                            isSymlink: $0.entry.isSymlink,
-                            name: $0.entry.name
-                        )
-                    }
-                    let res = await PasteRoutingService.deleteRemoteItemsBatch(
-                        config: first.config,
-                        targets: remoteTargets,
-                        password: first.password,
-                        tailscaleRoute: first.route,
-                        isCancelled: { taskItem.isCancelled }
-                    )
-                    if res.wasCancelled || taskItem.isCancelled || Task.isCancelled {
-                        return (deleteFailures, true)
-                    }
-                    for failure in res.failures {
-                        deleteFailures.append("\(failure.name): \(failure.error.message)")
-                    }
-                }
-                return (deleteFailures, false)
             }
-        )
+            guard !resolved.isEmpty else { return }
+
+            let service = self.state.cloudDriveService
+            let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+            let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: targetFolderID)
+            let sourceConcurrency =
+                resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.config.kind) }.min()
+                ?? PasteRoutingService.defaultCloudBatchConcurrency
+            let outerConcurrency = min(PasteRoutingService.defaultCloudBatchConcurrency, sourceConcurrency)
+
+            self.enqueueStagedTransfer(
+                items: resolved,
+                configuration: StagedTransferConfiguration(
+                    stagingDirectoryPrefix: "GotooRemoteToCloud",
+                    taskKind: .upload,
+                    destinationURL: destURL,
+                    destinationDisplayName: account.displayName,
+                    paneID: paneID,
+                    deleteSourceOnSuccess: deleteSourceOnSuccess,
+                    expectedCutPaths: expectedCutPaths,
+                    progressMode: .direct,
+                    trackStagedErrorEntries: false,
+                    reloadPaneOnPartialFailure: false,
+                    reportDeleteFailures: false,
+                    maxConcurrency: outerConcurrency
+                ),
+                stagedFilename: { $0.source.filename },
+                itemName: { $0.entry.name },
+                download: { item, stagedURL, context, onProgress in
+                    await PasteRoutingService.downloadRemoteItem(
+                        config: item.config,
+                        remotePath: item.source.remotePath,
+                        isDirectory: item.entry.isDirectory,
+                        password: item.password,
+                        tailscaleRoute: item.route,
+                        to: stagedURL,
+                        taskItem: context.taskItem,
+                        maxConcurrency: context.innerConcurrency,
+                        processRegistry: context.processRegistry,
+                        urlTaskRegistry: context.urlTaskRegistry,
+                        onProgress: onProgress
+                    )
+                },
+                upload: { item, stagedURL, context, onProgress in
+                    if item.entry.isDirectory {
+                        return await service.uploadDirectoryTree(
+                            account: account,
+                            localURLs: [stagedURL],
+                            parentFolderID: targetFolderID
+                        ).map { _ in () }
+                    }
+                    let registeredID = StagedTaskIDBox()
+                    let res = await service.uploadFile(
+                        account: account,
+                        localURL: stagedURL,
+                        parentFolderID: targetFolderID,
+                        filename: item.entry.name,
+                        onProgress: onProgress,
+                        onTaskCreated: { urlTask in
+                            let key = urlTask.taskIdentifier
+                            if let prev = registeredID.replace(with: key) {
+                                context.urlTaskRegistry.unregister(key: prev)
+                            }
+                            context.urlTaskRegistry.register(urlTask, key: key)
+                        }
+                    ).map { _ in () }
+                    if let key = registeredID.value {
+                        context.urlTaskRegistry.unregister(key: key)
+                    }
+                    return res
+                },
+                deleteSourcesBatch: { items, taskItem in
+                    var serverOrder: [UUID] = []
+                    var groupedByServer: [UUID: [RemoteToCloudItem]] = [:]
+                    for item in items {
+                        if groupedByServer[item.config.id] == nil {
+                            serverOrder.append(item.config.id)
+                        }
+                        groupedByServer[item.config.id, default: []].append(item)
+                    }
+                    var deleteFailures: [String] = []
+                    for serverID in serverOrder {
+                        guard let groupItems = groupedByServer[serverID], let first = groupItems.first else { continue }
+                        let remoteTargets = groupItems.map {
+                            PasteRoutingService.RemoteDeleteTarget(
+                                remotePath: $0.source.remotePath,
+                                isDirectory: $0.entry.isDirectory,
+                                isSymlink: $0.entry.isSymlink,
+                                name: $0.entry.name
+                            )
+                        }
+                        let res = await PasteRoutingService.deleteRemoteItemsBatch(
+                            config: first.config,
+                            targets: remoteTargets,
+                            password: first.password,
+                            tailscaleRoute: first.route,
+                            isCancelled: { taskItem.isCancelled }
+                        )
+                        if res.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                            return (deleteFailures, true)
+                        }
+                        for failure in res.failures {
+                            deleteFailures.append("\(failure.name): \(failure.error.message)")
+                        }
+                    }
+                    return (deleteFailures, false)
+                }
+            )
+        }
     }
 
     private func stagedTransferCloudToRemote(
@@ -16349,6 +16449,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return transient
         }
         return KeychainHelper.loadPassword(account: serverID.uuidString)
+    }
+
+    private var remotePastePasswordLoader: RemotePasteCredentialResolver.PasswordLoader {
+        remotePastePasswordLoaderForTesting ?? { KeychainHelper.loadPassword(account: $0) }
+    }
+
+    internal func prepareRemotePasteCredentialSnapshot(
+        for sources: [RemotePasteSource],
+        destinationConfig: ServerConnectionConfig? = nil
+    ) -> RemotePasteCredentialResolver.MainActorSnapshot {
+        RemotePasteCredentialResolver.prepareSnapshot(
+            sourceServerIDs: sources.map(\.serverID),
+            destinationConfig: destinationConfig,
+            savedServers: state.settings.savedServers,
+            transientServers: transientRemoteServers,
+            transientPasswords: transientRemotePasswords,
+            tailscaleStatus: state.tailscaleStatus
+        )
+    }
+
+    internal func resolveRemotePasteServerBatch(
+        for sources: [RemotePasteSource],
+        destinationConfig: ServerConnectionConfig? = nil
+    ) async -> [UUID: ResolvedRemotePasteServer] {
+        let snapshot = prepareRemotePasteCredentialSnapshot(
+            for: sources,
+            destinationConfig: destinationConfig
+        )
+        return await RemotePasteCredentialResolver.resolveBatch(
+            snapshot: snapshot,
+            passwordLoader: remotePastePasswordLoader
+        )
     }
 
     internal func registerTransientRemoteServer(_ config: ServerConnectionConfig, password: String? = nil) {
