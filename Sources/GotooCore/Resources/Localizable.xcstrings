@@ -29346,6 +29346,54 @@
         }
       }
     },
+    "fileTools.combine.a11y.addedPartsFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %lld parts. %lld parts total"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加 %lld 个分卷，共 %lld 个分卷"
+          }
+        }
+      }
+    },
+    "fileTools.combine.a11y.movedPartFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %@ to position %lld of %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 移至第 %lld/%lld 位"
+          }
+        }
+      }
+    },
+    "fileTools.combine.a11y.removedPartFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %@. %lld parts remaining"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %@，剩余 %lld 个分卷"
+          }
+        }
+      }
+    },
     "fileTools.combine.addParts": {
       "localizations": {
         "en": {
@@ -29726,6 +29774,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "共 %lld 个分片 · 总计 %@"
+          }
+        }
+      }
+    },
+    "fileTools.combine.tableA11yHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordered list of part files to combine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按合并顺序排列的分卷文件列表"
+          }
+        }
+      }
+    },
+    "fileTools.combine.tableA11yLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分卷文件列表"
           }
         }
       }
@@ -32126,6 +32206,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "将生成 %lld 个分片 · 每片最大 %@"
+          }
+        }
+      }
+    },
+    "fileTools.split.unitA11yLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part Size Unit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分卷大小单位"
           }
         }
       }

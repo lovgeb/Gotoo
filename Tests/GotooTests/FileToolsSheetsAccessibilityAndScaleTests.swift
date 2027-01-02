@@ -735,4 +735,400 @@ struct FileToolsSheetsScaleAccessibilityTests {
         #expect((sizeCell200.textField?.font?.pointSize ?? 0) > sizeSize100)
         #expect((digestCell200.textField?.font?.pointSize ?? 0) > digestSize100)
     }
+
+    // MARK: - 9. Shared Sheet Focus, Scaling, Accessibility & Announcement Helpers
+
+    @MainActor
+    private final class SheetMockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class SheetVirtualClock {
+        var now: Date = Date(timeIntervalSince1970: 1_700_000_000)
+    }
+
+    @MainActor
+    private final class SheetManualScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private let clock: SheetVirtualClock
+        private var entries: [Entry] = []
+
+        init(clock: SheetVirtualClock) {
+            self.clock = clock
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: clock.now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = clock.now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                clock.now = next.fireAt
+                next.action()
+            }
+            clock.now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    @MainActor
+    private func makeSheetAnnouncementHarness() -> (
+        service: AccessibilityAnnouncementService,
+        poster: SheetMockAnnouncementPoster,
+        scheduler: SheetManualScheduler
+    ) {
+        let poster = SheetMockAnnouncementPoster()
+        let clock = SheetVirtualClock()
+        let scheduler = SheetManualScheduler(clock: clock)
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+        return (service, poster, scheduler)
+    }
+
+    @MainActor
+    @Test("GotooKeyViewLoop excludes disabled GotooPopUpButton and includes enabled ones")
+    func keyViewLoopExcludesDisabledPopUpButton() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 100))
+        let enabledPop = GotooPopUpButton(frame: NSRect(x: 0, y: 0, width: 140, height: 26))
+        enabledPop.setItems(["Option A", "Option B"], selectedIndex: 0)
+        enabledPop.isEnabled = true
+
+        let disabledPop = GotooPopUpButton(frame: NSRect(x: 0, y: 36, width: 140, height: 26))
+        disabledPop.setItems(["No Recent Patterns"], selectedIndex: 0)
+        disabledPop.isEnabled = false
+
+        let emptyPop = GotooPopUpButton(frame: NSRect(x: 0, y: 72, width: 140, height: 26))
+        emptyPop.isEnabled = true
+
+        root.addSubview(enabledPop)
+        root.addSubview(disabledPop)
+        root.addSubview(emptyPop)
+
+        let focusable = GotooKeyViewLoop.focusableViews(in: [root])
+        #expect(focusable.contains { $0 === enabledPop })
+        #expect(!focusable.contains { $0 === disabledPop })
+        #expect(!focusable.contains { $0 === emptyPop })
+    }
+
+    @MainActor
+    @Test("GotooScaledSheetLayout popUpWidth, numericFieldWidth, and tableRowHeight scale cleanly to 200%")
+    func scaledSheetLayoutWidthAndRowHeightHelpers() {
+        let pop = GotooPopUpButton(frame: .zero)
+        pop.setItems(["KB", "MB", "GB"], selectedIndex: 1)
+
+        let popW100 = GotooScaledSheetLayout.popUpWidth(for: pop, minimum: 78, textScale: 1.0)
+        let popW200 = GotooScaledSheetLayout.popUpWidth(for: pop, minimum: 78, textScale: 2.0)
+        let popWClamped = GotooScaledSheetLayout.popUpWidth(for: pop, minimum: 78, availableWidth: 100, textScale: 2.0)
+        #expect(popW100 >= 78)
+        #expect(popW200 > popW100)
+        #expect(popWClamped <= 100)
+        #expect(popWClamped >= DesignTokens.minPointerTargetSize)
+
+        let numW100 = GotooScaledSheetLayout.numericFieldWidth(base: 120, sampleText: "10000", textScale: 1.0)
+        let numW200 = GotooScaledSheetLayout.numericFieldWidth(base: 120, sampleText: "10000", textScale: 2.0)
+        let numWClamped = GotooScaledSheetLayout.numericFieldWidth(base: 120, availableWidth: 150, sampleText: "10000", textScale: 2.0)
+        #expect(numW100 >= 120)
+        #expect(numW200 > numW100)
+        #expect(numWClamped <= 150)
+
+        let rowH100 = GotooScaledSheetLayout.tableRowHeight(base: 24, font: NSFont.systemFont(ofSize: 11.5), textScale: 1.0)
+        let rowH200 = GotooScaledSheetLayout.tableRowHeight(base: 24, font: NSFont.systemFont(ofSize: 23), textScale: 2.0)
+        #expect(rowH100 >= DesignTokens.minPointerTargetSize)
+        #expect(rowH200 > rowH100)
+    }
+
+    @MainActor
+    @Test("MatchSelectWindowController skips disabled recentPopUp, wraps matchCountLabel, debounces announcements, and cancels on close")
+    func matchSelectAccessibilityFocusAnnouncementsAndScale() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let suiteName = "gotoo.test.matchSelect.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-match-select-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("report_01.png")
+        let fileB = dir.appendingPathComponent("notes.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        let entries = [
+            FileEntry(url: fileA, name: "report_01.png", isDirectory: false, fileSize: 1),
+            FileEntry(url: fileB, name: "notes.txt", isDirectory: false, fileSize: 1),
+        ]
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = MatchSelectWindowController(initialMode: .replace, entries: entries, defaults: defaults)
+        let harness = makeSheetAnnouncementHarness()
+        wc.announcementService = harness.service
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+        let content = try #require(win.contentView)
+
+        // With no recent patterns, recentPopUp is disabled and excluded from key-view loop.
+        #expect(!wc.recentPopUpForTesting.isEnabled)
+        let initialLoop = walkKeyViewLoop(in: win)
+        #expect(initialLoop.closed)
+        #expect(!initialLoop.visited.contains { $0 === wc.recentPopUpForTesting })
+
+        // Recording a pattern and reloading recent patterns enables recentPopUp and adds it to the loop.
+        MatchSelectWindowController.recordRecentPattern("*.png", in: defaults)
+        wc.reloadRecentPatternsForTesting()
+        #expect(wc.recentPopUpForTesting.isEnabled)
+        let updatedLoop = walkKeyViewLoop(in: win)
+        #expect(updatedLoop.closed)
+        #expect(updatedLoop.visited.contains { $0 === wc.recentPopUpForTesting })
+
+        // Debounced live count announcements coalesce rapid typing into one VoiceOver announcement.
+        wc.queryFieldForTesting.stringValue = "*.p"
+        wc.queryFieldForTesting.onTextChanged?("*.p")
+        wc.queryFieldForTesting.stringValue = "*.png"
+        wc.queryFieldForTesting.onTextChanged?("*.png")
+        #expect(harness.poster.posted.isEmpty)
+
+        harness.scheduler.advance(by: 0.30)
+        #expect(harness.poster.posted.count == 1)
+        #expect(harness.poster.posted[0].message == wc.matchCountLabelForTesting.stringValue)
+
+        // Closing the window cancels pending debounced announcements.
+        wc.queryFieldForTesting.stringValue = "*.txt"
+        wc.queryFieldForTesting.onTextChanged?("*.txt")
+        wc.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: win))
+        harness.scheduler.advance(by: 0.50)
+        #expect(harness.poster.posted.count == 1)
+
+        // Wrapping matchCountLabel scales cleanly at 200% without clipping or footer overlap.
+        #expect(wc.matchCountLabelForTesting.cell?.wraps == true)
+        AppState.shared.applyTextScale(2.0)
+        content.layoutSubtreeIfNeeded()
+        assertVisibleLabelsDoNotClipVertically(in: content, context: "MatchSelectWindowController @200%")
+        #expect(wc.matchCountLabelForTesting.frame.height >= GotooScaledSheetLayout.singleLineHeight(for: DesignTokens.fontSmall(11), minimum: 16))
+        #expect(wc.okBtnForTesting.frame.maxX <= content.bounds.width + 0.5)
+        #expect(wc.cancelBtnForTesting.frame.maxX <= wc.okBtnForTesting.frame.minX + 0.5)
+    }
+
+    @MainActor
+    @Test("SplitFileWindowController exposes source and unit labels, preserves focus on mode switch, and scales at 200%")
+    func splitFileAccessibilityFocusAnd200Scale() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-split-a11y-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcURL = dir.appendingPathComponent("archive.bin")
+        try Data(repeating: 0xAB, count: 4_096).write(to: srcURL)
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = SplitFileWindowController(sourceURL: srcURL, sourceSize: 4_096, defaultDestination: dir)
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+        let content = try #require(win.contentView)
+        wc.visibleScreenFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 1280, height: 768)
+
+        // Programmatic accessibility labels on sourceValueLabel and unitPopUp.
+        #expect((wc.sourceValueLabelForTesting.accessibilityTitleUIElement() as AnyObject?) === wc.sourceLabelForTesting)
+        #expect(!(wc.sourceValueLabelForTesting.accessibilityLabel() ?? "").isEmpty)
+
+        // Focus on modePopUp is preserved across mode transitions; focus on hidden presetPopUp transfers cleanly.
+        #expect(win.makeFirstResponder(wc.modePopUp))
+        wc.selectModeForTesting(.customSize)
+        #expect(win.firstResponder === wc.modePopUp)
+        #expect(
+            wc.unitPopUp.accessibilityLabel()
+                == GotooL10n.text("fileTools.split.unitA11yLabel", defaultValue: "Part Size Unit")
+        )
+
+        wc.selectModeForTesting(.preset)
+        #expect(win.makeFirstResponder(wc.presetPopUp))
+        wc.selectModeForTesting(.customSize)
+        #expect(win.firstResponder !== wc.presetPopUp)
+        #expect(win.firstResponder === wc.customSizeField.textField || win.firstResponder === wc.modePopUp)
+
+        let unitW100 = wc.unitPopUp.frame.width
+        let modeW100 = wc.modePopUp.frame.width
+        wc.selectModeForTesting(.partCount)
+        let partCountW100 = wc.partCountField.frame.width
+
+        // At 200% scale, popup and numeric field widths grow and stay inside formDocumentView without overlap.
+        AppState.shared.applyTextScale(2.0)
+        wc.selectModeForTesting(.customSize)
+        content.layoutSubtreeIfNeeded()
+        let docView = wc.formDocumentViewForTesting
+        #expect(wc.modePopUp.frame.width > modeW100)
+        #expect(wc.unitPopUp.frame.width > unitW100)
+        #expect(wc.customSizeField.frame.maxX <= wc.unitPopUp.frame.minX + 0.5)
+        #expect(wc.unitPopUp.frame.maxX <= docView.bounds.width + 0.5)
+        #expect(wc.modePopUp.frame.maxX <= docView.bounds.width + 0.5)
+
+        wc.selectModeForTesting(.partCount)
+        content.layoutSubtreeIfNeeded()
+        #expect(wc.partCountField.frame.width > partCountW100)
+        #expect(wc.partCountField.frame.maxX <= docView.bounds.width + 0.5)
+        #expect(wc.okBtn.frame.maxY <= wc.formCardForTesting.frame.minY + 0.5)
+        #expect(wc.cancelBtnForTesting.frame.maxY <= wc.formCardForTesting.frame.minY + 0.5)
+        assertVisibleLabelsDoNotClipVertically(in: content, context: "SplitFileWindowController @200%")
+    }
+
+    @MainActor
+    @Test("CombineFilesWindowController labels table and CRC, restores focus with announcements, and scales at 200%")
+    func combineFilesAccessibilityFocusAnnouncementsAnd200Scale() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-combine-a11y-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcURL = dir.appendingPathComponent("payload.bin")
+        try Data(repeating: 0xCD, count: 6_144).write(to: srcURL)
+        let partsDir = dir.appendingPathComponent("parts", isDirectory: true)
+        let splitResult = try FileSplitCombineService.split(
+            options: FileSplitCombineService.SplitOptions(
+                sourceURL: srcURL,
+                destinationDirectory: partsDir,
+                sizingMode: .partCount(3),
+                generateCRCFile: true
+            )
+        ).get()
+        let discovery = try FileSplitCombineService.discoverCombineParts(from: [splitResult.partURLs[0]]).get()
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = CombineFilesWindowController(discovery: discovery, defaultDestination: dir)
+        let harness = makeSheetAnnouncementHarness()
+        wc.announcementService = harness.service
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+        let content = try #require(win.contentView)
+        wc.visibleScreenFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 1280, height: 768)
+
+        // Programmatic labels on tableView and crcStatusLabel.
+        #expect(wc.tableView.accessibilityLabel() == GotooL10n.text("fileTools.combine.tableA11yLabel", defaultValue: "Part Files"))
+        #expect(!(wc.tableView.accessibilityHelp() ?? "").isEmpty)
+        #expect((wc.crcStatusLabelForTesting.accessibilityTitleUIElement() as AnyObject?) === wc.crcLabelForTesting)
+        #expect(!(wc.crcStatusLabelForTesting.accessibilityLabel() ?? "").isEmpty)
+
+        // Moving row 1 up to row 0 disables moveUpBtn, transfers focus to tableView/addPartsBtn, and announces.
+        wc.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        wc.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: wc.tableView))
+        #expect(wc.moveUpBtnForTesting.isEnabled)
+        #expect(win.makeFirstResponder(wc.moveUpBtnForTesting))
+        wc.movePartUpForTesting(at: 1)
+        #expect(!wc.moveUpBtnForTesting.isEnabled)
+        #expect(win.firstResponder !== wc.moveUpBtnForTesting)
+        #expect(win.firstResponder === wc.tableView || win.firstResponder === wc.addPartsBtnForTesting)
+        #expect(harness.poster.posted.count == 1)
+
+        // Moving row 1 down to last row disables moveDownBtn, transfers focus, and announces.
+        wc.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        wc.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: wc.tableView))
+        #expect(wc.moveDownBtnForTesting.isEnabled)
+        #expect(win.makeFirstResponder(wc.moveDownBtnForTesting))
+        wc.movePartDownForTesting(at: 1)
+        #expect(!wc.moveDownBtnForTesting.isEnabled)
+        #expect(win.firstResponder !== wc.moveDownBtnForTesting)
+        #expect(win.firstResponder === wc.tableView || win.firstResponder === wc.addPartsBtnForTesting)
+        #expect(harness.poster.posted.count == 2)
+
+        // Removing a part disables removePartBtn, transfers focus, and announces.
+        wc.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        wc.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: wc.tableView))
+        #expect(wc.removePartBtnForTesting.isEnabled)
+        #expect(win.makeFirstResponder(wc.removePartBtnForTesting))
+        wc.removePartForTesting(at: 0)
+        #expect(!wc.removePartBtnForTesting.isEnabled)
+        #expect(win.firstResponder !== wc.removePartBtnForTesting)
+        #expect(win.firstResponder === wc.tableView || win.firstResponder === wc.addPartsBtnForTesting)
+        #expect(harness.poster.posted.count == 3)
+
+        // At 200% scale, rowHeight scales up, formCard scrolls inside formScrollView, and list/footer buttons never overlap.
+        let rowHeight100 = wc.tableView.rowHeight
+        AppState.shared.applyTextScale(2.0)
+        content.layoutSubtreeIfNeeded()
+
+        #expect(wc.tableView.rowHeight > rowHeight100)
+        #expect(wc.formScrollViewForTesting.frame.minY >= wc.formCardForTesting.frame.minY - 0.5)
+        #expect(wc.formScrollViewForTesting.frame.maxY <= wc.formCardForTesting.frame.maxY + 0.5)
+        #expect(wc.formDocumentViewForTesting.frame.height >= wc.formScrollViewForTesting.contentView.bounds.height - 0.5)
+
+        let listButtons: [(name: String, view: NSView)] = [
+            ("moveUpBtn", wc.moveUpBtnForTesting),
+            ("moveDownBtn", wc.moveDownBtnForTesting),
+            ("addPartsBtn", wc.addPartsBtnForTesting),
+            ("removePartBtn", wc.removePartBtnForTesting),
+        ]
+        assertNoIntersectingFrames(listButtons, context: "CombineFilesWindowController list buttons @200%")
+        for item in listButtons {
+            #expect(item.view.frame.maxX <= content.bounds.width + 0.5)
+            #expect(item.view.frame.height >= DesignTokens.minPointerTargetSize)
+        }
+        #expect(wc.okBtn.frame.maxY <= wc.formCardForTesting.frame.minY + 0.5)
+        #expect(wc.cancelBtnForTesting.frame.maxY <= wc.formCardForTesting.frame.minY + 0.5)
+        assertVisibleLabelsDoNotClipVertically(in: content, context: "CombineFilesWindowController @200%")
+    }
 }
