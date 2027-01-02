@@ -544,12 +544,14 @@ private final class HotlistEditorRowCellView: NSTableCellView {
             label.stringValue = GotooL10n.text("hotlist.editor.separatorRow", defaultValue: "──────────")
             label.textColor = theme.inkTertiary
         case .group:
-            label.stringValue = entry.title.isEmpty
+            label.stringValue =
+                entry.title.isEmpty
                 ? GotooL10n.text("hotlist.editor.untitledGroup", defaultValue: "Untitled Group")
                 : entry.title
             label.textColor = theme.inkSecondary
         case .item:
-            label.stringValue = entry.title.isEmpty
+            label.stringValue =
+                entry.title.isEmpty
                 ? GotooL10n.text("hotlist.editor.untitledEntry", defaultValue: "Untitled Entry")
                 : entry.title
             label.textColor = theme.inkPrimary

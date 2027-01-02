@@ -853,7 +853,8 @@ public struct UserSettings: Codable, Sendable {
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
         case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground, colorfulSidebarIcons
-        case bookmarks, bookmarkCollections, directoryHotlist, bookmarksLayoutMode, bookmarksSortOrder, enableGlobalBookmarkCapture, projectHubs, smartFolders, workspaces,
+        case bookmarks, bookmarkCollections, directoryHotlist, bookmarksLayoutMode, bookmarksSortOrder, enableGlobalBookmarkCapture, projectHubs, smartFolders,
+            workspaces,
             activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
             savedServers, shortcutPreset,
             customShortcuts, ai
