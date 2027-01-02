@@ -14,19 +14,29 @@
   --pkg-control-bg: var(--gotoo-control-bg, rgba(0, 0, 0, 0.04));
   --pkg-control-hover: var(--gotoo-control-hover, rgba(0, 0, 0, 0.08));
   --pkg-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
+  --pkg-control-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
   --pkg-stroke-strong: var(--gotoo-stroke-strong, rgba(0, 0, 0, 0.42));
   --pkg-ink-primary: var(--gotoo-ink-primary, #1f242c);
   --pkg-ink-secondary: var(--gotoo-ink-secondary, #646d7a);
-  --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #7b8494);
+  --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #596373);
   --pkg-accent: var(--gotoo-accent, #0062cc);
   --pkg-accent-fg: var(--gotoo-accent-foreground, #ffffff);
-  --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 12%, transparent);
+  --pkg-accent-soft: var(--gotoo-chip-accent-bg, rgba(0, 98, 204, 0.12));
+  --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #004ea8);
+  --pkg-chip-accent-bg: var(--gotoo-chip-accent-bg, rgba(0, 98, 204, 0.12));
   --pkg-danger: var(--gotoo-danger, #c93b3b);
-  --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 12%, transparent);
+  --pkg-danger-soft: var(--gotoo-chip-danger-bg, rgba(201, 59, 59, 0.1));
+  --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #a81c24);
+  --pkg-chip-danger-bg: var(--gotoo-chip-danger-bg, rgba(201, 59, 59, 0.1));
   --pkg-warning: var(--gotoo-warning, #b5651d);
-  --pkg-warning-soft: color-mix(in srgb, var(--pkg-warning) 13%, transparent);
+  --pkg-warning-soft: var(--gotoo-chip-warning-bg, rgba(181, 101, 29, 0.12));
+  --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #7c4d00);
+  --pkg-chip-warning-bg: var(--gotoo-chip-warning-bg, rgba(181, 101, 29, 0.12));
   --pkg-success: var(--gotoo-success, #168455);
+  --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #0f6b43);
+  --pkg-chip-success-bg: var(--gotoo-chip-success-bg, rgba(22, 132, 85, 0.12));
   --pkg-border-width: 0.5px;
+  --pkg-control-border-width: 0.5px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -37,18 +47,27 @@
     --pkg-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
     --pkg-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
     --pkg-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
+    --pkg-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
     --pkg-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
     --pkg-ink-primary: var(--gotoo-ink-primary, #eef3fa);
     --pkg-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
-    --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #8490a3);
+    --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #9aa6b8);
     --pkg-accent: var(--gotoo-accent, #4caeff);
     --pkg-accent-fg: var(--gotoo-accent-foreground, #081321);
-    --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 18%, transparent);
+    --pkg-accent-soft: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
+    --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #8ecaff);
+    --pkg-chip-accent-bg: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
     --pkg-danger: var(--gotoo-danger, #ff7b7b);
-    --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 18%, transparent);
+    --pkg-danger-soft: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
+    --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #ff9e9e);
+    --pkg-chip-danger-bg: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
     --pkg-warning: var(--gotoo-warning, #f0b15a);
-    --pkg-warning-soft: color-mix(in srgb, var(--pkg-warning) 18%, transparent);
+    --pkg-warning-soft: var(--gotoo-chip-warning-bg, rgba(240, 177, 90, 0.18));
+    --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #f7cb82);
+    --pkg-chip-warning-bg: var(--gotoo-chip-warning-bg, rgba(240, 177, 90, 0.18));
     --pkg-success: var(--gotoo-success, #3fd1a5);
+    --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #6ae3bc);
+    --pkg-chip-success-bg: var(--gotoo-chip-success-bg, rgba(63, 209, 165, 0.18));
   }
 }
 
@@ -59,23 +78,93 @@
   --pkg-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
   --pkg-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
   --pkg-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
+  --pkg-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
   --pkg-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
   --pkg-ink-primary: var(--gotoo-ink-primary, #eef3fa);
   --pkg-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
-  --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #8490a3);
+  --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #9aa6b8);
   --pkg-accent: var(--gotoo-accent, #4caeff);
   --pkg-accent-fg: var(--gotoo-accent-foreground, #081321);
-  --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 18%, transparent);
+  --pkg-accent-soft: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
+  --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #8ecaff);
+  --pkg-chip-accent-bg: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
   --pkg-danger: var(--gotoo-danger, #ff7b7b);
-  --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 18%, transparent);
+  --pkg-danger-soft: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
+  --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #ff9e9e);
+  --pkg-chip-danger-bg: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
   --pkg-warning: var(--gotoo-warning, #f0b15a);
-  --pkg-warning-soft: color-mix(in srgb, var(--pkg-warning) 18%, transparent);
+  --pkg-warning-soft: var(--gotoo-chip-warning-bg, rgba(240, 177, 90, 0.18));
+  --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #f7cb82);
+  --pkg-chip-warning-bg: var(--gotoo-chip-warning-bg, rgba(240, 177, 90, 0.18));
   --pkg-success: var(--gotoo-success, #3fd1a5);
+  --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #6ae3bc);
+  --pkg-chip-success-bg: var(--gotoo-chip-success-bg, rgba(63, 209, 165, 0.18));
 }
 
 :root[data-gotoo-contrast="high"] {
   --pkg-border-width: 1px;
   --pkg-border: var(--pkg-stroke-strong);
+  --pkg-control-border-width: 1px;
+  --pkg-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
+  --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
+  --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
+  --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #7a0f16);
+  --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #573400);
+  --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #074a2c);
+}
+
+:root[data-gotoo-theme="dark"][data-gotoo-contrast="high"] {
+  --pkg-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+  --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+  --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+  --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+  --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+  --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-gotoo-theme="light"])[data-gotoo-contrast="high"] {
+    --pkg-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+    --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+    --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+    --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+    --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+    --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-gotoo-contrast="normal"]) {
+    --pkg-border-width: 1px;
+    --pkg-border: var(--pkg-stroke-strong);
+    --pkg-control-border-width: 1px;
+    --pkg-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
+    --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
+    --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
+    --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #7a0f16);
+    --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #573400);
+    --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #074a2c);
+  }
+
+  :root[data-gotoo-theme="dark"]:not([data-gotoo-contrast="normal"]) {
+    --pkg-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+    --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+    --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+    --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+    --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+    --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+  }
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+  :root:not([data-gotoo-theme="light"]):not([data-gotoo-contrast="normal"]) {
+    --pkg-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+    --pkg-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+    --pkg-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+    --pkg-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+    --pkg-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+    --pkg-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+  }
 }
 
 * {
@@ -152,7 +241,7 @@ body {
   min-height: var(--gotoo-control-min-height, max(24px, calc(26px * var(--pkg-text-scale))));
   padding: 3px 7px 3px 24px;
   border-radius: 6px;
-  border: var(--pkg-border-width) solid var(--pkg-border);
+  border: var(--pkg-control-border-width) solid var(--pkg-control-border);
   background: var(--pkg-surface-raised);
   color: var(--pkg-ink-primary);
   font-family: var(--pkg-font-ui);
@@ -166,7 +255,9 @@ body {
 }
 
 .search-input:focus-visible {
-  border: 1.5px solid var(--pkg-accent);
+  border-color: var(--pkg-accent);
+  outline: 1.5px solid var(--pkg-accent);
+  outline-offset: 1px;
 }
 
 .tool-btn {
@@ -178,7 +269,7 @@ body {
   min-height: var(--gotoo-control-min-height, max(24px, calc(26px * var(--pkg-text-scale))));
   padding: 3px 7px;
   border-radius: 6px;
-  border: var(--pkg-border-width) solid var(--pkg-border);
+  border: var(--pkg-control-border-width) solid var(--pkg-control-border);
   background: var(--pkg-control-bg);
   color: var(--pkg-ink-primary);
   font-family: var(--pkg-font-ui);
@@ -286,7 +377,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 3px 8px;
   border-radius: 999px;
-  border: var(--pkg-border-width) solid var(--pkg-border);
+  border: var(--pkg-control-border-width) solid var(--pkg-control-border);
   background: var(--pkg-control-bg);
   color: var(--pkg-ink-secondary);
   font-family: var(--pkg-font-ui);
@@ -304,27 +395,27 @@ body {
 }
 
 .chip-btn.is-active {
-  background: var(--pkg-accent-soft);
-  color: var(--pkg-accent);
-  border-color: color-mix(in srgb, var(--pkg-accent) 32%, transparent);
+  background: var(--pkg-chip-accent-bg);
+  color: var(--pkg-chip-accent-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-accent-fg) 32%, transparent);
   font-weight: 600;
 }
 
 .chip-btn.is-error {
-  background: var(--pkg-danger-soft);
-  color: var(--pkg-danger);
-  border-color: color-mix(in srgb, var(--pkg-danger) 35%, transparent);
+  background: var(--pkg-chip-danger-bg);
+  color: var(--pkg-chip-danger-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-danger-fg) 35%, transparent);
 }
 
 .chip-btn.is-error:hover {
-  background: color-mix(in srgb, var(--pkg-danger) 20%, transparent);
-  color: var(--pkg-danger);
+  background: var(--pkg-chip-danger-bg);
+  color: var(--pkg-chip-danger-fg);
 }
 
 .chip-btn.is-error.is-active {
-  background: color-mix(in srgb, var(--pkg-danger) 22%, transparent);
-  color: var(--pkg-danger);
-  border-color: color-mix(in srgb, var(--pkg-danger) 50%, transparent);
+  background: var(--pkg-chip-danger-bg);
+  color: var(--pkg-chip-danger-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-danger-fg) 50%, transparent);
   font-weight: 600;
 }
 
@@ -494,9 +585,9 @@ body {
 .meta-badge.is-tidy-orphan,
 .meta-badge.is-tidy-duplicate,
 .meta-badge.is-tidy-unused {
-  background: var(--pkg-warning-soft);
-  color: var(--pkg-warning);
-  border-color: color-mix(in srgb, var(--pkg-warning) 32%, transparent);
+  background: var(--pkg-chip-warning-bg);
+  color: var(--pkg-chip-warning-fg);
+  border-color: color-mix(in srgb, var(--pkg-chip-warning-fg) 40%, transparent);
 }
 
 .row-action-btn {
@@ -508,7 +599,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 2px 7px;
   border-radius: 5px;
-  border: var(--pkg-border-width) solid var(--pkg-border);
+  border: var(--pkg-control-border-width) solid var(--pkg-control-border);
   background: var(--pkg-control-bg);
   color: var(--pkg-ink-primary);
   font-family: var(--pkg-font-ui);
@@ -519,8 +610,8 @@ body {
 }
 
 .row-action-btn:hover {
-  background: var(--pkg-accent-soft);
-  color: var(--pkg-accent);
+  background: var(--pkg-chip-accent-bg);
+  color: var(--pkg-chip-accent-fg);
 }
 
 .app-shell.tier-icon-only .row-action-btn {
@@ -563,10 +654,10 @@ body {
 }
 
 .state-box.is-error {
-  color: var(--pkg-danger);
-  border: 1px solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
+  color: var(--pkg-chip-danger-fg);
+  border: 1px solid color-mix(in srgb, var(--pkg-chip-danger-fg) 45%, transparent);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--pkg-danger) 8%, transparent);
+  background: var(--pkg-chip-danger-bg);
 }
 
 .error-banner {
@@ -576,9 +667,9 @@ body {
   gap: 8px;
   padding: 8px 9px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
-  background: var(--pkg-danger-soft);
-  color: var(--pkg-danger);
+  border: 1px solid color-mix(in srgb, var(--pkg-chip-danger-fg) 45%, transparent);
+  background: var(--pkg-chip-danger-bg);
+  color: var(--pkg-chip-danger-fg);
   font-size: calc(10.5px * var(--pkg-text-scale));
   line-height: 1.4;
   min-width: 0;
@@ -602,7 +693,6 @@ body {
 .error-banner-detail {
   font-family: var(--pkg-font-mono);
   font-size: calc(9.5px * var(--pkg-text-scale));
-  opacity: 0.9;
 }
 
 .retry-btn {
@@ -614,9 +704,9 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 2px 7px;
   border-radius: 5px;
-  border: var(--pkg-border-width) solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
+  border: var(--pkg-control-border-width) solid color-mix(in srgb, var(--pkg-chip-danger-fg) 40%, transparent);
   background: var(--pkg-surface-raised);
-  color: var(--pkg-danger);
+  color: var(--pkg-chip-danger-fg);
   font-family: var(--pkg-font-ui);
   font-size: var(--gotoo-font-size-xs, calc(10px * var(--pkg-text-scale)));
   line-height: 1.2;
@@ -627,7 +717,7 @@ body {
 }
 
 .retry-btn:hover {
-  background: color-mix(in srgb, var(--pkg-danger) 14%, var(--pkg-surface-raised));
+  background: var(--pkg-chip-danger-bg);
 }
 
 .app-shell.tier-icon-only .retry-btn {
@@ -699,9 +789,9 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 2px 7px;
   border-radius: 5px;
-  border: var(--pkg-border-width) solid var(--pkg-border);
-  background: var(--pkg-accent-soft);
-  color: var(--pkg-accent);
+  border: var(--pkg-control-border-width) solid var(--pkg-control-border);
+  background: var(--pkg-chip-accent-bg);
+  color: var(--pkg-chip-accent-fg);
   font-family: var(--pkg-font-ui);
   font-size: calc(10px * var(--pkg-text-scale));
   font-weight: 600;
@@ -711,7 +801,7 @@ body {
 }
 
 .toast-reveal-btn:hover {
-  background: color-mix(in srgb, var(--pkg-accent) 20%, transparent);
+  background: var(--pkg-chip-accent-bg);
 }
 
 .toast-dismiss-btn {
@@ -738,8 +828,8 @@ body {
 }
 
 .toast.is-error {
-  border: 1px solid color-mix(in srgb, var(--pkg-danger) 45%, transparent);
-  color: var(--pkg-danger);
+  border: 1px solid color-mix(in srgb, var(--pkg-chip-danger-fg) 45%, transparent);
+  color: var(--pkg-chip-danger-fg);
 }
 
 :root[data-gotoo-reduce-motion="true"] *,

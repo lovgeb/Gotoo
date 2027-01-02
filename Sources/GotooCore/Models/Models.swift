@@ -3418,6 +3418,24 @@ public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// How a saved server connection overrides global post-transfer checksum verification.
+public enum ServerChecksumVerificationOverride: String, CaseIterable, Codable, Hashable, Sendable {
+    case inherit
+    case enabled
+    case disabled
+
+    public var localizedTitle: String {
+        switch self {
+        case .inherit:
+            return GotooL10n.text("enum.serverChecksumOverride.inherit", defaultValue: "Inherit Global")
+        case .enabled:
+            return GotooL10n.text("enum.serverChecksumOverride.enabled", defaultValue: "Enabled")
+        case .disabled:
+            return GotooL10n.text("enum.serverChecksumOverride.disabled", defaultValue: "Disabled")
+        }
+    }
+}
+
 public enum ServerProxyMode: String, CaseIterable, Codable, Hashable, Sendable {
     case none
     case http
@@ -3710,6 +3728,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var webURL: String?
     public var webRootPath: String?
     public var conflictPolicyOverride: ConflictPolicyOption?
+    public var checksumVerificationOverride: ServerChecksumVerificationOverride
     public var transferMetadataOverrideMode: ServerTransferMetadataOverrideMode
     public var preserveTimestampsOverride: Bool?
     public var preservePermissionsOverride: Bool?
@@ -3908,6 +3927,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL: String? = nil,
         webRootPath: String? = nil,
         conflictPolicyOverride: ConflictPolicyOption? = nil,
+        checksumVerificationOverride: ServerChecksumVerificationOverride = .inherit,
         transferMetadataOverrideMode: ServerTransferMetadataOverrideMode = .inherit,
         preserveTimestampsOverride: Bool? = nil,
         preservePermissionsOverride: Bool? = nil,
@@ -3950,6 +3970,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.webURL = Self.normalizedWebURL(webURL)
         self.webRootPath = Self.normalizedWebRootPath(webRootPath)
         self.conflictPolicyOverride = conflictPolicyOverride
+        self.checksumVerificationOverride = checksumVerificationOverride
         self.transferMetadataOverrideMode = transferMetadataOverrideMode
         self.preserveTimestampsOverride = preserveTimestampsOverride
         self.preservePermissionsOverride = preservePermissionsOverride
@@ -4018,6 +4039,17 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         conflictPolicyOverride ?? globalDefault
     }
 
+    public func effectiveChecksumVerificationEnabled(globalDefault: Bool) -> Bool {
+        switch checksumVerificationOverride {
+        case .inherit:
+            return globalDefault
+        case .enabled:
+            return true
+        case .disabled:
+            return false
+        }
+    }
+
     public func effectiveTransferMetadataPolicy(
         global: TransferMetadataPolicy = TransferMetadataPolicy.currentGlobal()
     ) -> TransferMetadataPolicy {
@@ -4057,6 +4089,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
         webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
         conflictPolicyOverride = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .conflictPolicyOverride)
+        checksumVerificationOverride =
+            try c.decodeIfPresent(ServerChecksumVerificationOverride.self, forKey: .checksumVerificationOverride) ?? .inherit
         transferMetadataOverrideMode =
             try c.decodeIfPresent(ServerTransferMetadataOverrideMode.self, forKey: .transferMetadataOverrideMode) ?? .inherit
         preserveTimestampsOverride = try c.decodeIfPresent(Bool.self, forKey: .preserveTimestampsOverride)

@@ -199,6 +199,9 @@ public struct SearchQuery: Sendable {
     /// Returns `true` when at least one `/regex/` term failed to compile.
     public var hasRegexErrors: Bool { !regexErrors.isEmpty }
 
+    /// Unique regular expression patterns in this query that failed `NSRegularExpression` compilation.
+    public var invalidRegexPatterns: [String] { regexErrors.map(\.pattern) }
+
     internal var evaluationRootGroupForTesting: SearchRuleGroup {
         evaluationRootGroup
     }
@@ -413,6 +416,16 @@ public struct SearchQuery: Sendable {
             return evaluationCost(of: term)
         case .group(let sub):
             return 5 + sub.leafTermCount
+        }
+    }
+
+    /// Validates whether a regular expression pattern compiles with the same options used during search evaluation.
+    public static func validateRegexPattern(_ pattern: String) -> Bool {
+        do {
+            _ = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            return true
+        } catch {
+            return false
         }
     }
 

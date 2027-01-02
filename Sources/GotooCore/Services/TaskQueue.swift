@@ -247,6 +247,85 @@ public final class TaskQueue {
         }
     }
 
+    public enum ChecksumVerificationStatus: Equatable, Sendable {
+        case none
+        case verifying
+        case verified(algorithm: ChecksumAlgorithm)
+        case unverified(reason: String?)
+        case mismatch(algorithm: ChecksumAlgorithm, expected: String, actual: String)
+
+        public var badgeLabel: String? {
+            switch self {
+            case .none:
+                return nil
+            case .verifying:
+                return GotooL10n.text("taskQueue.checksum.badge.verifying", defaultValue: "Verifying…")
+            case .verified(let algorithm):
+                return String(
+                    format: GotooL10n.text("taskQueue.checksum.badge.verifiedFormat", defaultValue: "Verified · %@"),
+                    algorithm.displayName
+                )
+            case .unverified:
+                return GotooL10n.text("taskQueue.checksum.badge.unverified", defaultValue: "Unverified")
+            case .mismatch:
+                return GotooL10n.text("taskQueue.checksum.badge.mismatch", defaultValue: "Mismatch")
+            }
+        }
+
+        public var badgeSymbolName: String? {
+            switch self {
+            case .none:
+                return nil
+            case .verifying:
+                return "checkmark.shield"
+            case .verified:
+                return "checkmark.shield.fill"
+            case .unverified:
+                return "shield.slash"
+            case .mismatch:
+                return "exclamationmark.shield.fill"
+            }
+        }
+
+        public var badgeTooltip: String? {
+            switch self {
+            case .none:
+                return nil
+            case .verifying:
+                return GotooL10n.text(
+                    "taskQueue.checksum.tooltip.verifying",
+                    defaultValue: "Verifying file integrity against remote checksum…"
+                )
+            case .verified(let algorithm):
+                return String(
+                    format: GotooL10n.text(
+                        "taskQueue.checksum.tooltip.verifiedFormat",
+                        defaultValue: "Checksum verified using %@"
+                    ),
+                    algorithm.displayName
+                )
+            case .unverified(let reason):
+                if let reason, !reason.isEmpty {
+                    return reason
+                }
+                return GotooL10n.text(
+                    "taskQueue.checksum.tooltip.unverified",
+                    defaultValue: "Server does not expose protocol-native checksums"
+                )
+            case .mismatch(let algorithm, let expected, let actual):
+                return String(
+                    format: GotooL10n.text(
+                        "taskQueue.checksum.mismatchDetailFormat",
+                        defaultValue: "Checksum mismatch (%@) — expected %@, actual %@"
+                    ),
+                    algorithm.displayName,
+                    expected,
+                    actual
+                )
+            }
+        }
+    }
+
     public struct TaskErrorEntry: Codable, Sendable, Equatable, Identifiable {
         public let id: UUID
         public let itemName: String
@@ -469,6 +548,9 @@ public final class TaskQueue {
             var skippedItemCount: Int = 0
             var transferDescriptor: TransferDescriptor?
             var accumulator: TransferAccumulator?
+            var checksumVerificationStatus: ChecksumVerificationStatus = .none
+            var disableResumeOnNextRetry: Bool = false
+            var onStatusRefreshNeeded: (@Sendable () -> Void)?
         }
 
         private let lockedState = OSAllocatedUnfairLock(uncheckedState: LockedState())
@@ -551,6 +633,26 @@ public final class TaskQueue {
         public var accumulator: TransferAccumulator? {
             get { lockedState.withLockUnchecked { $0.accumulator } }
             set { lockedState.withLockUnchecked { $0.accumulator = newValue } }
+        }
+
+        public var checksumVerificationStatus: ChecksumVerificationStatus {
+            get { lockedState.withLockUnchecked { $0.checksumVerificationStatus } }
+            set { lockedState.withLockUnchecked { $0.checksumVerificationStatus = newValue } }
+        }
+
+        public var disableResumeOnNextRetry: Bool {
+            get { lockedState.withLockUnchecked { $0.disableResumeOnNextRetry } }
+            set { lockedState.withLockUnchecked { $0.disableResumeOnNextRetry = newValue } }
+        }
+
+        fileprivate var onStatusRefreshNeeded: (@Sendable () -> Void)? {
+            get { lockedState.withLockUnchecked { $0.onStatusRefreshNeeded } }
+            set { lockedState.withLockUnchecked { $0.onStatusRefreshNeeded = newValue } }
+        }
+
+        public func notifyStatusChanged() {
+            let callback = onStatusRefreshNeeded
+            callback?()
         }
 
         public var canRetry: Bool {
@@ -646,6 +748,7 @@ public final class TaskQueue {
                 state.failedSourceURLs = []
                 state.stagedErrorEntries = []
                 state.accumulator = nil
+                state.onStatusRefreshNeeded = nil
                 return old
             }
             _ = released
@@ -684,6 +787,9 @@ public final class TaskQueue {
             switch state {
             case .waiting: return "等待中"
             case .running:
+                if checksumVerificationStatus == .verifying {
+                    return GotooL10n.text("taskQueue.checksum.state.verifying", defaultValue: "Verifying checksum…")
+                }
                 return bytesTotal > 0 ? transferSummary : detailText
             case .paused:
                 return bytesTotal > 0 ? "已暂停 · \(transferSummary)" : "已暂停"
@@ -1820,6 +1926,11 @@ public final class TaskQueue {
         task.accumulator = accumulator
         task.activeDurationSeconds = nil
         task.etaSeconds = nil
+        task.onStatusRefreshNeeded = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.emitChange()
+            }
+        }
 
         if let asyncClosure = task.asyncWorkClosure {
             runningCount += 1
@@ -1885,18 +1996,21 @@ public final class TaskQueue {
         task.pauseHook = nil
         task.resumeHook = nil
         task.accumulator = nil
+        task.onStatusRefreshNeeded = nil
         task.isPaused = false
         task.etaSeconds = nil
         task.finishedAt = now
 
         if task.isCancelled {
             cancelPendingAutoRetry(for: task.id)
+            task.checksumVerificationStatus = .none
             task.state = .cancelled
             task.detailText = "已取消"
         } else {
             switch result {
             case .success:
                 cancelPendingAutoRetry(for: task.id)
+                task.disableResumeOnNextRetry = false
                 task.progress = 1
                 task.state = .finished
                 let skipped = task.skippedItemCount
@@ -1953,6 +2067,9 @@ public final class TaskQueue {
                     task.errorEntries = [TaskErrorEntry(itemName: task.title, sourcePath: nil, message: err.message, timestamp: now)]
                 }
                 task.stagedErrorEntries = []
+                if task.disableResumeOnNextRetry {
+                    task.persistedSpec?.resumeExisting = false
+                }
                 task.state = .failed(err.message)
                 task.detailText = err.message
                 let scheduledAutoRetry = scheduleAutoRetryIfEligible(for: task, errorMessage: err.message)
@@ -2357,9 +2474,11 @@ public final class TaskQueue {
                 return .failure(FileOpError(message: GotooL10n.text("taskQueue.error.missingRemoteSource", defaultValue: "Remote source path is missing.")))
             }
             let localDest = URL(fileURLWithPath: spec.destinationPath)
+            let effectiveResume = spec.resumeExisting && !spec.isRemoteDirectory && !taskItem.disableResumeOnNextRetry
+            let downloadResult: OpResult
             switch config.kind {
             case .webdav:
-                return await NetworkService.downloadWebDAVStreamingAsync(
+                downloadResult = await NetworkService.downloadWebDAVStreamingAsync(
                     config: config,
                     remotePath: remotePath,
                     password: password,
@@ -2371,7 +2490,7 @@ public final class TaskQueue {
                     }
                 )
             case .sftp:
-                return await BlockingIOExecutor.run(qos: .userInitiated) {
+                downloadResult = await BlockingIOExecutor.run(qos: .userInitiated) {
                     NetworkService.downloadSFTP(
                         config: config,
                         remotePath: remotePath,
@@ -2379,7 +2498,7 @@ public final class TaskQueue {
                         isDirectory: spec.isRemoteDirectory,
                         password: password,
                         tailscaleRoute: tailscaleRoute,
-                        resumeExisting: spec.resumeExisting && !spec.isRemoteDirectory,
+                        resumeExisting: effectiveResume,
                         isCancelled: { taskItem.isCancelled },
                         isPaused: { taskItem.isPaused },
                         waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -2391,7 +2510,7 @@ public final class TaskQueue {
                 }
             case .ftp:
                 if spec.isRemoteDirectory {
-                    return await NetworkService.downloadFTPDirectory(
+                    downloadResult = await NetworkService.downloadFTPDirectory(
                         config: config,
                         remotePath: remotePath,
                         to: localDest,
@@ -2405,23 +2524,24 @@ public final class TaskQueue {
                             taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                         }
                     )
-                }
-                return await BlockingIOExecutor.run(qos: .userInitiated) {
-                    NetworkService.downloadFTP(
-                        config: config,
-                        remotePath: remotePath,
-                        to: localDest,
-                        password: password,
-                        tailscaleRoute: tailscaleRoute,
-                        resumeExisting: spec.resumeExisting,
-                        isCancelled: { taskItem.isCancelled },
-                        isPaused: { taskItem.isPaused },
-                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                        onProgress: report,
-                        onProcessCreated: { proc in
-                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                        }
-                    )
+                } else {
+                    downloadResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+                        NetworkService.downloadFTP(
+                            config: config,
+                            remotePath: remotePath,
+                            to: localDest,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            resumeExisting: effectiveResume,
+                            isCancelled: { taskItem.isCancelled },
+                            isPaused: { taskItem.isPaused },
+                            waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                            onProgress: report,
+                            onProcessCreated: { proc in
+                                taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                            }
+                        )
+                    }
                 }
             case .s3:
                 return await NetworkService.downloadS3(
@@ -2446,6 +2566,21 @@ public final class TaskQueue {
                             defaultValue: "Remote download is not supported for this protocol"
                         )))
             }
+            guard case .success = downloadResult else {
+                return downloadResult
+            }
+            let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
+                TransferChecksumVerifier.collectVerificationItems(localURL: localDest, remotePath: remotePath)
+            }
+            return await TransferChecksumVerifier.verify(
+                items: verifyItems,
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                direction: .download,
+                taskItem: taskItem,
+                cancellationMessage: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+            )
         }
 
         // Server upload
@@ -2454,8 +2589,10 @@ public final class TaskQueue {
             return .failure(FileOpError(message: GotooL10n.text("taskQueue.error.missingSourcePaths", defaultValue: "Source file paths are missing.")))
         }
         let remoteParent = spec.remoteDestinationPath ?? config.basePath
+        let effectiveUploadResume = spec.resumeExisting && !taskItem.disableResumeOnNextRetry
         var failures: [String] = []
         var entries: [TaskErrorEntry] = []
+        var uploadedPairs: [(localURL: URL, remotePath: String)] = []
         for (idx, localURL) in localURLs.enumerated() {
             if !(await taskItem.pauseGate.waitIfPausedAsync()) || taskItem.isCancelled {
                 return .failure(FileOpError(message: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")))
@@ -2486,7 +2623,7 @@ public final class TaskQueue {
                         remotePath: targetRemotePath,
                         password: password,
                         tailscaleRoute: tailscaleRoute,
-                        resumeExisting: spec.resumeExisting,
+                        resumeExisting: effectiveUploadResume,
                         isCancelled: { taskItem.isCancelled },
                         isPaused: { taskItem.isPaused },
                         waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -2516,7 +2653,7 @@ public final class TaskQueue {
                         remotePath: targetRemotePath,
                         password: password,
                         tailscaleRoute: tailscaleRoute,
-                        resumeExisting: spec.resumeExisting,
+                        resumeExisting: effectiveUploadResume,
                         isCancelled: { taskItem.isCancelled },
                         isPaused: { taskItem.isPaused },
                         waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
@@ -2552,10 +2689,32 @@ public final class TaskQueue {
             if case .failure(let err) = res {
                 failures.append("\(localURL.lastPathComponent): \(err.message)")
                 entries.append(TaskErrorEntry(itemName: localURL.lastPathComponent, sourcePath: localURL.path, message: err.message))
+            } else {
+                uploadedPairs.append((localURL: localURL, remotePath: targetRemotePath))
             }
         }
         taskItem.stagedErrorEntries = entries
-        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+        guard failures.isEmpty else {
+            return .failure(FileOpError(message: failures.joined(separator: "\n")))
+        }
+        if TransferChecksumVerifier.shouldVerify(config: config), !uploadedPairs.isEmpty {
+            let pairsSnapshot = uploadedPairs
+            let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
+                pairsSnapshot.flatMap {
+                    TransferChecksumVerifier.collectVerificationItems(localURL: $0.localURL, remotePath: $0.remotePath)
+                }
+            }
+            return await TransferChecksumVerifier.verify(
+                items: verifyItems,
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                direction: .upload,
+                taskItem: taskItem,
+                cancellationMessage: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+            )
+        }
+        return .success(())
     }
 
     public nonisolated static func retryDelay(attempt: Int, baseDelaySeconds: Double) -> TimeInterval {
@@ -2616,7 +2775,9 @@ public final class TaskQueue {
             "ssl handshake",
             "transport endpoint",
             "socket",
-            // Localized transient network keywords (timeout, reset, disconnect, network, temporary, retry, unreachable, rate limit)
+            "checksum mismatch",
+            // Localized transient network / integrity keywords (timeout, reset, disconnect,
+            // network, temporary, retry, unreachable, rate limit, checksum mismatch)
             "\u{8D85}\u{65F6}",
             "\u{8FDE}\u{63A5}\u{91CD}\u{7F6E}",
             "\u{8FDE}\u{63A5}\u{4E2D}\u{65AD}",
@@ -2628,6 +2789,7 @@ public final class TaskQueue {
             "\u{4E0D}\u{53EF}\u{8FBE}",
             "\u{9650}\u{6D41}",
             "\u{9891}\u{7387}\u{9650}\u{5236}",
+            "\u{6821}\u{9A8C}\u{548C}\u{4E0D}\u{5339}\u{914D}",
         ]
         return transientIndicators.contains(where: { lower.contains($0) })
     }
@@ -2638,7 +2800,13 @@ public final class TaskQueue {
         guard task.isRemoteTransfer || task.kind == .download || task.kind == .upload else { return false }
         guard task.canRetry, !task.isCancelled else { return false }
         guard autoRetryMaxAttempts > 0, task.retryCount < autoRetryMaxAttempts else { return false }
-        guard Self.isTransientRemoteError(errorMessage) else { return false }
+        let isChecksumMismatch: Bool
+        if case .mismatch = task.checksumVerificationStatus {
+            isChecksumMismatch = true
+        } else {
+            isChecksumMismatch = false
+        }
+        guard isChecksumMismatch || Self.isTransientRemoteError(errorMessage) else { return false }
 
         let nextAttempt = task.retryCount + 1
         let maxAttempts = autoRetryMaxAttempts
@@ -2789,6 +2957,7 @@ public final class TaskQueue {
         task.completedPairs = []
         task.replacedTrashPairs = []
         task.failedSourceURLs = []
+        task.checksumVerificationStatus = .none
         task.detailText = "等待重试"
         task.state = .waiting
         prepareExecutionClosures(for: task, overrideLocalURLs: retryURLs.isEmpty ? nil : retryURLs)
@@ -3049,6 +3218,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         let state: TaskQueue.State
         let canRetry: Bool
         let isPendingAutoRetry: Bool
+        let checksumVerificationStatus: TaskQueue.ChecksumVerificationStatus
 
         init(task: TaskQueue.TaskItem) {
             self.id = task.id
@@ -3061,6 +3231,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             self.state = task.state
             self.canRetry = task.canRetry
             self.isPendingAutoRetry = task.isPendingAutoRetry
+            self.checksumVerificationStatus = task.checksumVerificationStatus
         }
 
         private var textColorGroup: Int {
@@ -3093,7 +3264,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             if etaText != other.etaText || colorChanged {
                 changed.insert("eta")
             }
-            if stateText != other.stateText || colorChanged {
+            if stateText != other.stateText || colorChanged || checksumVerificationStatus != other.checksumVerificationStatus {
                 changed.insert("state")
             }
             if durationText != other.durationText || colorChanged {
@@ -3282,6 +3453,15 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     public var tableRowHeightForTesting: CGFloat { table.rowHeight }
     public var isCopyFeedbackVisibleForTesting: Bool { !copyFeedbackLabel.isHidden }
     public var copyFeedbackTextForTesting: String { copyFeedbackLabel.stringValue }
+    public func stateBadgeTextForTesting(atRow row: Int) -> String? {
+        flushScheduledRefreshIfNeeded()
+        guard let colIdx = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "state" }),
+            let cell = tableView(table, viewFor: table.tableColumns[colIdx], row: row) as? TaskStateCellView
+        else {
+            return nil
+        }
+        return cell.verificationBadgeTextForTesting
+    }
     public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
     public var footerButtonTitlesForTesting: [String] {
         [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearFailedButton, clearButton]
@@ -3413,7 +3593,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             ("title", GotooL10n.text("taskQueue.column.title", defaultValue: "Task"), 206),
             ("progress", GotooL10n.text("taskQueue.column.progress", defaultValue: "Progress"), 104),
             ("eta", GotooL10n.text("taskQueue.column.eta", defaultValue: "ETA"), 76),
-            ("state", GotooL10n.text("taskQueue.column.state", defaultValue: "Status"), 138),
+            ("state", GotooL10n.text("taskQueue.column.state", defaultValue: "Status"), 156),
             ("time", GotooL10n.text("taskQueue.column.duration", defaultValue: "Duration"), 60),
             ("action", GotooL10n.text("taskQueue.column.action", defaultValue: "Actions"), 76),
         ]
@@ -4387,6 +4567,32 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
             return cell
         }
 
+        if colID == "state" {
+            let cellID = NSUserInterfaceItemIdentifier("task-state")
+            let cell: TaskStateCellView
+            if let reused = tableView.makeView(withIdentifier: cellID, owner: nil) as? TaskStateCellView {
+                cell = reused
+            } else {
+                cell = TaskStateCellView(frame: .zero)
+                cell.identifier = cellID
+            }
+            let textColor: NSColor
+            switch task.state {
+            case .failed: textColor = theme.danger
+            case .finished: textColor = theme.inkTertiary
+            case .cancelled, .paused: textColor = theme.warning
+            default: textColor = theme.inkPrimary
+            }
+            cell.configure(
+                stateText: task.stateText,
+                textColor: textColor,
+                taskState: task.state,
+                verificationStatus: task.checksumVerificationStatus,
+                theme: theme
+            )
+            return cell
+        }
+
         let cellID = NSUserInterfaceItemIdentifier("task-\(colID)")
         let cell: NSTableCellView
         if let reused = tableView.makeView(withIdentifier: cellID, owner: nil) as? NSTableCellView {
@@ -4527,5 +4733,180 @@ private final class LockedBandwidthLimits: Sendable {
 
     func setDownload(_ value: Int) {
         state.withLock { $0.downloadKBps = max(0, value) }
+    }
+}
+
+private final class ChecksumStatusBadgeView: NSView {
+    private let iconView: GotooCenteredSymbolView
+    private let label: NSTextField
+    private let contentStack: NSStackView
+    private var heightConstraint: NSLayoutConstraint?
+
+    var badgeText: String {
+        label.stringValue
+    }
+
+    override init(frame frameRect: NSRect) {
+        iconView = GotooCenteredSymbolView(
+            symbol: "checkmark.shield",
+            pointSize: 10,
+            weight: .semibold,
+            tintColor: .secondaryLabelColor
+        )
+        label = NSTextField.gotooOpticallyCenteredLabel(
+            "",
+            font: DesignTokens.fontMicro(10),
+            alignment: .left,
+            lineBreakMode: .byTruncatingTail
+        )
+        contentStack = NSStackView(views: [iconView, label])
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.setContentHuggingPriority(.required, for: .horizontal)
+
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.spacing = 4
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentStack)
+
+        let badgeHeight = max(18, ceil(DesignTokens.scaledDimension(18)))
+        let hConstraint = heightAnchor.constraint(equalToConstant: badgeHeight)
+        heightConstraint = hConstraint
+
+        NSLayoutConstraint.activate([
+            hConstraint,
+            iconView.widthAnchor.constraint(equalToConstant: 12),
+            iconView.heightAnchor.constraint(equalTo: heightAnchor),
+            label.heightAnchor.constraint(equalTo: heightAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(status: TaskQueue.ChecksumVerificationStatus, theme: ResolvedTheme) {
+        guard let title = status.badgeLabel, let symbol = status.badgeSymbolName else {
+            isHidden = true
+            label.stringValue = ""
+            toolTip = nil
+            return
+        }
+
+        isHidden = false
+        let badgeHeight = max(18, ceil(DesignTokens.scaledDimension(18)))
+        heightConstraint?.constant = badgeHeight
+        label.font = DesignTokens.fontMicro(10)
+        label.stringValue = title
+        iconView.symbolName = symbol
+        iconView.pointSize = max(9.5, DesignTokens.scaledDimension(10))
+        toolTip = status.badgeTooltip
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(title)
+
+        let fillColor: NSColor
+        let foregroundColor: NSColor
+        let borderColor: NSColor
+        switch status {
+        case .none:
+            return
+        case .verifying:
+            fillColor = theme.accentSoft
+            foregroundColor = theme.accent
+            borderColor = theme.accent.withAlphaComponent(theme.isIncreasedContrast ? 0.65 : 0.25)
+        case .verified:
+            fillColor = theme.success.withAlphaComponent(theme.isDark ? 0.18 : 0.13)
+            foregroundColor = theme.success
+            borderColor = theme.success.withAlphaComponent(theme.isIncreasedContrast ? 0.65 : 0.25)
+        case .unverified:
+            fillColor = theme.controlBg
+            foregroundColor = theme.inkSecondary
+            borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.controlBorder
+        case .mismatch:
+            fillColor = theme.danger.withAlphaComponent(theme.isDark ? 0.18 : 0.13)
+            foregroundColor = theme.danger
+            borderColor = theme.danger.withAlphaComponent(theme.isIncreasedContrast ? 0.7 : 0.3)
+        }
+
+        iconView.tintColor = foregroundColor
+        label.textColor = foregroundColor
+        layer?.backgroundColor = fillColor.cgColor
+        layer?.cornerRadius = badgeHeight / 2
+        layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        layer?.borderColor = borderColor.cgColor
+    }
+}
+
+private final class TaskStateCellView: NSTableCellView {
+    private let statusLabel: NSTextField
+    private let badgeView = ChecksumStatusBadgeView(frame: .zero)
+    private let stackView: NSStackView
+
+    var verificationBadgeTextForTesting: String? {
+        badgeView.isHidden ? nil : badgeView.badgeText
+    }
+
+    override init(frame frameRect: NSRect) {
+        statusLabel = NSTextField.gotooOpticallyCenteredLabel(
+            "",
+            font: DesignTokens.fontSmall(),
+            alignment: .left,
+            lineBreakMode: .byTruncatingMiddle
+        )
+        stackView = NSStackView(views: [statusLabel, badgeView])
+        super.init(frame: frameRect)
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        badgeView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badgeView.setContentHuggingPriority(.required, for: .horizontal)
+
+        stackView.orientation = .horizontal
+        stackView.alignment = .centerY
+        stackView.spacing = 6
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stackView)
+        textField = statusLabel
+
+        NSLayoutConstraint.activate([
+            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            stackView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+            stackView.topAnchor.constraint(equalTo: topAnchor),
+            stackView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            statusLabel.heightAnchor.constraint(equalTo: heightAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(
+        stateText: String,
+        textColor: NSColor,
+        taskState: TaskQueue.State,
+        verificationStatus: TaskQueue.ChecksumVerificationStatus,
+        theme: ResolvedTheme
+    ) {
+        statusLabel.font = DesignTokens.fontSmall()
+        statusLabel.stringValue = stateText
+        statusLabel.textColor = textColor
+        badgeView.configure(status: verificationStatus, theme: theme)
+
+        let showOnlyBadge: Bool
+        if case .running = taskState, verificationStatus == .verifying {
+            showOnlyBadge = true
+        } else {
+            showOnlyBadge = false
+        }
+        statusLabel.isHidden = showOnlyBadge
     }
 }
