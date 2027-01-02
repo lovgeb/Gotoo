@@ -3046,12 +3046,13 @@ public enum MatchSelectMode: String, CaseIterable, Sendable {
 }
 
 @MainActor
-public final class MatchSelectWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+public final class MatchSelectWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public static let recentPatternsDefaultsKey = "Gotoo.MatchSelect.RecentPatterns"
     public static let maxRecentPatterns = 15
 
     public var onApplySelection: ((SearchQuery, MatchSelectMode) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var selectedMode: MatchSelectMode
     private let entries: [FileEntry]
     private let defaults: UserDefaults
@@ -3070,6 +3071,13 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     private let cancelBtn: GotooPillButton
     private let okBtn: GotooPillButton
     private var secondaryLabels: [NSTextField] = []
+
+    internal var queryFieldForTesting: GotooCapsuleTextField { queryField }
+    internal var kindPopUpForTesting: GotooPopUpButton { kindPopUp }
+    internal var recentPopUpForTesting: GotooPopUpButton { recentPopUp }
+    internal var matchCountLabelForTesting: NSTextField { matchCountLabel }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
+    internal var okBtnForTesting: GotooPillButton { okBtn }
 
     private var formCardTopConstraint: NSLayoutConstraint?
     private var formCardBottomConstraint: NSLayoutConstraint?
@@ -3127,11 +3135,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             font: DesignTokens.fontSmall(11.5),
             alignment: .left
         )
-        self.matchCountLabel = NSTextField.gotooOpticallyCenteredLabel(
-            "",
-            font: DesignTokens.fontSmall(11),
-            alignment: .left
-        )
+        self.matchCountLabel = NSTextField(wrappingLabelWithString: "")
         self.cancelBtn = GotooPillButton(
             title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
             style: .neutral
@@ -3150,10 +3154,11 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         win.title = initialMode.windowTitle
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
         buildUI()
-        reloadRecentPatterns()
+        reloadRecentPatterns(rebuildLoop: false)
         updateModeUI()
-        updateLiveMatchCount()
+        updateLiveMatchCount(announce: false)
         registerForThemeUpdates()
         applyTheme()
         rebuildKeyViewLoop()
@@ -3244,7 +3249,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         let modeH = GotooScaledSheetLayout.controlHeight(26)
         let fieldH = GotooScaledSheetLayout.controlHeight(28)
         let popUpH = GotooScaledSheetLayout.controlHeight(26)
-        let countH = GotooScaledSheetLayout.singleLineHeight(for: countFont, minimum: 16)
+        let countMinH = GotooScaledSheetLayout.singleLineHeight(for: countFont, minimum: 16)
         let btnH = GotooScaledSheetLayout.controlHeight(28)
         let cardTop = GotooScaledSheetLayout.rowSpacing(16)
         let cardPad = GotooScaledSheetLayout.rowSpacing(12)
@@ -3262,8 +3267,8 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         let maxLblW = max(modeLblW, max(kindLblW, recentLblW))
         let modeCtrlW = ceil(modeControl.intrinsicContentSize.width)
         let desiredPopMinW = max(
-            GotooScaledSheetLayout.textHeight(224),
-            max(ceil(kindPopUp.intrinsicContentSize.width), ceil(recentPopUp.intrinsicContentSize.width))
+            GotooScaledSheetLayout.popUpWidth(for: kindPopUp, minimum: 224),
+            GotooScaledSheetLayout.popUpWidth(for: recentPopUp, minimum: 224)
         )
         let desiredW = max(
             GotooScaledSheetLayout.textHeight(492),
@@ -3279,11 +3284,18 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         )
         let innerCardW = max(160, widthBounded.width - 32 - 24)
         hintLabel.preferredMaxLayoutWidth = innerCardW
+        matchCountLabel.preferredMaxLayoutWidth = innerCardW
         let hintH = GotooScaledSheetLayout.wrappingTextHeight(
             for: hintLabel.stringValue,
             font: hintFont,
             width: innerCardW,
             minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+        )
+        let countH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: matchCountLabel.stringValue,
+            font: countFont,
+            width: innerCardW,
+            minimum: countMinH
         )
         let labelH = GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18)
         let modeRowH = max(modeH, labelH)
@@ -3326,7 +3338,9 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         cancelBtnMinWidthConstraint?.constant = cancelMinW
 
         GotooScaledSheetLayout.applyContentSize(bounded, to: win)
-        hintLabel.preferredMaxLayoutWidth = max(160, content.bounds.width - 32 - 24)
+        let finalInnerCardW = max(160, content.bounds.width - 32 - 24)
+        hintLabel.preferredMaxLayoutWidth = finalInnerCardW
+        matchCountLabel.preferredMaxLayoutWidth = finalInnerCardW
         modeLabel.invalidateIntrinsicContentSize()
         hintLabel.invalidateIntrinsicContentSize()
         kindLabel.invalidateIntrinsicContentSize()
@@ -3431,7 +3445,9 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         GotooAccessibilityHelpers.associateLabel(recentLabel, with: recentPopUp)
         content.addSubview(recentPopUp)
 
+        matchCountLabel.font = DesignTokens.fontSmall(11)
         matchCountLabel.textColor = theme.inkTertiary
+        matchCountLabel.alignment = .left
         matchCountLabel.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(matchCountLabel)
 
@@ -3566,18 +3582,32 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         content.layoutSubtreeIfNeeded()
     }
 
-    private func reloadRecentPatterns() {
-        recentPatterns = Self.loadRecentPatterns(from: defaults)
-        if recentPatterns.isEmpty {
-            recentPopUp.setItems(
-                [GotooL10n.text("fileTools.matchSelect.recentEmpty", defaultValue: "No Recent Patterns")],
-                selectedIndex: 0
+    internal func reloadRecentPatternsForTesting() {
+        reloadRecentPatterns(rebuildLoop: true)
+    }
+
+    private func reloadRecentPatterns(rebuildLoop: Bool = true) {
+        let updateRecent = {
+            self.recentPatterns = Self.loadRecentPatterns(from: self.defaults)
+            if self.recentPatterns.isEmpty {
+                self.recentPopUp.setItems(
+                    [GotooL10n.text("fileTools.matchSelect.recentEmpty", defaultValue: "No Recent Patterns")],
+                    selectedIndex: 0
+                )
+                self.recentPopUp.isEnabled = false
+            } else {
+                let placeholder = GotooL10n.text("fileTools.matchSelect.recentPlaceholder", defaultValue: "Choose a recent pattern…")
+                self.recentPopUp.setItems([placeholder] + self.recentPatterns, selectedIndex: 0)
+                self.recentPopUp.isEnabled = true
+            }
+        }
+        if rebuildLoop {
+            performFocusPreservingMutation(
+                fallbackFirstResponders: [queryField.textField, kindPopUp],
+                updateRecent
             )
-            recentPopUp.isEnabled = false
         } else {
-            let placeholder = GotooL10n.text("fileTools.matchSelect.recentPlaceholder", defaultValue: "Choose a recent pattern…")
-            recentPopUp.setItems([placeholder] + recentPatterns, selectedIndex: 0)
-            recentPopUp.isEnabled = true
+            updateRecent()
         }
     }
 
@@ -3602,25 +3632,41 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    private func updateLiveMatchCount() {
+    private func updateLiveMatchCount(announce: Bool = true) {
         let raw = currentRawQuery()
         let query = SearchQuery(rawQuery: raw)
+        let statusText: String
         if query.isEmpty {
-            matchCountLabel.stringValue = GotooL10n.text(
+            statusText = GotooL10n.text(
                 "fileTools.matchSelect.liveCountEmpty",
                 defaultValue: "Enter a pattern or choose a type to preview matches"
             )
-            return
+        } else {
+            let matched = Self.matchedURLs(for: query, in: entries)
+            statusText = String(
+                format: GotooL10n.text(
+                    "fileTools.matchSelect.liveCountFormat",
+                    defaultValue: "%lld of %lld items match"
+                ),
+                Int64(matched.count),
+                Int64(entries.count)
+            )
         }
-        let matched = Self.matchedURLs(for: query, in: entries)
-        matchCountLabel.stringValue = String(
-            format: GotooL10n.text(
-                "fileTools.matchSelect.liveCountFormat",
-                defaultValue: "%lld of %lld items match"
-            ),
-            Int64(matched.count),
-            Int64(entries.count)
+        matchCountLabel.setAccessibleStatus(
+            statusText,
+            priority: .medium,
+            channel: .fileTools,
+            service: announcementService,
+            element: window,
+            announce: announce
         )
+        if announce {
+            applyTextScale()
+        }
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
     }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
@@ -7804,6 +7850,11 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
 
     internal var visibleScreenFrameOverrideForTesting: NSRect?
     internal var formCardForTesting: GotooCardView { formCard }
+    internal var formScrollViewForTesting: NSScrollView { formScrollView }
+    internal var formDocumentViewForTesting: NSView { formDocumentView }
+    internal var sourceLabelForTesting: NSTextField { sourceLabel }
+    internal var sourceValueLabelForTesting: NSTextField { sourceValueLabel }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
 
     private var formLabels: [NSTextField] {
         [sourceLabel, modeLabel, sizeLabel, destinationLabel]
@@ -7916,8 +7967,14 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         validationErrorLabel.alignment = .left
         validationErrorLabel.isHidden = true
 
+        GotooAccessibilityHelpers.associateLabel(sourceLabel, with: sourceValueLabel)
         GotooAccessibilityHelpers.associateLabel(modeLabel, with: modePopUp)
         GotooAccessibilityHelpers.associateLabel(sizeLabel, with: presetPopUp)
+        GotooAccessibilityHelpers.associateLabel(
+            sizeLabel,
+            with: unitPopUp,
+            fallbackLabel: GotooL10n.text("fileTools.split.unitA11yLabel", defaultValue: "Part Size Unit")
+        )
         GotooAccessibilityHelpers.associateLabel(destinationLabel, with: destinationField)
 
         for v: NSView in [
@@ -8017,27 +8074,50 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
 
     private func updateDynamicControls(rebuildLoop: Bool = true) {
         let mode = selectedMode
-        presetPopUp.isHidden = mode != .preset
-        customSizeField.isHidden = mode != .customSize
-        unitPopUp.isHidden = mode != .customSize
-        partCountField.isHidden = mode != .partCount
-
+        let activeControl: NSView
         switch mode {
         case .preset:
-            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.preset", defaultValue: "Preset")
-            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: presetPopUp)
+            activeControl = presetPopUp
         case .customSize:
-            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.customSize", defaultValue: "Part Size")
-            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: customSizeField)
+            activeControl = customSizeField.textField
         case .partCount:
-            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.partCount", defaultValue: "Parts")
-            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: partCountField)
+            activeControl = partCountField.textField
         }
 
-        refreshPlanSummary()
-        applyTextScale()
+        let applyModeMutation = {
+            self.presetPopUp.isHidden = mode != .preset
+            self.customSizeField.isHidden = mode != .customSize
+            self.unitPopUp.isHidden = mode != .customSize
+            self.partCountField.isHidden = mode != .partCount
+
+            switch mode {
+            case .preset:
+                self.sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.preset", defaultValue: "Preset")
+                GotooAccessibilityHelpers.associateLabel(self.sizeLabel, with: self.presetPopUp)
+            case .customSize:
+                self.sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.customSize", defaultValue: "Part Size")
+                GotooAccessibilityHelpers.associateLabel(self.sizeLabel, with: self.customSizeField)
+                GotooAccessibilityHelpers.associateLabel(
+                    self.sizeLabel,
+                    with: self.unitPopUp,
+                    fallbackLabel: GotooL10n.text("fileTools.split.unitA11yLabel", defaultValue: "Part Size Unit")
+                )
+            case .partCount:
+                self.sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.partCount", defaultValue: "Parts")
+                GotooAccessibilityHelpers.associateLabel(self.sizeLabel, with: self.partCountField)
+            }
+
+            self.refreshPlanSummary()
+            self.applyTextScale()
+        }
+
         if rebuildLoop {
-            rebuildKeyViewLoop()
+            performFocusPreservingMutation(
+                fallbackFirstResponders: [activeControl, modePopUp],
+                applyModeMutation
+            )
+        } else {
+            applyModeMutation()
         }
     }
 
@@ -8214,7 +8294,23 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         let showSummary = !summaryLabel.stringValue.isEmpty
         let showError = !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty
 
-        let desiredW = max(GotooScaledSheetLayout.textHeight(492), fieldX + 260 + docPadR + 36)
+        let desiredModePopW = GotooScaledSheetLayout.popUpWidth(for: modePopUp, minimum: 220)
+        let desiredPresetPopW = GotooScaledSheetLayout.popUpWidth(for: presetPopUp, minimum: 220)
+        let desiredUnitPopW = GotooScaledSheetLayout.popUpWidth(for: unitPopUp, minimum: 78)
+        let desiredCustomRowW =
+            GotooScaledSheetLayout.numericFieldWidth(
+                base: 140,
+                sampleText: customSizeField.stringValue.isEmpty ? "10000" : customSizeField.stringValue
+            ) + 8 + desiredUnitPopW
+        let desiredPartCountW = GotooScaledSheetLayout.numericFieldWidth(
+            base: 120,
+            sampleText: partCountField.stringValue.isEmpty ? "1000" : partCountField.stringValue
+        )
+        let minFieldRowW = max(260, max(desiredModePopW, max(desiredPresetPopW, max(desiredCustomRowW, desiredPartCountW))))
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(492),
+            max(fieldX + minFieldRowW + docPadR + 36, 32 + cancelW + 8 + okW)
+        )
         let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
 
         let previewFieldW = max(180, desiredW - 34 - fieldX - docPadR)
@@ -8263,16 +8359,32 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         y += fieldH + rowGap
 
         modeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
-        modePopUp.frame = NSRect(x: fieldX, y: y, width: min(fieldW, 220), height: fieldH)
+        let modePopW = GotooScaledSheetLayout.popUpWidth(for: modePopUp, minimum: 220, availableWidth: fieldW)
+        modePopUp.frame = NSRect(x: fieldX, y: y, width: modePopW, height: fieldH)
         y += fieldH + rowGap
 
         sizeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
-        presetPopUp.frame = NSRect(x: fieldX, y: y, width: min(fieldW, 220), height: fieldH)
-        let unitW: CGFloat = 78
-        let customW = max(90, min(140, fieldW - unitW - 8))
+        let presetPopW = GotooScaledSheetLayout.popUpWidth(for: presetPopUp, minimum: 220, availableWidth: fieldW)
+        presetPopUp.frame = NSRect(x: fieldX, y: y, width: presetPopW, height: fieldH)
+        let minCustomFieldW = GotooScaledSheetLayout.numericFieldWidth(base: 90, availableWidth: max(DesignTokens.minPointerTargetSize, fieldW * 0.5))
+        let unitW = GotooScaledSheetLayout.popUpWidth(
+            for: unitPopUp,
+            minimum: 78,
+            availableWidth: max(DesignTokens.minPointerTargetSize, fieldW - minCustomFieldW - 8)
+        )
+        let customW = GotooScaledSheetLayout.numericFieldWidth(
+            base: 140,
+            availableWidth: max(DesignTokens.minPointerTargetSize, fieldW - unitW - 8),
+            sampleText: customSizeField.stringValue.isEmpty ? "10000" : customSizeField.stringValue
+        )
         customSizeField.frame = NSRect(x: fieldX, y: y, width: customW, height: fieldH)
         unitPopUp.frame = NSRect(x: customSizeField.frame.maxX + 8, y: y, width: unitW, height: fieldH)
-        partCountField.frame = NSRect(x: fieldX, y: y, width: min(120, fieldW), height: fieldH)
+        let partCountW = GotooScaledSheetLayout.numericFieldWidth(
+            base: 120,
+            availableWidth: fieldW,
+            sampleText: partCountField.stringValue.isEmpty ? "1000" : partCountField.stringValue
+        )
+        partCountField.frame = NSRect(x: fieldX, y: y, width: partCountW, height: fieldH)
         y += fieldH + rowGap
 
         destinationLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
@@ -8398,6 +8510,8 @@ public final class CombineFilesWindowController:
     )
 
     private let formCard = GotooCardView(frame: .zero)
+    private let formScrollView = NSScrollView(frame: .zero)
+    private let formDocumentView = FlippedView(frame: .zero)
     private let outputNameLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("fileTools.combine.label.outputName", defaultValue: "Output Name"),
         font: DesignTokens.fontSmall(11.5),
@@ -8451,6 +8565,15 @@ public final class CombineFilesWindowController:
 
     internal var visibleScreenFrameOverrideForTesting: NSRect?
     internal var formCardForTesting: GotooCardView { formCard }
+    internal var formScrollViewForTesting: NSScrollView { formScrollView }
+    internal var formDocumentViewForTesting: NSView { formDocumentView }
+    internal var crcLabelForTesting: NSTextField { crcLabel }
+    internal var crcStatusLabelForTesting: NSTextField { crcStatusLabel }
+    internal var moveUpBtnForTesting: GotooPillButton { moveUpBtn }
+    internal var moveDownBtnForTesting: GotooPillButton { moveDownBtn }
+    internal var addPartsBtnForTesting: GotooPillButton { addPartsBtn }
+    internal var removePartBtnForTesting: GotooPillButton { removePartBtn }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
 
     private var formLabels: [NSTextField] {
         [outputNameLabel, destinationLabel, crcLabel]
@@ -8510,6 +8633,11 @@ public final class CombineFilesWindowController:
         tableView.backgroundColor = .clear
         tableView.dataSource = self
         tableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(
+            tableView,
+            label: GotooL10n.text("fileTools.combine.tableA11yLabel", defaultValue: "Part Files"),
+            help: GotooL10n.text("fileTools.combine.tableA11yHelp", defaultValue: "Ordered list of part files to combine")
+        )
 
         tableScrollView.drawsBackground = false
         tableScrollView.borderType = .noBorder
@@ -8533,9 +8661,17 @@ public final class CombineFilesWindowController:
         formCard.showsShadow = false
         content.addSubview(formCard)
 
+        formScrollView.drawsBackground = false
+        formScrollView.borderType = .noBorder
+        formScrollView.hasVerticalScroller = true
+        formScrollView.hasHorizontalScroller = false
+        formScrollView.autohidesScrollers = true
+        formScrollView.documentView = formDocumentView
+        content.addSubview(formScrollView)
+
         for label in formLabels {
             label.textColor = theme.inkSecondary
-            content.addSubview(label)
+            formDocumentView.addSubview(label)
         }
 
         outputNameField.stringValue = discovery.suggestedOutputName
@@ -8575,6 +8711,7 @@ public final class CombineFilesWindowController:
 
         GotooAccessibilityHelpers.associateLabel(outputNameLabel, with: outputNameField)
         GotooAccessibilityHelpers.associateLabel(destinationLabel, with: destinationField)
+        GotooAccessibilityHelpers.associateLabel(crcLabel, with: crcStatusLabel)
 
         for v: NSView in [
             outputNameField,
@@ -8587,7 +8724,7 @@ public final class CombineFilesWindowController:
             summaryLabel,
             validationErrorLabel,
         ] {
-            content.addSubview(v)
+            formDocumentView.addSubview(v)
         }
 
         cancelBtn.target = self
@@ -8627,25 +8764,85 @@ public final class CombineFilesWindowController:
 
     internal func movePartUpForTesting(at index: Int) {
         guard index > 0, index < partURLs.count else { return }
-        partURLs.swapAt(index, index - 1)
-        tableView.reloadData()
-        tableView.selectRowIndexes(IndexSet(integer: index - 1), byExtendingSelection: false)
-        refreshState()
+        let fileName = partURLs[index].lastPathComponent
+        let total = partURLs.count
+        let announcement = String(
+            format: GotooL10n.text(
+                "fileTools.combine.a11y.movedPartFormat",
+                defaultValue: "Moved %@ to position %lld of %lld"
+            ),
+            fileName,
+            Int64(index),
+            Int64(total)
+        )
+        performFocusPreservingMutation(
+            fallbackFirstResponders: [tableView, addPartsBtn],
+            announcement: announcement,
+            announcementPriority: .medium,
+            announcementChannel: .fileTools,
+            announcementService: announcementService,
+            announcementDebounceInterval: 0
+        ) {
+            partURLs.swapAt(index, index - 1)
+            tableView.reloadData()
+            tableView.selectRowIndexes(IndexSet(integer: index - 1), byExtendingSelection: false)
+            refreshState()
+        }
     }
 
     internal func movePartDownForTesting(at index: Int) {
         guard index >= 0, index + 1 < partURLs.count else { return }
-        partURLs.swapAt(index, index + 1)
-        tableView.reloadData()
-        tableView.selectRowIndexes(IndexSet(integer: index + 1), byExtendingSelection: false)
-        refreshState()
+        let fileName = partURLs[index].lastPathComponent
+        let total = partURLs.count
+        let announcement = String(
+            format: GotooL10n.text(
+                "fileTools.combine.a11y.movedPartFormat",
+                defaultValue: "Moved %@ to position %lld of %lld"
+            ),
+            fileName,
+            Int64(index + 2),
+            Int64(total)
+        )
+        performFocusPreservingMutation(
+            fallbackFirstResponders: [tableView, addPartsBtn],
+            announcement: announcement,
+            announcementPriority: .medium,
+            announcementChannel: .fileTools,
+            announcementService: announcementService,
+            announcementDebounceInterval: 0
+        ) {
+            partURLs.swapAt(index, index + 1)
+            tableView.reloadData()
+            tableView.selectRowIndexes(IndexSet(integer: index + 1), byExtendingSelection: false)
+            refreshState()
+        }
     }
 
     internal func removePartForTesting(at index: Int) {
         guard partURLs.indices.contains(index) else { return }
-        partURLs.remove(at: index)
-        tableView.reloadData()
-        refreshState()
+        let fileName = partURLs[index].lastPathComponent
+        let remaining = partURLs.count - 1
+        let announcement = String(
+            format: GotooL10n.text(
+                "fileTools.combine.a11y.removedPartFormat",
+                defaultValue: "Removed %@. %lld parts remaining"
+            ),
+            fileName,
+            Int64(remaining)
+        )
+        let fallbacks: [NSView] = remaining == 0 ? [addPartsBtn, tableView] : [tableView, addPartsBtn]
+        performFocusPreservingMutation(
+            fallbackFirstResponders: fallbacks,
+            announcement: announcement,
+            announcementPriority: .medium,
+            announcementChannel: .fileTools,
+            announcementService: announcementService,
+            announcementDebounceInterval: 0
+        ) {
+            partURLs.remove(at: index)
+            tableView.reloadData()
+            refreshState()
+        }
     }
 
     internal func triggerConfirmForTesting() {
@@ -8700,6 +8897,7 @@ public final class CombineFilesWindowController:
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
         updatePartButtons()
+        rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponders: [tableView, addPartsBtn])
     }
 
     private func updatePartButtons() {
@@ -8711,7 +8909,12 @@ public final class CombineFilesWindowController:
     }
 
     private func refreshState() {
-        defer { applyTextScale() }
+        defer {
+            applyTextScale()
+            if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+                formDocumentView.scrollToVisible(validationErrorLabel.frame.insetBy(dx: 0, dy: -6))
+            }
+        }
 
         updatePartButtons()
 
@@ -8884,33 +9087,55 @@ public final class CombineFilesWindowController:
         )
         let btnH = GotooScaledSheetLayout.controlHeight(28)
         let listBtnH = GotooScaledSheetLayout.controlHeight(24)
+        let rowH = GotooScaledSheetLayout.tableRowHeight(base: 24, font: labelFont)
+        if abs(tableView.rowHeight - rowH) > 0.5 {
+            let selectedRows = tableView.selectedRowIndexes
+            tableView.rowHeight = rowH
+            tableView.reloadData()
+            if !selectedRows.isEmpty {
+                tableView.selectRowIndexes(selectedRows, byExtendingSelection: false)
+            }
+        }
         let rowGap = GotooScaledSheetLayout.rowSpacing(8)
+        let docPadV = GotooScaledSheetLayout.rowSpacing(12)
+        let docPadL: CGFloat = 12
+        let docPadR: CGFloat = 14
+        let labelGap: CGFloat = 10
         let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
         let footerGap = GotooScaledSheetLayout.rowSpacing(10)
         let footerHeight = footerBottom + btnH + footerGap
         let topMargin = GotooScaledSheetLayout.rowSpacing(16)
-        let listHeight: CGFloat = 148
-        let formPadTop: CGFloat = 12
-        let formPadBottom: CGFloat = 12
+        let listHeight = max(148, min(220, rowH * 4 + 28))
 
         let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 88, padding: 6)
-        let labelX: CGFloat = 28
-        let fieldX = labelX + labelW + 10
+        let fieldX = docPadL + labelW + labelGap
         let browseW = GotooScaledSheetLayout.buttonWidth(for: browseBtn, minimum: 74, extraPadding: 8)
         let crcBtnW = GotooScaledSheetLayout.buttonWidth(for: chooseCRCBtn, minimum: 96, extraPadding: 8)
+        let upW = GotooScaledSheetLayout.buttonWidth(for: moveUpBtn, minimum: 76, extraPadding: 6)
+        let downW = GotooScaledSheetLayout.buttonWidth(for: moveDownBtn, minimum: 86, extraPadding: 6)
+        let addW = GotooScaledSheetLayout.buttonWidth(for: addPartsBtn, minimum: 66, extraPadding: 6)
+        let remW = GotooScaledSheetLayout.buttonWidth(for: removePartBtn, minimum: 72, extraPadding: 6)
+        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 86, extraPadding: 8)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
 
         let showSummary = !summaryLabel.stringValue.isEmpty
         let showError = !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty
         let minLineH = GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
 
-        let desiredW = max(GotooScaledSheetLayout.textHeight(540), fieldX + 260 + 28)
+        let listButtonsW = 16 + upW + 6 + downW + 12 + addW + 6 + remW + 16
+        let footerButtonsW = 16 + cancelW + 8 + okW + 16
+        let minFormW = fieldX + max(260, max(browseW + 140, crcBtnW + 120)) + docPadR + 34
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(540),
+            max(minFormW, max(listButtonsW, footerButtonsW))
+        )
         let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
         let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: 470),
             minSize: NSSize(width: 500, height: 450),
             screenVisibleFrame: visibleFrame
         )
-        let previewFieldW = max(180, widthBounded.width - 28 - fieldX)
+        let previewFieldW = max(160, widthBounded.width - 34 - fieldX - docPadR)
         let previewSummaryH =
             showSummary
             ? GotooScaledSheetLayout.wrappingTextHeight(
@@ -8928,11 +9153,11 @@ public final class CombineFilesWindowController:
                 minimum: minLineH
             ) : 0
 
-        var requiredFormCardH = formPadTop + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + formPadBottom
-        if showSummary { requiredFormCardH += 6 + previewSummaryH }
-        if showError { requiredFormCardH += 6 + previewErrorH }
+        var previewDocH = docPadV + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + docPadV
+        if showSummary { previewDocH += 6 + previewSummaryH }
+        if showError { previewDocH += 6 + previewErrorH }
 
-        let desiredH = max(470, footerHeight + requiredFormCardH + rowGap * 2 + listBtnH + listHeight + topMargin)
+        let desiredH = max(470, footerHeight + previewDocH + 2 + rowGap * 2 + listBtnH + listHeight + topMargin)
         let bounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: desiredH),
             minSize: NSSize(width: 500, height: 450),
@@ -8948,43 +9173,18 @@ public final class CombineFilesWindowController:
         tableScrollView.frame = listCard.frame.insetBy(dx: 1, dy: 1)
 
         let listBtnY = listCard.frame.minY - rowGap - listBtnH
-        let upW = GotooScaledSheetLayout.buttonWidth(for: moveUpBtn, minimum: 76, extraPadding: 6)
-        let downW = GotooScaledSheetLayout.buttonWidth(for: moveDownBtn, minimum: 86, extraPadding: 6)
-        let addW = GotooScaledSheetLayout.buttonWidth(for: addPartsBtn, minimum: 66, extraPadding: 6)
-        let remW = GotooScaledSheetLayout.buttonWidth(for: removePartBtn, minimum: 72, extraPadding: 6)
-
         moveUpBtn.frame = NSRect(x: 16, y: listBtnY, width: upW, height: listBtnH)
         moveDownBtn.frame = NSRect(x: moveUpBtn.frame.maxX + 6, y: listBtnY, width: downW, height: listBtnH)
         removePartBtn.frame = NSRect(x: width - 16 - remW, y: listBtnY, width: remW, height: listBtnH)
         addPartsBtn.frame = NSRect(x: removePartBtn.frame.minX - 6 - addW, y: listBtnY, width: addW, height: listBtnH)
 
         let formCardTop = listBtnY - rowGap
-        let formCardH = max(140, formCardTop - footerHeight)
+        let formCardH = max(120, formCardTop - footerHeight)
         formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: formCardH)
+        formScrollView.frame = formCard.frame.insetBy(dx: 1, dy: 1)
 
-        let fieldW = max(180, width - 28 - fieldX)
-
-        var y = formCard.frame.maxY - formPadTop - fieldH
-        outputNameLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
-        outputNameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
-
-        y -= fieldH + rowGap
-        destinationLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
-        let destW = max(100, fieldW - browseW - 8)
-        destinationField.frame = NSRect(x: fieldX, y: y, width: destW, height: fieldH)
-        browseBtn.frame = NSRect(x: destinationField.frame.maxX + 8, y: y, width: browseW, height: fieldH)
-
-        y -= fieldH + rowGap
-        crcLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
-        let crcTextW = max(80, fieldW - crcBtnW - 8)
-        crcStatusLabel.frame = NSRect(x: fieldX, y: y, width: crcTextW, height: fieldH)
-        chooseCRCBtn.frame = NSRect(x: crcStatusLabel.frame.maxX + 8, y: y, width: crcBtnW, height: fieldH)
-
-        y -= checkH + rowGap
-        verifyCRCCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
-
-        y -= checkH + 4
-        overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        let docW = max(240, formScrollView.contentSize.width)
+        let fieldW = max(160, docW - fieldX - docPadR)
 
         let summaryH =
             showSummary
@@ -8994,13 +9194,6 @@ public final class CombineFilesWindowController:
                 width: fieldW,
                 minimum: minLineH
             ) : 0
-        if showSummary {
-            y -= summaryH + 6
-            summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: summaryH)
-        } else {
-            summaryLabel.frame = .zero
-        }
-
         let errorH =
             showError
             ? GotooScaledSheetLayout.wrappingTextHeight(
@@ -9009,15 +9202,50 @@ public final class CombineFilesWindowController:
                 width: fieldW,
                 minimum: minLineH
             ) : 0
+
+        var docH = docPadV + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + docPadV
+        if showSummary { docH += 6 + summaryH }
+        if showError { docH += 6 + errorH }
+        formDocumentView.frame = NSRect(x: 0, y: 0, width: docW, height: max(docH, formScrollView.contentSize.height))
+
+        var y = docPadV
+        outputNameLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        outputNameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        destinationLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        let destW = max(100, fieldW - browseW - 8)
+        destinationField.frame = NSRect(x: fieldX, y: y, width: destW, height: fieldH)
+        browseBtn.frame = NSRect(x: destinationField.frame.maxX + 8, y: y, width: browseW, height: fieldH)
+        y += fieldH + rowGap
+
+        crcLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        let crcTextW = max(80, fieldW - crcBtnW - 8)
+        crcStatusLabel.frame = NSRect(x: fieldX, y: y, width: crcTextW, height: fieldH)
+        chooseCRCBtn.frame = NSRect(x: crcStatusLabel.frame.maxX + 8, y: y, width: crcBtnW, height: fieldH)
+        y += fieldH + rowGap
+
+        verifyCRCCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        y += checkH + 4
+
+        overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        y += checkH
+
+        if showSummary {
+            y += 6
+            summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: summaryH)
+            y += summaryH
+        } else {
+            summaryLabel.frame = .zero
+        }
+
         if showError {
-            y -= errorH + 6
+            y += 6
             validationErrorLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: errorH)
         } else {
             validationErrorLabel.frame = .zero
         }
 
-        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 86, extraPadding: 8)
-        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
         okBtn.frame = NSRect(x: width - 16 - okW, y: footerBottom, width: okW, height: btnH)
         cancelBtn.frame = NSRect(x: okBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
     }
@@ -9048,9 +9276,27 @@ public final class CombineFilesWindowController:
             let existing = Set(self.partURLs.map { $0.standardizedFileURL.path })
             let added = urls.filter { FileSplitCombineService.isLocalRegularFile($0) && !existing.contains($0.standardizedFileURL.path) }
             if !added.isEmpty {
-                self.partURLs.append(contentsOf: added)
-                self.tableView.reloadData()
-                self.refreshState()
+                let total = self.partURLs.count + added.count
+                let announcement = String(
+                    format: GotooL10n.text(
+                        "fileTools.combine.a11y.addedPartsFormat",
+                        defaultValue: "Added %lld parts. %lld parts total"
+                    ),
+                    Int64(added.count),
+                    Int64(total)
+                )
+                self.performFocusPreservingMutation(
+                    fallbackFirstResponders: [self.tableView, self.addPartsBtn],
+                    announcement: announcement,
+                    announcementPriority: .medium,
+                    announcementChannel: .fileTools,
+                    announcementService: self.announcementService,
+                    announcementDebounceInterval: 0
+                ) {
+                    self.partURLs.append(contentsOf: added)
+                    self.tableView.reloadData()
+                    self.refreshState()
+                }
             }
         }
     }
@@ -9113,6 +9359,9 @@ public final class CombineFilesWindowController:
                 showValidationError(err, announce: true)
             }
             applyTextScale()
+            if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+                formDocumentView.scrollToVisible(validationErrorLabel.frame.insetBy(dx: 0, dy: -6))
+            }
             return
         }
         onConfirm?(options)

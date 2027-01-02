@@ -3043,7 +3043,7 @@ public enum GotooKeyViewLoop {
             return seg.isEnabled && seg.segmentCount > 0
         }
         if let pop = view as? GotooPopUpButton {
-            return !pop.items.isEmpty
+            return pop.isEnabled && !pop.items.isEmpty
         }
         if view is GotooFontPickerButton {
             return true
@@ -3144,6 +3144,82 @@ open class GotooAccessibleWindowController: NSWindowController {
             win.firstResponder !== fallback
         {
             win.makeFirstResponder(fallback)
+        }
+        return collected
+    }
+
+    @discardableResult
+    open func rebuildKeyViewLoopPreservingFirstResponder(
+        fallbackFirstResponders: [NSView],
+        previousFirstResponder: NSResponder? = nil
+    ) -> [NSView] {
+        let activeResponder = previousFirstResponder ?? window?.firstResponder
+        let collected = rebuildKeyViewLoopPreservingFirstResponder(
+            fallbackFirstResponder: nil,
+            previousFirstResponder: activeResponder
+        )
+        guard let win = window else { return collected }
+        let activeField: NSTextField? = {
+            if let editor = activeResponder as? NSTextView,
+                let delegateField = editor.delegate as? NSTextField
+            {
+                return delegateField
+            }
+            return activeResponder as? NSTextField
+        }()
+        let preservedField =
+            activeField.map { field in
+                !field.isHiddenOrHasHiddenAncestor && collected.contains(where: { $0 === field })
+            } ?? false
+        let preservedView =
+            (activeResponder as? NSView).map { view in
+                !view.isHiddenOrHasHiddenAncestor && collected.contains(where: { $0 === view })
+            } ?? false
+        if !preservedField && !preservedView,
+            let removedView = activeResponder as? NSView,
+            removedView !== win.contentView
+        {
+            for candidate in fallbackFirstResponders {
+                guard !candidate.isHiddenOrHasHiddenAncestor,
+                    collected.contains(where: { $0 === candidate })
+                else { continue }
+                if win.firstResponder === candidate || win.makeFirstResponder(candidate) {
+                    break
+                }
+            }
+        }
+        return collected
+    }
+
+    /// 执行会改变控件可用性或可见性的 UI 变更，在变更后重建 Key-View Loop 并保留或回退焦点，
+    /// 可选地通过 `AccessibilityAnnouncementService` 播报状态消息（WCAG 2.2 SC 2.4.3 / SC 4.1.3）。
+    @discardableResult
+    open func performFocusPreservingMutation(
+        fallbackFirstResponders: [NSView] = [],
+        announcement: String? = nil,
+        announcementPriority: NSAccessibilityPriorityLevel = .medium,
+        announcementChannel: AccessibilityAnnouncementChannel = .fileTools,
+        announcementService: AccessibilityAnnouncementService = .shared,
+        announcementDebounceInterval: TimeInterval? = nil,
+        _ mutation: () -> Void
+    ) -> [NSView] {
+        let previousResponder = window?.firstResponder
+        mutation()
+        let collected = rebuildKeyViewLoopPreservingFirstResponder(
+            fallbackFirstResponders: fallbackFirstResponders,
+            previousFirstResponder: previousResponder
+        )
+        if let announcement {
+            let trimmed = announcement.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                announcementService.announce(
+                    trimmed,
+                    priority: announcementPriority,
+                    channel: announcementChannel,
+                    debounceInterval: announcementDebounceInterval,
+                    element: window
+                )
+            }
         }
         return collected
     }
@@ -3374,6 +3450,73 @@ public enum GotooScaledSheetLayout {
         let scaledMinimum = DesignTokens.scaledDimension(minimum, for: scale)
         let intrinsic = ceil(button.intrinsicContentSize.width) + extraPadding
         return max(DesignTokens.minPointerTargetSize, max(scaledMinimum, intrinsic))
+    }
+
+    /// 计算自定义下拉按钮（`GotooPopUpButton`）在当前文本缩放比例下的宽度，确保最长选项文本与右侧箭头不被裁切。
+    public static func popUpWidth(
+        for popUp: GotooPopUpButton,
+        minimum: CGFloat,
+        availableWidth: CGFloat? = nil,
+        extraPadding: CGFloat = 8,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        let scaledMinimum = DesignTokens.scaledDimension(minimum, for: scale)
+        let font: NSFont =
+            textScale == nil
+            ? DesignTokens.fontSmall(12)
+            : NSFont.systemFont(ofSize: DesignTokens.scaledDimension(12, for: scale))
+        let maxTextW =
+            popUp.items
+            .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
+            .max() ?? 0
+        let chromeWidth: CGFloat = 32
+        let desired = max(DesignTokens.minPointerTargetSize, max(scaledMinimum, maxTextW + chromeWidth + extraPadding))
+        if let availableWidth {
+            return min(desired, max(DesignTokens.minPointerTargetSize, availableWidth))
+        }
+        return desired
+    }
+
+    /// 计算数值输入框在当前文本缩放比例下的宽度，并按可用宽度钳制以防溢出。
+    public static func numericFieldWidth(
+        base: CGFloat,
+        availableWidth: CGFloat? = nil,
+        sampleText: String? = nil,
+        font: NSFont? = nil,
+        extraPadding: CGFloat = 24,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        var desired = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(base, for: scale))
+        if let sampleText, !sampleText.isEmpty {
+            let resolvedFont =
+                font
+                ?? (textScale == nil
+                    ? DesignTokens.fontBody(12)
+                    : NSFont.systemFont(ofSize: DesignTokens.scaledDimension(12, for: scale)))
+            let sampleW = ceil((sampleText as NSString).size(withAttributes: [.font: resolvedFont]).width) + extraPadding
+            desired = max(desired, sampleW)
+        }
+        if let availableWidth {
+            return min(desired, max(DesignTokens.minPointerTargetSize, availableWidth))
+        }
+        return desired
+    }
+
+    /// 计算 `NSTableView` 在当前文本缩放比例下的行高，确保不低于最小点击热区且不裁切单元格字体。
+    public static func tableRowHeight(
+        base: CGFloat,
+        font: NSFont? = nil,
+        verticalPadding: CGFloat = 6,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        let scaledBase = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledRowHeight(base, for: scale))
+        guard let font else {
+            return scaledBase
+        }
+        return singleLineHeight(for: font, minimum: scaledBase, extraPadding: verticalPadding)
     }
 
     /// 计算表单行间垂直间距。
