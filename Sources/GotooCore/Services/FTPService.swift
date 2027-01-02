@@ -613,12 +613,16 @@ public enum FTPService {
         authConfigPath: String?,
         tailscaleRoute: TailscaleDialRoute?
     ) -> [String] {
+        let connectTimeout = config.effectiveConnectTimeoutSeconds(default: 15)
         var args: [String] = [
             "--fail",
             "--show-error",
             "--connect-timeout",
-            "15",
+            "\(connectTimeout)",
         ]
+        if let keepAlive = config.effectiveKeepAliveIntervalSeconds {
+            args.append(contentsOf: ["--keepalive-time", "\(keepAlive)"])
+        }
         if config.useTLS {
             if config.port != 990 {
                 args.append("--ssl-reqd")
@@ -632,6 +636,17 @@ public enum FTPService {
             let socksPort = route.socksProxyPort
         {
             args.append(contentsOf: ["--socks5-hostname", "\(socksHost):\(socksPort)"])
+        } else if let customProxy = config.activeCustomProxy,
+            case .success(let validProxy) = customProxy.validated()
+        {
+            switch validProxy.mode {
+            case .none:
+                break
+            case .http:
+                args.append(contentsOf: ["--proxy", "http://\(validProxy.formattedEndpoint)"])
+            case .socks5:
+                args.append(contentsOf: ["--socks5-hostname", validProxy.formattedEndpoint])
+            }
         }
         if let authConfigPath, !authConfigPath.isEmpty {
             args.append(contentsOf: ["-K", authConfigPath])
@@ -732,6 +747,12 @@ public enum FTPService {
 
         guard let targetURL = buildFTPURL(config: config, remotePath: normalizedPath, ensureTrailingSlash: ensureSlash) else {
             return .failure(FileOpError(message: "无效的 FTP 服务器地址或端口"))
+        }
+
+        if tailscaleRoute == nil, let customProxy = config.activeCustomProxy {
+            if case .failure(let err) = customProxy.validated() {
+                return .failure(err)
+            }
         }
 
         var args = commonCurlBaseArguments(
@@ -1040,7 +1061,7 @@ public enum FTPService {
             return .failure(FileOpError(message: cancelMessage))
         }
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -1212,7 +1233,7 @@ public enum FTPService {
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) async -> OpResult {
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -1371,7 +1392,8 @@ public enum FTPService {
             )
         }
 
-        let cappedConcurrency = max(1, min(maxSafeConcurrency, maxConcurrency))
+        let serverCap = config.effectiveMaxConcurrentTransfers ?? maxSafeConcurrency
+        let cappedConcurrency = max(1, min(maxSafeConcurrency, min(maxConcurrency, serverCap)))
         let effectiveListBatchSize = max(1, listBatchSize)
         let effectiveTransferBatchSize = max(1, transferBatchSize)
 
@@ -1784,7 +1806,7 @@ public enum FTPService {
             )
         }
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -1935,7 +1957,7 @@ public enum FTPService {
         }
         guard !commands.isEmpty else { return .success(()) }
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -2020,7 +2042,7 @@ public enum FTPService {
             validatedPairs.append(FTPRenamePair(fromPath: normFrom, toPath: normTo))
         }
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -2139,7 +2161,7 @@ public enum FTPService {
         }
         let items = filteredItems
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -2147,7 +2169,8 @@ public enum FTPService {
         }
 
         let authPath = authFile?.configPath
-        let cappedConcurrency = max(1, min(maxSafeConcurrency, maxConcurrency))
+        let serverCap = config.effectiveMaxConcurrentTransfers ?? maxSafeConcurrency
+        let cappedConcurrency = max(1, min(maxSafeConcurrency, min(maxConcurrency, serverCap)))
         let indexedItems = items.enumerated().map { (index: $0.offset, item: $0.element) }
         let initialChunks = chunkItems(indexedItems, chunkSize: max(1, chunkSize))
         let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
@@ -2321,7 +2344,7 @@ public enum FTPService {
             )
         }
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -2432,7 +2455,7 @@ public enum FTPService {
             return FTPBatchDeleteResult(succeededCount: 0, failedCount: 0, lastError: nil)
         }
 
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -2585,12 +2608,59 @@ public enum FTPService {
 
     // MARK: - 内部执行器
 
-    private static func writeAuthConfigFile(
+    internal static func formatCurlAuthConfigContent(
         username: String,
-        password: String?
-    ) -> (dirURL: URL, configPath: String)? {
+        password: String?,
+        proxyUsername: String? = nil,
+        proxyPassword: String? = nil
+    ) -> String? {
+        var lines: [String] = []
         let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanUser.isEmpty else { return nil }
+        if !cleanUser.isEmpty {
+            let escapedUser = escapeCurlConfigValue(cleanUser)
+            let escapedPass = escapeCurlConfigValue(password ?? "")
+            lines.append("user = \"\(escapedUser):\(escapedPass)\"")
+        }
+        if let rawProxyUser = proxyUsername?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawProxyUser.isEmpty
+        {
+            let escapedProxyUser = escapeCurlConfigValue(rawProxyUser)
+            let escapedProxyPass = escapeCurlConfigValue(proxyPassword ?? "")
+            lines.append("proxy-user = \"\(escapedProxyUser):\(escapedProxyPass)\"")
+        }
+        guard !lines.isEmpty else { return nil }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func writeAuthConfigFile(
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        proxyPasswordOverride: String? = nil
+    ) -> (dirURL: URL, configPath: String)? {
+        let proxyUser: String?
+        let proxyPass: String?
+        if tailscaleRoute == nil,
+            let customProxy = config.activeCustomProxy,
+            case .success(let validProxy) = customProxy.validated(),
+            let user = validProxy.username, !user.isEmpty
+        {
+            proxyUser = user
+            proxyPass = proxyPasswordOverride ?? KeychainHelper.loadProxyPassword(for: config.id)
+        } else {
+            proxyUser = nil
+            proxyPass = nil
+        }
+        guard
+            let content = formatCurlAuthConfigContent(
+                username: config.username,
+                password: password,
+                proxyUsername: proxyUser,
+                proxyPassword: proxyPass
+            )
+        else {
+            return nil
+        }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-ftp-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -2600,9 +2670,6 @@ public enum FTPService {
                 attributes: [.posixPermissions: 0o700]
             )
             let fileURL = dir.appendingPathComponent("auth.cfg")
-            let escapedUser = escapeCurlConfigValue(cleanUser)
-            let escapedPass = escapeCurlConfigValue(password ?? "")
-            let content = "user = \"\(escapedUser):\(escapedPass)\"\n"
             try content.write(to: fileURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
             return (dir, fileURL.path)
@@ -2642,7 +2709,10 @@ public enum FTPService {
         tailscaleRoute: TailscaleDialRoute?,
         existingAuthConfigPath: String?
     ) -> Result<PreparedCurlCommand, FileOpError> {
-        let authFile = existingAuthConfigPath == nil ? writeAuthConfigFile(username: config.username, password: password) : nil
+        let authFile =
+            existingAuthConfigPath == nil
+            ? writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
+            : nil
         let effectiveAuthPath = existingAuthConfigPath ?? authFile?.configPath
 
         let args: [String]
@@ -2847,7 +2917,7 @@ public enum FTPService {
         guard let baseURL = buildFTPURL(config: config, remotePath: "/", ensureTrailingSlash: true) else {
             return .failure(FileOpError(message: GotooL10n.text("remoteChecksum.error.invalidFTPURL", defaultValue: "Invalid FTP server address or port")))
         }
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -3614,7 +3684,7 @@ public enum FTPService {
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
         onProcessCreated: (@Sendable (Process) -> Void)?
     ) -> OpResult {
-        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        let authFile = writeAuthConfigFile(config: config, password: password, tailscaleRoute: tailscaleRoute)
         defer {
             if let dir = authFile?.dirURL {
                 try? FileManager.default.removeItem(at: dir)

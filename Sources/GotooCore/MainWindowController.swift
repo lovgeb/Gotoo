@@ -17823,7 +17823,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     kind: .upload,
                     title: uploadTitle,
                     destination: FileManager.default.temporaryDirectory,
-                    persistedSpec: remoteUploadSpec
+                    persistedSpec: remoteUploadSpec,
+                    targetServerID: cfg.id,
+                    serverMaxConcurrent: cfg.effectiveMaxConcurrentTransfers
                 ) { [weak self] taskItem, onProgress in
                     defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
                     let res = await RemoteUploadPipelineExecutor.execute(

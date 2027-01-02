@@ -419,6 +419,8 @@ public final class TaskQueue {
         public let isRemoteTransfer: Bool
         public let isSilentAutoSaveBack: Bool
         public let isSessionOnly: Bool
+        public let targetServerID: UUID?
+        public let serverMaxConcurrent: Int?
         public var state: State = .waiting
         public var progress: Double = 0
         public var detailText: String = "等待队列"
@@ -551,7 +553,9 @@ public final class TaskQueue {
             sourceDirectories: [URL] = [],
             isRemoteTransfer: Bool = false,
             isSilentAutoSaveBack: Bool = false,
-            isSessionOnly: Bool = false
+            isSessionOnly: Bool = false,
+            targetServerID: UUID? = nil,
+            serverMaxConcurrent: Int? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -561,6 +565,8 @@ public final class TaskQueue {
             self.isRemoteTransfer = isRemoteTransfer
             self.isSilentAutoSaveBack = isSilentAutoSaveBack
             self.isSessionOnly = isSessionOnly
+            self.targetServerID = targetServerID
+            self.serverMaxConcurrent = serverMaxConcurrent.flatMap { $0 > 0 ? $0 : nil }
         }
 
         /// 将 `URLSessionTask` 的暂停、继续与取消生命周期安全绑定到当前任务项。
@@ -1047,15 +1053,20 @@ public final class TaskQueue {
         destination: URL,
         isSilentAutoSaveBack: Bool = false,
         persistedSpec: PersistedTransferSpec? = nil,
+        targetServerID: UUID? = nil,
+        serverMaxConcurrent: Int? = nil,
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult
     ) -> TaskItem {
+        let resolvedServerID = targetServerID ?? persistedSpec?.remoteServerID
         let task = TaskItem(
             kind: kind,
             title: title,
             destination: destination,
             isRemoteTransfer: true,
             isSilentAutoSaveBack: isSilentAutoSaveBack,
-            isSessionOnly: persistedSpec == nil || isSilentAutoSaveBack
+            isSessionOnly: persistedSpec == nil || isSilentAutoSaveBack,
+            targetServerID: resolvedServerID,
+            serverMaxConcurrent: serverMaxConcurrent
         )
         if var spec = persistedSpec, !isSilentAutoSaveBack {
             spec.id = task.id
@@ -1081,15 +1092,20 @@ public final class TaskQueue {
         destination: URL,
         isSilentAutoSaveBack: Bool = false,
         persistedSpec: PersistedTransferSpec? = nil,
+        targetServerID: UUID? = nil,
+        serverMaxConcurrent: Int? = nil,
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult
     ) -> TaskItem {
+        let resolvedServerID = targetServerID ?? persistedSpec?.remoteServerID
         let task = TaskItem(
             kind: kind,
             title: title,
             destination: destination,
             isRemoteTransfer: true,
             isSilentAutoSaveBack: isSilentAutoSaveBack,
-            isSessionOnly: persistedSpec == nil || isSilentAutoSaveBack
+            isSessionOnly: persistedSpec == nil || isSilentAutoSaveBack,
+            targetServerID: resolvedServerID,
+            serverMaxConcurrent: serverMaxConcurrent
         )
         if var spec = persistedSpec, !isSilentAutoSaveBack {
             spec.id = task.id
@@ -1715,12 +1731,32 @@ public final class TaskQueue {
         pumpNow()
     }
 
+    private func activeCount(forServerID serverID: UUID) -> Int {
+        tasks.reduce(0) { count, item in
+            guard item.hasRunningSlot, item.targetServerID == serverID else { return count }
+            return count + 1
+        }
+    }
+
+    private func canStart(_ task: TaskItem) -> Bool {
+        guard case .waiting = task.state else { return false }
+        guard let serverID = task.targetServerID else { return true }
+        let active = activeCount(forServerID: serverID)
+        var effectiveCap = task.serverMaxConcurrent
+        for running in tasks where running.hasRunningSlot && running.targetServerID == serverID {
+            if let cap = running.serverMaxConcurrent {
+                effectiveCap = effectiveCap.map { min($0, cap) } ?? cap
+            }
+        }
+        if let cap = effectiveCap, cap > 0 {
+            return active < cap
+        }
+        return true
+    }
+
     private func pumpNow() {
         while runningCount < maxConcurrent,
-            let next = tasks.first(where: {
-                if case .waiting = $0.state { return true }
-                return false
-            })
+            let next = tasks.first(where: { canStart($0) })
         {
             start(next)
         }

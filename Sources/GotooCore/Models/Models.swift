@@ -3181,6 +3181,170 @@ public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
     }
 }
 
+public enum ServerProxyMode: String, CaseIterable, Codable, Hashable, Sendable {
+    case none = "none"
+    case http = "http"
+    case socks5 = "socks5"
+
+    public var localizedTitle: String {
+        switch self {
+        case .none:
+            return GotooL10n.text("connectServer.proxyMode.none", defaultValue: "None")
+        case .http:
+            return GotooL10n.text("connectServer.proxyMode.http", defaultValue: "HTTP CONNECT")
+        case .socks5:
+            return GotooL10n.text("connectServer.proxyMode.socks5", defaultValue: "SOCKS5")
+        }
+    }
+
+    public var defaultPort: Int {
+        switch self {
+        case .none:
+            return 0
+        case .http:
+            return 8080
+        case .socks5:
+            return 1080
+        }
+    }
+}
+
+public struct ServerProxyConfig: Codable, Hashable, Sendable {
+    public var mode: ServerProxyMode
+    public var host: String
+    public var port: Int
+    public var username: String?
+
+    public init(
+        mode: ServerProxyMode = .none,
+        host: String = "",
+        port: Int = 0,
+        username: String? = nil
+    ) {
+        self.mode = mode
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.host = trimmedHost
+        self.port = port
+        let trimmedUser = username?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.username = (trimmedUser?.isEmpty == false) ? trimmedUser : nil
+    }
+
+    public var isEnabled: Bool {
+        mode != .none && !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (1...65535).contains(port)
+    }
+
+    public var formattedEndpoint: String {
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if cleanHost.contains(":") {
+            return "[\(cleanHost)]:\(port)"
+        }
+        return "\(cleanHost):\(port)"
+    }
+
+    private static let forbiddenShellCharacters = CharacterSet(charactersIn: ";|&`$(){}[]<>'\"\\!*?~")
+
+    public static func validateHost(_ raw: String) -> Result<String, FileOpError> {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && trimmed.count > 2 {
+            trimmed = String(trimmed.dropFirst().dropLast())
+        }
+        guard !trimmed.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.proxyHostRequired",
+                        defaultValue: "Please enter a proxy host."
+                    )
+                )
+            )
+        }
+        let hasControlOrSpace = trimmed.unicodeScalars.contains {
+            $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0)
+        }
+        let hasForbidden = trimmed.unicodeScalars.contains { forbiddenShellCharacters.contains($0) }
+        guard !trimmed.hasPrefix("-"), !hasControlOrSpace, !hasForbidden else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidProxyHost",
+                        defaultValue: "Invalid proxy host: cannot start with '-' or contain whitespace or shell characters."
+                    )
+                )
+            )
+        }
+        let allowedHostChars = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-")
+        guard trimmed.unicodeScalars.allSatisfy({ allowedHostChars.contains($0) }) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidProxyHost",
+                        defaultValue: "Invalid proxy host: cannot start with '-' or contain whitespace or shell characters."
+                    )
+                )
+            )
+        }
+        return .success(trimmed)
+    }
+
+    public static func validatePort(_ port: Int) -> Result<Int, FileOpError> {
+        guard (1...65535).contains(port) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidProxyPort",
+                        defaultValue: "Invalid proxy port: enter a number between 1 and 65535."
+                    )
+                )
+            )
+        }
+        return .success(port)
+    }
+
+    public static func validateUsername(_ raw: String?) -> Result<String?, FileOpError> {
+        guard let raw else { return .success(nil) }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .success(nil) }
+        let hasControlOrSpace = trimmed.unicodeScalars.contains {
+            $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0)
+        }
+        let hasForbidden = trimmed.unicodeScalars.contains { forbiddenShellCharacters.contains($0) }
+        guard !trimmed.hasPrefix("-"), !hasControlOrSpace, !hasForbidden else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidProxyUsername",
+                        defaultValue: "Invalid proxy username: cannot start with '-' or contain whitespace or shell characters."
+                    )
+                )
+            )
+        }
+        return .success(trimmed)
+    }
+
+    public func validated() -> Result<ServerProxyConfig, FileOpError> {
+        if mode == .none {
+            return .success(ServerProxyConfig(mode: .none, host: "", port: 0, username: nil))
+        }
+        let validHost: String
+        switch Self.validateHost(host) {
+        case .success(let value): validHost = value
+        case .failure(let err): return .failure(err)
+        }
+        let validPort: Int
+        switch Self.validatePort(port) {
+        case .success(let value): validPort = value
+        case .failure(let err): return .failure(err)
+        }
+        let validUser: String?
+        switch Self.validateUsername(username) {
+        case .success(let value): validUser = value
+        case .failure(let err): return .failure(err)
+        }
+        return .success(ServerProxyConfig(mode: mode, host: validHost, port: validPort, username: validUser))
+    }
+}
+
 public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -3206,6 +3370,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var s3Bucket: String?
     public var s3UsePathStyle: Bool
     public var s3SessionTokenKeychainKey: String?
+    public var maxConcurrentTransfers: Int?
+    public var connectTimeoutSeconds: Int?
+    public var keepAliveIntervalSeconds: Int?
+    public var controlPersistSeconds: Int?
+    public var customProxy: ServerProxyConfig?
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3356,7 +3525,12 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         s3Region: String? = nil,
         s3Bucket: String? = nil,
         s3UsePathStyle: Bool = false,
-        s3SessionTokenKeychainKey: String? = nil
+        s3SessionTokenKeychainKey: String? = nil,
+        maxConcurrentTransfers: Int? = nil,
+        connectTimeoutSeconds: Int? = nil,
+        keepAliveIntervalSeconds: Int? = nil,
+        controlPersistSeconds: Int? = nil,
+        customProxy: ServerProxyConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -3385,6 +3559,41 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.s3UsePathStyle = s3UsePathStyle
         let trimmedTokenKey = s3SessionTokenKeychainKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.s3SessionTokenKeychainKey = (trimmedTokenKey?.isEmpty == false) ? trimmedTokenKey : nil
+        self.maxConcurrentTransfers = maxConcurrentTransfers.map { max(1, min(16, $0)) }
+        self.connectTimeoutSeconds = connectTimeoutSeconds.map { max(1, min(300, $0)) }
+        self.keepAliveIntervalSeconds = keepAliveIntervalSeconds.map { max(0, min(600, $0)) }
+        self.controlPersistSeconds = controlPersistSeconds.map { max(10, min(3600, $0)) }
+        if let customProxy, customProxy.mode != .none {
+            self.customProxy = customProxy
+        } else {
+            self.customProxy = nil
+        }
+    }
+
+    public var effectiveMaxConcurrentTransfers: Int? {
+        guard let value = maxConcurrentTransfers, value > 0 else { return nil }
+        return max(1, min(16, value))
+    }
+
+    public func effectiveConnectTimeoutSeconds(default defaultValue: Int) -> Int {
+        guard let value = connectTimeoutSeconds, value > 0 else { return defaultValue }
+        return max(1, min(300, value))
+    }
+
+    public var effectiveKeepAliveIntervalSeconds: Int? {
+        guard kind != .smb, let value = keepAliveIntervalSeconds else { return nil }
+        let clamped = max(0, min(600, value))
+        return clamped > 0 ? clamped : nil
+    }
+
+    public var effectiveControlPersistSeconds: Int? {
+        guard let value = controlPersistSeconds, value > 0 else { return nil }
+        return max(10, min(3600, value))
+    }
+
+    public var activeCustomProxy: ServerProxyConfig? {
+        guard kind != .smb, let customProxy, customProxy.mode != .none else { return nil }
+        return customProxy
     }
 
     public var effectiveS3Region: String {
@@ -3431,6 +3640,12 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         s3UsePathStyle = try c.decodeIfPresent(Bool.self, forKey: .s3UsePathStyle) ?? false
         let decodedTokenKey = try c.decodeIfPresent(String.self, forKey: .s3SessionTokenKeychainKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
         s3SessionTokenKeychainKey = (decodedTokenKey?.isEmpty == false) ? decodedTokenKey : nil
+        maxConcurrentTransfers = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTransfers).map { max(1, min(16, $0)) }
+        connectTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .connectTimeoutSeconds).map { max(1, min(300, $0)) }
+        keepAliveIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .keepAliveIntervalSeconds).map { max(0, min(600, $0)) }
+        controlPersistSeconds = try c.decodeIfPresent(Int.self, forKey: .controlPersistSeconds).map { max(10, min(3600, $0)) }
+        let decodedProxy = try c.decodeIfPresent(ServerProxyConfig.self, forKey: .customProxy)
+        customProxy = (decodedProxy?.mode != .none) ? decodedProxy : nil
     }
 
     public var displayURL: String {
