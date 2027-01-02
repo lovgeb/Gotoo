@@ -190,7 +190,7 @@ public final class DirectoryHotlistPopover: AccessibleFloatingPanel, NSTextField
         emptyLabel.isHidden = true
 
         for button in [addFolderButton, addPairButton, configureButton] {
-            button.font = DesignTokens.fontSmall(11.5)
+            button.font = DesignTokens.fontMedium(11)
             button.horizontalPadding = 10
             button.verticalPadding = 3
             button.symbolPointSize = 11
@@ -310,7 +310,7 @@ public final class DirectoryHotlistPopover: AccessibleFloatingPanel, NSTextField
         emptyLabel.font = DesignTokens.fontBody(12.5)
         footerHintLabel.font = DesignTokens.fontMicro(10.5)
         for button in [addFolderButton, addPairButton, configureButton] {
-            button.font = DesignTokens.fontSmall(11.5)
+            button.font = DesignTokens.fontMedium(11)
         }
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))

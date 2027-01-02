@@ -6168,11 +6168,18 @@ struct ComprehensiveOptimizationTests {
                 }
                 let leftMargin = icon.minX
                 let rightMargin = (rep.pixelsWide - 1) - text.maxX
-                #expect(abs(leftMargin - rightMargin) <= 2, "Horizontal centering mismatch for \(btnLabel)")
                 let iconMidY = Double(icon.minY + icon.maxY) / 2.0
                 let textMidY = Double(text.minY + text.maxY) / 2.0
-                #expect(abs(iconMidY - textMidY) <= 0.5, "Icon/text optical midline mismatch for \(btnLabel)")
-                #expect(abs(textMidY - midTargetY) <= 1.0, "Vertical centering mismatch for \(btnLabel)")
+                let metrics =
+                    "icon=(\(icon.minY)...\(icon.maxY), mid=\(iconMidY)), "
+                    + "text=(\(text.minY)...\(text.maxY), mid=\(textMidY)), "
+                    + "pixelsHigh=\(ph), midTargetY=\(midTargetY)"
+                #expect(
+                    abs(leftMargin - rightMargin) <= 2,
+                    "Horizontal centering mismatch for \(btnLabel): left=\(leftMargin), right=\(rightMargin), \(metrics)"
+                )
+                #expect(abs(iconMidY - textMidY) <= 0.5, "Icon/text optical midline mismatch for \(btnLabel): \(metrics)")
+                #expect(abs(textMidY - midTargetY) <= 1.0, "Vertical centering mismatch for \(btnLabel): \(metrics)")
             }
         }
 
