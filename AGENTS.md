@@ -73,8 +73,8 @@ Shared instructions and local verification commands for contributors and coding 
   - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`), `GotooDropletLauncher` (`Sources/GotooDropletLauncher`)
   - Test targets: `GotooAITests` (`Tests/GotooAITests/`), `GotooTests` (`Tests/GotooTests/`)
 - **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.27.4+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
-- **Plugin JS Tests (`Tests/PluginJSTests/`)**: Node.js 22 `node:test` unit tests (zero external npm dependencies) covering the built-in `soulver-calculator` plugin (`Sources/GotooCore/BuiltInPlugins/soulver-calculator/`).
-- **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
+- **Plugin JS Tests (`Tests/PluginJSTests/`)**: Node.js 22 `node:test` unit tests (zero external npm dependencies) covering the built-in plugins (`ai-agents`, `dev-packages`, and `soulver-calculator` under `Sources/GotooCore/BuiltInPlugins/`).
+- **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, validates all bundled built-in plugin manifests in `Gotoo_GotooCore.bundle`, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
 
 ## Local Build & Verification Commands
 
@@ -151,7 +151,7 @@ python3 scripts/check-localization.py
 Prerequisites: Node.js 22 (`node --version`), zero external npm dependencies.
 
 ```bash
-# Run built-in plugin JavaScript tests (e.g., soulver-calculator)
+# Run built-in plugin JavaScript tests (ai-agents, dev-packages, and soulver-calculator)
 node --test Tests/PluginJSTests/*.test.mjs
 ```
 
@@ -215,6 +215,12 @@ shellcheck -x --severity=warning scripts/*.sh
 python3 scripts/check-localization.py
 ```
 
+### Ruleset Gate-Name Parity
+
+```bash
+./scripts/check-ruleset-gate-parity.sh
+```
+
 ### Pre-Commit Config Validation
 
 ```bash
@@ -226,14 +232,20 @@ pre-commit validate-config .pre-commit-config.yaml
 The canonical required status checks for `main` (GitHub repository ruleset `29447647`, "Protect main branch") are the two always-run aggregator jobs:
 
 - **`ci-gate`** (`.github/workflows/ci.yml`, `name: ci-gate`): Aggregates `changes`, `go`, `swift`, `prune-swift-cache`, and `plugin-js`. Allows path-filtered or event-filtered skips on `go`, `swift`, `prune-swift-cache`, and `plugin-js` while failing closed on any `failure` or `cancelled` result (or non-`success` `changes` result).
-- **`lint-gate`** (`.github/workflows/lint.yml`, `name: lint-gate`): Aggregates `hygiene-and-shell`, `go-lint`, and `swift-lint`. Fails closed whenever any upstream lint job does not succeed (`failure`, `cancelled`, or unexpected `skipped`).
+- **`lint-gate`** (`.github/workflows/lint.yml`, `name: lint-gate`): Aggregates `hygiene-and-shell`, `go-lint`, and `swift-lint` (including the strict `./scripts/check-ruleset-gate-parity.sh` check inside `hygiene-and-shell`). Fails closed whenever any upstream lint job does not succeed (`failure`, `cancelled`, or unexpected `skipped`).
 
 ### Maintenance & Rollout Rules
 
 - **Match exact context names**: Ruleset `29447647` must reference the exact GitHub Actions job `name:` values (`ci-gate` and `lint-gate`).
-- **Keep gates in sync with workflow edits**: When adding, renaming, or adding path filters to jobs in `.github/workflows/ci.yml` or `.github/workflows/lint.yml`, update `ci-gate` or `lint-gate` in the same pull request so branch protection requires no ruleset changes.
-- **Ruleset rollout order**: Require `lint-gate` in ruleset `29447647` immediately (Phase 1); add `ci-gate` to `required_status_checks` (Phase 2) once `Swift (Build & Test)` passes reliably on `main` and pull requests.
+- **Keep gates in sync with workflow edits**: When adding, renaming, or adding path filters to jobs in `.github/workflows/ci.yml` or `.github/workflows/lint.yml`, update `ci-gate` or `lint-gate` in the same pull request so branch protection requires no ruleset changes. Gate-name drift is blocked locally by the `check-ruleset-gate-parity` pre-commit hook (`.pre-commit-config.yaml`) and in CI by `lint-gate` (`hygiene-and-shell`).
+- **Ruleset rollout order & operational sequence (`RULESET_AUDIT_TOKEN`, `RULESET_AUDIT_PHASE`, ruleset `29447647`)**:
+  1. Configure the read-only repository secret `RULESET_AUDIT_TOKEN` (`Administration: Read`) on `lovgeb/Gotoo`.
+  2. **Phase 1 activation**: Run `./scripts/verify-main-ruleset.sh apply --phase phase1` (then `verify --phase phase1`) to require `lint-gate` on ruleset `29447647`, leave `vars.RULESET_AUDIT_PHASE` unset or set it to `phase1`, and trigger `workflow_dispatch` on `.github/workflows/ruleset-audit.yml` to confirm a green live audit.
+  3. **Phase 2 promotion** (once `Swift (Build & Test)` passes reliably on `main` and pull requests): Run `./scripts/verify-main-ruleset.sh apply --phase phase2` to add `ci-gate` alongside `lint-gate`, set the repository variable `RULESET_AUDIT_PHASE` to `phase2`, and trigger `workflow_dispatch` with `inputs.phase=phase2` to confirm green verification.
+- **Ruleset audit phase override (`RULESET_AUDIT_PHASE`)**: Scheduled runs of `.github/workflows/ruleset-audit.yml` (`live-ruleset-audit`) resolve the audit phase in order `inputs.phase` → `vars.RULESET_AUDIT_PHASE` → `phase1` and fail closed on any value outside `phase1` or `phase2`. Maintainers can promote scheduled audits to `phase2` by updating the repository variable `RULESET_AUDIT_PHASE` without editing workflow files, and can test `phase2` readiness before promotion via `workflow_dispatch` with `inputs.phase=phase2` (which overrides `vars.RULESET_AUDIT_PHASE` for that single run).
 - **macOS runner pool override (`SWIFT_MACOS_RUNNER`)**: `.github/workflows/ci.yml` (`Swift (Build & Test)`) and `.github/workflows/release.yml` (`Build & Package (arm64)`) default to `macos-26-intel` (with explicit `--arch arm64` cross-compilation for releases). Maintainers can set the optional GitHub Actions repository variable `SWIFT_MACOS_RUNNER` (for example, to `macos-26`) to switch Swift CI and release jobs to another macOS runner image without editing workflow files.
+- **CI path filtering (`Tests/PluginJSTests/`)**: Changes restricted to `Tests/PluginJSTests/` trigger `plugin-js` (`ubuntu-latest`) and `ci-gate` while skipping the macOS `swift` job (`Swift (Build & Test)`). Changes under `Sources/GotooCore/BuiltInPlugins/` continue to trigger both `plugin-js` and `swift`.
+- **CI concurrency & cancellation**: `.github/workflows/ci.yml` cancels superseded in-progress or pending runs on `pull_request` events and on `push` events to `refs/heads/main`, while `workflow_call` invocations (such as `.github/workflows/release.yml`) run to completion without canceling.
 
 ### Ruleset Update & Verification Commands (`scripts/verify-main-ruleset.sh`)
 
@@ -260,8 +272,8 @@ The script fetches the live ruleset and merges `required_status_checks` into the
 ### Automated Ruleset Drift Audit & Gate-Name Parity (`.github/workflows/ruleset-audit.yml`)
 
 - **Workflow triggers & jobs**:
-  - `gate-name-parity` (**secret-free**): Runs on `pull_request` (when workflow or ruleset files change), daily `schedule`, and `workflow_dispatch`. Verifies that `.github/workflows/lint.yml` (`name: lint-gate`) and `.github/workflows/ci.yml` (`name: ci-gate`) stay in sync with the `phase1` and `phase2` definitions in `scripts/verify-main-ruleset.sh`.
-  - `live-ruleset-audit`: Runs only on daily `schedule` (defaulting to `phase1`) and manual `workflow_dispatch` (accepting `phase1` or `phase2`), never on `pull_request`. Runs `./scripts/verify-main-ruleset.sh verify --phase "${PHASE}"` against live ruleset `29447647` to detect configuration drift.
+  - `gate-name-parity` (**secret-free**): Runs on daily `schedule` and `workflow_dispatch` in `.github/workflows/ruleset-audit.yml`. Pull-request enforcement runs inside `lint-gate` (`hygiene-and-shell` in `.github/workflows/lint.yml`) and via the local `check-ruleset-gate-parity` hook in `.pre-commit-config.yaml`, avoiding duplicate advisory checks on pull requests while blocking gate-name drift before merge.
+  - `live-ruleset-audit`: Runs on daily `schedule` and manual `workflow_dispatch`. Resolves `PHASE` in order `inputs.phase` → `vars.RULESET_AUDIT_PHASE` → `phase1`, rejects any value outside `phase1` or `phase2` with exit code `1`, and runs `./scripts/verify-main-ruleset.sh verify --phase "${PHASE}"` against live ruleset `29447647` to detect configuration drift.
 - **Required read-only secret (`RULESET_AUDIT_TOKEN`)**:
   - Configure repository secret `RULESET_AUDIT_TOKEN` with a fine-grained PAT or GitHub App token scoped to `lovgeb/Gotoo` granting **only** `Administration: Read` (`administration: read`).
   - Never store an admin write token in CI secrets; `live-ruleset-audit` is strictly read-only and fails closed if `RULESET_AUDIT_TOKEN` is missing.
@@ -269,6 +281,7 @@ The script fetches the live ruleset and merges `required_status_checks` into the
 
 ```bash
 ./scripts/check-ruleset-gate-parity.sh
+pre-commit run check-ruleset-gate-parity --all-files
 ```
 
 ### Automated Actions Cache Cleanup (`.github/workflows/cache-cleanup.yml`)

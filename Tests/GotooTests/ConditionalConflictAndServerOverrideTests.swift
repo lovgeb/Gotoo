@@ -310,4 +310,251 @@ struct ConditionalConflictServerOverrideTests {
         wc.triggerApplyConditionalForTesting()
         #expect(wc.selectedDecisionForTesting == .overwriteIfDifferentSize)
     }
+
+    @Test("ConditionalConflictEvaluator.evaluate returns structured policy and reason matching resolve")
+    func conditionalEvaluatorStructuredEvaluation() {
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = Date(timeIntervalSince1970: 1_700_003_600)
+
+        let newerLarger = makeEntry(name: "report.pdf", size: 400, modifiedAt: newer)
+        let olderSmaller = makeEntry(name: "report.pdf", size: 100, modifiedAt: older, isRemote: true)
+        let sameBoth = makeEntry(name: "report.pdf", size: 400, modifiedAt: newer, isRemote: true)
+        let missingDate = makeEntry(name: "report.pdf", size: 400, modifiedAt: nil)
+        let missingSize = makeEntry(name: "report.pdf", size: nil, modifiedAt: newer)
+        let folder = makeEntry(name: "Docs", isDirectory: true, size: 1024, modifiedAt: newer)
+
+        let cases: [(ConflictPolicy, FileEntry, FileEntry, ConflictPolicy, ConditionalConflictEvaluator.Reason)] = [
+            (.overwriteIfNewer, newerLarger, olderSmaller, .overwrite, .sourceNewer),
+            (.overwriteIfNewer, olderSmaller, newerLarger, .skip, .sourceOlder),
+            (.overwriteIfNewer, newerLarger, sameBoth, .skip, .sameModificationDate),
+            (.overwriteIfNewer, missingDate, olderSmaller, .skip, .missingModificationDate),
+            (.overwriteIfDifferentSize, newerLarger, olderSmaller, .overwrite, .differentFileSize),
+            (.overwriteIfDifferentSize, newerLarger, sameBoth, .skip, .sameFileSize),
+            (.overwriteIfDifferentSize, missingSize, olderSmaller, .skip, .missingFileSize),
+            (.overwriteIfLarger, newerLarger, olderSmaller, .overwrite, .sourceLarger),
+            (.overwriteIfLarger, olderSmaller, newerLarger, .skip, .sourceSmaller),
+            (.overwriteIfLarger, newerLarger, sameBoth, .skip, .sameFileSize),
+            (.overwriteIfLarger, newerLarger, missingSize, .skip, .missingFileSize),
+            (.overwriteIfNewer, folder, folder, .skip, .directoryConflict),
+            (.overwriteIfLarger, folder, olderSmaller, .skip, .directoryConflict),
+            (.overwriteIfDifferentSize, newerLarger, folder, .skip, .directoryConflict),
+            (.merge, folder, folder, .merge, .unconditional),
+        ]
+
+        for (policy, src, dst, expectedPolicy, expectedReason) in cases {
+            let evaluation = ConditionalConflictEvaluator.evaluate(policy: policy, source: src, existing: dst)
+            #expect(evaluation.resolvedPolicy == expectedPolicy)
+            #expect(evaluation.reason == expectedReason)
+            #expect(ConditionalConflictEvaluator.resolve(policy: policy, source: src, existing: dst) == evaluation.resolvedPolicy)
+        }
+    }
+
+    @MainActor
+    @Test("ConflictResolutionWindowController hides conditional controls on folder conflicts and scales cleanly up to 200%")
+    func conflictResolutionHidesConditionalControlsForDirectories() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = Date(timeIntervalSince1970: 1_700_003_600)
+        let srcFolder = makeEntry(name: "Assets", isDirectory: true, size: nil, modifiedAt: newer)
+        let dstFolder = makeEntry(name: "Assets", isDirectory: true, size: nil, modifiedAt: older)
+        let srcFile = makeEntry(name: "Assets", isDirectory: false, size: 200, modifiedAt: newer)
+        let dstFile = makeEntry(name: "Assets", isDirectory: false, size: 100, modifiedAt: older)
+
+        DesignTokens.configureTextScale(1.0)
+        let folderWC = ConflictResolutionWindowController(
+            sourceEntry: srcFolder,
+            existingEntry: dstFolder,
+            remainingCount: 2,
+            allowMerge: true,
+            allowResume: false
+        )
+        defer { folderWC.window?.close() }
+
+        let fileWC = ConflictResolutionWindowController(
+            sourceEntry: srcFile,
+            existingEntry: dstFile,
+            remainingCount: 2,
+            allowMerge: false,
+            allowResume: false
+        )
+        defer { fileWC.window?.close() }
+
+        #expect(folderWC.conditionalRuleLabelForTesting.isHidden)
+        #expect(folderWC.conditionalRulePopUpForTesting.isHidden)
+        #expect(!folderWC.conditionalRulePopUpForTesting.isEnabled)
+        #expect(folderWC.applyConditionalButtonForTesting.isHidden)
+        #expect(!folderWC.applyConditionalButtonForTesting.isEnabled)
+        #expect(folderWC.conditionalPreviewLabelForTesting.isHidden)
+
+        // Vertical space is reclaimed on folder conflicts relative to file conflicts.
+        let folderHeight = folderWC.window?.contentView?.bounds.height ?? 0
+        let fileHeight = fileWC.window?.contentView?.bounds.height ?? 0
+        #expect(folderHeight < fileHeight)
+
+        // Hidden conditional controls are excluded from the keyboard focus loop.
+        let loop = folderWC.rebuildKeyViewLoop()
+        let containsHiddenPopUp = loop.contains { $0 === folderWC.conditionalRulePopUpForTesting }
+        let containsHiddenApply = loop.contains { $0 === folderWC.applyConditionalButtonForTesting }
+        #expect(!containsHiddenPopUp)
+        #expect(!containsHiddenApply)
+
+        // Triggering apply conditional on a directory conflict is a no-op.
+        folderWC.triggerApplyConditionalForTesting()
+        #expect(folderWC.selectedDecisionForTesting == .skip)
+
+        // Mixed file/folder conflict also gates conditional rules.
+        let mixedWC = ConflictResolutionWindowController(
+            sourceEntry: srcFile,
+            existingEntry: dstFolder,
+            remainingCount: 0,
+            allowMerge: false,
+            allowResume: false
+        )
+        defer { mixedWC.window?.close() }
+        #expect(mixedWC.conditionalRulePopUpForTesting.isHidden)
+        #expect(mixedWC.applyConditionalButtonForTesting.isHidden)
+        #expect(mixedWC.conditionalPreviewLabelForTesting.isHidden)
+
+        // Folder conflict layout has zero overlap at 100%, 150%, and 200% text scale.
+        for scale: CGFloat in [1.0, 1.5, 2.0] {
+            DesignTokens.configureTextScale(scale)
+            folderWC.applyTextScale()
+            let cards = folderWC.conflictCardsForTesting
+            #expect(cards.count == 2)
+            #expect(!cards[0].frame.intersects(cards[1].frame))
+            for card in cards {
+                #expect(!folderWC.applyAllCheckForTesting.frame.intersects(card.frame))
+                for button in folderWC.actionButtonsForTesting {
+                    #expect(!button.frame.intersects(card.frame))
+                }
+            }
+            for button in folderWC.actionButtonsForTesting {
+                #expect(!button.frame.intersects(folderWC.applyAllCheckForTesting.frame))
+            }
+        }
+    }
+
+    @MainActor
+    @Test("ConflictResolutionWindowController uses three-state date comparison for card newer badges")
+    func conflictResolutionThreeStateDateBadges() {
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = Date(timeIntervalSince1970: 1_700_003_600)
+
+        let sourceNewerWC = ConflictResolutionWindowController(
+            sourceEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: newer),
+            existingEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: older),
+            remainingCount: 0
+        )
+        defer { sourceNewerWC.window?.close() }
+        #expect(sourceNewerWC.conflictCardIsNewerFlagsForTesting == [true, false])
+
+        let existingNewerWC = ConflictResolutionWindowController(
+            sourceEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: older),
+            existingEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: newer),
+            remainingCount: 0
+        )
+        defer { existingNewerWC.window?.close() }
+        #expect(existingNewerWC.conflictCardIsNewerFlagsForTesting == [false, true])
+
+        let equalDateWC = ConflictResolutionWindowController(
+            sourceEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: newer),
+            existingEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: newer),
+            remainingCount: 0
+        )
+        defer { equalDateWC.window?.close() }
+        #expect(equalDateWC.conflictCardIsNewerFlagsForTesting == [false, false])
+        #expect(
+            equalDateWC.conflictCardBadgeTextsForTesting == [
+                GotooL10n.text("conflict.card.source", defaultValue: "Source"),
+                GotooL10n.text("conflict.card.existing", defaultValue: "Existing"),
+            ]
+        )
+
+        let missingSrcDateWC = ConflictResolutionWindowController(
+            sourceEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: nil),
+            existingEntry: makeEntry(name: "a.txt", size: 10, modifiedAt: newer),
+            remainingCount: 0
+        )
+        defer { missingSrcDateWC.window?.close() }
+        #expect(missingSrcDateWC.conflictCardIsNewerFlagsForTesting == [false, false])
+
+        let missingBothDatesWC = ConflictResolutionWindowController(
+            sourceEntry: makeEntry(name: "Folder", isDirectory: true, size: nil, modifiedAt: nil),
+            existingEntry: makeEntry(name: "Folder", isDirectory: true, size: nil, modifiedAt: nil),
+            remainingCount: 0
+        )
+        defer { missingBothDatesWC.window?.close() }
+        #expect(missingBothDatesWC.conflictCardIsNewerFlagsForTesting == [false, false])
+    }
+
+    @MainActor
+    @Test("ConflictResolutionWindowController updates live outcome preview in parity with evaluator and apply-to-all state")
+    func conflictResolutionLivePreviewParity() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = Date(timeIntervalSince1970: 1_700_003_600)
+
+        let rulePolicies: [ConflictPolicy] = [.overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger]
+        let pairs: [(FileEntry, FileEntry)] = [
+            (makeEntry(name: "f.bin", size: 400, modifiedAt: newer), makeEntry(name: "f.bin", size: 100, modifiedAt: older)),
+            (makeEntry(name: "f.bin", size: 100, modifiedAt: older), makeEntry(name: "f.bin", size: 400, modifiedAt: newer)),
+            (makeEntry(name: "f.bin", size: 200, modifiedAt: newer), makeEntry(name: "f.bin", size: 200, modifiedAt: newer)),
+            (makeEntry(name: "f.bin", size: nil, modifiedAt: nil), makeEntry(name: "f.bin", size: 200, modifiedAt: newer)),
+        ]
+
+        for (src, dst) in pairs {
+            let wc = ConflictResolutionWindowController(
+                sourceEntry: src,
+                existingEntry: dst,
+                remainingCount: 3
+            )
+            defer { wc.window?.close() }
+
+            #expect(!wc.conditionalPreviewLabelForTesting.isHidden)
+            for (index, policy) in rulePolicies.enumerated() {
+                wc.selectConditionalRuleForTesting(at: index)
+                let evaluation = ConditionalConflictEvaluator.evaluate(policy: policy, source: src, existing: dst)
+                let expectedBase = ConflictResolutionWindowController.localizedPreviewText(for: evaluation)
+                #expect(wc.conditionalPreviewLabelForTesting.stringValue == expectedBase)
+
+                wc.setApplyAllForTesting(true)
+                let folderNote = GotooL10n.text(
+                    "conflict.conditional.preview.applyAllFolderNote",
+                    defaultValue: "Any remaining folder conflicts will be skipped."
+                )
+                #expect(wc.conditionalPreviewLabelForTesting.stringValue == "\(expectedBase) \(folderNote)")
+
+                wc.setApplyAllForTesting(false)
+                #expect(wc.conditionalPreviewLabelForTesting.stringValue == expectedBase)
+            }
+        }
+
+        // Verify live preview + apply-to-all note has zero overlap from 100% to 200% text scale.
+        let scaledWC = ConflictResolutionWindowController(
+            sourceEntry: pairs[0].0,
+            existingEntry: pairs[0].1,
+            remainingCount: 4
+        )
+        defer { scaledWC.window?.close() }
+        scaledWC.setApplyAllForTesting(true)
+        for scale: CGFloat in [1.0, 1.5, 2.0] {
+            DesignTokens.configureTextScale(scale)
+            scaledWC.applyTextScale()
+            let previewFrame = scaledWC.conditionalPreviewLabelForTesting.frame
+            #expect(!previewFrame.intersects(scaledWC.conditionalRulePopUpForTesting.frame))
+            #expect(!previewFrame.intersects(scaledWC.applyConditionalButtonForTesting.frame))
+            #expect(!previewFrame.intersects(scaledWC.applyAllCheckForTesting.frame))
+            #expect(!previewFrame.intersects(scaledWC.replaceTrashHintLabelForTesting.frame))
+            for card in scaledWC.conflictCardsForTesting {
+                #expect(!previewFrame.intersects(card.frame))
+            }
+            for button in scaledWC.actionButtonsForTesting {
+                #expect(!previewFrame.intersects(button.frame))
+            }
+        }
+    }
 }

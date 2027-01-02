@@ -769,12 +769,6 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         setTrashSelection(sender.isChecked, forRow: sender.tag, checkbox: sender)
     }
 
-    @objc private func closeWindow() {
-        cancelActiveScan()
-        announcementService.cancelPending(for: .dedupeStudio)
-        DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
-    }
-
     @objc private func sendToGhostDiff() {
         let plan = DedupeAnalyzer.buildTrashPlan(from: groups)
         guard !plan.operations.isEmpty else { return }

@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   changes:
@@ -104,7 +104,7 @@ jobs:
             GO_CHANGED="true"
           fi
 
-          if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Package\.swift$|Package\.resolved$|Sources/|Tests/|\.github/workflows/ci\.yml$)'; then
+          if printf '%s\n' "$CHANGED_FILES" | grep -Ev '^Tests/PluginJSTests/' | grep -E '^(Package\.swift$|Package\.resolved$|Sources/|Tests/|\.github/workflows/ci\.yml$)' >/dev/null; then
             SWIFT_CHANGED="true"
           fi
 

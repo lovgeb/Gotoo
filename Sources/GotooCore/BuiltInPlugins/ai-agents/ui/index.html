@@ -21,7 +21,7 @@
           id="launch-agent-btn"
           type="button"
           class="tool-btn"
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded="false"
           aria-controls="launcher-popover"
           data-i18n-title="action.launchAgent.title"
@@ -84,30 +84,31 @@
           </svg>
         </button>
       </div>
-      <div id="launcher-list" class="launcher-list" role="menu"></div>
-      <div id="launcher-install-box" class="launcher-install-box" hidden></div>
+      <div id="launcher-list" class="launcher-list"></div>
+      <div id="launcher-install-box" class="launcher-install-box" aria-live="polite" hidden></div>
     </div>
 
     <main id="content-scroll" class="content-scroll">
+      <h1 class="sr-only" data-i18n="app.title">AI Agents</h1>
       <section id="usage-section" class="panel-section" aria-labelledby="usage-heading">
         <div class="section-header">
           <h2 id="usage-heading" class="section-title" data-i18n="section.usage">Usage</h2>
-          <div id="usage-range-bar" class="range-switcher" role="tablist" aria-label="Usage range">
-            <button type="button" class="range-pill is-active" role="tab" aria-selected="true" data-range="today">
+          <div id="usage-range-bar" class="range-switcher" role="tablist" data-i18n-aria-label="usage.range.ariaLabel" aria-label="Usage range">
+            <button id="usage-range-today" type="button" class="range-pill is-active" role="tab" aria-selected="true" aria-controls="usage-body" tabindex="0" data-range="today">
               <span class="range-full" data-i18n="usage.range.today">Today</span>
               <span class="range-short" data-i18n="usage.range.todayShort">1D</span>
             </button>
-            <button type="button" class="range-pill" role="tab" aria-selected="false" data-range="week">
+            <button id="usage-range-week" type="button" class="range-pill" role="tab" aria-selected="false" aria-controls="usage-body" tabindex="-1" data-range="week">
               <span class="range-full" data-i18n="usage.range.week">Week</span>
               <span class="range-short" data-i18n="usage.range.weekShort">7D</span>
             </button>
-            <button type="button" class="range-pill" role="tab" aria-selected="false" data-range="month">
+            <button id="usage-range-month" type="button" class="range-pill" role="tab" aria-selected="false" aria-controls="usage-body" tabindex="-1" data-range="month">
               <span class="range-full" data-i18n="usage.range.month">Month</span>
               <span class="range-short" data-i18n="usage.range.monthShort">30D</span>
             </button>
           </div>
         </div>
-        <div id="usage-body" class="card-stack"></div>
+        <div id="usage-body" class="card-stack" role="tabpanel" aria-labelledby="usage-range-today"></div>
       </section>
 
       <section class="panel-section" aria-labelledby="localhost-heading">
@@ -115,7 +116,7 @@
           <h2 id="localhost-heading" class="section-title" data-i18n="section.localhost">Localhost Servers</h2>
           <span id="localhost-count" class="count-pill">0</span>
         </div>
-        <div id="localhost-list" class="card-stack" role="list"></div>
+        <div id="localhost-list" class="card-stack"></div>
       </section>
 
       <section class="panel-section" aria-labelledby="mcp-heading">
@@ -123,7 +124,7 @@
           <h2 id="mcp-heading" class="section-title" data-i18n="section.mcp">MCP Servers</h2>
           <span id="mcp-count" class="count-pill">0</span>
         </div>
-        <div id="mcp-list" class="card-stack" role="list"></div>
+        <div id="mcp-list" class="card-stack"></div>
       </section>
 
       <section class="panel-section" aria-labelledby="configs-heading">
@@ -131,13 +132,26 @@
           <h2 id="configs-heading" class="section-title" data-i18n="section.configs">Project Agent Configs</h2>
           <span id="configs-count" class="count-pill">0</span>
         </div>
-        <div id="configs-list" class="card-stack" role="list"></div>
+        <div id="configs-list" class="card-stack"></div>
       </section>
     </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden>
       <span id="toast-message" class="toast-message"></span>
-      <button id="toast-action-btn" type="button" class="mini-btn toast-action-btn" hidden></button>
+      <div class="toast-actions">
+        <button id="toast-action-btn" type="button" class="mini-btn toast-action-btn" hidden></button>
+        <button
+          id="toast-dismiss-btn"
+          type="button"
+          class="mini-btn toast-dismiss-btn"
+          data-i18n="action.dismiss"
+          data-i18n-title="action.dismiss"
+          data-i18n-aria-label="action.dismiss"
+          title="Dismiss"
+          aria-label="Dismiss"
+          hidden
+        >Dismiss</button>
+      </div>
     </div>
   </div>
 

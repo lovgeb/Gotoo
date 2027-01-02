@@ -721,6 +721,34 @@ struct LocalizationAndEnumCompatibilityTests {
         #expect(similarTooltip == GotooL10n.text("inspector.action.findSimilarTooltip", defaultValue: "Find Similar Files"))
     }
 
+    @Test("Match & Select delta preview and regex error format strings resolve in English and Simplified Chinese")
+    func matchSelectDeltaAndRegexErrorLocalizations() {
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountAddFormat", localeIdentifier: "en", 2, 5)
+                == "Will add 2 items (5 selected)"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountAddFormat", localeIdentifier: "zh-Hans", 2, 5)
+                == "将追加 2 项（共选中 5 项）"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountDeselectFormat", localeIdentifier: "en", 0, 2)
+                == "Will deselect 0 items (2 remaining)"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountDeselectFormat", localeIdentifier: "zh-Hans", 0, 2)
+                == "将取消选择 0 项（剩余 2 项）"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.invalidRegexFormat", localeIdentifier: "en", "[unclosed", "syntax error")
+                == "Invalid regular expression /[unclosed/: syntax error"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.invalidRegexFormat", localeIdentifier: "zh-Hans", "[unclosed", "syntax error")
+                == "无效的正则表达式 /[unclosed/：syntax error"
+        )
+    }
+
     @MainActor
     private func findSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
         var result: [T] = []

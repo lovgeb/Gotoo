@@ -593,19 +593,40 @@ struct StatusBarPathBreadcrumbsTests {
         let defaultTheme = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: false)
         let highContrastTheme = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: true)
 
-        let seg = StatusBarBreadcrumbSegmentView(
+        let seg = BreadcrumbSegmentView(
             title: "Projects",
             url: URL(fileURLWithPath: "/tmp/Projects", isDirectory: true),
             isLast: false,
-            hasSiblingMenu: true
+            hasSiblingMenu: true,
+            style: .statusBar
         )
-        let ellipsis = StatusBarBreadcrumbEllipsisButton(frame: .zero)
+        let ellipsis = BreadcrumbEllipsisButton(frame: .zero, style: .statusBar)
+        let pathBarSeg = BreadcrumbSegmentView(
+            title: "Projects",
+            url: URL(fileURLWithPath: "/tmp/Projects", isDirectory: true),
+            isLast: false,
+            hasSiblingMenu: true,
+            style: .pathBar
+        )
+        let pathBarEllipsis = BreadcrumbEllipsisButton(frame: .zero, style: .pathBar)
 
         #expect(seg.resolvedBorderWidth(for: defaultTheme, isFocused: false) == 0)
         #expect(ellipsis.resolvedBorderWidth(for: defaultTheme, isFocused: false) == 0)
         #expect(seg.resolvedBorderWidth(for: highContrastTheme, isFocused: false) == DesignTokens.strokeRegular)
         #expect(ellipsis.resolvedBorderWidth(for: highContrastTheme, isFocused: false) == DesignTokens.strokeRegular)
         #expect(seg.resolvedBorderWidth(for: defaultTheme, isFocused: true) > 0)
+
+        #expect(pathBarSeg.resolvedBorderWidth(for: defaultTheme, isFocused: false) == 0)
+        #expect(pathBarEllipsis.resolvedBorderWidth(for: defaultTheme, isFocused: false) == 0)
+        #expect(pathBarSeg.resolvedBorderWidth(for: highContrastTheme, isFocused: false) == DesignTokens.strokeRegular)
+        #expect(pathBarEllipsis.resolvedBorderWidth(for: highContrastTheme, isFocused: false) == DesignTokens.strokeRegular)
+        #expect(pathBarSeg.resolvedBorderWidth(for: defaultTheme, isFocused: true) > 0)
+        #expect(pathBarSeg.focusRingCornerRadius == DesignTokens.radiusMicro)
+        #expect(pathBarEllipsis.focusRingCornerRadius == DesignTokens.radiusMicro)
+
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "folder-1")
+        let pathBarCloudSeg = BreadcrumbSegmentView(title: "Drive", url: cloudURL, isLast: false, style: .pathBar)
+        #expect(pathBarCloudSeg.canAcceptFileDrops)
     }
 
     @Test("VoiceOver accessibilityChildren exposes ellipsis, visible segments, and edit trigger")
@@ -630,8 +651,8 @@ struct StatusBarPathBreadcrumbsTests {
         pathBar.layoutSubtreeIfNeeded()
 
         let children = pathBar.accessibilityChildren() ?? []
-        let hasEllipsis = children.contains { ($0 as? StatusBarBreadcrumbEllipsisButton) != nil }
-        let segmentCount = children.compactMap { $0 as? StatusBarBreadcrumbSegmentView }.count
+        let hasEllipsis = children.contains { ($0 as? BreadcrumbEllipsisButton) != nil }
+        let segmentCount = children.compactMap { $0 as? BreadcrumbSegmentView }.count
         let hasEditTrigger = children.contains { element in
             guard let acc = element as? NSAccessibilityElement else { return false }
             return acc.accessibilityRole() == .button
