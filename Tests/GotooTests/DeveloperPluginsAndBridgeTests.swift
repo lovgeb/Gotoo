@@ -1634,6 +1634,59 @@ struct DeveloperPluginsAndBridgeTests {
         #expect(secondReport.month.totals == firstReport.month.totals)
     }
 
+    @Test("AIAgentWorkspaceInspectorService skips files older than monthCutoff before reading or caching")
+    func localUsageAnalyticsSkipsStaleFilesBeforeReading() throws {
+        AIAgentWorkspaceInspectorService.clearUsageCache()
+        defer { AIAgentWorkspaceInspectorService.clearUsageCache() }
+
+        let root = try Self.makeTempDir(prefix: "gotoo-usage-stale-filter")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let claudeDir = fakeHome.appendingPathComponent(".claude/projects/-Users-dev-Gotoo", isDirectory: true)
+        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+
+        let referenceDate = try #require(formatter.date(from: "2026-06-15T14:00:00Z"))
+        let staleModDate = try #require(formatter.date(from: "2026-05-01T12:00:00Z"))
+        let recentModDate = try #require(formatter.date(from: "2026-06-15T10:30:00Z"))
+        let todayISO = "2026-06-15T10:30:00Z"
+
+        // Stale file: modDate is older than monthCutoff (2026-05-17). Even though its JSONL payload
+        // contains a recent timestamp, it must be skipped before reading, counting, or caching.
+        let staleFile = claudeDir.appendingPathComponent("stale.jsonl")
+        let staleJSONL = #"{"timestamp":"\#(todayISO)","cwd":"/Users/dev/Gotoo","usage":{"input_tokens":9999,"output_tokens":1}}"#
+        try Data(staleJSONL.utf8).write(to: staleFile)
+        try FileManager.default.setAttributes([.modificationDate: staleModDate], ofItemAtPath: staleFile.path)
+
+        let recentFile = claudeDir.appendingPathComponent("recent.jsonl")
+        let recentJSONL = #"{"timestamp":"\#(todayISO)","cwd":"/Users/dev/Gotoo","usage":{"input_tokens":150,"output_tokens":50}}"#
+        try Data(recentJSONL.utf8).write(to: recentFile)
+        try FileManager.default.setAttributes([.modificationDate: recentModDate], ofItemAtPath: recentFile.path)
+
+        let firstReport = AIAgentWorkspaceInspectorService.inspectLocalUsage(
+            homeDirectory: fakeHome,
+            referenceDate: referenceDate,
+            calendar: utcCalendar
+        )
+        #expect(firstReport.filesScanned == 1)
+        #expect(firstReport.cacheHits == 0)
+        #expect(firstReport.month.totals.totalTokens == 200)
+
+        let secondReport = AIAgentWorkspaceInspectorService.inspectLocalUsage(
+            homeDirectory: fakeHome,
+            referenceDate: referenceDate,
+            calendar: utcCalendar
+        )
+        #expect(secondReport.filesScanned == 1)
+        #expect(secondReport.cacheHits == 1)
+        #expect(secondReport.month.totals.totalTokens == 200)
+    }
+
     @Test("Allowlisted CLI detection and TerminalService.safeAgentLaunchCommand quoting work safely")
     func allowlistedCLIDetectionAndSafeQuoting() throws {
         let root = try Self.makeTempDir(prefix: "gotoo-cli-detect")
