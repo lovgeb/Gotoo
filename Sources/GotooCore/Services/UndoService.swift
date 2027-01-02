@@ -121,6 +121,48 @@ public final class UndoService: Sendable {
         nextWaiter?.resume()
     }
 
+    public static func transferAction(
+        kind: TaskQueue.Kind,
+        pairs: [(from: URL, to: URL)],
+        replacedTrashPairs: [(original: URL, trashed: URL)] = []
+    ) -> Action? {
+        guard !pairs.isEmpty else { return nil }
+        switch kind {
+        case .move:
+            let label = String(
+                format: GotooL10n.text("undo.moveItemsFormat", defaultValue: "Move %lld items"),
+                Int64(pairs.count)
+            )
+            if replacedTrashPairs.isEmpty {
+                return .moves(pairs, label: label)
+            }
+            return .composite(
+                [
+                    .trashed(replacedTrashPairs, label: label),
+                    .moves(pairs, label: label),
+                ],
+                label: label
+            )
+        case .copy:
+            let label = String(
+                format: GotooL10n.text("undo.copyItemsFormat", defaultValue: "Copy %lld items"),
+                Int64(pairs.count)
+            )
+            if replacedTrashPairs.isEmpty {
+                return .createdCopies(pairs.map(\.to), label: label)
+            }
+            return .composite(
+                [
+                    .trashed(replacedTrashPairs, label: label),
+                    .createdCopies(pairs.map(\.to), label: label),
+                ],
+                label: label
+            )
+        default:
+            return nil
+        }
+    }
+
     public func record(_ action: Action) {
         let journalCopy: TransactionJournal? = state.withLock { state in
             if state.activeOperation != nil {
@@ -467,6 +509,26 @@ public final class UndoService: Sendable {
             var restored: [(from: URL, to: URL)] = []
             do {
                 for (orig, trashedURL) in pairs {
+                    guard FileService.itemExistsAtPath(trashedURL.path, fm: fm) else {
+                        for (from, to) in restored.reversed() {
+                            try? fm.moveItem(at: to, to: from)
+                        }
+                        return .failure(
+                            FileOpError(
+                                message: String(
+                                    format: GotooL10n.text(
+                                        "undo.error.trashedItemMissing",
+                                        defaultValue: "Cannot restore \"%@\" because it is no longer in the Trash."
+                                    ),
+                                    orig.lastPathComponent
+                                ),
+                                recoverySuggestion: GotooL10n.text(
+                                    "undo.recovery.trashedItemMissing",
+                                    defaultValue: "The Trash may have been emptied or the item may have been moved."
+                                )
+                            )
+                        )
+                    }
                     try fm.createDirectory(at: orig.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try fm.moveItem(at: trashedURL, to: orig)
                     restored.append((trashedURL, orig))

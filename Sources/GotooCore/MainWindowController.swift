@@ -3031,13 +3031,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         TaskQueue.shared.onDestinationUpdated = { [weak self] dest in
             self?.reloadVisiblePanesMatching(url: dest)
         }
-        TaskQueue.shared.onTransferCompleted = { [weak self] kind, pairs in
+        TaskQueue.shared.onTransferCompletedWithReplacements = { [weak self] kind, pairs, replacedTrashPairs in
             guard let self else { return }
             switch kind {
-            case .move:
-                self.state.undoService.record(.moves(pairs, label: "移动 \(pairs.count) 项"))
-            case .copy:
-                self.state.undoService.record(.createdCopies(pairs.map(\.to), label: "复制 \(pairs.count) 项"))
+            case .move, .copy:
+                if let action = UndoService.transferAction(
+                    kind: kind,
+                    pairs: pairs,
+                    replacedTrashPairs: replacedTrashPairs
+                ) {
+                    self.state.undoService.record(action)
+                }
             case .compress:
                 let created = pairs.map(\.to)
                 let name = created.first?.lastPathComponent ?? "归档"

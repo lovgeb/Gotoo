@@ -2290,7 +2290,8 @@ public enum RemoteTransferConflictPlanner {
                     existingEntry: existingEntry,
                     remainingCount: remaining,
                     allowMerge: allowMerge,
-                    allowResume: canResume
+                    allowResume: canResume,
+                    movesReplacedToTrash: false
                 )
             }
 
