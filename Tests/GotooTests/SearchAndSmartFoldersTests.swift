@@ -922,9 +922,9 @@ struct SearchAndSmartFoldersTests {
         #expect(bar.displayedScopesForTesting == [.currentFolder, .spotlight, .semantic])
         #expect(
             bar.scopeButtonTitlesForTesting == [
-                SearchScope.currentFolder.shortLabel,
-                SearchScope.spotlight.shortLabel,
-                SearchScope.semantic.shortLabel,
+                GotooL10n.text("search.filterBar.scope.currentFolder", defaultValue: "Current Folder"),
+                GotooL10n.text("search.filterBar.scope.spotlight", defaultValue: "This Mac"),
+                GotooL10n.text("search.filterBar.scope.semantic", defaultValue: "Semantic"),
             ]
         )
         #expect(bar.currentScope == .currentFolder)
@@ -932,7 +932,11 @@ struct SearchAndSmartFoldersTests {
         // Remote SFTP/WebDAV pane exposes only the remote scope pill
         bar.update(queryText: "report", scope: .spotlight, matchContent: false, searchBackend: .remote)
         #expect(bar.displayedScopesForTesting == [.remote])
-        #expect(bar.scopeButtonTitlesForTesting == [SearchScope.remote.shortLabel])
+        #expect(
+            bar.scopeButtonTitlesForTesting == [
+                GotooL10n.text("search.filterBar.scope.remote", defaultValue: "Remote")
+            ]
+        )
         #expect(bar.currentScope == .remote)
         bar.scopeButtonsForTesting.first?.performClick(nil)
         #expect(emittedScopes.isEmpty)
