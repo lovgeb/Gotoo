@@ -932,4 +932,38 @@ extension DropboxClient: CloudDriveBackend {
         deleteToken(accountID: accountID)
         deleteClientSecret(accountID: accountID)
     }
+
+    public func searchItems(
+        account: CloudDriveAccount,
+        query: String,
+        cacheManager: CloudCacheManager?
+    ) async throws -> [FileEntry] {
+        try await search(account: account, query: query, cacheManager: cacheManager)
+    }
+
+    public func renameItem(account: CloudDriveAccount, fileID: String, newName: String) async throws {
+        try await rename(account: account, fileID: fileID, newName: newName)
+    }
+
+    public func moveItem(account: CloudDriveAccount, fileID: String, toParentID: String) async throws {
+        try await move(account: account, fileID: fileID, toParentID: toParentID)
+    }
+
+    public func uploadItem(
+        account: CloudDriveAccount,
+        localURL: URL,
+        parentFolderID: String,
+        filename: String?,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<FileEntry, FileOpError> {
+        await uploadFile(
+            account: account,
+            localURL: localURL,
+            parentFolderID: parentFolderID,
+            filename: filename,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
 }

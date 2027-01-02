@@ -23,7 +23,7 @@ public protocol CloudDriveBackend: Sendable {
         folderID: String,
         cacheManager: CloudCacheManager?
     ) -> AsyncThrowingStream<[FileEntry], Error>
-    func search(
+    func searchItems(
         account: CloudDriveAccount,
         query: String,
         cacheManager: CloudCacheManager?
@@ -34,8 +34,8 @@ public protocol CloudDriveBackend: Sendable {
         parentFolderID: String,
         name: String
     ) async throws -> FileEntry
-    func rename(account: CloudDriveAccount, fileID: String, newName: String) async throws
-    func move(account: CloudDriveAccount, fileID: String, toParentID: String) async throws
+    func renameItem(account: CloudDriveAccount, fileID: String, newName: String) async throws
+    func moveItem(account: CloudDriveAccount, fileID: String, toParentID: String) async throws
     func copy(
         account: CloudDriveAccount,
         fileID: String,
@@ -55,7 +55,7 @@ public protocol CloudDriveBackend: Sendable {
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> OpResult
 
-    func uploadFile(
+    func uploadItem(
         account: CloudDriveAccount,
         localURL: URL,
         parentFolderID: String,
@@ -113,15 +113,23 @@ extension GoogleDriveClient: CloudDriveBackend {
         deleteClientSecret(accountID: accountID)
     }
 
-    public func rename(account: CloudDriveAccount, fileID: String, newName: String) async throws {
-        _ = try await rename(account: account, fileID: fileID, newName: newName) as FileEntry
+    public func searchItems(
+        account: CloudDriveAccount,
+        query: String,
+        cacheManager: CloudCacheManager?
+    ) async throws -> [FileEntry] {
+        try await search(account: account, query: query, cacheManager: cacheManager)
     }
 
-    public func move(account: CloudDriveAccount, fileID: String, toParentID: String) async throws {
-        _ = try await move(account: account, fileID: fileID, toParentID: toParentID, currentParentIDs: nil) as FileEntry
+    public func renameItem(account: CloudDriveAccount, fileID: String, newName: String) async throws {
+        _ = try await rename(account: account, fileID: fileID, newName: newName)
     }
 
-    public func uploadFile(
+    public func moveItem(account: CloudDriveAccount, fileID: String, toParentID: String) async throws {
+        _ = try await move(account: account, fileID: fileID, toParentID: toParentID, currentParentIDs: nil)
+    }
+
+    public func uploadItem(
         account: CloudDriveAccount,
         localURL: URL,
         parentFolderID: String,
@@ -163,12 +171,20 @@ extension Pan123Client: CloudDriveBackend {
         try await listDirectory(account: account, parentID: folderID, cacheManager: cacheManager)
     }
 
-    public func search(
+    public func searchItems(
         account: CloudDriveAccount,
         query: String,
         cacheManager: CloudCacheManager?
     ) async throws -> [FileEntry] {
         try await search(account: account, query: query, parentID: "0", cacheManager: cacheManager)
+    }
+
+    public func renameItem(account: CloudDriveAccount, fileID: String, newName: String) async throws {
+        try await rename(account: account, fileID: fileID, newName: newName)
+    }
+
+    public func moveItem(account: CloudDriveAccount, fileID: String, toParentID: String) async throws {
+        try await move(account: account, fileID: fileID, toParentID: toParentID)
     }
 
     public func createFolder(
@@ -212,7 +228,7 @@ extension Pan123Client: CloudDriveBackend {
         )
     }
 
-    public func uploadFile(
+    public func uploadItem(
         account: CloudDriveAccount,
         localURL: URL,
         parentFolderID: String,

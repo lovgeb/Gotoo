@@ -181,7 +181,7 @@ public final class CloudDriveService {
     public func search(account: CloudDriveAccount, query: String) async -> Result<[FileEntry], FileOpError> {
         let client = backend(for: account.provider)
         do {
-            let items = try await client.search(
+            let items = try await client.searchItems(
                 account: account,
                 query: query,
                 cacheManager: cacheManager
@@ -229,7 +229,7 @@ public final class CloudDriveService {
     ) async -> OpResult {
         let client = backend(for: account.provider)
         do {
-            try await client.rename(account: account, fileID: fileID, newName: newName)
+            try await client.renameItem(account: account, fileID: fileID, newName: newName)
             return .success(())
         } catch let err as FileOpError {
             return .failure(err)
@@ -394,7 +394,7 @@ public final class CloudDriveService {
             if Task.isCancelled {
                 return .failure(FileOpError(message: Self.copyCancelledMessage))
             }
-            return await backend.uploadFile(
+            return await backend.uploadItem(
                 account: account,
                 localURL: stagingFile,
                 parentFolderID: toParentID,
@@ -784,7 +784,7 @@ public final class CloudDriveService {
                 fileIDs: fileIDs,
                 maxConcurrency: client.metadataConcurrencyLimit
             ) { fileID in
-                try await client.move(account: account, fileID: fileID, toParentID: toParentID)
+                try await client.moveItem(account: account, fileID: fileID, toParentID: toParentID)
             }
         }
     }
@@ -1574,7 +1574,7 @@ public final class CloudDriveService {
                 onTaskCreated: onTaskCreated
             )
         }
-        return await backend(for: account.provider).uploadFile(
+        return await backend(for: account.provider).uploadItem(
             account: account,
             localURL: localURL,
             parentFolderID: parentFolderID,
@@ -1734,7 +1734,7 @@ public final class CloudDriveService {
             persistedSpec: spec
         ) { taskItem, report in
             let onTask = Self.makeTaskCancelBridge(for: taskItem)
-            let res = await client.uploadFile(
+            let res = await client.uploadItem(
                 account: account,
                 localURL: localURL,
                 parentFolderID: parentFolderID,

@@ -2235,7 +2235,7 @@ public final class TaskQueue {
                         taskItem.bindURLSessionTask(urlTask)
                     }
                     let backend = await MainActor.run { cloudService.backend(for: account.provider) }
-                    let res = await backend.uploadFile(
+                    let res = await backend.uploadItem(
                         account: account,
                         localURL: localURL,
                         parentFolderID: parentFolderID,
