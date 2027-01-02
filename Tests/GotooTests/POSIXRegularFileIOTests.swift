@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 
 @testable import GotooCore
@@ -168,6 +169,74 @@ struct POSIXRegularFileIOTests {
         let missingURL = dir.appendingPathComponent("missing.dat", isDirectory: false)
         #expect(throws: POSIXRegularFileIO.ReadError.notFound) {
             _ = try POSIXRegularFileIO.readRangeNoFollow(at: missingURL, offset: 0, length: 16)
+        }
+    }
+
+    @Test("withOpenedRegularFileNoFollow opens once, supports repeated preads, and matches readRangeNoFollow errors")
+    func withOpenedRegularFileNoFollowBehaviorAndSafety() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("reused.dat", isDirectory: false)
+        let bytes = Data((0..<256).map { UInt8($0) })
+        try bytes.write(to: fileURL)
+
+        let openCount = OSAllocatedUnfairLock(initialState: 0)
+        let observerID = POSIXRegularFileIO.addOpenObserverForTesting { openedURL in
+            if openedURL == fileURL {
+                openCount.withLock { $0 += 1 }
+            }
+        }
+        defer { POSIXRegularFileIO.removeOpenObserverForTesting(observerID) }
+
+        try POSIXRegularFileIO.withOpenedRegularFileNoFollow(at: fileURL) { file in
+            #expect(file.fileSize == 256)
+
+            var middle = [UInt8](repeating: 0, count: 32)
+            let middleRead = try middle.withUnsafeMutableBytes { try file.pread(at: 16, into: $0) }
+            #expect(middleRead == 32)
+            #expect(middle == Array(bytes[16..<48]))
+
+            var clampedEOF = [UInt8](repeating: 0, count: 64)
+            let clampedRead = try clampedEOF.withUnsafeMutableBytes { try file.pread(at: 240, into: $0) }
+            #expect(clampedRead == 16)
+            #expect(Array(clampedEOF.prefix(clampedRead)) == Array(bytes[240..<256]))
+
+            var atEOF = [UInt8](repeating: 0, count: 16)
+            let atEOFRead = try atEOF.withUnsafeMutableBytes { try file.pread(at: 256, into: $0) }
+            #expect(atEOFRead == 0)
+
+            var empty: [UInt8] = []
+            let emptyRead = try empty.withUnsafeMutableBytes { try file.pread(at: 10, into: $0) }
+            #expect(emptyRead == 0)
+
+            #expect(throws: POSIXRegularFileIO.ReadError.invalidRange) {
+                var scratch = [UInt8](repeating: 0, count: 16)
+                _ = try scratch.withUnsafeMutableBytes { try file.pread(at: -1, into: $0) }
+            }
+            #expect(throws: POSIXRegularFileIO.ReadError.invalidRange) {
+                var scratch = [UInt8](repeating: 0, count: 16)
+                _ = try scratch.withUnsafeMutableBytes { try file.pread(at: 257, into: $0) }
+            }
+        }
+
+        #expect(openCount.withLock { $0 } == 1)
+
+        let symlinkURL = dir.appendingPathComponent("reused-link.dat", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: fileURL)
+        #expect(throws: POSIXRegularFileIO.ReadError.symlinkLoop) {
+            try POSIXRegularFileIO.withOpenedRegularFileNoFollow(at: symlinkURL) { _ in }
+        }
+
+        let subdirURL = dir.appendingPathComponent("reused-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: subdirURL, withIntermediateDirectories: true)
+        #expect(throws: POSIXRegularFileIO.ReadError.notRegularFile) {
+            try POSIXRegularFileIO.withOpenedRegularFileNoFollow(at: subdirURL) { _ in }
+        }
+
+        let missingURL = dir.appendingPathComponent("reused-missing.dat", isDirectory: false)
+        #expect(throws: POSIXRegularFileIO.ReadError.notFound) {
+            try POSIXRegularFileIO.withOpenedRegularFileNoFollow(at: missingURL) { _ in }
         }
     }
 

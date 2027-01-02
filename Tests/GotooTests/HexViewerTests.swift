@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 
 @testable import GotooCore
@@ -103,6 +104,221 @@ struct HexViewerTests {
             chunkSize: 4096
         )
         #expect(notFound == nil)
+    }
+
+    @Test("HexInspectionService searchBytes executes on BlockingIOExecutor and handles offset boundaries")
+    func searchBytesExecutesOnBlockingIOExecutorAndHandlesBoundaries() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-executor")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("executor.bin", isDirectory: false)
+        let fileSize = 20_480
+        var data = Data(repeating: 0x33, count: fileSize)
+        let marker: [UInt8] = [0xDE, 0xAD, 0xBE, 0xEF]
+        let boundaryOffset = 12_286
+        data.replaceSubrange(boundaryOffset..<(boundaryOffset + marker.count), with: marker)
+        try data.write(to: fileURL)
+
+        let executorChecks = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        let found = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: 0,
+            chunkSize: 4096,
+            onChunkReadForTesting: {
+                executorChecks.withLock { $0.append(BlockingIOExecutor.isRunningOnExecutorForTesting) }
+            }
+        )
+        #expect(found == Int64(boundaryOffset))
+
+        let checks = executorChecks.withLock { $0 }
+        #expect(!checks.isEmpty)
+        #expect(checks.allSatisfy { $0 })
+
+        let atEOF = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: marker,
+            startingAt: Int64(fileSize)
+        )
+        #expect(atEOF == nil)
+
+        await #expect(throws: POSIXRegularFileIO.ReadError.invalidRange) {
+            _ = try await HexInspectionService.searchBytes(
+                in: fileURL,
+                pattern: marker,
+                startingAt: Int64(fileSize + 1)
+            )
+        }
+    }
+
+    @Test("HexInspectionService searchBytes respects Task cancellation promptly")
+    func searchBytesRespectsTaskCancellationPromptly() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-cancel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("cancel.bin", isDirectory: false)
+        let data = Data(repeating: 0x22, count: 16 * 1024 * 1024)
+        try data.write(to: fileURL)
+
+        let chunkCounter = OSAllocatedUnfairLock(initialState: 0)
+        let releaseFirstChunk = DispatchSemaphore(value: 0)
+        defer { releaseFirstChunk.signal() }
+
+        let searchTask = Task {
+            try await HexInspectionService.searchBytes(
+                in: fileURL,
+                pattern: [0xDE, 0xAD, 0xBE, 0xEF],
+                startingAt: 0,
+                chunkSize: 64 * 1024,
+                onChunkReadForTesting: {
+                    let count = chunkCounter.withLock { value -> Int in
+                        value += 1
+                        return value
+                    }
+                    if count == 1 {
+                        _ = releaseFirstChunk.wait(timeout: .now() + .seconds(2))
+                    }
+                }
+            )
+        }
+
+        let startDeadline = ContinuousClock.now + .seconds(2)
+        while chunkCounter.withLock({ $0 }) < 1 && ContinuousClock.now < startDeadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(chunkCounter.withLock { $0 } >= 1)
+
+        let cancelStart = ContinuousClock.now
+        searchTask.cancel()
+        releaseFirstChunk.signal()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await searchTask.value
+        }
+
+        let cancelElapsed = ContinuousClock.now - cancelStart
+        #expect(cancelElapsed < .seconds(1))
+        #expect(chunkCounter.withLock { $0 } <= 2)
+    }
+
+    @Test("HexInspectionService searchBytes 64 MiB benchmark opens file once compared to per-chunk readRangeNoFollow")
+    func searchBytesBenchmarkReusesSingleOpen() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-hex-bench")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileSize = 64 * 1024 * 1024
+        let pattern: [UInt8] = [0x51, 0x7A, 0x9C, 0xE3, 0x42, 0x19, 0x8B, 0xF0]
+        let expectedOffset = Int64(fileSize - 16)
+
+        let fileURL = dir.appendingPathComponent("bench-64mib.bin", isDirectory: false)
+        var data = Data(repeating: 0x00, count: fileSize)
+        data.replaceSubrange(Int(expectedOffset)..<(Int(expectedOffset) + pattern.count), with: pattern)
+        try data.write(to: fileURL)
+
+        let openCount = OSAllocatedUnfairLock(initialState: 0)
+        let observerID = POSIXRegularFileIO.addOpenObserverForTesting { openedURL in
+            if openedURL == fileURL {
+                openCount.withLock { $0 += 1 }
+            }
+        }
+        defer { POSIXRegularFileIO.removeOpenObserverForTesting(observerID) }
+
+        let baselineStart = ContinuousClock.now
+        let baselineMatch = try baselineSearchUsingReadRangeNoFollow(
+            in: fileURL,
+            pattern: pattern,
+            chunkSize: HexInspectionService.defaultPageSize
+        )
+        let baselineDuration = ContinuousClock.now - baselineStart
+        let baselineOpenCount = openCount.withLock { value -> Int in
+            let count = value
+            value = 0
+            return count
+        }
+
+        let optimizedStart = ContinuousClock.now
+        let optimizedMatch = try await HexInspectionService.searchBytes(
+            in: fileURL,
+            pattern: pattern,
+            startingAt: 0
+        )
+        let optimizedDuration = ContinuousClock.now - optimizedStart
+        let optimizedOpenCount = openCount.withLock { $0 }
+
+        #expect(baselineMatch == expectedOffset)
+        #expect(optimizedMatch == expectedOffset)
+        #expect(baselineOpenCount == fileSize / HexInspectionService.defaultPageSize)
+        #expect(optimizedOpenCount == 1)
+        #expect(baselineDuration > .zero)
+        #expect(optimizedDuration > .zero)
+    }
+
+    private func baselineSearchUsingReadRangeNoFollow(
+        in url: URL,
+        pattern: [UInt8],
+        chunkSize: Int
+    ) throws -> Int64? {
+        let overlap = pattern.count - 1
+        var currentOffset: Int64 = 0
+        var tail: [UInt8] = []
+
+        while true {
+            let (chunkData, fileSize) = try POSIXRegularFileIO.readRangeNoFollow(
+                at: url,
+                offset: currentOffset,
+                length: chunkSize
+            )
+            if chunkData.isEmpty {
+                return nil
+            }
+
+            let chunkStartOffset = currentOffset - Int64(tail.count)
+            var window: [UInt8]
+            if tail.isEmpty {
+                window = Array(chunkData)
+            } else {
+                window = tail
+                window.append(contentsOf: chunkData)
+            }
+
+            if let matchIndex = baselineIndexOfSubsequence(pattern, in: window) {
+                return chunkStartOffset + Int64(matchIndex)
+            }
+
+            currentOffset += Int64(chunkData.count)
+            if currentOffset >= fileSize {
+                return nil
+            }
+
+            if overlap > 0 {
+                tail = window.count >= overlap ? Array(window.suffix(overlap)) : window
+            } else {
+                tail = []
+            }
+        }
+    }
+
+    private func baselineIndexOfSubsequence(_ needle: [UInt8], in haystack: [UInt8]) -> Int? {
+        let needleCount = needle.count
+        guard needleCount > 0, haystack.count >= needleCount else { return nil }
+        let firstByte = needle[0]
+        let limit = haystack.count - needleCount
+
+        var i = 0
+        while i <= limit {
+            if haystack[i] == firstByte {
+                var matched = true
+                for j in 1..<needleCount where haystack[i + j] != needle[j] {
+                    matched = false
+                    break
+                }
+                if matched {
+                    return i
+                }
+            }
+            i += 1
+        }
+        return nil
     }
 
     @Test("HexPageCache keeps cached pages strictly bounded on multi-page reads")

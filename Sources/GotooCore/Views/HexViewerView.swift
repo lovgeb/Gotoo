@@ -563,22 +563,18 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         )
 
         searchTask = Task { @MainActor [weak self] in
-            let detached = Task.detached(priority: .userInitiated) { () -> Result<Int64?, Error> in
-                do {
-                    let found = try await HexInspectionService.searchBytes(
-                        in: url,
-                        pattern: pattern,
-                        startingAt: startAt
-                    )
-                    return .success(found)
-                } catch {
-                    return .failure(error)
-                }
-            }
-            let result = await withTaskCancellationHandler {
-                await detached.value
-            } onCancel: {
-                detached.cancel()
+            let result: Result<Int64?, Error>
+            do {
+                let found = try await HexInspectionService.searchBytes(
+                    in: url,
+                    pattern: pattern,
+                    startingAt: startAt
+                )
+                result = .success(found)
+            } catch is CancellationError {
+                return
+            } catch {
+                result = .failure(error)
             }
             guard let self, !Task.isCancelled, self.currentURL == url else { return }
             self.searchTask = nil
