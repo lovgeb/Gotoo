@@ -35,9 +35,13 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case quickLook
     case systemQuickLook
     case showQuickActionsBar
+    case airDrop
     case showInfo
     case showInspector
     case showOriginal
+    case makeSymlink
+    case makeHardlink
+    case editSymlinkTarget
     case convertMedia
     case emptyTrash
     case undo
@@ -382,6 +386,12 @@ public enum ShortcutRegistry {
             defaultBinding: KeyBinding(key: ".", modifiers: [.command])
         ),
         ShortcutDescriptor(
+            action: .airDrop,
+            title: GotooL10n.text("shortcuts.action.airDrop", defaultValue: "AirDrop…"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "r", modifiers: [.command, .shift])
+        ),
+        ShortcutDescriptor(
             action: .showInfo,
             title: GotooL10n.text("shortcuts.action.showInfo", defaultValue: "Get Info"),
             category: catFile,
@@ -398,6 +408,24 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.showOriginal", defaultValue: "Show Original"),
             category: catFile,
             defaultBinding: KeyBinding(key: "l", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .makeSymlink,
+            title: GotooL10n.text("shortcuts.action.makeSymlink", defaultValue: "Make Symlink…"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.command, .option, .shift])
+        ),
+        ShortcutDescriptor(
+            action: .makeHardlink,
+            title: GotooL10n.text("shortcuts.action.makeHardlink", defaultValue: "Make Hardlink…"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "h", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .editSymlinkTarget,
+            title: GotooL10n.text("shortcuts.action.editSymlinkTarget", defaultValue: "Edit Symlink Target…"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "l", modifiers: [.control, .shift])
         ),
         ShortcutDescriptor(
             action: .convertMedia,

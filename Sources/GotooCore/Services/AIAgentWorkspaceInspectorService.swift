@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 /// Supported AI coding agent ecosystems discovered in a workspace folder.
 public enum AIAgentKind: String, CaseIterable, Codable, Hashable, Sendable {
@@ -78,6 +79,13 @@ public struct AgentConfigItem: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Executable verification status for a discovered MCP server card.
+public enum MCPExecutableStatus: String, Codable, Equatable, Hashable, Sendable {
+    case ok
+    case missing
+    case unverified
+}
+
 /// Normalized MCP server card discovered from workspace or global client configs.
 public struct MCPServerCard: Codable, Equatable, Hashable, Sendable {
     public let id: String
@@ -91,6 +99,8 @@ public struct MCPServerCard: Codable, Equatable, Hashable, Sendable {
     public let url: String?
     public let configPath: String
     public let envKeys: [String]
+    public let executableStatus: MCPExecutableStatus
+    public let resolvedExecutablePath: String?
 
     public init(
         id: String,
@@ -103,7 +113,9 @@ public struct MCPServerCard: Codable, Equatable, Hashable, Sendable {
         args: [String] = [],
         url: String? = nil,
         configPath: String,
-        envKeys: [String] = []
+        envKeys: [String] = [],
+        executableStatus: MCPExecutableStatus = .unverified,
+        resolvedExecutablePath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -116,6 +128,8 @@ public struct MCPServerCard: Codable, Equatable, Hashable, Sendable {
         self.url = url
         self.configPath = configPath
         self.envKeys = envKeys
+        self.executableStatus = executableStatus
+        self.resolvedExecutablePath = resolvedExecutablePath
     }
 
     public func toBridgeDictionary() -> [String: Any] {
@@ -131,6 +145,8 @@ public struct MCPServerCard: Codable, Equatable, Hashable, Sendable {
             "url": url ?? NSNull(),
             "configPath": configPath,
             "envKeys": envKeys,
+            "executableStatus": executableStatus.rawValue,
+            "resolvedExecutablePath": resolvedExecutablePath ?? NSNull(),
         ]
     }
 }
@@ -145,6 +161,10 @@ public struct LocalhostServerItem: Codable, Equatable, Hashable, Sendable {
     public let user: String?
     public let uid: UInt32?
     public let canStop: Bool
+    public let workingDirectory: String?
+    public let projectName: String?
+    public let commandSummary: String?
+    public let uptimeSeconds: Int?
 
     public init(
         pid: Int32,
@@ -154,7 +174,11 @@ public struct LocalhostServerItem: Codable, Equatable, Hashable, Sendable {
         url: String,
         user: String? = nil,
         uid: UInt32? = nil,
-        canStop: Bool
+        canStop: Bool,
+        workingDirectory: String? = nil,
+        projectName: String? = nil,
+        commandSummary: String? = nil,
+        uptimeSeconds: Int? = nil
     ) {
         self.pid = pid
         self.processName = processName
@@ -164,6 +188,10 @@ public struct LocalhostServerItem: Codable, Equatable, Hashable, Sendable {
         self.user = user
         self.uid = uid
         self.canStop = canStop
+        self.workingDirectory = workingDirectory
+        self.projectName = projectName
+        self.commandSummary = commandSummary
+        self.uptimeSeconds = uptimeSeconds
     }
 
     public func toBridgeDictionary() -> [String: Any] {
@@ -175,6 +203,10 @@ public struct LocalhostServerItem: Codable, Equatable, Hashable, Sendable {
             "url": url,
             "user": user ?? NSNull(),
             "canStop": canStop,
+            "workingDirectory": workingDirectory ?? NSNull(),
+            "projectName": projectName ?? NSNull(),
+            "commandSummary": commandSummary ?? NSNull(),
+            "uptimeSeconds": uptimeSeconds ?? NSNull(),
         ]
     }
 }
@@ -266,9 +298,148 @@ public struct AgentSetupCopyResult: Codable, Equatable, Sendable {
     }
 }
 
+/// Result of reading a workspace AI agent configuration text file.
+public struct AgentConfigReadResult: Codable, Equatable, Sendable {
+    public let relativePath: String
+    public let absolutePath: String
+    public let content: String
+    public let sizeBytes: Int
+    public let modifiedAt: String?
+
+    public init(
+        relativePath: String,
+        absolutePath: String,
+        content: String,
+        sizeBytes: Int,
+        modifiedAt: String? = nil
+    ) {
+        self.relativePath = relativePath
+        self.absolutePath = absolutePath
+        self.content = content
+        self.sizeBytes = sizeBytes
+        self.modifiedAt = modifiedAt
+    }
+
+    public func toBridgePayload() -> [String: Any] {
+        [
+            "relativePath": relativePath,
+            "absolutePath": absolutePath,
+            "content": content,
+            "sizeBytes": sizeBytes,
+            "modifiedAt": modifiedAt ?? NSNull(),
+        ]
+    }
+}
+
+/// Result of atomically writing a workspace AI agent configuration text file.
+public struct AgentConfigWriteResult: Codable, Equatable, Sendable {
+    public let writeId: String
+    public let relativePath: String
+    public let absolutePath: String
+    public let sizeBytes: Int
+    public let modifiedAt: String?
+    public let canUndo: Bool
+
+    public init(
+        writeId: String,
+        relativePath: String,
+        absolutePath: String,
+        sizeBytes: Int,
+        modifiedAt: String? = nil,
+        canUndo: Bool = true
+    ) {
+        self.writeId = writeId
+        self.relativePath = relativePath
+        self.absolutePath = absolutePath
+        self.sizeBytes = sizeBytes
+        self.modifiedAt = modifiedAt
+        self.canUndo = canUndo
+    }
+
+    public func toBridgePayload() -> [String: Any] {
+        [
+            "writeId": writeId,
+            "relativePath": relativePath,
+            "absolutePath": absolutePath,
+            "sizeBytes": sizeBytes,
+            "modifiedAt": modifiedAt ?? NSNull(),
+            "canUndo": canUndo,
+        ]
+    }
+}
+
+/// Result of restoring a workspace AI agent configuration file to its pre-write bytes.
+public struct AgentConfigUndoResult: Codable, Equatable, Sendable {
+    public let undone: Bool
+    public let writeId: String
+    public let relativePath: String
+    public let absolutePath: String
+    public let content: String
+    public let sizeBytes: Int
+
+    public init(
+        undone: Bool,
+        writeId: String,
+        relativePath: String,
+        absolutePath: String,
+        content: String,
+        sizeBytes: Int
+    ) {
+        self.undone = undone
+        self.writeId = writeId
+        self.relativePath = relativePath
+        self.absolutePath = absolutePath
+        self.content = content
+        self.sizeBytes = sizeBytes
+    }
+
+    public func toBridgePayload() -> [String: Any] {
+        [
+            "undone": undone,
+            "writeId": writeId,
+            "relativePath": relativePath,
+            "absolutePath": absolutePath,
+            "content": content,
+            "sizeBytes": sizeBytes,
+        ]
+    }
+}
+
+private struct AgentConfigWriteSnapshot: Sendable {
+    let writeId: String
+    let relativePath: String
+    let targetFilePath: String
+    let allowedRootPath: String
+    let previousData: Data
+}
+
+private final class AgentConfigSnapshotStore: Sendable {
+    private let snapshots = OSAllocatedUnfairLock(initialState: [String: AgentConfigWriteSnapshot]())
+    private let maxSnapshots = 32
+
+    func save(_ snapshot: AgentConfigWriteSnapshot) {
+        snapshots.withLock { snapshots in
+            if snapshots.count >= maxSnapshots, let firstKey = snapshots.keys.first {
+                snapshots.removeValue(forKey: firstKey)
+            }
+            snapshots[snapshot.writeId] = snapshot
+        }
+    }
+
+    func take(writeId: String) -> AgentConfigWriteSnapshot? {
+        snapshots.withLock { $0.removeValue(forKey: writeId) }
+    }
+
+    func clear() {
+        snapshots.withLock { $0.removeAll() }
+    }
+}
+
 /// Inspects active workspace AI agent setups, MCP server definitions, and localhost listeners.
 public enum AIAgentWorkspaceInspectorService {
     public nonisolated static let defaultCommandTimeoutSeconds: TimeInterval = 5.0
+    public nonisolated static let maxConfigFileBytes = 512 * 1024
+    private nonisolated static let configWriteSnapshots = AgentConfigSnapshotStore()
 
     private struct ConfigCandidate: Sendable {
         let agent: AIAgentKind
@@ -324,7 +495,8 @@ public enum AIAgentWorkspaceInspectorService {
         workspaceDirectory: URL?,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         includeGlobalMCP: Bool = true,
-        includeUsage: Bool = false
+        includeUsage: Bool = false,
+        cliSearchDirectories: [URL]? = nil
     ) -> AgentWorkspaceInspectionReport {
         let fm = FileManager()
         let canonicalWorkspace: URL?
@@ -344,6 +516,32 @@ public enum AIAgentWorkspaceInspectorService {
             mcpServers.append(contentsOf: discoverGlobalMCPServers(homeDirectory: homeDirectory, fileManager: fm))
         }
 
+        let resolvedSearchDirs = cliSearchDirectories ?? mcpExecutableSearchDirectories(homeDirectory: homeDirectory)
+        mcpServers = mcpServers.map { card in
+            let resolution = resolveMCPExecutable(
+                transport: card.transport,
+                command: card.command,
+                homeDirectory: homeDirectory,
+                cliSearchDirectories: resolvedSearchDirs,
+                fileManager: fm
+            )
+            return MCPServerCard(
+                id: card.id,
+                name: card.name,
+                clientId: card.clientId,
+                clientDisplayName: card.clientDisplayName,
+                scope: card.scope,
+                transport: card.transport,
+                command: card.command,
+                args: card.args,
+                url: card.url,
+                configPath: card.configPath,
+                envKeys: card.envKeys,
+                executableStatus: resolution.status,
+                resolvedExecutablePath: resolution.resolvedPath
+            )
+        }
+
         mcpServers.sort { lhs, rhs in
             if lhs.scope != rhs.scope {
                 return lhs.scope == "workspace"
@@ -356,7 +554,11 @@ public enum AIAgentWorkspaceInspectorService {
         }
 
         let usage = includeUsage ? inspectLocalUsage(homeDirectory: homeDirectory, fileManager: fm) : nil
-        let launchableAgents = detectLaunchableAgents(homeDirectory: homeDirectory, fileManager: fm)
+        let launchableAgents = detectLaunchableAgents(
+            homeDirectory: homeDirectory,
+            cliSearchDirectories: cliSearchDirectories,
+            fileManager: fm
+        )
         let shareTargets = availableMCPShareTargets(homeDirectory: homeDirectory)
 
         let formatter = ISO8601DateFormatter()
@@ -371,6 +573,63 @@ public enum AIAgentWorkspaceInspectorService {
             launchableAgents: launchableAgents,
             shareTargets: shareTargets
         )
+    }
+
+    /// Resolves whether a stdio MCP server's configured executable exists on disk or in CLI search directories.
+    public nonisolated static func resolveMCPExecutable(
+        transport: String,
+        command: String?,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        cliSearchDirectories: [URL]? = nil,
+        fileManager: FileManager = FileManager()
+    ) -> (status: MCPExecutableStatus, resolvedPath: String?) {
+        guard transport.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stdio" else {
+            return (.unverified, nil)
+        }
+        guard let rawCommand = command?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCommand.isEmpty else {
+            return (.missing, nil)
+        }
+
+        if rawCommand.contains("/") || rawCommand.hasPrefix("~") {
+            let expanded = (rawCommand as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: expanded, isDirectory: &isDir),
+                !isDir.boolValue,
+                fileManager.isExecutableFile(atPath: expanded)
+            else {
+                return (.missing, nil)
+            }
+            let candidateURL = URL(fileURLWithPath: expanded, isDirectory: false)
+            if let canonical = PrivacyGuard.canonicalFileURL(candidateURL), !PrivacyGuard.isSensitive(url: canonical) {
+                return (.ok, canonical.path)
+            }
+            return (.ok, expanded)
+        }
+
+        let searchDirs = cliSearchDirectories ?? mcpExecutableSearchDirectories(homeDirectory: homeDirectory)
+        for dir in searchDirs {
+            let candidate = dir.appendingPathComponent(rawCommand, isDirectory: false)
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: candidate.path, isDirectory: &isDir),
+                !isDir.boolValue,
+                fileManager.isExecutableFile(atPath: candidate.path)
+            {
+                if let canonical = PrivacyGuard.canonicalFileURL(candidate), !PrivacyGuard.isSensitive(url: canonical) {
+                    return (.ok, canonical.path)
+                }
+                return (.ok, candidate.path)
+            }
+        }
+        return (.missing, nil)
+    }
+
+    private nonisolated static func mcpExecutableSearchDirectories(homeDirectory: URL) -> [URL] {
+        var dirs = defaultCLISearchDirectories(homeDirectory: homeDirectory)
+        var seen = Set(dirs.map(\.path))
+        for systemBin in ["/usr/bin", "/bin"] where seen.insert(systemBin).inserted {
+            dirs.append(URL(fileURLWithPath: systemBin, isDirectory: true))
+        }
+        return dirs
     }
 
     public nonisolated static func discoverWorkspaceConfigs(
@@ -657,7 +916,7 @@ public enum AIAgentWorkspaceInspectorService {
 
     // MARK: - Localhost Server Monitoring & Safe Stop
 
-    /// Lists active TCP localhost listeners using `/usr/sbin/lsof` via `AsyncProcessRunner`.
+    /// Lists active TCP localhost listeners using `/usr/sbin/lsof` and enriches PIDs with batched `/bin/ps` and `lsof` cwd metadata.
     public nonisolated static func listLocalhostServers(
         timeoutSeconds: TimeInterval = defaultCommandTimeoutSeconds,
         currentUID: uid_t = getuid()
@@ -666,18 +925,253 @@ public enum AIAgentWorkspaceInspectorService {
         guard FileManager.default.isExecutableFile(atPath: lsofURL.path) else {
             return []
         }
+        let clampedTimeout = max(1.0, min(timeoutSeconds, 15.0))
         let result = await AsyncProcessRunner.run(
             executableURL: lsofURL,
             arguments: ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcnLu"],
             useNullStdin: true,
             maxStdoutBytes: 2 * 1024 * 1024,
-            timeoutSeconds: max(1.0, min(timeoutSeconds, 15.0))
+            timeoutSeconds: clampedTimeout
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled else {
             return []
         }
         let output = String(data: result.stdout, encoding: .utf8) ?? ""
-        return parseLsofListeners(output, currentUID: currentUID)
+        let baseItems = parseLsofListeners(output, currentUID: currentUID)
+        guard !baseItems.isEmpty else {
+            return []
+        }
+
+        let uniquePIDs = Array(Set(baseItems.map(\.pid))).sorted()
+        let pidList = uniquePIDs.map(String.init).joined(separator: ",")
+        let enrichTimeout = min(clampedTimeout, 4.0)
+
+        async let psOutput: String? = {
+            let psURL = URL(fileURLWithPath: "/bin/ps")
+            guard FileManager.default.isExecutableFile(atPath: psURL.path) else { return nil }
+            let res = await AsyncProcessRunner.run(
+                executableURL: psURL,
+                arguments: ["-p", pidList, "-o", "pid=,etime=,args="],
+                useNullStdin: true,
+                maxStdoutBytes: 1 * 1024 * 1024,
+                timeoutSeconds: enrichTimeout
+            )
+            guard res.launchError == nil, !res.timedOut, !res.cancelled else { return nil }
+            return String(data: res.stdout, encoding: .utf8)
+        }()
+
+        async let cwdOutput: String? = {
+            let res = await AsyncProcessRunner.run(
+                executableURL: lsofURL,
+                arguments: ["-a", "-d", "cwd", "-p", pidList, "-F", "pn"],
+                useNullStdin: true,
+                maxStdoutBytes: 1 * 1024 * 1024,
+                timeoutSeconds: enrichTimeout
+            )
+            guard res.launchError == nil, !res.timedOut, !res.cancelled else { return nil }
+            return String(data: res.stdout, encoding: .utf8)
+        }()
+
+        return enrichLocalhostServers(
+            baseItems,
+            psOutput: await psOutput,
+            lsofCwdOutput: await cwdOutput
+        )
+    }
+
+    /// Parses BSD `ps` elapsed time (`[[dd-]hh:]mm:ss`) into total seconds.
+    public nonisolated static func parsePsElapsedTimeSeconds(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let days: Int
+        let clockPart: String
+        if let dashIdx = trimmed.firstIndex(of: "-") {
+            guard let parsedDays = Int(trimmed[..<dashIdx]), parsedDays >= 0 else {
+                return nil
+            }
+            days = parsedDays
+            clockPart = String(trimmed[trimmed.index(after: dashIdx)...])
+        } else {
+            days = 0
+            clockPart = trimmed
+        }
+
+        let parts = clockPart.split(separator: ":").compactMap { Int($0) }
+        switch parts.count {
+        case 2:
+            guard parts[0] >= 0, parts[1] >= 0 else { return nil }
+            return days * 86_400 + parts[0] * 60 + parts[1]
+        case 3:
+            guard parts[0] >= 0, parts[1] >= 0, parts[2] >= 0 else { return nil }
+            return days * 86_400 + parts[0] * 3_600 + parts[1] * 60 + parts[2]
+        default:
+            return nil
+        }
+    }
+
+    /// Parses batched `ps -p <pids> -o pid=,etime=,args=` output into per-PID uptime and command summary.
+    public nonisolated static func parsePsProcessMetadata(
+        _ output: String
+    ) -> [Int32: (uptimeSeconds: Int?, commandSummary: String?)] {
+        var result: [Int32: (uptimeSeconds: Int?, commandSummary: String?)] = [:]
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let trimmed = String(rawLine).trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+
+            let tokens = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard tokens.count >= 2, let pid = Int32(tokens[0]) else { continue }
+            let uptime = parsePsElapsedTimeSeconds(String(tokens[1]))
+            let rawArgs = tokens.count >= 3 ? String(tokens[2]) : ""
+            let summary = formatCommandSummary(rawArgs)
+            result[pid] = (uptimeSeconds: uptime, commandSummary: summary)
+        }
+        return result
+    }
+
+    /// Parses batched `lsof -a -d cwd -p <pids> -F pn` output into per-PID working directory paths.
+    public nonisolated static func parseLsofWorkingDirectories(_ output: String) -> [Int32: String] {
+        var result: [Int32: String] = [:]
+        var currentPID: Int32?
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard let prefix = line.first else { continue }
+            let value = String(line.dropFirst())
+            switch prefix {
+            case "p":
+                currentPID = Int32(value)
+            case "n":
+                guard let pid = currentPID, !value.isEmpty, value.hasPrefix("/") else { continue }
+                result[pid] = value
+            default:
+                continue
+            }
+        }
+        return result
+    }
+
+    /// Enriches parsed `LocalhostServerItem`s with batched `ps` and `lsof` cwd metadata, respecting `PrivacyGuard`.
+    public nonisolated static func enrichLocalhostServers(
+        _ items: [LocalhostServerItem],
+        psOutput: String?,
+        lsofCwdOutput: String?
+    ) -> [LocalhostServerItem] {
+        let psMeta = psOutput.map { parsePsProcessMetadata($0) } ?? [:]
+        let cwdMap = lsofCwdOutput.map { parseLsofWorkingDirectories($0) } ?? [:]
+
+        return items.map { item in
+            let meta = psMeta[item.pid]
+            var workingDir: String?
+            var projectName: String?
+            if let rawCwd = cwdMap[item.pid] {
+                let cwdURL = URL(fileURLWithPath: rawCwd, isDirectory: true)
+                let canonicalCwd = PrivacyGuard.canonicalFileURL(cwdURL) ?? cwdURL
+                if !PrivacyGuard.isSensitive(url: cwdURL), !PrivacyGuard.isSensitive(url: canonicalCwd) {
+                    workingDir = canonicalCwd.path
+                    let lastComponent = canonicalCwd.lastPathComponent
+                    if !lastComponent.isEmpty, lastComponent != "/" {
+                        projectName = lastComponent
+                    }
+                }
+            }
+
+            return LocalhostServerItem(
+                pid: item.pid,
+                processName: item.processName,
+                port: item.port,
+                host: item.host,
+                url: item.url,
+                user: item.user,
+                uid: item.uid,
+                canStop: item.canStop,
+                workingDirectory: workingDir,
+                projectName: projectName,
+                commandSummary: meta?.commandSummary,
+                uptimeSeconds: meta?.uptimeSeconds
+            )
+        }
+    }
+
+    /// Validates a localhost browser launch URL against active loopback listeners (`http://localhost:<port>` or `http://127.0.0.1:<port>`).
+    public nonisolated static func validatedLocalhostBrowserURL(
+        from rawURL: String,
+        activeServers: [LocalhostServerItem]
+    ) -> Result<URL, PluginBridgeError> {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            let components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http",
+            let host = components.host?.lowercased(),
+            host == "localhost" || host == "127.0.0.1",
+            components.user == nil,
+            components.password == nil,
+            let port = components.port,
+            port > 0,
+            port <= 65_535
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidLocalhostUrl",
+                        defaultValue: "Only active http://localhost:<port> or http://127.0.0.1:<port> URLs can be opened"
+                    )
+                )
+            )
+        }
+
+        let isActiveListener = activeServers.contains(where: { $0.port == port })
+        guard isActiveListener else {
+            return .failure(
+                PluginBridgeError(
+                    code: "not_found",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.listenerNotFound",
+                        defaultValue: "No matching active localhost listener was found for this process"
+                    )
+                )
+            )
+        }
+
+        var safeComponents = URLComponents()
+        safeComponents.scheme = "http"
+        safeComponents.host = host
+        safeComponents.port = port
+        guard let safeURL = safeComponents.url else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidLocalhostUrl",
+                        defaultValue: "Only active http://localhost:<port> or http://127.0.0.1:<port> URLs can be opened"
+                    )
+                )
+            )
+        }
+        return .success(safeURL)
+    }
+
+    private nonisolated static func formatCommandSummary(_ rawArgs: String) -> String? {
+        let collapsed =
+            rawArgs
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        guard let first = collapsed.first, !first.isEmpty else {
+            return nil
+        }
+        let binaryName: String
+        if first.contains("/") {
+            let base = URL(fileURLWithPath: first).lastPathComponent
+            binaryName = base.isEmpty ? first : base
+        } else {
+            binaryName = first
+        }
+        let joined = ([binaryName] + collapsed.dropFirst()).joined(separator: " ")
+        if joined.count > 120 {
+            return String(joined.prefix(119)) + "…"
+        }
+        return joined
     }
 
     /// Parses `lsof -nP -iTCP -sTCP:LISTEN -F pcnLu` machine-readable output.
@@ -839,6 +1333,349 @@ public enum AIAgentWorkspaceInspectorService {
                 Int64(server.port)
             )
         )
+    }
+
+    // MARK: - Inline Workspace Config Read, Atomic Write & Undo
+
+    /// Clears stored inline config write Undo snapshots (useful in tests).
+    public nonisolated static func clearConfigWriteSnapshots() {
+        configWriteSnapshots.clear()
+    }
+
+    /// Reads a discovered non-directory AI agent config text file strictly inside `workspaceDirectory`.
+    public nonisolated static func readWorkspaceConfig(
+        relativePath rawRelativePath: String,
+        in workspaceDirectory: URL,
+        fileManager: FileManager = FileManager()
+    ) -> Result<AgentConfigReadResult, PluginBridgeError> {
+        let resolved = resolveEditableWorkspaceConfig(
+            relativePath: rawRelativePath,
+            in: workspaceDirectory,
+            fileManager: fileManager
+        )
+        let target: (canonicalRoot: URL, canonicalFile: URL, relativePath: String)
+        switch resolved {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let value):
+            target = value
+        }
+
+        let attrs = try? fileManager.attributesOfItem(atPath: target.canonicalFile.path)
+        if let fileSize = attrs?[.size] as? NSNumber, fileSize.int64Value > Int64(maxConfigFileBytes) {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.configTooLarge",
+                        defaultValue: "Configuration file exceeds the 512 KB inline editor limit"
+                    )
+                )
+            )
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: target.canonicalFile)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+        }
+
+        guard data.count <= maxConfigFileBytes else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.configTooLarge",
+                        defaultValue: "Configuration file exceeds the 512 KB inline editor limit"
+                    )
+                )
+            )
+        }
+
+        guard let text = String(data: data, encoding: .utf8) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.configNotUTF8",
+                        defaultValue: "Configuration file is not valid UTF-8 text"
+                    )
+                )
+            )
+        }
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let modifiedAt = (attrs?[.modificationDate] as? Date).map { formatter.string(from: $0) }
+
+        return .success(
+            AgentConfigReadResult(
+                relativePath: target.relativePath,
+                absolutePath: target.canonicalFile.path,
+                content: text,
+                sizeBytes: data.count,
+                modifiedAt: modifiedAt
+            )
+        )
+    }
+
+    /// Atomically writes UTF-8 text to a discovered non-directory AI agent config file inside `workspaceDirectory`, storing a pre-write Undo snapshot.
+    public nonisolated static func writeWorkspaceConfig(
+        relativePath rawRelativePath: String,
+        content: String,
+        in workspaceDirectory: URL,
+        fileManager: FileManager = FileManager()
+    ) -> Result<AgentConfigWriteResult, PluginBridgeError> {
+        let resolved = resolveEditableWorkspaceConfig(
+            relativePath: rawRelativePath,
+            in: workspaceDirectory,
+            fileManager: fileManager
+        )
+        let target: (canonicalRoot: URL, canonicalFile: URL, relativePath: String)
+        switch resolved {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let value):
+            target = value
+        }
+
+        let newData = Data(content.utf8)
+        guard newData.count <= maxConfigFileBytes else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.configTooLarge",
+                        defaultValue: "Configuration file exceeds the 512 KB inline editor limit"
+                    )
+                )
+            )
+        }
+
+        let previousData: Data
+        do {
+            previousData = try Data(contentsOf: target.canonicalFile)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+        }
+
+        guard let revalidated = PrivacyGuard.canonicalFileURL(target.canonicalFile),
+            PluginManifest.isCanonicalPath(revalidated, containedWithinCanonicalRoot: target.canonicalRoot),
+            !PrivacyGuard.isSensitive(url: revalidated)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidConfigPath",
+                        defaultValue: "Configuration path is outside the active workspace or blocked by privacy rules"
+                    )
+                )
+            )
+        }
+
+        do {
+            try newData.write(to: revalidated, options: .atomic)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+        }
+
+        let writeId = UUID().uuidString
+        configWriteSnapshots.save(
+            AgentConfigWriteSnapshot(
+                writeId: writeId,
+                relativePath: target.relativePath,
+                targetFilePath: revalidated.path,
+                allowedRootPath: target.canonicalRoot.path,
+                previousData: previousData
+            )
+        )
+
+        let attrs = try? fileManager.attributesOfItem(atPath: revalidated.path)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let modifiedAt = (attrs?[.modificationDate] as? Date).map { formatter.string(from: $0) }
+
+        return .success(
+            AgentConfigWriteResult(
+                writeId: writeId,
+                relativePath: target.relativePath,
+                absolutePath: revalidated.path,
+                sizeBytes: newData.count,
+                modifiedAt: modifiedAt,
+                canUndo: true
+            )
+        )
+    }
+
+    /// Restores the exact pre-write bytes for a prior `writeWorkspaceConfig` operation.
+    public nonisolated static func undoWorkspaceConfigWrite(
+        writeId rawWriteId: String,
+        in workspaceDirectory: URL? = nil,
+        fileManager: FileManager = FileManager()
+    ) -> Result<AgentConfigUndoResult, PluginBridgeError> {
+        let cleaned = rawWriteId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let snapshot = configWriteSnapshots.take(writeId: cleaned) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "not_found",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.undoNotFound",
+                        defaultValue: "Undo snapshot is no longer available"
+                    )
+                )
+            )
+        }
+
+        let targetURL = URL(fileURLWithPath: snapshot.targetFilePath, isDirectory: false)
+        let allowedRoot = URL(fileURLWithPath: snapshot.allowedRootPath, isDirectory: true)
+        guard let canonicalTarget = PrivacyGuard.canonicalFileURL(targetURL),
+            let canonicalRoot = PrivacyGuard.canonicalFileURL(allowedRoot),
+            PluginManifest.isCanonicalPath(canonicalTarget, containedWithinCanonicalRoot: canonicalRoot),
+            !PrivacyGuard.isSensitive(url: targetURL),
+            !PrivacyGuard.isSensitive(url: canonicalTarget)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidConfigPath",
+                        defaultValue: "Configuration path is outside the active workspace or blocked by privacy rules"
+                    )
+                )
+            )
+        }
+
+        if let workspaceDirectory,
+            let activeCanonical = PrivacyGuard.canonicalFileURL(workspaceDirectory),
+            activeCanonical.path != canonicalRoot.path
+        {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidConfigPath",
+                        defaultValue: "Configuration path is outside the active workspace or blocked by privacy rules"
+                    )
+                )
+            )
+        }
+
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: canonicalTarget.path, isDirectory: &isDir), isDir.boolValue {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.configIsDirectory",
+                        defaultValue: "Directory agent configs cannot be edited inline"
+                    )
+                )
+            )
+        }
+
+        do {
+            try snapshot.previousData.write(to: canonicalTarget, options: .atomic)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+        }
+
+        let restoredText = String(data: snapshot.previousData, encoding: .utf8) ?? ""
+        return .success(
+            AgentConfigUndoResult(
+                undone: true,
+                writeId: cleaned,
+                relativePath: snapshot.relativePath,
+                absolutePath: canonicalTarget.path,
+                content: restoredText,
+                sizeBytes: snapshot.previousData.count
+            )
+        )
+    }
+
+    private nonisolated static func resolveEditableWorkspaceConfig(
+        relativePath rawRelativePath: String,
+        in workspaceDirectory: URL,
+        fileManager: FileManager
+    ) -> Result<(canonicalRoot: URL, canonicalFile: URL, relativePath: String), PluginBridgeError> {
+        let cleaned = rawRelativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !TerminalService.containsASCIIControlCharacters(cleaned) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.missingConfigPath",
+                        defaultValue: "Missing or invalid configuration file path"
+                    )
+                )
+            )
+        }
+
+        guard workspaceDirectory.isFileURL,
+            let canonicalRoot = PrivacyGuard.canonicalFileURL(workspaceDirectory),
+            !PrivacyGuard.isSensitive(url: workspaceDirectory),
+            !PrivacyGuard.isSensitive(url: canonicalRoot),
+            !PluginBridgeHandler.isBlockedSystemDirectory(canonicalRoot)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidConfigPath",
+                        defaultValue: "Configuration path is outside the active workspace or blocked by privacy rules"
+                    )
+                )
+            )
+        }
+
+        let discovered = discoverWorkspaceConfigs(in: canonicalRoot, fileManager: fileManager)
+        guard let item = discovered.first(where: { $0.relativePath == cleaned }) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidConfigPath",
+                        defaultValue: "Configuration path is outside the active workspace or blocked by privacy rules"
+                    )
+                )
+            )
+        }
+
+        guard !item.isDirectory else {
+            return .failure(
+                PluginBridgeError(
+                    code: "invalid_params",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.configIsDirectory",
+                        defaultValue: "Directory agent configs cannot be edited inline"
+                    )
+                )
+            )
+        }
+
+        let fileURL = canonicalRoot.appendingPathComponent(item.relativePath, isDirectory: false)
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDir),
+            !isDir.boolValue,
+            let canonicalFile = PrivacyGuard.canonicalFileURL(fileURL),
+            PluginManifest.isCanonicalPath(canonicalFile, containedWithinCanonicalRoot: canonicalRoot),
+            !PrivacyGuard.isSensitive(url: fileURL),
+            !PrivacyGuard.isSensitive(url: canonicalFile),
+            !PluginBridgeHandler.isBlockedSystemDirectory(canonicalFile)
+        else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.agents.error.invalidConfigPath",
+                        defaultValue: "Configuration path is outside the active workspace or blocked by privacy rules"
+                    )
+                )
+            )
+        }
+
+        return .success((canonicalRoot: canonicalRoot, canonicalFile: canonicalFile, relativePath: item.relativePath))
     }
 
     // MARK: - Copy Agent Setup to Another Folder

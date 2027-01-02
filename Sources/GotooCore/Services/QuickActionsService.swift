@@ -140,6 +140,24 @@ public final class QuickActionsService: Sendable {
         return true
     }
 
+    /// Returns only local, materialized, non-downloading file URLs eligible for direct AirDrop.
+    public static func airDropEligibleURLs(from entries: [FileEntry]) -> [URL] {
+        entries.compactMap { entry in
+            guard isAirDropEligibleEntry(entry) else { return nil }
+            return entry.url
+        }
+    }
+
+    public static func isAirDropEligibleEntry(_ entry: FileEntry) -> Bool {
+        guard isLocalMaterializedEntry(entry) else {
+            return false
+        }
+        if case .downloading = entry.cloudSyncState {
+            return false
+        }
+        return true
+    }
+
     // MARK: - Discovery & Non-Blocking Cache
 
     /// Returns built-in actions applicable to `entries` followed by cached external

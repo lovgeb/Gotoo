@@ -153,8 +153,31 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
 
     internal var headerCardForTesting: NSView { headerCard }
     internal var macPassContainerCardForTesting: NSView { macPassContainerCard }
+    internal var macPassCanvasViewForTesting: NSView { macPassCanvasView }
     internal var checkupCardForTesting: NSView { checkupCard }
     internal var checkupBadgeViewForTesting: NSView { checkupBadgeView }
+    internal var checkupBadgeChipColorsForTesting: SemanticChipColors {
+        checkupBadgeView.resolvedChipColorsForTesting
+    }
+    internal var checkupRowAccessibilityInfoForTesting:
+        [(
+            severity: SystemCheckupSeverity,
+            iconView: NSView,
+            iconTintColor: NSColor,
+            detailLabel: NSTextField,
+            effectiveSurface: NSColor
+        )]
+    {
+        checkupRows.map { row in
+            (
+                severity: row.item.severity,
+                iconView: row.severityIconForTesting,
+                iconTintColor: row.severityIconForTesting.tintColor,
+                detailLabel: row.detailLabelForTesting,
+                effectiveSurface: row.effectiveSurfaceForTesting
+            )
+        }
+    }
     internal var checkupFreeUpSpaceButtonForTesting: GotooPillButton? {
         checkupRows.compactMap(\.actionButtonForTesting).first
     }
@@ -211,6 +234,14 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
 
     internal func triggerFreeUpSpaceForTesting() {
         handleFreeUpSpaceClicked()
+    }
+
+    internal func applyCheckupThemeForTesting(_ theme: ResolvedTheme) {
+        currentTheme = theme
+        checkupBadgeView.configure(items: snapshot?.checkupItems() ?? [], theme: theme)
+        for row in checkupRows {
+            row.applyTheme(theme, typographyTier: typographyTier)
+        }
     }
 
     public override init(frame frameRect: NSRect) {
@@ -1394,6 +1425,7 @@ private final class AboutMacPassCanvasView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        syncAccessibility()
     }
 
     required init?(coder: NSCoder) {
@@ -1404,7 +1436,19 @@ private final class AboutMacPassCanvasView: NSView {
         self.snapshot = snapshot
         self.hideNames = hideNames
         self.theme = theme
+        syncAccessibility()
         needsDisplay = true
+    }
+
+    private func syncAccessibility() {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel(GotooL10n.text("aboutMac.layout.macPass", defaultValue: "Mac Pass"))
+        if let snapshot {
+            setAccessibilityValue(MacPassCardRenderer.accessibilitySummary(snapshot: snapshot, hideNames: hideNames))
+        } else {
+            setAccessibilityValue(GotooL10n.text("aboutMac.loading", defaultValue: "Loading diagnostics…"))
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1476,12 +1520,16 @@ private final class AboutMacCheckupBadgeView: NSView {
         needsDisplay = true
     }
 
-    private var badgeTint: NSColor {
+    private var chipTone: SemanticChipTone {
         switch severity {
-        case .critical: return theme.danger
-        case .warning: return theme.warning
-        case .healthy: return theme.success
+        case .critical: return .danger
+        case .warning: return .warning
+        case .healthy: return .success
         }
+    }
+
+    var resolvedChipColorsForTesting: SemanticChipColors {
+        theme.chipColors(for: chipTone, on: .surfaceBackground, showsDefaultHairline: true)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -1492,18 +1540,19 @@ private final class AboutMacCheckupBadgeView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let tint = badgeTint
+        let chip = theme.chipColors(for: chipTone, on: .surfaceBackground, showsDefaultHairline: true)
         let radius = bounds.height / 2
         let bg = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-        tint.withAlphaComponent(theme.isDark ? 0.16 : 0.10).setFill()
+        chip.background.setFill()
         bg.fill()
 
-        let borderW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-        let inset = borderW / 2
-        let stroke = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
-        stroke.lineWidth = borderW
-        (theme.isIncreasedContrast ? tint : tint.withAlphaComponent(0.32)).setStroke()
-        stroke.stroke()
+        if let border = chip.border, chip.borderWidth > 0 {
+            let inset = chip.borderWidth / 2
+            let stroke = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
+            stroke.lineWidth = chip.borderWidth
+            border.setStroke()
+            stroke.stroke()
+        }
 
         GotooTextMetrics.drawOpticallyCenteredIconAndText(
             symbolName: symbolName,
@@ -1512,9 +1561,9 @@ private final class AboutMacCheckupBadgeView: NSView {
             title: title,
             attributes: [
                 .font: DesignTokens.fontMedium(11),
-                .foregroundColor: tint,
+                .foregroundColor: chip.foreground,
             ],
-            tint: tint,
+            tint: chip.foreground,
             in: bounds,
             horizontalInset: 8,
             spacing: 5,
@@ -1536,12 +1585,20 @@ private final class AboutMacCheckupRowView: NSView {
     private var theme: ResolvedTheme = AppState.shared.resolvedTheme
 
     var actionButtonForTesting: GotooPillButton? { actionButton }
+    var severityIconForTesting: GotooCenteredSymbolView { severityIcon }
+    var detailLabelForTesting: NSTextField { detailLabel }
+    var effectiveSurfaceForTesting: NSColor { effectiveRowSurface(for: theme) }
 
     override var isFlipped: Bool { true }
 
     init(item: SystemCheckupItem) {
         self.item = item
-        self.severityIcon = GotooCenteredSymbolView(symbol: item.severity.symbolName, pointSize: 13, weight: .medium)
+        self.severityIcon = GotooCenteredSymbolView(
+            symbol: item.severity.symbolName,
+            pointSize: 13,
+            weight: .medium,
+            accessibilityLabel: item.severity.localizedTitle
+        )
         if item.action == .freeUpSpace {
             let btn = GotooPillButton(
                 title: GotooL10n.text("aboutMac.disk.freeUpSpace", defaultValue: "Free Up Space"),
@@ -1579,21 +1636,41 @@ private final class AboutMacCheckupRowView: NSView {
         onAction?()
     }
 
+    private func rowFillColor(for theme: ResolvedTheme) -> NSColor {
+        switch item.severity {
+        case .critical:
+            return theme.danger.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
+        case .warning:
+            return theme.warning.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
+        case .healthy:
+            return theme.canvasBackground.withAlphaComponent(theme.isDark ? 0.45 : 0.65)
+        }
+    }
+
+    private func effectiveRowSurface(for theme: ResolvedTheme) -> NSColor {
+        rowFillColor(for: theme).composited(over: theme.surfaceBackground)
+    }
+
     func applyTheme(_ theme: ResolvedTheme, typographyTier: TypographyTier) {
         self.theme = theme
         let scale = DesignTokens.typography(for: typographyTier)
-        let tint: NSColor =
+        let effectiveSurface = effectiveRowSurface(for: theme)
+        let rawTint: NSColor =
             switch item.severity {
             case .critical: theme.danger
             case .warning: theme.warning
             case .healthy: theme.success
             }
+        let resolvedTint = theme.accessibleTextColor(rawTint, over: effectiveSurface)
         severityIcon.pointSize = DesignTokens.scaledDimension(13)
-        severityIcon.tintColor = tint
+        severityIcon.tintColor = resolvedTint
         titleLabel.font = scale.listMetaFont
         titleLabel.textColor = theme.inkPrimary
         detailLabel.font = DesignTokens.fontMonoDigits(scale.listMetaFont.pointSize)
-        detailLabel.textColor = item.severity == .healthy ? theme.inkSecondary : tint
+        detailLabel.textColor =
+            item.severity == .healthy
+            ? theme.accessibleTextColor(theme.inkSecondary, over: effectiveSurface)
+            : resolvedTint
         actionButton?.applyTheme()
         needsDisplay = true
     }
@@ -1612,15 +1689,7 @@ private final class AboutMacCheckupRowView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let radius: CGFloat = 8
         let bgPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-        let fill: NSColor
-        switch item.severity {
-        case .critical:
-            fill = theme.danger.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
-        case .warning:
-            fill = theme.warning.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
-        case .healthy:
-            fill = theme.canvasBackground.withAlphaComponent(theme.isDark ? 0.45 : 0.65)
-        }
+        let fill = rowFillColor(for: theme)
         fill.setFill()
         bgPath.fill()
 

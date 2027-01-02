@@ -5747,6 +5747,244 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
+    @Test("FileIconTileActionButton info.circle and ellipsis hover pills stay optically centered at Retina 2x")
+    func fileIconTileActionButtonRetina2xOpticalCentering() throws {
+        func renderButton2x(_ button: FileIconTileActionButton) throws -> NSBitmapImageRep {
+            let size = button.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+            rep.size = size
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.current = ctx
+            button.draw(button.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func symbolInkCenter2x(in rep: NSBitmapImageRep) throws -> (midX: Double, midY: Double) {
+            let w = rep.pixelsWide
+            let h = rep.pixelsHigh
+            // Sample pill interior (excluding outer 4px circular border ring)
+            let centerBg = try #require(rep.colorAt(x: w / 2, y: 6)?.usingColorSpace(.deviceRGB))
+            var minX = w
+            var maxX = -1
+            var minY = h
+            var maxY = -1
+            for y in 6..<(h - 6) {
+                for x in 6..<(w - 6) {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    let delta =
+                        abs(c.redComponent - centerBg.redComponent)
+                        + abs(c.greenComponent - centerBg.greenComponent)
+                        + abs(c.blueComponent - centerBg.blueComponent)
+                    if delta > 0.08 {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+            #expect(maxX >= minX && maxY >= minY)
+            return (Double(minX + maxX) / 2.0, Double(minY + maxY) / 2.0)
+        }
+
+        let infoBtn = FileIconTileActionButton(
+            symbolName: "info.circle",
+            pointSize: 12,
+            weight: .medium,
+            accessibilityLabel: "Preview folder in Inspector"
+        )
+        let moreBtn = FileIconTileActionButton(
+            symbolName: "ellipsis",
+            pointSize: 11.5,
+            weight: .semibold,
+            accessibilityLabel: "Show actions menu"
+        )
+
+        for btn in [infoBtn, moreBtn] {
+            let rep = try renderButton2x(btn)
+            let center = try symbolInkCenter2x(in: rep)
+            let targetMidX = Double(rep.pixelsWide - 1) / 2.0
+            let targetMidY = Double(rep.pixelsHigh - 1) / 2.0
+            #expect(abs(center.midY - targetMidY) <= 0.5)
+            #expect(abs(center.midX - targetMidX) <= 1.0)
+        }
+    }
+
+    @MainActor
+    @Test("PathBarSuggestionPopoverController rows preserve Retina 2x optical centering across icons, labels, and badges")
+    func pathBarSuggestionPopoverOpticalAlignment2x() throws {
+        func renderComposite2x(_ root: NSView, bgColor: NSColor) throws -> NSBitmapImageRep {
+            let size = root.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+            rep.size = size
+
+            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
+                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
+                cg.saveGState()
+                let f = view.frame
+                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
+                cg.translateBy(x: f.origin.x, y: topY)
+
+                cg.saveGState()
+                if !view.isFlipped {
+                    cg.translateBy(x: 0, y: f.height)
+                    cg.scaleBy(x: 1, y: -1)
+                }
+                let prevCtx = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+                view.draw(view.bounds)
+                NSGraphicsContext.current = prevCtx
+                cg.restoreGState()
+
+                for sub in view.subviews {
+                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
+                }
+                cg.restoreGState()
+            }
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            bgColor.setFill()
+            root.bounds.fill()
+            for sub in root.subviews {
+                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (
+            minY: Double, maxY: Double, midY: Double
+        ) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 80 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            return (Double(lo), Double(hi), Double(lo + hi) / 2.0)
+        }
+
+        let sampleItems = [
+            PathBarSuggestionItem(
+                id: "dir:docs",
+                title: "Documents",
+                subtitle: "~/Documents",
+                completionText: "~/Documents/",
+                symbolName: "folder.fill",
+                badge: "Folder",
+                score: 900,
+                kind: .directory(URL(fileURLWithPath: "/tmp/Documents", isDirectory: true))
+            ),
+            PathBarSuggestionItem(
+                id: "cmd:terminal",
+                title: "terminal",
+                subtitle: "Open terminal in current folder",
+                completionText: "terminal",
+                symbolName: "terminal",
+                badge: "Command",
+                score: 850,
+                kind: .command(
+                    PathBarCommandSuggestion(
+                        id: "cmd:terminal",
+                        command: "terminal",
+                        displayName: "Terminal",
+                        subtitle: "Open terminal in current folder",
+                        symbolName: "terminal",
+                        badge: "Command",
+                        score: 850,
+                        kind: .terminal
+                    )
+                )
+            ),
+        ]
+
+        let controller = PathBarSuggestionPopoverController(items: sampleItems, selectedIndex: 0, width: 380)
+        _ = controller.view
+        controller.view.layoutSubtreeIfNeeded()
+
+        let rows = controller.rowViewsForTesting
+        #expect(rows.count == 2)
+        let theme = AppState.shared.resolvedTheme
+
+        for row in rows {
+            let rep = try renderComposite2x(row, bgColor: theme.surfaceRaised)
+            let iconSpan = try span2x(
+                in: rep,
+                xMinPt: 8,
+                xMaxPt: 24,
+                yMinPt: 2,
+                yMaxPt: row.bounds.height - 2,
+                bgPt: NSPoint(x: 2, y: 2)
+            )
+            let titleSpan = try span2x(
+                in: rep,
+                xMinPt: 30,
+                xMaxPt: 110,
+                yMinPt: 2,
+                yMaxPt: row.bounds.height - 2,
+                bgPt: NSPoint(x: 2, y: 2)
+            )
+            #expect(abs(iconSpan.midY - titleSpan.midY) <= 1.0)
+        }
+    }
+
+    @MainActor
     @Test("DirectoryHotlistPopover preserves Retina 2x optical centering across filter bar, group headers, paired rows, and footer pills")
     func directoryHotlistPopoverRetina2xOpticalAlignment() throws {
         func renderComposite2x(_ root: NSView, bgColor: NSColor) throws -> NSBitmapImageRep {

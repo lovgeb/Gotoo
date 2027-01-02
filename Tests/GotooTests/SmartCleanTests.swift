@@ -2723,4 +2723,273 @@ struct SmartCleanTests {
         let parSec = durationSeconds(parallelDuration)
         #expect(parSec < seqSec * 0.8, "Expected parallel sizing (\(parSec)s) to be meaningfully faster than sequential (\(seqSec)s)")
     }
+
+    @Test("Running Xcode marks DerivedData, iOS DeviceSupport, and CoreSimulator caches as held apart and unchecked")
+    func runningXcodeHoldsXcodeCachesApartAndUnchecked() async throws {
+        let root = try makeTempDir(prefix: "gotoo-xcode-guard")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let derivedProject = home.appendingPathComponent("Library/Developer/Xcode/DerivedData/MyApp-abc", isDirectory: true)
+        let deviceSupport = home.appendingPathComponent("Library/Developer/Xcode/iOS DeviceSupport/18.0 (22A3354)", isDirectory: true)
+        let coreSimCaches = home.appendingPathComponent("Library/Developer/CoreSimulator/Caches", isDirectory: true)
+        let npmCache = home.appendingPathComponent(".npm", isDirectory: true)
+
+        try writeBytes(4096, to: derivedProject.appendingPathComponent("Build.o"))
+        try writeBytes(3072, to: deviceSupport.appendingPathComponent("Symbols.bin"))
+        try writeBytes(2048, to: coreSimCaches.appendingPathComponent("dyld/cache.dat"))
+        try writeBytes(1024, to: npmCache.appendingPathComponent("pkg.tgz"))
+
+        let runningEnv = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            spotlightQueryProvider: { _, _ in [] },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            isXcodeRunningProvider: { true }
+        )
+
+        let runningResult = await SmartCleanService.scan(environment: runningEnv)
+        #expect(!runningResult.wasCancelled)
+
+        let xcodeCategory = try #require(runningResult.categories.first(where: { $0.kind == .xcodeDerivedData }))
+        let xcodeNames = Set(xcodeCategory.items.map(\.displayName))
+        #expect(xcodeNames.contains("MyApp-abc"))
+        #expect(xcodeNames.contains("18.0 (22A3354)"))
+        #expect(xcodeNames.contains("CoreSimulator Caches"))
+        #expect(xcodeCategory.items.count == 3)
+        for item in xcodeCategory.items {
+            #expect(item.isHeldApart, "Expected \(item.displayName) to be held apart while Xcode is running")
+            #expect(!item.isSelected, "Expected \(item.displayName) to be unchecked while Xcode is running")
+            #expect(item.heldApartReason != nil)
+            #expect(!(item.heldApartReason ?? "").isEmpty)
+        }
+
+        let npmCategory = try #require(runningResult.categories.first(where: { $0.kind == .npmCache }))
+        #expect(npmCategory.items.count == 1)
+        #expect(npmCategory.items[0].isSelected)
+        #expect(!npmCategory.items[0].isHeldApart)
+
+        // When Xcode is not running, all three Xcode cache items are checked by default and not held apart.
+        let closedEnv = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            spotlightQueryProvider: { _, _ in [] },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            isXcodeRunningProvider: { false }
+        )
+
+        let closedResult = await SmartCleanService.scan(environment: closedEnv)
+        let closedXcodeCategory = try #require(closedResult.categories.first(where: { $0.kind == .xcodeDerivedData }))
+        #expect(closedXcodeCategory.items.count == 3)
+        for item in closedXcodeCategory.items {
+            #expect(!item.isHeldApart)
+            #expect(item.isSelected)
+            #expect(item.heldApartReason == nil)
+        }
+    }
+
+    @Test("Clean skips Xcode caches into skippedPaths when Xcode launches after scanning")
+    func cleanSkipsXcodeCachesWhenXcodeStartsAfterScan() async throws {
+        let root = try makeTempDir(prefix: "gotoo-xcode-postscan")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let derivedProject = home.appendingPathComponent("Library/Developer/Xcode/DerivedData/App-123", isDirectory: true)
+        let deviceSupport = home.appendingPathComponent("Library/Developer/Xcode/iOS DeviceSupport/18.1", isDirectory: true)
+        let coreSimCaches = home.appendingPathComponent("Library/Developer/CoreSimulator/Caches", isDirectory: true)
+        let npmCache = home.appendingPathComponent(".npm", isDirectory: true)
+
+        try writeBytes(4096, to: derivedProject.appendingPathComponent("Build.o"))
+        try writeBytes(3072, to: deviceSupport.appendingPathComponent("Symbols.bin"))
+        try writeBytes(2048, to: coreSimCaches.appendingPathComponent("dyld/cache.dat"))
+        try writeBytes(1024, to: npmCache.appendingPathComponent("pkg.tgz"))
+
+        let xcodeRunningBox = LockedBox(false)
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            spotlightQueryProvider: { _, _ in [] },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs)
+            },
+            isXcodeRunningProvider: { xcodeRunningBox.get() }
+        )
+
+        let scanResult = await SmartCleanService.scan(environment: env)
+        let allItems = scanResult.categories.flatMap(\.items)
+        #expect(allItems.count == 4)
+        #expect(allItems.allSatisfy { $0.isSelected })
+
+        // Xcode launches after scan completes, before clean runs.
+        xcodeRunningBox.set(true)
+
+        let cleanup = await SmartCleanService.clean(items: allItems, undoService: UndoService(), environment: env)
+        #expect(cleanup.didSucceed)
+        #expect(cleanup.trashedPairs.count == 1)
+        #expect(cleanup.trashedPairs[0].original.standardizedFileURL == npmCache.standardizedFileURL)
+
+        let skippedSet = Set(cleanup.skippedPaths)
+        #expect(skippedSet.contains(derivedProject.standardizedFileURL.path))
+        #expect(skippedSet.contains(deviceSupport.standardizedFileURL.path))
+        #expect(skippedSet.contains(coreSimCaches.standardizedFileURL.path))
+        #expect(FileManager.default.fileExists(atPath: derivedProject.path))
+        #expect(FileManager.default.fileExists(atPath: deviceSupport.path))
+        #expect(FileManager.default.fileExists(atPath: coreSimCaches.path))
+        #expect(!FileManager.default.fileExists(atPath: npmCache.path))
+    }
+
+    @MainActor
+    @Test("SmartCleanStorageBarView and emptyTrashButton update Trash size on scan, cleanup, and capacity refresh")
+    func trashSizeUpdatesStorageBarAndEmptyTrashButtonAcrossScanCleanAndRefresh() async throws {
+        let root = try makeTempDir(prefix: "gotoo-trash-size")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let npmCache = home.appendingPathComponent(".npm", isDirectory: true)
+        try writeBytes(4096, to: npmCache.appendingPathComponent("pkg.tgz"))
+
+        let capacityBox = LockedBox<(available: Int64, total: Int64)>((available: 100_000_000, total: 500_000_000))
+        let trashSizeBox = LockedBox<Int64>(15_000_000)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            spotlightQueryProvider: { _, _ in [] },
+            volumeCapacityProvider: { _ in capacityBox.get() },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                trashSizeBox.set(35_000_000)
+                return FileService.PartialTrashResult(trashed: pairs)
+            },
+            trashSizeProvider: { trashSizeBox.get() }
+        )
+
+        let scanResult = await SmartCleanService.scan(environment: env)
+        #expect(scanResult.volume.trashBytes == 15_000_000)
+        #expect(
+            scanResult.volume.systemAndAppsBytes
+                == max(
+                    0,
+                    scanResult.volume.usedBytes
+                        - scanResult.volume.safeReclaimableBytes
+                        - scanResult.volume.yourCallReclaimableBytes
+                        - 15_000_000
+                )
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
+        controller.loadScanResultForTesting(scanResult)
+
+        let bar = controller.storageBarForTesting
+        controller.rootView.layoutSubtreeIfNeeded()
+
+        let expectedInitialTrashText = FileSizeFormatter.formatSystem(15_000_000)
+        #expect(bar.breakdown.trashBytes == 15_000_000)
+        #expect(bar.trashLegendTextForTesting.contains(expectedInitialTrashText))
+        #expect(bar.trashBarFrameForTesting.width > 0)
+        #expect(!bar.isTrashBarHiddenForTesting)
+        #expect(controller.emptyTrashButtonForTesting.title.contains(expectedInitialTrashText))
+        let expectedEmptyTrashTooltip = GotooTooltipController.tooltipText(
+            GotooL10n.text("smartClean.action.emptyTrash.tooltip", defaultValue: "Permanently empty Trash after confirmation"),
+            action: .emptyTrash
+        )
+        #expect(controller.emptyTrashButtonForTesting.toolTip == expectedEmptyTrashTooltip)
+
+        // Cleanup moves npm cache to Trash and refreshes Trash size to 35 MB.
+        let cleanup = await controller.performCleanForTesting()
+        #expect(cleanup.didSucceed)
+        let expectedPostCleanTrashText = FileSizeFormatter.formatSystem(35_000_000)
+        #expect(bar.breakdown.trashBytes == 35_000_000)
+        #expect(bar.trashLegendTextForTesting.contains(expectedPostCleanTrashText))
+        #expect(controller.emptyTrashButtonForTesting.title.contains(expectedPostCleanTrashText))
+
+        // Emptying Trash updates capacity and Trash size back to 0, restoring the static Empty Trash label and hiding the bar segment.
+        trashSizeBox.set(0)
+        capacityBox.set((available: 135_000_000, total: 500_000_000))
+        await controller.refreshVolumeCapacityNow()
+        controller.rootView.layoutSubtreeIfNeeded()
+
+        #expect(bar.breakdown.trashBytes == 0)
+        #expect(bar.trashBarFrameForTesting.width == 0)
+        #expect(bar.isTrashBarHiddenForTesting)
+        #expect(
+            controller.emptyTrashButtonForTesting.title
+                == GotooL10n.text("smartClean.action.emptyTrash", defaultValue: "Empty Trash…")
+        )
+    }
+
+    @MainActor
+    @Test("SmartCleanStorageBarView clamps systemAndAppsBytes and bar segments when trashBytes exceeds usedBytes")
+    func storageBarClampsSegmentsWhenTrashExceedsUsedBytes() {
+        let breakdown = SmartCleanVolumeBreakdown(
+            volumeURL: FileManager.default.homeDirectoryForCurrentUser,
+            totalBytes: 100_000_000,
+            availableBytes: 80_000_000,
+            safeReclaimableBytes: 15_000_000,
+            yourCallReclaimableBytes: 10_000_000,
+            trashBytes: 90_000_000
+        )
+        #expect(breakdown.usedBytes == 20_000_000)
+        #expect(breakdown.systemAndAppsBytes == 0)
+
+        let bar = SmartCleanStorageBarView(frame: NSRect(x: 0, y: 0, width: 320, height: 42))
+        bar.update(breakdown: breakdown)
+        bar.layoutSubtreeIfNeeded()
+
+        let frames = bar.segmentFramesForTesting
+        let totalSegmentWidth = frames.system.width + frames.safe.width + frames.yourCall.width + frames.trash.width
+        #expect(frames.trackWidth > 0)
+        #expect(totalSegmentWidth <= frames.trackWidth + 0.01)
+        #expect(frames.trash.maxX <= frames.trackWidth + 0.01)
+    }
 }

@@ -187,4 +187,89 @@ struct DownloadsTidyPlannerTests {
         #expect(result.plan.operations[1].kind == .move)
         #expect(result.plan.operations[0].destinationURL?.lastPathComponent == DownloadsTidyCategory.images.localizedFolderName)
     }
+
+    @Test("InstalledInstallerMatcher normalizes version and architecture suffixes and matches installed apps")
+    func installedInstallerMatcherNormalizationAndMatching() {
+        let apps = [
+            InstalledAppDescriptor(normalized: InstalledInstallerMatcher.normalizeAppIdentifier("Firefox"), displayName: "Firefox"),
+            InstalledAppDescriptor(
+                normalized: InstalledInstallerMatcher.normalizeAppIdentifier("Visual Studio Code"),
+                displayName: "Visual Studio Code"
+            ),
+        ]
+
+        #expect(InstalledInstallerMatcher.normalizeAppIdentifier("Firefox-128.0.1-arm64") == "firefox")
+        #expect(
+            InstalledInstallerMatcher.matchInstalledAppName(forInstallerStem: "Firefox-128.0.1-arm64", installedApps: apps)
+                == "Firefox"
+        )
+        #expect(
+            InstalledInstallerMatcher.matchInstalledAppName(forInstallerStem: "Firefox128esr", installedApps: apps)
+                == "Firefox"
+        )
+        #expect(
+            InstalledInstallerMatcher.matchInstalledAppName(forInstallerStem: "UninstalledApp-1.0", installedApps: apps)
+                == nil
+        )
+    }
+
+    @Test("Opt-in screenshot routing and installed-installer Trash emit move and moveToTrash while protecting recent/active files")
+    func screenshotRoutingAndInstalledInstallerTrash() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workDir = root.appendingPathComponent("DesktopSample", isDirectory: true)
+        let screenshotsDir = root.appendingPathComponent("Pictures/Screenshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+
+        let now = Date()
+        let futureNow = now.addingTimeInterval(300)
+        let oldDate = now.addingTimeInterval(-300)
+
+        let screenshotFile = try writeFile(named: "Screenshot 2026-01-01 at 10.00.00.png", in: workDir, modifiedAt: oldDate)
+        let regularImage = try writeFile(named: "portrait.png", in: workDir, modifiedAt: oldDate)
+        let installedDmg = try writeFile(named: "Firefox-128.0-arm64.dmg", in: workDir, modifiedAt: oldDate)
+        let uninstalledDmg = try writeFile(named: "NewTool-1.0.dmg", in: workDir, modifiedAt: oldDate)
+        let recentScreenshot = try writeFile(
+            named: "Screenshot 2026-01-01 at 10.05.00.png",
+            in: workDir,
+            modifiedAt: futureNow.addingTimeInterval(-30)
+        )
+        _ = try writeFile(named: "Firefox-129.0.dmg.crdownload", in: workDir, modifiedAt: oldDate)
+
+        let options = DownloadsTidyOptions(
+            routeScreenshotsToPictures: true,
+            moveInstalledInstallersToTrash: true,
+            screenshotsDestinationDirectory: screenshotsDir,
+            installedAppsOverride: [InstalledAppDescriptor(normalized: "firefox", displayName: "Firefox")]
+        )
+
+        let result = DownloadsTidyPlanner.buildPlan(in: workDir, now: futureNow, options: options)
+
+        let trashOps = result.plan.operations.filter { $0.kind == .moveToTrash }
+        let trashedNames = Set(trashOps.compactMap { $0.sourceURL?.lastPathComponent })
+        #expect(trashedNames == [installedDmg.lastPathComponent])
+        #expect(result.summary.trashedInstalledInstallerCount == 1)
+
+        let moveOps = result.plan.operations.filter { $0.kind == .move }
+        let screenshotMove = moveOps.first { $0.sourceURL?.lastPathComponent == screenshotFile.lastPathComponent }
+        #expect(screenshotMove?.destinationURL?.deletingLastPathComponent().standardizedFileURL == screenshotsDir.standardizedFileURL)
+        #expect(result.summary.routedScreenshotCount == 1)
+
+        let regularImageMove = moveOps.first { $0.sourceURL?.lastPathComponent == regularImage.lastPathComponent }
+        #expect(regularImageMove?.destinationURL?.deletingLastPathComponent().lastPathComponent == DownloadsTidyCategory.images.localizedFolderName)
+
+        let uninstalledDmgMove = moveOps.first { $0.sourceURL?.lastPathComponent == uninstalledDmg.lastPathComponent }
+        #expect(uninstalledDmgMove?.destinationURL?.deletingLastPathComponent().lastPathComponent == DownloadsTidyCategory.installers.localizedFolderName)
+
+        // Recent screenshot and active browser download must stay protected
+        let allSources = Set(result.plan.operations.compactMap { $0.sourceURL?.lastPathComponent })
+        #expect(!allSources.contains(recentScreenshot.lastPathComponent))
+        #expect(!allSources.contains("Firefox-129.0.dmg.crdownload"))
+        #expect(result.summary.skippedRecentCount == 1)
+        #expect(result.summary.skippedActiveDownloadCount == 1)
+
+        // Folder-aware plan title for non-Downloads directory
+        #expect(result.plan.title.contains("DesktopSample"))
+    }
 }

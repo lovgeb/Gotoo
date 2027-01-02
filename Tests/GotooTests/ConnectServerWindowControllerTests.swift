@@ -659,4 +659,133 @@ struct ConnectServerWindowControllerTests {
         #expect(AppState.shared.settings.savedServers.contains(where: { $0.id == cfg.id }))
         #expect(ctrl.window?.isVisible == false)
     }
+
+    // MARK: - 5. Per-Server FTP Transport, TLS, ASCII, and Charset Controls
+
+    @Test("FTP controls appear only when FTP is selected and ASCII extensions appear only when Auto is active")
+    func ftpControlsVisibilityByProtocolAndTransferType() {
+        _ = NSApplication.shared
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        // Default protocol is WebDAV: all FTP controls hidden
+        #expect(ctrl.currentProtocolForTesting == .webdav)
+        #expect(ctrl.isFTPTLSModeVisibleForTesting == false)
+        #expect(ctrl.isFTPDataModeVisibleForTesting == false)
+        #expect(ctrl.isFTPTransferTypeVisibleForTesting == false)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == false)
+        #expect(ctrl.isFTPCharsetVisibleForTesting == false)
+
+        // Switching to SFTP keeps FTP controls hidden
+        ctrl.selectProtocol(.sftp)
+        #expect(ctrl.isFTPTLSModeVisibleForTesting == false)
+        #expect(ctrl.isFTPDataModeVisibleForTesting == false)
+        #expect(ctrl.isFTPTransferTypeVisibleForTesting == false)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == false)
+        #expect(ctrl.isFTPCharsetVisibleForTesting == false)
+
+        // Switching to FTP shows TLS, Data Mode, Transfer Type, and Charset (ASCII Extensions hidden in Binary mode)
+        ctrl.selectProtocol(.ftp)
+        #expect(ctrl.isFTPTLSModeVisibleForTesting == true)
+        #expect(ctrl.isFTPDataModeVisibleForTesting == true)
+        #expect(ctrl.isFTPTransferTypeVisibleForTesting == true)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == false)
+        #expect(ctrl.isFTPCharsetVisibleForTesting == true)
+        #expect(ctrl.tlsCheck.isHidden == true)
+        #expect(ctrl.allowInsecureTLSCheck.isHidden == true)
+
+        // Switching TLS mode to Explicit FTPS reveals allowInsecureTLSCheck
+        ctrl.setFTPTLSModeForTesting(.explicit)
+        #expect(ctrl.allowInsecureTLSCheck.isHidden == false)
+
+        // Switching Transfer Type to Auto reveals ASCII extensions field
+        ctrl.setFTPTransferTypeForTesting(.auto)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == true)
+
+        // Switching Transfer Type back to ASCII hides extensions field
+        ctrl.setFTPTransferTypeForTesting(.ascii)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == false)
+
+        // Switching to S3 hides all FTP controls again
+        ctrl.selectProtocol(.s3)
+        #expect(ctrl.isFTPTLSModeVisibleForTesting == false)
+        #expect(ctrl.isFTPDataModeVisibleForTesting == false)
+        #expect(ctrl.isFTPTransferTypeVisibleForTesting == false)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == false)
+        #expect(ctrl.isFTPCharsetVisibleForTesting == false)
+    }
+
+    @Test("FTP controls persist into ServerConnectionConfig, reload from saved bookmarks, and reset cleanly")
+    func ftpControlsPersistReloadAndReset() throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        var connectedConfig: ServerConnectionConfig?
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            if let id = connectedConfig?.id {
+                KeychainHelper.deletePassword(account: id.uuidString)
+            }
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [] }
+
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+        ctrl.onConnect = { cfg, _ in
+            connectedConfig = cfg
+        }
+
+        ctrl.selectProtocol(.ftp)
+        ctrl.setNameInputForTesting("Legacy Tokyo FTP")
+        ctrl.setHostInputForTesting("ftp.tokyo.example.com")
+        ctrl.setPortInputForTesting("990")
+        ctrl.setUsernameInputForTesting("ops")
+        ctrl.setFTPTLSModeForTesting(.explicit)
+        ctrl.allowInsecureTLSCheck.isChecked = true
+        ctrl.setFTPDataModeForTesting(.passiveIPv4)
+        ctrl.setFTPTransferTypeForTesting(.auto)
+        ctrl.setFTPASCIIExtensionsInputForTesting(".txt, .sh, SQL")
+        ctrl.setFTPCharacterEncodingForTesting(.gb18030)
+        ctrl.setSaveToSavedServersForTesting(true)
+
+        ctrl.triggerConnectForTesting()
+
+        let cfg = try #require(connectedConfig)
+        #expect(cfg.kind == .ftp)
+        #expect(cfg.port == 990)
+        #expect(cfg.useTLS == true)
+        #expect(cfg.allowInsecureTLS == true)
+        #expect(cfg.ftpTLSMode == .explicit)
+        #expect(cfg.ftpDataMode == .passiveIPv4)
+        #expect(cfg.ftpTransferType == .auto)
+        #expect(cfg.ftpASCIIExtensions == ["txt", "sh", "sql"])
+        #expect(cfg.ftpCharacterEncoding == .gb18030)
+
+        // Resetting form restores defaults
+        ctrl.resetFormFields()
+        #expect(ctrl.currentFTPTLSModeForTesting == .plain)
+        #expect(ctrl.currentFTPDataModeForTesting == .passive)
+        #expect(ctrl.currentFTPTransferTypeForTesting == .binary)
+        #expect(ctrl.currentFTPCharacterEncodingForTesting == .utf8)
+
+        // Reloading saved FTP bookmark restores all FTP fields
+        ctrl.reloadSaved()
+        let savedIdx = try #require(indexOfServer(named: "Legacy Tokyo FTP", in: ctrl))
+        ctrl.selectSavedIndexForTesting(savedIdx)
+        #expect(ctrl.currentProtocolForTesting == .ftp)
+        #expect(ctrl.currentFTPTLSModeForTesting == .explicit)
+        #expect(ctrl.currentFTPDataModeForTesting == .passiveIPv4)
+        #expect(ctrl.currentFTPTransferTypeForTesting == .auto)
+        #expect(ctrl.isFTPASCIIExtensionsVisibleForTesting == true)
+        #expect(ctrl.currentFTPASCIIExtensionsInputForTesting == "txt, sh, sql")
+        #expect(ctrl.currentFTPCharacterEncodingForTesting == .gb18030)
+        #expect(ctrl.allowInsecureTLSCheck.isHidden == false)
+        #expect(ctrl.allowInsecureTLSCheck.isChecked == true)
+    }
 }

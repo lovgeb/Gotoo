@@ -784,11 +784,15 @@ struct FileSplitCombineTests {
         combineSheet.outputNameField.onTextChanged?(longConflictName)
 
         let singleLineH = GotooScaledSheetLayout.singleLineHeight(for: DesignTokens.fontSmall(11), minimum: 16)
+        let content = try #require(combineSheet.window?.contentView)
+        let errorInContent = combineSheet.validationErrorLabel.convert(combineSheet.validationErrorLabel.bounds, to: content)
+        let summaryInContent = combineSheet.summaryLabel.convert(combineSheet.summaryLabel.bounds, to: content)
         #expect(!combineSheet.okBtn.isEnabled)
         #expect(!combineSheet.validationErrorLabel.isHidden)
         #expect(combineSheet.validationErrorLabel.frame.height > singleLineH)
-        #expect(combineSheet.validationErrorLabel.frame.minY >= combineSheet.formCardForTesting.frame.minY)
-        #expect(combineSheet.validationErrorLabel.frame.maxY <= combineSheet.summaryLabel.frame.minY)
+        #expect(combineSheet.validationErrorLabel.frame.minY >= combineSheet.summaryLabel.frame.maxY)
+        #expect(errorInContent.minY >= combineSheet.formCardForTesting.frame.minY - 0.5)
+        #expect(errorInContent.maxY <= summaryInContent.minY + 0.5)
 
         // Switching to a non-conflicting filename clears and collapses the validation error.
         combineSheet.outputNameField.stringValue = "fresh-output.bin"

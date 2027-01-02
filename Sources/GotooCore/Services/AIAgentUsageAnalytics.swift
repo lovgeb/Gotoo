@@ -209,31 +209,149 @@ public struct ModelTokenPricing: Equatable, Sendable {
     }
 }
 
-private struct UsageFileCacheKey: Hashable, Sendable {
+internal struct UsageFileCacheKey: Hashable, Sendable {
     let canonicalPath: String
     let modifiedAtEpoch: TimeInterval
     let sizeBytes: Int64
 }
 
-private final class UsageFileCacheStore: Sendable {
-    private let entries = OSAllocatedUnfairLock(initialState: [UsageFileCacheKey: [ParsedUsageEvent]]())
-    private let maxEntries = 2_000
+internal final class UsageFileCacheStore: Sendable {
+    private struct Entry: Sendable {
+        var events: [ParsedUsageEvent]
+        var prev: UsageFileCacheKey?
+        var next: UsageFileCacheKey?
+    }
+
+    private struct State: Sendable {
+        var entries: [UsageFileCacheKey: Entry] = [:]
+        var head: UsageFileCacheKey?
+        var tail: UsageFileCacheKey?
+
+        mutating func moveToHead(_ key: UsageFileCacheKey) {
+            guard head != key, let entry = entries[key] else { return }
+            let prevKey = entry.prev
+            let nextKey = entry.next
+
+            if let prevKey {
+                entries[prevKey]?.next = nextKey
+            }
+            if let nextKey {
+                entries[nextKey]?.prev = prevKey
+            } else {
+                tail = prevKey
+            }
+
+            let oldHead = head
+            entries[key]?.prev = nil
+            entries[key]?.next = oldHead
+            if let oldHead {
+                entries[oldHead]?.prev = key
+            }
+            head = key
+            if tail == nil {
+                tail = key
+            }
+        }
+
+        mutating func evictTail() {
+            guard let lruKey = tail else { return }
+            let prevKey = entries.removeValue(forKey: lruKey)?.prev
+            tail = prevKey
+            if let prevKey {
+                entries[prevKey]?.next = nil
+            } else {
+                head = nil
+            }
+        }
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let maxEntries: Int
+
+    init(maxEntries: Int = 2_000) {
+        self.maxEntries = maxEntries
+    }
+
+    var count: Int {
+        state.withLock { $0.entries.count }
+    }
 
     func get(_ key: UsageFileCacheKey) -> [ParsedUsageEvent]? {
-        entries.withLock { $0[key] }
+        state.withLock { state in
+            guard let events = state.entries[key]?.events else { return nil }
+            state.moveToHead(key)
+            return events
+        }
     }
 
     func set(_ key: UsageFileCacheKey, events: [ParsedUsageEvent]) {
-        entries.withLock { entries in
-            if entries.count >= maxEntries {
-                entries.removeAll(keepingCapacity: true)
+        state.withLock { state in
+            if state.entries[key] != nil {
+                state.entries[key]?.events = events
+                state.moveToHead(key)
+                return
             }
-            entries[key] = events
+
+            guard maxEntries > 0 else { return }
+
+            while state.entries.count >= maxEntries {
+                state.evictTail()
+            }
+
+            let oldHead = state.head
+            state.entries[key] = Entry(events: events, prev: nil, next: oldHead)
+            if let oldHead {
+                state.entries[oldHead]?.prev = key
+            } else {
+                state.tail = key
+            }
+            state.head = key
         }
     }
 
     func clear() {
-        entries.withLock { $0.removeAll() }
+        state.withLock { state in
+            state.entries.removeAll()
+            state.head = nil
+            state.tail = nil
+        }
+    }
+}
+
+private struct UsageTimestampParser {
+    let fractional: ISO8601DateFormatter
+    let basic: ISO8601DateFormatter
+
+    init() {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.fractional = fractional
+
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        self.basic = basic
+    }
+
+    func parse(_ raw: Any?) -> Date? {
+        if let num = raw as? NSNumber {
+            let val = num.doubleValue
+            if val > 10_000_000_000 {
+                return Date(timeIntervalSince1970: val / 1000.0)
+            }
+            if val > 1_000_000_000 {
+                return Date(timeIntervalSince1970: val)
+            }
+            return nil
+        }
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.contains("."), let date = fractional.date(from: trimmed) {
+                return date
+            }
+            return basic.date(from: trimmed)
+        }
+        return nil
     }
 }
 
@@ -294,13 +412,12 @@ extension AIAgentWorkspaceInspectorService {
         calendar: Calendar = .current,
         fileManager: FileManager = FileManager()
     ) -> AgentUsageReport {
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [.withInternetDateTime]
+        let timestampParser = UsageTimestampParser()
 
         guard let canonicalHome = PrivacyGuard.canonicalFileURL(homeDirectory),
             !PrivacyGuard.isSensitive(url: canonicalHome)
         else {
-            return AgentUsageReport(scannedAt: isoFormatter.string(from: referenceDate))
+            return AgentUsageReport(scannedAt: timestampParser.basic.string(from: referenceDate))
         }
 
         let startOfToday = calendar.startOfDay(for: referenceDate)
@@ -367,6 +484,7 @@ extension AIAgentWorkspaceInspectorService {
                     let sizeBytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
                     guard sizeBytes > 0, sizeBytes <= maxUsageLogFileBytes else { continue }
                     let modDate = (attrs[.modificationDate] as? Date) ?? Date.distantPast
+                    guard modDate >= monthCutoff else { continue }
 
                     filesScanned += 1
                     agentFileCount += 1
@@ -387,7 +505,8 @@ extension AIAgentWorkspaceInspectorService {
                         data: data,
                         agent: source.agent,
                         fileURL: canonicalFile,
-                        fallbackDate: modDate
+                        fallbackDate: modDate,
+                        timestampParser: timestampParser
                     )
                     usageCache.set(cacheKey, events: parsed)
                     allEvents.append(contentsOf: parsed)
@@ -400,7 +519,7 @@ extension AIAgentWorkspaceInspectorService {
         let todayEvents = weekEvents.filter { $0.timestamp >= startOfToday }
 
         return AgentUsageReport(
-            scannedAt: isoFormatter.string(from: referenceDate),
+            scannedAt: timestampParser.basic.string(from: referenceDate),
             today: aggregateUsageEvents(todayEvents, calendar: calendar),
             week: aggregateUsageEvents(weekEvents, calendar: calendar),
             month: aggregateUsageEvents(monthEvents, calendar: calendar),
@@ -515,17 +634,58 @@ extension AIAgentWorkspaceInspectorService {
         fileURL: URL,
         fallbackDate: Date
     ) -> [ParsedUsageEvent] {
+        parseUsageLogFile(
+            data: data,
+            agent: agent,
+            fileURL: fileURL,
+            fallbackDate: fallbackDate,
+            timestampParser: UsageTimestampParser()
+        )
+    }
+
+    private nonisolated static func parseUsageLogFile(
+        data: Data,
+        agent: AIAgentKind,
+        fileURL: URL,
+        fallbackDate: Date,
+        timestampParser: UsageTimestampParser
+    ) -> [ParsedUsageEvent] {
         switch agent {
         case .claudeCode:
-            return parseClaudeCodeJSONL(data: data, fileURL: fileURL, fallbackDate: fallbackDate)
+            return parseClaudeCodeJSONL(
+                data: data,
+                fileURL: fileURL,
+                fallbackDate: fallbackDate,
+                timestampParser: timestampParser
+            )
         case .codex:
-            return parseCodexJSONL(data: data, fileURL: fileURL, fallbackDate: fallbackDate)
+            return parseCodexJSONL(
+                data: data,
+                fileURL: fileURL,
+                fallbackDate: fallbackDate,
+                timestampParser: timestampParser
+            )
         case .geminiCLI:
-            return parseGeminiLog(data: data, fileURL: fileURL, fallbackDate: fallbackDate)
+            return parseGeminiLog(
+                data: data,
+                fileURL: fileURL,
+                fallbackDate: fallbackDate,
+                timestampParser: timestampParser
+            )
         case .copilot:
-            return parseCopilotLog(data: data, fileURL: fileURL, fallbackDate: fallbackDate)
+            return parseCopilotLog(
+                data: data,
+                fileURL: fileURL,
+                fallbackDate: fallbackDate,
+                timestampParser: timestampParser
+            )
         case .openCode:
-            return parseOpenCodeLog(data: data, fileURL: fileURL, fallbackDate: fallbackDate)
+            return parseOpenCodeLog(
+                data: data,
+                fileURL: fileURL,
+                fallbackDate: fallbackDate,
+                timestampParser: timestampParser
+            )
         case .cursor, .antigravity:
             return []
         }
@@ -535,20 +695,65 @@ extension AIAgentWorkspaceInspectorService {
         inferProjectName(fromDirectoryName: fileURL.deletingLastPathComponent().lastPathComponent)
     }
 
+    private nonisolated static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0B || byte == 0x0C
+    }
+
     private nonisolated static func forEachJSONLObject(
         in data: Data,
         _ body: ([String: Any]) -> Void
     ) {
-        guard let text = String(data: data, encoding: .utf8) else { return }
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("{"),
-                let lineData = trimmed.data(using: .utf8),
-                let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-            else {
-                continue
+        guard !data.isEmpty else { return }
+
+        let baseIndex = data.startIndex
+        data.withUnsafeBytes { rawBuffer in
+            let count = rawBuffer.count
+            guard count > 0 else { return }
+
+            var scanIndex = 0
+            // Strip optional UTF-8 BOM (0xEF, 0xBB, 0xBF) at the start of the buffer.
+            if count >= 3, rawBuffer[0] == 0xEF, rawBuffer[1] == 0xBB, rawBuffer[2] == 0xBF {
+                scanIndex = 3
             }
-            body(obj)
+
+            let lf: UInt8 = 0x0A
+            let cr: UInt8 = 0x0D
+            let openBrace: UInt8 = 0x7B
+
+            while scanIndex < count {
+                var lineEnd = scanIndex
+                while lineEnd < count {
+                    let byte = rawBuffer[lineEnd]
+                    if byte == lf || byte == cr {
+                        break
+                    }
+                    lineEnd += 1
+                }
+
+                var trimStart = scanIndex
+                while trimStart < lineEnd && isASCIIWhitespace(rawBuffer[trimStart]) {
+                    trimStart += 1
+                }
+
+                if trimStart < lineEnd && rawBuffer[trimStart] == openBrace {
+                    var trimEnd = lineEnd
+                    while trimEnd > trimStart && isASCIIWhitespace(rawBuffer[trimEnd - 1]) {
+                        trimEnd -= 1
+                    }
+
+                    let lineSlice = data[(baseIndex + trimStart)..<(baseIndex + trimEnd)]
+                    autoreleasepool {
+                        if let obj = try? JSONSerialization.jsonObject(with: lineSlice) as? [String: Any] {
+                            body(obj)
+                        }
+                    }
+                }
+
+                scanIndex = lineEnd
+                while scanIndex < count && (rawBuffer[scanIndex] == lf || rawBuffer[scanIndex] == cr) {
+                    scanIndex += 1
+                }
+            }
         }
     }
 
@@ -580,7 +785,8 @@ extension AIAgentWorkspaceInspectorService {
     private nonisolated static func parseClaudeCodeJSONL(
         data: Data,
         fileURL: URL,
-        fallbackDate: Date
+        fallbackDate: Date,
+        timestampParser: UsageTimestampParser
     ) -> [ParsedUsageEvent] {
         let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
@@ -598,7 +804,7 @@ extension AIAgentWorkspaceInspectorService {
                 (message?["model"] as? String) ?? (obj["model"] as? String) ?? "claude-sonnet-4"
             )
             let project = projectName(fromCWD: obj["cwd"] as? String, fallback: fallbackProject)
-            let ts = parseTimestamp(obj["timestamp"] ?? message?["timestamp"]) ?? fallbackDate
+            let ts = timestampParser.parse(obj["timestamp"] ?? message?["timestamp"]) ?? fallbackDate
 
             if let event = makeUsageEvent(
                 agent: .claudeCode,
@@ -619,7 +825,8 @@ extension AIAgentWorkspaceInspectorService {
     private nonisolated static func parseCodexJSONL(
         data: Data,
         fileURL: URL,
-        fallbackDate: Date
+        fallbackDate: Date,
+        timestampParser: UsageTimestampParser
     ) -> [ParsedUsageEvent] {
         var currentModel = "codex-mini"
         var currentProject = fallbackProjectName(for: fileURL)
@@ -646,7 +853,7 @@ extension AIAgentWorkspaceInspectorService {
             let output = int64Value(usage["output_tokens"]) + int64Value(usage["reasoning_output_tokens"])
             let cacheRead = int64Value(usage["cached_input_tokens"] ?? usage["cache_read_input_tokens"])
             let cacheWrite = int64Value(usage["cache_creation_input_tokens"])
-            let ts = parseTimestamp(obj["timestamp"] ?? payload["timestamp"]) ?? fallbackDate
+            let ts = timestampParser.parse(obj["timestamp"] ?? payload["timestamp"]) ?? fallbackDate
 
             if let event = makeUsageEvent(
                 agent: .codex,
@@ -667,7 +874,8 @@ extension AIAgentWorkspaceInspectorService {
     private nonisolated static func parseGeminiLog(
         data: Data,
         fileURL: URL,
-        fallbackDate: Date
+        fallbackDate: Date,
+        timestampParser: UsageTimestampParser
     ) -> [ParsedUsageEvent] {
         let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
@@ -687,7 +895,7 @@ extension AIAgentWorkspaceInspectorService {
                 + int64Value(tokens["thoughts"] ?? tokens["thoughtsTokenCount"])
             let cacheRead = int64Value(tokens["cached"] ?? tokens["cachedContentTokenCount"])
             let model = normalizedModelName((obj["model"] as? String) ?? defaultModel)
-            let ts = parseTimestamp(obj["timestamp"] ?? fallbackTimestampRaw) ?? fallbackDate
+            let ts = timestampParser.parse(obj["timestamp"] ?? fallbackTimestampRaw) ?? fallbackDate
             return makeUsageEvent(
                 agent: .geminiCLI,
                 timestamp: ts,
@@ -733,7 +941,8 @@ extension AIAgentWorkspaceInspectorService {
     private nonisolated static func parseCopilotLog(
         data: Data,
         fileURL: URL,
-        fallbackDate: Date
+        fallbackDate: Date,
+        timestampParser: UsageTimestampParser
     ) -> [ParsedUsageEvent] {
         let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
@@ -754,7 +963,7 @@ extension AIAgentWorkspaceInspectorService {
                 fromCWD: (nestedData?["cwd"] as? String) ?? (obj["cwd"] as? String),
                 fallback: fallbackProject
             )
-            let ts = parseTimestamp(obj["timestamp"] ?? nestedData?["timestamp"]) ?? fallbackDate
+            let ts = timestampParser.parse(obj["timestamp"] ?? nestedData?["timestamp"]) ?? fallbackDate
 
             if let event = makeUsageEvent(
                 agent: .copilot,
@@ -775,7 +984,8 @@ extension AIAgentWorkspaceInspectorService {
     private nonisolated static func parseOpenCodeLog(
         data: Data,
         fileURL: URL,
-        fallbackDate: Date
+        fallbackDate: Date,
+        timestampParser: UsageTimestampParser
     ) -> [ParsedUsageEvent] {
         let fallbackProject = fallbackProjectName(for: fileURL)
         var events: [ParsedUsageEvent] = []
@@ -799,7 +1009,7 @@ extension AIAgentWorkspaceInspectorService {
             )
             let timeDict = obj["time"] as? [String: Any]
             let ts =
-                parseTimestamp(timeDict?["created"] ?? obj["created"] ?? obj["timestamp"] ?? obj["createdAt"])
+                timestampParser.parse(timeDict?["created"] ?? obj["created"] ?? obj["timestamp"] ?? obj["createdAt"])
                 ?? fallbackDate
 
             if let event = makeUsageEvent(
@@ -833,32 +1043,6 @@ extension AIAgentWorkspaceInspectorService {
         if let numVal = raw as? NSNumber { return max(0, numVal.int64Value) }
         if let strVal = raw as? String, let parsed = Int64(strVal) { return max(0, parsed) }
         return 0
-    }
-
-    private nonisolated static func parseTimestamp(_ raw: Any?) -> Date? {
-        if let num = raw as? NSNumber {
-            let val = num.doubleValue
-            if val > 10_000_000_000 {
-                return Date(timeIntervalSince1970: val / 1000.0)
-            }
-            if val > 1_000_000_000 {
-                return Date(timeIntervalSince1970: val)
-            }
-            return nil
-        }
-        if let str = raw as? String {
-            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let isoFrac = ISO8601DateFormatter()
-            isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = isoFrac.date(from: trimmed) {
-                return date
-            }
-            let isoBasic = ISO8601DateFormatter()
-            isoBasic.formatOptions = [.withInternetDateTime]
-            return isoBasic.date(from: trimmed)
-        }
-        return nil
     }
 
     private nonisolated static func formatDayKey(_ date: Date, calendar: Calendar) -> String {

@@ -1632,6 +1632,118 @@
           }
         }
       }
+    },
+    "downloadsTidy.plan.summary.trashOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %d already-installed installers to Trash."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %d 个已安装的安装包移到废纸篓。"
+          }
+        }
+      }
+    },
+    "downloadsTidy.plan.summary.withTrashed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Organize %d files into %d folders and move %d installed installers to Trash."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %d 个文件整理到 %d 个文件夹，并将 %d 个已安装的安装包移到废纸篓。"
+          }
+        }
+      }
+    },
+    "downloadsTidy.plan.titleFolderFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理 %@"
+          }
+        }
+      }
+    },
+    "downloadsTidy.plan.titleGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理文件夹"
+          }
+        }
+      }
+    },
+    "downloadsTidy.rationale.createScreenshotsFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Pictures/Screenshots folder for screenshots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建 图片/Screenshots 文件夹用于存放截屏"
+          }
+        }
+      }
+    },
+    "downloadsTidy.rationale.moveScreenshot": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move screenshot to Pictures/Screenshots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将截屏移动到 图片/Screenshots"
+          }
+        }
+      }
+    },
+    "downloadsTidy.rationale.trashInstalledInstaller": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Already installed as %@ — move installer to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装为 %@ — 将安装包移到废纸篓"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

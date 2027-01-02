@@ -8,22 +8,78 @@ public enum GotooIntentError: Error, CustomLocalizedStringResourceConvertible, E
     case emptyWorkspaceName
     case invalidFolderURL
     case noValidFilesToStash
+    case bookmarkCollectionNotFound(String)
+    case savedLinkNotFound(String)
+    case invalidWebURL(String)
 
     public var localizedStringResource: LocalizedStringResource {
         switch self {
         case .workspaceNotFound(let name):
-            return "Workspace \"\(name)\" could not be found in Gotoo."
+            return LocalizedStringResource(
+                stringLiteral: String(
+                    format: GotooL10n.text(
+                        "intents.error.workspaceNotFound",
+                        defaultValue: "Workspace \"%@\" could not be found in Gotoo."
+                    ),
+                    name
+                )
+            )
         case .emptyWorkspaceName:
-            return "Please provide a non-empty name for the new workspace."
+            return LocalizedStringResource(
+                stringLiteral: GotooL10n.text(
+                    "intents.error.emptyWorkspaceName",
+                    defaultValue: "Please provide a non-empty name for the new workspace."
+                )
+            )
         case .invalidFolderURL:
-            return "The selected folder could not be opened on this Mac."
+            return LocalizedStringResource(
+                stringLiteral: GotooL10n.text(
+                    "intents.error.invalidFolderURL",
+                    defaultValue: "The selected folder could not be opened on this Mac."
+                )
+            )
         case .noValidFilesToStash:
-            return "No completed local files were available to add to Gotoo's Stash Shelf."
+            return LocalizedStringResource(
+                stringLiteral: GotooL10n.text(
+                    "intents.error.noValidFilesToStash",
+                    defaultValue: "No completed local files were available to add to Gotoo's Stash Shelf."
+                )
+            )
+        case .bookmarkCollectionNotFound(let name):
+            return LocalizedStringResource(
+                stringLiteral: String(
+                    format: GotooL10n.text(
+                        "intents.error.bookmarkCollectionNotFound",
+                        defaultValue: "Bookmark collection \"%@\" could not be found in Gotoo."
+                    ),
+                    name
+                )
+            )
+        case .savedLinkNotFound(let title):
+            return LocalizedStringResource(
+                stringLiteral: String(
+                    format: GotooL10n.text(
+                        "intents.error.savedLinkNotFound",
+                        defaultValue: "Saved link \"%@\" could not be found in Gotoo."
+                    ),
+                    title
+                )
+            )
+        case .invalidWebURL(let raw):
+            return LocalizedStringResource(
+                stringLiteral: String(
+                    format: GotooL10n.text(
+                        "intents.error.invalidWebURL",
+                        defaultValue: "Only valid http and https web links are supported: %@"
+                    ),
+                    raw
+                )
+            )
         }
     }
 }
 
-/// Main-actor routing bridge used by `AppIntents` so production intents drive `MainWindowController`
+/// Main-actor routing bridge used by `AppIntents` so production intents drive `SystemDestinationRouter`
 /// and `AppState.shared`, while unit tests can inject isolated fixtures cleanly.
 @MainActor
 public final class GotooIntentRouter {
@@ -31,90 +87,108 @@ public final class GotooIntentRouter {
     public static let shared = GotooIntentRouter()
 
     public var workspacesProvider: @MainActor () -> [SavedWorkspace]
+    public var bookmarkCollectionsProvider: @MainActor () -> [BookmarkCollection]
+    public var bookmarkCountForCollectionProvider: @MainActor (UUID) -> Int
+    public var savedLinksProvider: @MainActor () -> [SavedBookmark]
     public var openWorkspaceHandler: @MainActor (UUID) -> SavedWorkspace?
     public var openFolderHandler: @MainActor (URL) -> Void
     public var newWorkspaceHandler: @MainActor (String) -> SavedWorkspace?
     public var addFilesToStashHandler: @MainActor ([URL]) -> MenuBarStashDropBanner?
     public var openDedupeStudioHandler: @MainActor (URL?) -> Void
+    public var openSmartCleanHandler: @MainActor () -> Void
+    public var openBookmarkCollectionHandler: @MainActor (UUID) -> BookmarkCollection?
+    public var openSavedLinkHandler: @MainActor (UUID) -> SavedBookmark?
+    public var addLinkHandler: @MainActor (URL, String?, UUID?) -> (bookmark: SavedBookmark, isDuplicate: Bool)?
 
     private init() {
-        self.workspacesProvider = { AppState.shared.settings.workspaces }
+        self.workspacesProvider = { SystemDestinationRouter.shared.workspacesProvider() }
+        self.bookmarkCollectionsProvider = { SystemDestinationRouter.shared.bookmarkCollectionsProvider() }
+        self.bookmarkCountForCollectionProvider = { collectionID in
+            AppState.shared.settings.bookmarks.filter { $0.collectionID == collectionID }.count
+        }
+        self.savedLinksProvider = { SystemDestinationRouter.shared.savedLinksProvider() }
         self.openWorkspaceHandler = { workspaceID in
-            let controller = Self.ensurePrimaryWindowController()
-            controller.activateWorkspace(id: workspaceID)
-            Self.bringWindowForward(controller)
-            return AppState.shared.settings.workspaces.first(where: { $0.id == workspaceID })
+            SystemDestinationRouter.shared.activateWorkspace(id: workspaceID)
         }
         self.openFolderHandler = { folderURL in
-            let controller = Self.ensurePrimaryWindowController()
+            let controller = SystemDestinationRouter.ensurePrimaryWindowController()
             controller.openExternalURLs([folderURL], preferCurrentPaneIfSingleLaunch: true)
-            Self.bringWindowForward(controller)
+            SystemDestinationRouter.bringWindowForward(controller)
         }
         self.newWorkspaceHandler = { name in
-            let controller = Self.ensurePrimaryWindowController()
+            let controller = SystemDestinationRouter.ensurePrimaryWindowController()
             let saved = controller.saveCurrentWorkspace(name: name)
-            Self.bringWindowForward(controller)
+            SystemDestinationRouter.bringWindowForward(controller)
             return saved
         }
         self.addFilesToStashHandler = { urls in
             MenuBarPopoverService.stageDroppedURLs(urls, into: AppState.shared)
         }
         self.openDedupeStudioHandler = { folderURL in
-            let controller = Self.ensurePrimaryWindowController()
+            let controller = SystemDestinationRouter.ensurePrimaryWindowController()
             controller.showDedupeStudio(directory: folderURL)
-            Self.bringWindowForward(controller)
+            SystemDestinationRouter.bringWindowForward(controller)
+        }
+        self.openSmartCleanHandler = {
+            SystemDestinationRouter.shared.openSmartClean()
+        }
+        self.openBookmarkCollectionHandler = { collectionID in
+            SystemDestinationRouter.shared.openBookmarkCollection(id: collectionID)
+        }
+        self.openSavedLinkHandler = { linkID in
+            SystemDestinationRouter.shared.openSavedLink(id: linkID)
+        }
+        self.addLinkHandler = { url, title, collectionID in
+            AppState.shared.captureWebBookmark(url: url, title: title, collectionID: collectionID)
         }
     }
 
     /// Restores all production routing closures (used in test teardown).
     public func resetToDefaults() {
-        self.workspacesProvider = { AppState.shared.settings.workspaces }
+        self.workspacesProvider = { SystemDestinationRouter.shared.workspacesProvider() }
+        self.bookmarkCollectionsProvider = { SystemDestinationRouter.shared.bookmarkCollectionsProvider() }
+        self.bookmarkCountForCollectionProvider = { collectionID in
+            AppState.shared.settings.bookmarks.filter { $0.collectionID == collectionID }.count
+        }
+        self.savedLinksProvider = { SystemDestinationRouter.shared.savedLinksProvider() }
         self.openWorkspaceHandler = { workspaceID in
-            let controller = Self.ensurePrimaryWindowController()
-            controller.activateWorkspace(id: workspaceID)
-            Self.bringWindowForward(controller)
-            return AppState.shared.settings.workspaces.first(where: { $0.id == workspaceID })
+            SystemDestinationRouter.shared.activateWorkspace(id: workspaceID)
         }
         self.openFolderHandler = { folderURL in
-            let controller = Self.ensurePrimaryWindowController()
+            let controller = SystemDestinationRouter.ensurePrimaryWindowController()
             controller.openExternalURLs([folderURL], preferCurrentPaneIfSingleLaunch: true)
-            Self.bringWindowForward(controller)
+            SystemDestinationRouter.bringWindowForward(controller)
         }
         self.newWorkspaceHandler = { name in
-            let controller = Self.ensurePrimaryWindowController()
+            let controller = SystemDestinationRouter.ensurePrimaryWindowController()
             let saved = controller.saveCurrentWorkspace(name: name)
-            Self.bringWindowForward(controller)
+            SystemDestinationRouter.bringWindowForward(controller)
             return saved
         }
         self.addFilesToStashHandler = { urls in
             MenuBarPopoverService.stageDroppedURLs(urls, into: AppState.shared)
         }
         self.openDedupeStudioHandler = { folderURL in
-            let controller = Self.ensurePrimaryWindowController()
+            let controller = SystemDestinationRouter.ensurePrimaryWindowController()
             controller.showDedupeStudio(directory: folderURL)
-            Self.bringWindowForward(controller)
+            SystemDestinationRouter.bringWindowForward(controller)
         }
-    }
-
-    private static func ensurePrimaryWindowController() -> MainWindowController {
-        if let existing = GotooWindowManager.shared.primaryController {
-            return existing
+        self.openSmartCleanHandler = {
+            SystemDestinationRouter.shared.openSmartClean()
         }
-        let created = GotooWindowManager.shared.createNewWindow(parent: .shared)
-        if !created.hasBootstrapped {
-            created.bootstrap()
+        self.openBookmarkCollectionHandler = { collectionID in
+            SystemDestinationRouter.shared.openBookmarkCollection(id: collectionID)
         }
-        return created
-    }
-
-    private static func bringWindowForward(_ controller: MainWindowController) {
-        controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
-        NSApp?.activate()
+        self.openSavedLinkHandler = { linkID in
+            SystemDestinationRouter.shared.openSavedLink(id: linkID)
+        }
+        self.addLinkHandler = { url, title, collectionID in
+            AppState.shared.captureWebBookmark(url: url, title: title, collectionID: collectionID)
+        }
     }
 }
 
-// MARK: - AppEntity for SavedWorkspace
+// MARK: - AppEntities
 
 public struct WorkspaceAppEntity: AppEntity, Hashable, Sendable {
 
@@ -183,7 +257,153 @@ public struct WorkspaceAppEntityQuery: EntityStringQuery, Sendable {
     }
 }
 
-// MARK: - Five Non-Destructive AppIntents
+public struct BookmarkCollectionAppEntity: AppEntity, Hashable, Sendable {
+
+    public static let typeDisplayRepresentation: TypeDisplayRepresentation = TypeDisplayRepresentation(name: "Bookmark Collection")
+    public static let defaultQuery = BookmarkCollectionAppEntityQuery()
+
+    public let id: UUID
+    public let name: String
+    public let iconName: String
+    public let itemCount: Int
+
+    public init(id: UUID, name: String, iconName: String = BookmarkCollection.defaultIconName, itemCount: Int = 0) {
+        self.id = id
+        self.name = name
+        self.iconName = iconName
+        self.itemCount = itemCount
+    }
+
+    public init(collection: BookmarkCollection, itemCount: Int = 0) {
+        self.id = collection.id
+        self.name = collection.name
+        self.iconName = collection.iconName
+        self.itemCount = itemCount
+    }
+
+    public var displayRepresentation: DisplayRepresentation {
+        let subtitle: LocalizedStringResource = "\(itemCount) items"
+        return DisplayRepresentation(
+            title: LocalizedStringResource(stringLiteral: name),
+            subtitle: subtitle,
+            image: .init(systemName: iconName)
+        )
+    }
+}
+
+public struct BookmarkCollectionAppEntityQuery: EntityStringQuery, Sendable {
+
+    public init() {}
+
+    public func entities(for identifiers: [UUID]) async throws -> [BookmarkCollectionAppEntity] {
+        let idSet = Set(identifiers)
+        return await MainActor.run {
+            let countProvider = GotooIntentRouter.shared.bookmarkCountForCollectionProvider
+            return GotooIntentRouter.shared.bookmarkCollectionsProvider()
+                .filter { idSet.contains($0.id) }
+                .map { BookmarkCollectionAppEntity(collection: $0, itemCount: countProvider($0.id)) }
+        }
+    }
+
+    public func entities(matching string: String) async throws -> [BookmarkCollectionAppEntity] {
+        let query = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return await MainActor.run {
+            let all = GotooIntentRouter.shared.bookmarkCollectionsProvider()
+            let countProvider = GotooIntentRouter.shared.bookmarkCountForCollectionProvider
+            guard !query.isEmpty else {
+                return all.map { BookmarkCollectionAppEntity(collection: $0, itemCount: countProvider($0.id)) }
+            }
+            return all.filter { $0.name.lowercased().contains(query) }
+                .map { BookmarkCollectionAppEntity(collection: $0, itemCount: countProvider($0.id)) }
+        }
+    }
+
+    public func suggestedEntities() async throws -> [BookmarkCollectionAppEntity] {
+        await MainActor.run {
+            let countProvider = GotooIntentRouter.shared.bookmarkCountForCollectionProvider
+            return GotooIntentRouter.shared.bookmarkCollectionsProvider()
+                .map { BookmarkCollectionAppEntity(collection: $0, itemCount: countProvider($0.id)) }
+        }
+    }
+}
+
+public struct SavedLinkAppEntity: AppEntity, Hashable, Sendable {
+
+    public static let typeDisplayRepresentation: TypeDisplayRepresentation = TypeDisplayRepresentation(name: "Saved Link")
+    public static let defaultQuery = SavedLinkAppEntityQuery()
+
+    public let id: UUID
+    public let title: String
+    public let urlString: String
+    public let host: String
+
+    public init(id: UUID, title: String, urlString: String, host: String? = nil) {
+        self.id = id
+        self.title = title
+        self.urlString = urlString
+        self.host = host ?? URL(string: urlString)?.host ?? urlString
+    }
+
+    public init?(bookmark: SavedBookmark) {
+        guard bookmark.isWebLink,
+            let url = bookmark.resolvedWebURL,
+            LinkMetadataService.isSupportedWebURL(url)
+        else {
+            return nil
+        }
+        self.id = bookmark.id
+        self.title = bookmark.displayTitle
+        self.urlString = url.absoluteString
+        self.host = bookmark.linkMetadata?.displayDomain ?? url.host ?? url.absoluteString
+    }
+
+    public var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(
+            title: LocalizedStringResource(stringLiteral: title),
+            subtitle: LocalizedStringResource(stringLiteral: host),
+            image: .init(systemName: "globe")
+        )
+    }
+}
+
+public struct SavedLinkAppEntityQuery: EntityStringQuery, Sendable {
+
+    public init() {}
+
+    public func entities(for identifiers: [UUID]) async throws -> [SavedLinkAppEntity] {
+        let idSet = Set(identifiers)
+        return await MainActor.run {
+            GotooIntentRouter.shared.savedLinksProvider()
+                .filter { idSet.contains($0.id) }
+                .compactMap(SavedLinkAppEntity.init(bookmark:))
+        }
+    }
+
+    public func entities(matching string: String) async throws -> [SavedLinkAppEntity] {
+        let query = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return await MainActor.run {
+            let all = GotooIntentRouter.shared.savedLinksProvider()
+                .compactMap(SavedLinkAppEntity.init(bookmark:))
+            guard !query.isEmpty else {
+                return all
+            }
+            return all.filter {
+                $0.title.lowercased().contains(query)
+                    || $0.host.lowercased().contains(query)
+                    || $0.urlString.lowercased().contains(query)
+            }
+        }
+    }
+
+    public func suggestedEntities() async throws -> [SavedLinkAppEntity] {
+        await MainActor.run {
+            GotooIntentRouter.shared.savedLinksProvider()
+                .compactMap(SavedLinkAppEntity.init(bookmark:))
+        }
+    }
+}
+
+// MARK: - Nine Non-Destructive AppIntents
 
 public struct OpenWorkspaceIntent: AppIntent {
 
@@ -351,6 +571,161 @@ public struct OpenDedupeStudioIntent: AppIntent {
     }
 }
 
+public struct OpenSmartCleanIntent: AppIntent {
+
+    public static let title: LocalizedStringResource = "Open Smart Clean"
+    public static let description = IntentDescription(
+        "Opens Gotoo's Smart Clean window to review reclaimable space without automatically deleting any files."
+    )
+    public static let openAppWhenRun: Bool = true
+
+    public init() {}
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        await MainActor.run {
+            GotooIntentRouter.shared.openSmartCleanHandler()
+        }
+        let message = GotooL10n.text(
+            "intents.dialog.openedSmartClean",
+            defaultValue: "Opened Smart Clean in Gotoo for review."
+        )
+        return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: message)))
+    }
+}
+
+public struct OpenBookmarkCollectionIntent: AppIntent {
+
+    public static let title: LocalizedStringResource = "Open Bookmark Collection"
+    public static let description = IntentDescription("Opens a Gotoo bookmark collection in the main window.")
+    public static let openAppWhenRun: Bool = true
+
+    @Parameter(title: "Collection")
+    public var collection: BookmarkCollectionAppEntity
+
+    public init() {}
+
+    public init(collection: BookmarkCollectionAppEntity) {
+        self.collection = collection
+    }
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let target = collection
+        let opened = await MainActor.run {
+            GotooIntentRouter.shared.openBookmarkCollectionHandler(target.id)
+        }
+        guard let opened else {
+            throw GotooIntentError.bookmarkCollectionNotFound(target.name)
+        }
+        let message = String(
+            format: GotooL10n.text(
+                "intents.dialog.openedBookmarkCollection",
+                defaultValue: "Opened bookmark collection \"%@\" in Gotoo."
+            ),
+            opened.name
+        )
+        return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: message)))
+    }
+}
+
+public struct OpenSavedLinkIntent: AppIntent {
+
+    public static let title: LocalizedStringResource = "Open Saved Link"
+    public static let description = IntentDescription("Opens a saved Gotoo web link in your default browser.")
+    public static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "Saved Link")
+    public var link: SavedLinkAppEntity
+
+    public init() {}
+
+    public init(link: SavedLinkAppEntity) {
+        self.link = link
+    }
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let target = link
+        guard let parsedURL = URL(string: target.urlString),
+            LinkMetadataService.isSupportedWebURL(parsedURL)
+        else {
+            throw GotooIntentError.invalidWebURL(target.urlString)
+        }
+        let opened = await MainActor.run {
+            GotooIntentRouter.shared.openSavedLinkHandler(target.id)
+        }
+        guard let opened else {
+            throw GotooIntentError.savedLinkNotFound(target.title)
+        }
+        let message = String(
+            format: GotooL10n.text(
+                "intents.dialog.openedSavedLink",
+                defaultValue: "Opened saved link \"%@\" in your browser."
+            ),
+            opened.displayTitle
+        )
+        return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: message)))
+    }
+}
+
+public struct AddLinkIntent: AppIntent {
+
+    public static let title: LocalizedStringResource = "Add Saved Link"
+    public static let description = IntentDescription("Saves an http or https web link to Gotoo Bookmarks.")
+    public static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "URL")
+    public var url: URL
+
+    @Parameter(title: "Title")
+    public var title: String?
+
+    @Parameter(title: "Collection")
+    public var collection: BookmarkCollectionAppEntity?
+
+    public init() {}
+
+    public init(url: URL, title: String? = nil, collection: BookmarkCollectionAppEntity? = nil) {
+        self.url = url
+        self.title = title
+        self.collection = collection
+    }
+
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let targetURL = url
+        guard LinkMetadataService.isSupportedWebURL(targetURL) else {
+            throw GotooIntentError.invalidWebURL(targetURL.absoluteString)
+        }
+        let cleanedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil
+        let targetCollectionID = collection?.id
+
+        let saved = await MainActor.run {
+            GotooIntentRouter.shared.addLinkHandler(targetURL, resolvedTitle, targetCollectionID)
+        }
+        guard let saved else {
+            throw GotooIntentError.invalidWebURL(targetURL.absoluteString)
+        }
+        let message: String
+        if saved.isDuplicate {
+            message = String(
+                format: GotooL10n.text(
+                    "intents.dialog.linkAlreadySaved",
+                    defaultValue: "Link \"%@\" is already saved in Gotoo."
+                ),
+                saved.bookmark.displayTitle
+            )
+        } else {
+            message = String(
+                format: GotooL10n.text(
+                    "intents.dialog.savedLink",
+                    defaultValue: "Saved \"%@\" to Gotoo Bookmarks."
+                ),
+                saved.bookmark.displayTitle
+            )
+        }
+        return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: message)))
+    }
+}
+
 // MARK: - AppShortcutsProvider
 
 public struct GotooAppShortcutsProvider: AppShortcutsProvider {
@@ -399,6 +774,42 @@ public struct GotooAppShortcutsProvider: AppShortcutsProvider {
             ],
             shortTitle: "Open Dedupe Studio",
             systemImageName: "square.on.square.dashed"
+        )
+        AppShortcut(
+            intent: OpenSmartCleanIntent(),
+            phrases: [
+                "Open Smart Clean in \(.applicationName)",
+                "Review storage cleanup in \(.applicationName)",
+            ],
+            shortTitle: "Open Smart Clean",
+            systemImageName: "sparkles"
+        )
+        AppShortcut(
+            intent: OpenBookmarkCollectionIntent(),
+            phrases: [
+                "Open bookmark collection in \(.applicationName)",
+                "Open collection in \(.applicationName)",
+            ],
+            shortTitle: "Open Collection",
+            systemImageName: "books.vertical"
+        )
+        AppShortcut(
+            intent: OpenSavedLinkIntent(),
+            phrases: [
+                "Open saved link in \(.applicationName)",
+                "Open web bookmark in \(.applicationName)",
+            ],
+            shortTitle: "Open Saved Link",
+            systemImageName: "globe"
+        )
+        AppShortcut(
+            intent: AddLinkIntent(),
+            phrases: [
+                "Add link in \(.applicationName)",
+                "Save web link in \(.applicationName)",
+            ],
+            shortTitle: "Add Saved Link",
+            systemImageName: "link.badge.plus"
         )
     }
 }

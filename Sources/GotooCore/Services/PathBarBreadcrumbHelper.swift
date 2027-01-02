@@ -246,6 +246,12 @@ public enum PathBarBreadcrumbHelper {
 
     // MARK: - Drag & Drop Validation
 
+    /// Classification of a single local item dropped onto `PathBarView` or `StatusBarPathView`.
+    public enum PathBarDropTarget: Equatable, Sendable {
+        case navigateFolder(URL)
+        case revealFile(URL)
+    }
+
     /// Returns the single local folder URL if the dragged payload is eligible for drop-to-navigate.
     public static func singleFolderNavigationTarget(
         urls: [URL],
@@ -263,6 +269,27 @@ public enum PathBarBreadcrumbHelper {
         isDirectoryCheck: (URL) -> Bool
     ) -> NSDragOperation {
         singleFolderNavigationTarget(urls: urls, isDirectoryCheck: isDirectoryCheck) != nil ? .link : []
+    }
+
+    /// Classifies a single local dropped URL as either a folder navigation target or a regular-file reveal target.
+    public static func singlePathBarDropTarget(
+        urls: [URL],
+        itemCheck: (URL) -> (exists: Bool, isDirectory: Bool)
+    ) -> PathBarDropTarget? {
+        guard urls.count == 1, let first = urls.first, first.isFileURL else {
+            return nil
+        }
+        let check = itemCheck(first)
+        guard check.exists else { return nil }
+        return check.isDirectory ? .navigateFolder(first) : .revealFile(first)
+    }
+
+    /// Validates a single local folder or regular-file drop on the path bar.
+    public static func validateSinglePathBarDrop(
+        urls: [URL],
+        itemCheck: (URL) -> (exists: Bool, isDirectory: Bool)
+    ) -> NSDragOperation {
+        singlePathBarDropTarget(urls: urls, itemCheck: itemCheck) != nil ? .link : []
     }
 
     /// Filters ancestor items to those that accept the dragged file URLs.
@@ -304,6 +331,14 @@ public enum PathBarBreadcrumbHelper {
     }
 
     @MainActor
+    public static func localItemExistence(_ url: URL) -> (exists: Bool, isDirectory: Bool) {
+        guard url.isFileURL else { return (false, false) }
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        return (exists, isDir.boolValue)
+    }
+
+    @MainActor
     public static func canAcceptFileDrop(urls: [URL], destination: URL, isCopy: Bool) -> Bool {
         !FileDragDrop.resolveDropOperation(urls: urls, destination: destination, forceCopy: isCopy).isEmpty
     }
@@ -340,6 +375,18 @@ public enum PathBarBreadcrumbHelper {
     public static func validateSingleFolderNavigationDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: sender)
         return validateSingleFolderNavigationDrop(urls: urls, isDirectoryCheck: isExistingLocalDirectory)
+    }
+
+    @MainActor
+    public static func singlePathBarDropTarget(from sender: NSDraggingInfo) -> PathBarDropTarget? {
+        let urls = FileDragDrop.fileURLs(from: sender)
+        return singlePathBarDropTarget(urls: urls, itemCheck: localItemExistence)
+    }
+
+    @MainActor
+    public static func validateSinglePathBarDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = FileDragDrop.fileURLs(from: sender)
+        return validateSinglePathBarDrop(urls: urls, itemCheck: localItemExistence)
     }
 
     // MARK: - Optical Alignment

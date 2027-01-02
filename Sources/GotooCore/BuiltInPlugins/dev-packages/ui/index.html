@@ -8,6 +8,7 @@
 </head>
 <body>
   <div id="app" class="app-shell">
+    <h1 class="sr-only" data-i18n="app.title">Installed Packages</h1>
     <header class="pkg-toolbar" role="toolbar" data-i18n-aria-label="toolbar.ariaLabel" aria-label="Packages toolbar">
       <div class="search-wrap">
         <svg class="icon-svg search-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -89,28 +90,35 @@
       </button>
     </header>
 
-    <div id="summary-strip" class="summary-strip" aria-live="polite"></div>
+    <div id="summary-strip" class="summary-strip"></div>
 
-    <div id="manager-chips" class="chip-row" role="group" aria-label="Package managers"></div>
+    <div id="manager-chips" class="chip-row" role="group" data-i18n-aria-label="manager.ariaLabel" aria-label="Package managers"></div>
 
-    <section id="tidy-section" class="tidy-section" hidden>
-      <div class="section-heading" data-i18n="tidy.sectionTitle">Tidy up</div>
+    <section id="tidy-section" class="tidy-section" aria-labelledby="tidy-heading" hidden>
+      <h2 id="tidy-heading" class="section-heading" data-i18n="tidy.sectionTitle">Tidy up</h2>
       <div id="tidy-chips" class="chip-row" role="group" data-i18n-aria-label="tidy.ariaLabel" aria-label="Tidy up filters"></div>
       <div id="tidy-action-bar" class="tidy-action-bar" hidden></div>
     </section>
 
-    <section id="cache-section" class="cache-section" hidden>
-      <div class="section-heading" data-i18n="cache.sectionTitle">Caches (click to copy cleanup command)</div>
-      <div id="cache-chips" class="chip-row"></div>
+    <section id="cache-section" class="cache-section" aria-labelledby="cache-heading" hidden>
+      <h2 id="cache-heading" class="section-heading" data-i18n="cache.sectionTitle">Caches (click to copy cleanup command)</h2>
+      <div id="cache-chips" class="chip-row" role="group" aria-labelledby="cache-heading"></div>
     </section>
 
-    <main id="package-list" class="package-list" role="list"></main>
+    <div id="filter-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <main id="package-list" class="package-list">
+      <div id="package-list-status" class="package-list-status" hidden></div>
+      <div id="package-list-items" class="package-list-items" role="list" hidden></div>
+    </main>
 
     <footer class="readonly-footer">
       <span class="readonly-text" data-i18n="readonly.notice">Read-only inspector · Paste copied commands into Terminal to execute</span>
     </footer>
 
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="toast" class="toast" hidden></div>
+    <div id="toast-status-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="toast-alert-live" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
   </div>
 
   <script src="i18n.js"></script>
