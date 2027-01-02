@@ -347,6 +347,8 @@ struct ArchiveInspectorStateAndRecoveryTests {
         #expect(loop.closed == true)
         let retryInLoop = loop.visited.contains(where: { $0 === controller.retryLoadButtonForTesting })
         #expect(retryInLoop == true)
+        let cancelInLoop = loop.visited.contains(where: { $0 === controller.operationBarForTesting.cancelButton })
+        #expect(cancelInLoop == false)
         #expect(loop.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
     }
 }

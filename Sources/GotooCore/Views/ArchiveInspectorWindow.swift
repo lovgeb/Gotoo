@@ -332,6 +332,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             statsLabel.stringValue = cancelMsg
             showPreviewMessage(cancelMsg)
         }
+        syncKeyViewLoop()
     }
 
     public func loadArchive() {
@@ -355,11 +356,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let loadingStatus = GotooL10n.text("archiveInspector.status.loadingEntries", defaultValue: "Reading archive contents…")
         statsLabel.stringValue = loadingStatus
         tableView.reloadData()
-        updateTableEmptyOrRecoveryState()
-        updateActionButtons()
         showPreviewMessage(loadingStatus)
         selectionSummaryLabel.isHidden = true
         operationBar.startIndeterminate(status: loadingStatus)
+        updateTableEmptyOrRecoveryState()
+        updateActionButtons()
+        syncKeyViewLoop()
 
         let url = archiveURL
         loadTask = Task { [weak self] in
@@ -387,6 +389,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     self.pendingSelectEntryName = nil
                     _ = self.selectEntry(named: pending)
                 }
+                self.syncKeyViewLoop()
             case .failure(let err):
                 self.loadState = .failed(err.message)
                 self.allEntries = []
@@ -401,6 +404,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                     self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
                     self.selectionSummaryLabel.isHidden = false
                 }
+                self.syncKeyViewLoop()
             }
         }
     }
@@ -630,9 +634,13 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             || wasRetryHidden != retryLoadBtn.isHidden
             || wasTableHidden != tableScroll.isHidden
         {
-            let fallback: NSView = retryLoadBtn.isHidden ? tableView : retryLoadBtn
-            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: fallback)
+            syncKeyViewLoop()
         }
+    }
+
+    private func syncKeyViewLoop() {
+        let fallback: NSView = retryLoadBtn.isHidden ? tableView : retryLoadBtn
+        rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: fallback)
     }
 
     private func configureInlineStateSymbol(_ symbolName: String, tint: NSColor) {
@@ -1052,6 +1060,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             extractPrimaryBtn.symbolName = "archivebox"
         }
         extractPrimaryBtn.invalidateIntrinsicContentSize()
+        let previousExtractPrimaryEnabled = extractPrimaryBtn.isEnabled
+        let previousExtractToEnabled = extractToBtn.isEnabled
+        let previousTestIntegrityEnabled = testIntegrityBtn.isEnabled
+        let previousAddFilesEnabled = addFilesBtn.isEnabled
+        let previousNewFolderEnabled = newFolderBtn.isEnabled
+        let previousRenameEnabled = renameEntryBtn.isEnabled
+        let previousDeleteEnabled = deleteEntryBtn.isEnabled
+        let previousUpEnabled = upBtn.isEnabled
+
         let canOperate = activeOperation == .none && loadState == .loaded
         let hasLoadedEntries = !allEntries.isEmpty
         extractPrimaryBtn.isEnabled = canOperate && (hasSel || hasLoadedEntries)
@@ -1077,6 +1094,18 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 defaultValue: "%lld items in current folder",
                 Int64(displayedEntries.count)
             )
+
+        if previousExtractPrimaryEnabled != extractPrimaryBtn.isEnabled
+            || previousExtractToEnabled != extractToBtn.isEnabled
+            || previousTestIntegrityEnabled != testIntegrityBtn.isEnabled
+            || previousAddFilesEnabled != addFilesBtn.isEnabled
+            || previousNewFolderEnabled != newFolderBtn.isEnabled
+            || previousRenameEnabled != renameEntryBtn.isEnabled
+            || previousDeleteEnabled != deleteEntryBtn.isEnabled
+            || previousUpEnabled != upBtn.isEnabled
+        {
+            syncKeyViewLoop()
+        }
     }
 
     private func configureEditBar(theme: ResolvedTheme) {
@@ -1346,6 +1375,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         statsLabel.stringValue = testingStatus
         selectionSummaryLabel.isHidden = true
         operationBar.startIndeterminate(status: testingStatus)
+        syncKeyViewLoop()
 
         let url = archiveURL
         testTask = Task { [weak self] in
@@ -1372,6 +1402,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 self.statsLabel.stringValue = err.message
                 self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
             }
+            self.syncKeyViewLoop()
         }
     }
 
@@ -1427,6 +1458,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 Int64(paths.count)
             )
         )
+        syncKeyViewLoop()
 
         let url = archiveURL
         extractTask = Task { [weak self] in
@@ -1461,6 +1493,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 self.statsLabel.stringValue = err.message
                 self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
             }
+            self.syncKeyViewLoop()
         }
     }
 
@@ -1790,6 +1823,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         statsLabel.stringValue = progressStatus
         selectionSummaryLabel.isHidden = true
         operationBar.startIndeterminate(status: progressStatus)
+        syncKeyViewLoop()
 
         let url = archiveURL
         mutationTask = Task { [weak self] in
@@ -1837,6 +1871,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 let msg = successMessage(value)
                 self.statsLabel.stringValue = msg
                 self.operationBar.stop(hide: true, finalStatus: msg, priority: .medium)
+                self.syncKeyViewLoop()
                 self.onArchiveModified?(url, msg)
             case .failure(let err):
                 if self.activeOperation == .mutating {
@@ -1847,6 +1882,7 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 self.updateActionButtons()
                 self.statsLabel.stringValue = err.message
                 self.operationBar.stop(hide: true, finalStatus: err.message, priority: .high)
+                self.syncKeyViewLoop()
             }
         }
     }
