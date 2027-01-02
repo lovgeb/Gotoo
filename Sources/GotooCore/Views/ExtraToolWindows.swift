@@ -327,7 +327,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private let nameField = GotooCapsuleTextField(frame: .zero)
     private let singleSubtitleLabel = NSTextField(labelWithString: "")
     private let infoCard = GotooCardView(frame: .zero)
-    private let singleSizeKeyLabel = NSTextField(labelWithString: "大小")
+    private let singleSizeKeyLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.label.size", defaultValue: "Size"))
     private let sizeValLabel = NSTextField(labelWithString: "—")
     private let singleCalcRemoteSizeBtn = GotooPillButton(
         title: GotooL10n.text("remoteSize.action.calculate", defaultValue: "Calculate"),
@@ -340,26 +340,30 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private let ownerGroupValLabel = NSTextField(labelWithString: "")
     private let singleOrigKeyLabel = NSTextField(labelWithString: "")
     private let origValLabel = NSTextField(labelWithString: "")
-    private let singlePathKeyLabel = NSTextField(labelWithString: "位置")
+    private let singlePathKeyLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.label.location", defaultValue: "Where"))
     private let pathValLabel = NSTextField(labelWithString: "")
-    private let copyPathBtn = GotooPillButton(title: "复制", symbol: "doc.on.doc", style: .ghost)
+    private let copyPathBtn = GotooPillButton(title: GotooL10n.text("common.copy", defaultValue: "Copy"), symbol: "doc.on.doc", style: .ghost)
 
     // Multi-item mode views
     private let multiIconView = NSImageView()
     private let multiTitleLabel = NSTextField(labelWithString: "")
     private let multiSubtitleLabel = NSTextField(labelWithString: "")
     private let multiInfoCard = GotooCardView(frame: .zero)
-    private let multiSizeKeyLabel = NSTextField(labelWithString: "总大小")
+    private let multiSizeKeyLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.label.total_size", defaultValue: "Total Size"))
     private let multiSizeValLabel = NSTextField(labelWithString: "—")
     private let multiCalcRemoteSizeBtn = GotooPillButton(
         title: GotooL10n.text("remoteSize.action.calculate", defaultValue: "Calculate"),
         symbol: "arrow.clockwise",
         style: .neutral
     )
-    private let multiPathKeyLabel = NSTextField(labelWithString: "位置")
+    private let multiPathKeyLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.label.location", defaultValue: "Where"))
     private let multiPathValLabel = NSTextField(labelWithString: "")
-    private let copyAllBtn = GotooPillButton(title: "复制路径", symbol: "doc.on.doc", style: .ghost)
-    private let multiKindKeyLabel = NSTextField(labelWithString: "种类")
+    private let copyAllBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.action.copy_paths", defaultValue: "Copy Paths"),
+        symbol: "doc.on.doc",
+        style: .ghost
+    )
+    private let multiKindKeyLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.label.kind", defaultValue: "Kind"))
     private let multiKindValLabel = NSTextField(labelWithString: "")
 
     // Shared metadata card & controls
@@ -382,21 +386,21 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private let modifiedDatePicker = NSDatePicker(frame: .zero)
     private let divTimestamps = HairlineView(frame: .zero)
 
-    private let tagTitleLabel = NSTextField(labelWithString: "标签")
-    private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
+    private let tagTitleLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.section.tags", defaultValue: "Tags"))
+    private let clearTagBtn = GotooPillButton(title: GotooL10n.text("fileInfo.action.clear_tags", defaultValue: "Clear Tags"), style: .neutral)
     private var tagDotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let tagTokenField = FinderTagTokenField(frame: .zero)
     private var previousCommonTags: [String] = []
     private let div1 = HairlineView(frame: .zero)
 
-    private let cmtTitleLabel = NSTextField(labelWithString: "访达备注")
+    private let cmtTitleLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.section.finder_comments", defaultValue: "Comments"))
     private let commentField = GotooCapsuleTextField(frame: .zero)
-    private let saveCommentBtn = GotooPillButton(title: "保存备注", style: .neutral)
+    private let saveCommentBtn = GotooPillButton(title: GotooL10n.text("fileInfo.action.save_comment", defaultValue: "Save Comment"), style: .neutral)
     private let div2 = HairlineView(frame: .zero)
 
-    private let openWithTitleLabel = NSTextField(labelWithString: "打开方式")
+    private let openWithTitleLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.section.open_with", defaultValue: "Open With"))
     private let openWithPopUp = GotooPopUpButton(frame: .zero)
-    private let changeAllBtn = GotooPillButton(title: "全部更改…", style: .neutral)
+    private let changeAllBtn = GotooPillButton(title: GotooL10n.text("fileInfo.action.change_all", defaultValue: "Change All…"), style: .neutral)
     private var openWithAppURLs: [URL] = []
     private var openWithAppDisplayNames: [String] = []
     private var selectedOpenWithAppURL: URL?
@@ -404,10 +408,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private var hasMixedOpenWithOption = false
     private let divOpenWith = HairlineView(frame: .zero)
 
-    private let permTitleLabel = NSTextField(labelWithString: "读写权限")
+    private let permTitleLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.section.permissions", defaultValue: "Permissions"))
     private let permCodeLabel = NSTextField(labelWithString: "")
-    private let applyEnclosedBtn = GotooPillButton(title: "应用到包含项…", style: .neutral)
-    private let applyPermBtn = GotooPillButton(title: "应用权限", style: .neutral)
+    private let applyEnclosedBtn = GotooPillButton(title: GotooL10n.text("fileInfo.action.apply_enclosed", defaultValue: "Apply to Enclosed…"), style: .neutral)
+    private let applyPermBtn = GotooPillButton(title: GotooL10n.text("fileInfo.action.apply_permissions", defaultValue: "Apply Permissions"), style: .neutral)
     private var permRoleLabels: [NSTextField] = []
     private var permChecks: [[GotooPillButton]] = []
     private let octalLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
@@ -454,8 +458,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private var isMixedPermissionsDisplay = false
     private let div3 = HairlineView(frame: .zero)
 
-    private let lockedCheck = GotooCheckBox(title: "已锁定 (防止修改与删除)", isChecked: false)
-    private let hideExtensionCheck = GotooCheckBox(title: "隐藏扩展名", isChecked: false)
+    private let lockedCheck = GotooCheckBox(
+        title: GotooL10n.text("fileInfo.checkbox.locked", defaultValue: "Locked (prevent editing and deletion)"),
+        isChecked: false
+    )
+    private let hideExtensionCheck = GotooCheckBox(
+        title: GotooL10n.text("fileInfo.checkbox.hide_extension", defaultValue: "Hide extension"),
+        isChecked: false
+    )
 
     // Collapsible Extended Attributes section (local items only)
     private let divXattr = HairlineView(frame: .zero)
@@ -495,8 +505,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     // Shared footer views
     private let footerDivider = HairlineView(frame: .zero)
     private let statusHintLabel = NSTextField(labelWithString: "")
-    private let hashBtn = GotooPillButton(title: "计算哈希…", style: .neutral)
-    private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
+    private let hashBtn = GotooPillButton(title: GotooL10n.text("fileInfo.action.calculate_hash", defaultValue: "Calculate Hash…"), style: .neutral)
+    private let closeBtn = GotooPillButton(title: GotooL10n.text("common.close", defaultValue: "Close"), style: .neutral)
 
     public var tagSelectionStatesForTesting: [String: FileService.FinderTagSelectionState] {
         var result: [String: FileService.FinderTagSelectionState] = [:]
@@ -738,7 +748,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 ? String(format: GotooL10n.text("fileInfo.inspector.titleMultiple", defaultValue: "Inspector (%d Items)"), entries.count)
                 : String(format: GotooL10n.text("fileInfo.inspector.titleSingle", defaultValue: "%@ Inspector"), primary.name)
         } else {
-            title = isMulti ? "多项简介（\(entries.count) 个项目）" : "\(primary.name) 简介"
+            title =
+                isMulti
+                ? GotooL10n.format("fileInfo.title.multi", defaultValue: "Multiple Item Info (%lld items)", Int64(entries.count))
+                : GotooL10n.format("fileInfo.title.single", defaultValue: "%@ Info", primary.name)
         }
 
         return WindowMetrics(
@@ -875,7 +888,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         nameField.font = DesignTokens.fontTitle(14.5)
         nameField.showsBorderOnlyWhenFocused = true
-        nameField.setAccessibilityLabel("文件名称")
+        nameField.setAccessibilityLabel(GotooL10n.text("fileInfo.accessibility.file_name", defaultValue: "File Name"))
         nameField.onSubmit = { [weak self] _ in self?.commitRename() }
         singleModeContainer.addSubview(nameField)
 
@@ -925,7 +938,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         // 3. Multi-item mode container
         multiIconView.imageScaling = .scaleProportionallyUpOrDown
         let stackImg =
-            NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "多项简介")
+            NSImage(
+                systemSymbolName: "square.stack.3d.up.fill",
+                accessibilityDescription: GotooL10n.text("fileInfo.accessibility.multi_info", defaultValue: "Multiple Item Info")
+            )
             ?? NSWorkspace.shared.icon(for: .folder)
         stackImg.isTemplate = true
         multiIconView.image = stackImg
@@ -1024,7 +1040,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         for pair in FileService.standardTagPalette {
             let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
             dot.isBordered = false
-            let tip = "标记为「\(pair.name)」"
+            let tip = GotooL10n.format("fileInfo.tag.tooltip", defaultValue: "Tag as “%@”", pair.name)
             dot.toolTip = tip
             dot.setAccessibilityLabel(tip)
             dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
@@ -1103,8 +1119,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         applyPermBtn.action = #selector(applyPermissions)
         metadataContainer.addSubview(applyPermBtn)
 
-        let roles = ["所有者", "群组", "其他人"]
-        let bits = ["读 (r)", "写 (w)", "执行 (x)"]
+        let roles = [
+            GotooL10n.text("fileInfo.permission.role.owner", defaultValue: "Owner"),
+            GotooL10n.text("fileInfo.permission.role.group", defaultValue: "Group"),
+            GotooL10n.text("fileInfo.permission.role.others", defaultValue: "Everyone"),
+        ]
+        let bits = [
+            GotooL10n.text("fileInfo.permission.bit.read", defaultValue: "Read (r)"),
+            GotooL10n.text("fileInfo.permission.bit.write", defaultValue: "Write (w)"),
+            GotooL10n.text("fileInfo.permission.bit.execute", defaultValue: "Execute (x)"),
+        ]
         for roleTitle in roles {
             let rl = NSTextField(labelWithString: roleTitle)
             rl.font = DesignTokens.fontSmall(11.5)
@@ -1695,7 +1719,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
             singleDimsKeyLabel.isHidden = !showDims
             dimsValLabel.isHidden = !showDims
-            singleDimsKeyLabel.stringValue = showDims ? "尺寸" : ""
+            singleDimsKeyLabel.stringValue = showDims ? GotooL10n.text("fileInfo.label.dimensions", defaultValue: "Dimensions") : ""
             if showDims {
                 singleDimsKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
                 dimsValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
@@ -1713,7 +1737,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
             singleOrigKeyLabel.isHidden = !showOrig
             origValLabel.isHidden = !showOrig
-            singleOrigKeyLabel.stringValue = showOrig ? "原身" : ""
+            singleOrigKeyLabel.stringValue = showOrig ? GotooL10n.text("fileInfo.label.original", defaultValue: "Original") : ""
             if showOrig {
                 singleOrigKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
                 origValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
@@ -1799,14 +1823,20 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         y -= tagRow1H
         let tagTitleW = layout.labelWidth(isMulti ? 58 : 44)
         let tagStartX = leftX + tagTitleW + layout.dimension(4)
-        tagTitleLabel.stringValue = isMulti ? "批量标签" : "标签"
+        tagTitleLabel.stringValue =
+            isMulti
+            ? GotooL10n.text("fileInfo.section.batch_tags", defaultValue: "Batch Tags")
+            : GotooL10n.text("fileInfo.section.tags", defaultValue: "Tags")
         GotooAccessibilityHelpers.associateLabel(tagTitleLabel, with: tagTokenField)
         tagTitleLabel.frame = NSRect(x: leftX, y: y + floor((tagRow1H - labelH) / 2), width: tagTitleW, height: labelH)
 
         var tx = tagStartX
         let dotGap = layout.dimension(2)
         for pair in tagDotButtons {
-            let tip = isMulti ? "批量标记为「\(pair.name)」" : "标记为「\(pair.name)」"
+            let tip =
+                isMulti
+                ? GotooL10n.format("fileInfo.tag.batch_tooltip", defaultValue: "Batch tag as “%@”", pair.name)
+                : GotooL10n.format("fileInfo.tag.tooltip", defaultValue: "Tag as “%@”", pair.name)
             pair.button.toolTip = tip
             pair.button.setAccessibilityLabel(tip)
             pair.button.frame = NSRect(x: tx, y: y + floor((tagRow1H - dotSize) / 2), width: dotSize, height: dotSize)
@@ -2133,7 +2163,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             commentField.stringValue = ""
             commentField.isEnabled = false
             saveCommentBtn.isEnabled = false
-            openWithPopUp.setItems(["不适用"], selectedIndex: 0)
+            openWithPopUp.setItems([GotooL10n.text("fileInfo.openWith.not_applicable", defaultValue: "Not Applicable")], selectedIndex: 0)
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
             permOctalField.stringValue = ""
@@ -2206,11 +2236,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         let sizeText: String
         if current.isDirectory {
-            sizeText = current.isRemote ? "—" : "正在计算目录大小…"
+            sizeText =
+                current.isRemote
+                ? "—"
+                : GotooL10n.text("fileInfo.size.calculating_folder", defaultValue: "Calculating folder size…")
         } else if (current.fileSize ?? 0) < 1000 {
             sizeText = current.formattedSize
         } else {
-            sizeText = "\(current.formattedSize) (\(current.fileSize ?? 0) 字节)"
+            sizeText = GotooL10n.format(
+                "fileInfo.size.with_bytes",
+                defaultValue: "%@ (%lld bytes)",
+                current.formattedSize,
+                current.fileSize ?? 0
+            )
         }
         sizeValLabel.stringValue = sizeText
         dimsValLabel.stringValue = "—"
@@ -2221,24 +2259,44 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     }
 
     private func updateImmediateMultiHeaderAndInfo() {
-        multiTitleLabel.stringValue = "已选 \(entries.count) 个项目"
+        multiTitleLabel.stringValue = GotooL10n.format(
+            "fileInfo.multi.selected_count",
+            defaultValue: "%lld items selected",
+            Int64(entries.count)
+        )
         let dirCount = entries.filter { $0.isDirectory && !$0.isPackage }.count
         let fileCount = entries.count - dirCount
-        multiSubtitleLabel.stringValue = "\(dirCount) 个文件夹 · \(fileCount) 个文件"
+        multiSubtitleLabel.stringValue = GotooL10n.format(
+            "fileInfo.multi.folder_file_summary",
+            defaultValue: "%lld folders · %lld files",
+            Int64(dirCount),
+            Int64(fileCount)
+        )
 
         let hasDir = entries.contains { $0.isDirectory && !$0.isRemote }
         let immediateFileBytes = entries.compactMap { (!$0.isDirectory) ? $0.fileSize : nil }.reduce(0, +)
         let initialSizeText =
             hasDir
-            ? "正在统计总大小…"
-            : "\(FileSizeFormatter.formatSystem(immediateFileBytes)) (\(immediateFileBytes) 字节)"
+            ? GotooL10n.text("fileInfo.size.calculating_total", defaultValue: "Calculating total size…")
+            : GotooL10n.format(
+                "fileInfo.size.with_bytes",
+                defaultValue: "%@ (%lld bytes)",
+                FileSizeFormatter.formatSystem(immediateFileBytes),
+                immediateFileBytes
+            )
         multiSizeValLabel.stringValue = initialSizeText
 
         let parents = Set(entries.map { $0.url.deletingLastPathComponent().standardizedFileURL.path })
-        multiPathValLabel.stringValue = parents.count == 1 ? (parents.first ?? "—") : "多个位置 (\(parents.count) 个目录)"
+        multiPathValLabel.stringValue =
+            parents.count == 1
+            ? (parents.first ?? "—")
+            : GotooL10n.format("fileInfo.multi.multiple_locations", defaultValue: "Multiple locations (%lld folders)", Int64(parents.count))
 
         let kindSet = Set(entries.map(\.localizedKind))
-        multiKindValLabel.stringValue = kindSet.count == 1 ? (kindSet.first ?? "项目") : "\(kindSet.count) 种类型"
+        multiKindValLabel.stringValue =
+            kindSet.count == 1
+            ? (kindSet.first ?? GotooL10n.text("fileInfo.kind.item", defaultValue: "Item"))
+            : GotooL10n.format("fileInfo.multi.kind_count", defaultValue: "%lld kinds", Int64(kindSet.count))
     }
 
     private func permissionCapabilities(
@@ -2296,7 +2354,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         // Comments (populated from background snapshot for local targets)
         commentField.stringValue = ""
-        commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
+        commentField.placeholderString = GotooL10n.text(
+            "fileInfo.comment.placeholder",
+            defaultValue: "Enter file comments (saved to Finder Info, searchable)"
+        )
         commentField.isEnabled = isLocalEditable
         saveCommentBtn.isEnabled = isLocalEditable
 
@@ -2310,7 +2371,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
         } else {
-            openWithPopUp.setItems(["不适用"], selectedIndex: 0)
+            openWithPopUp.setItems([GotooL10n.text("fileInfo.openWith.not_applicable", defaultValue: "Not Applicable")], selectedIndex: 0)
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
         }
@@ -2545,7 +2606,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private func defaultSizePlaceholderText() -> String {
         if entries.count > 1 {
             let immediateFileBytes = entries.compactMap { (!$0.isDirectory) ? $0.fileSize : nil }.reduce(0, +)
-            return "\(FileSizeFormatter.formatSystem(immediateFileBytes)) (\(immediateFileBytes) 字节)"
+            return GotooL10n.format(
+                "fileInfo.size.with_bytes",
+                defaultValue: "%@ (%lld bytes)",
+                FileSizeFormatter.formatSystem(immediateFileBytes),
+                immediateFileBytes
+            )
         }
         return "—"
     }
@@ -2671,7 +2737,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             }
             guard let self, !Task.isCancelled, self.selectionGeneration == generation else { return }
             let str = FileSizeFormatter.formatSystem(total)
-            self.multiSizeValLabel.stringValue = "\(str) (\(total) 字节 · 共 \(count) 项)"
+            self.multiSizeValLabel.stringValue = GotooL10n.format(
+                "fileInfo.size.multi_total",
+                defaultValue: "%@ (%lld bytes · %lld items)",
+                str,
+                total,
+                Int64(count)
+            )
         }
     }
 
@@ -2693,7 +2765,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 guard let self, !Task.isCancelled, self.selectionGeneration == generation, let activeEntry = self.entries.first else { return }
                 if let stats {
                     let str = FileSizeFormatter.formatSystem(stats.bytes)
-                    self.sizeValLabel.stringValue = "\(str) · 共 \(stats.itemCount) 个子项目"
+                    self.sizeValLabel.stringValue = GotooL10n.format(
+                        "fileInfo.size.folder_items",
+                        defaultValue: "%@ · %lld items",
+                        str,
+                        Int64(stats.itemCount)
+                    )
                     self.singleSubtitleLabel.stringValue = "\(activeEntry.localizedKind) · \(str)"
                 } else {
                     self.sizeValLabel.stringValue = "—"
@@ -2984,7 +3061,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             let displayNames = uniqueApps.map { cachedName($0) }
             let titles = displayNames.enumerated().map { idx, name -> String in
                 if idx == 0, defaultAppURL != nil {
-                    return "\(name)（默认）"
+                    return GotooL10n.format("fileInfo.openWith.default_app", defaultValue: "%@ (Default)", name)
                 }
                 return name
             }
@@ -3094,7 +3171,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let displayNames = uniqueApps.map { cachedName($0) }
         if commonContentType != nil && !input.includesFolder && sharedDefaultAppURL != nil {
             let titles = displayNames.enumerated().map { idx, name -> String in
-                idx == 0 ? "\(name)（默认）" : name
+                idx == 0 ? GotooL10n.format("fileInfo.openWith.default_app", defaultValue: "%@ (Default)", name) : name
             }
             return OpenWithSnapshot(
                 mode: .singleOrUniform(
@@ -3169,7 +3246,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                     )
                 } else {
                     commentField.stringValue = snapshot.commentUniform ?? ""
-                    commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
+                    commentField.placeholderString = GotooL10n.text(
+                        "fileInfo.comment.placeholder",
+                        defaultValue: "Enter file comments (saved to Finder Info, searchable)"
+                    )
                 }
             }
         }
@@ -3225,11 +3305,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         switch openWith.mode {
         case .notApplicable:
-            openWithPopUp.setItems(["不适用"], selectedIndex: 0)
+            openWithPopUp.setItems([GotooL10n.text("fileInfo.openWith.not_applicable", defaultValue: "Not Applicable")], selectedIndex: 0)
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
         case .noApps:
-            openWithPopUp.setItems(["无可用应用"], selectedIndex: 0)
+            openWithPopUp.setItems([GotooL10n.text("fileInfo.openWith.no_apps", defaultValue: "No Apps Available")], selectedIndex: 0)
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
         case .multipleTypesUnavailable:
@@ -3909,7 +3989,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                             formattedMode
                         )
                     } else {
-                        message = "已更新权限：\(formattedMode)"
+                        message = GotooL10n.format("fileInfo.status.permissions_updated", defaultValue: "Permissions updated: %@", formattedMode)
                     }
                     self.setStatusHint(message, severity: .success)
                 }
@@ -3992,7 +4072,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 )
             }
         } else if localFolders.count == 1, let singleFolder = localFolders.first {
-            confirmMessage = "确定要将权限 \(formattedMode) 应用到「\(singleFolder.name)」内的所有项目吗？符号链接将被自动跳过。"
+            confirmMessage = GotooL10n.format(
+                "fileInfo.confirm.apply_enclosed_single",
+                defaultValue: "Apply permissions %@ to all items inside “%@”? Symbolic links will be skipped automatically.",
+                formattedMode,
+                singleFolder.name
+            )
         } else {
             confirmMessage = String(
                 format: GotooL10n.text(
@@ -4251,7 +4336,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         selectedOpenWithAppURL = appURL
         changeAllBtn.isEnabled = cachedCommonContentTypeIdentifier != nil
         let appName = openWithAppDisplayNames[safe: appIndex] ?? appURL.deletingPathExtension().lastPathComponent
-        setStatusHint("已选择打开方式：\(appName)", severity: .info)
+        setStatusHint(
+            GotooL10n.format("fileInfo.status.open_with_selected", defaultValue: "Selected app: %@", appName),
+            severity: .info
+        )
     }
 
     @objc private func changeAllOpenWith() {
@@ -4270,10 +4358,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             guard let self else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
                 in: self.window,
-                title: "更改全部打开方式",
-                message: "确定要将所有「\(kindName)」文稿的默认打开方式更改为「\(appName)」吗？",
-                confirmTitle: "全部更改",
-                cancelTitle: "取消",
+                title: GotooL10n.text("fileInfo.confirm.change_all_title", defaultValue: "Change All Default Apps"),
+                message: GotooL10n.format(
+                    "fileInfo.confirm.change_all_message",
+                    defaultValue: "Change all similar “%@” documents to open with “%@”?",
+                    kindName,
+                    appName
+                ),
+                confirmTitle: GotooL10n.text("fileInfo.confirm.change_all_confirm", defaultValue: "Change All"),
+                cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
                 style: .informational
             )
             guard confirmed else { return }
@@ -4281,7 +4374,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
                 guard self.selectionGeneration == generation else { return }
                 self.scheduleBackgroundLoads(debounced: false)
-                self.setStatusHint("已将全部「\(kindName)」更改为使用「\(appName)」打开", severity: .success)
+                self.setStatusHint(
+                    GotooL10n.format(
+                        "fileInfo.status.change_all_succeeded",
+                        defaultValue: "Changed all “%@” items to open with “%@”",
+                        kindName,
+                        appName
+                    ),
+                    severity: .success
+                )
             } catch {
                 guard self.selectionGeneration == generation else { return }
                 self.setStatusHint(UserFacingErrorMapper.map(error).inlineSummary, severity: .error)
@@ -4343,7 +4444,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                                 hideExtURLs.count
                             )
                     } else {
-                        message = hidden ? "已隐藏扩展名" : "已显示扩展名"
+                        message =
+                            hidden
+                            ? GotooL10n.text("fileInfo.status.extension_hidden", defaultValue: "Extension hidden")
+                            : GotooL10n.text("fileInfo.status.extension_shown", defaultValue: "Extension shown")
                     }
                     self.setStatusHint(message, severity: .success)
                 }
@@ -4660,7 +4764,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                             localURLs.count
                         )
                     } else {
-                        message = "已保存访达备注"
+                        message = GotooL10n.text("fileInfo.status.comment_saved", defaultValue: "Finder comment saved")
                     }
                     self.setStatusHint(message, severity: .success)
                 }
@@ -4703,8 +4807,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 if isSameSelection {
                     let message =
                         locked
-                        ? (entryCountAtStart > 1 ? "已锁定全部 \(localURLs.count) 个项目" : "已锁定文件")
-                        : (entryCountAtStart > 1 ? "已解锁全部 \(localURLs.count) 个项目" : "已解除锁定")
+                        ? (entryCountAtStart > 1
+                            ? GotooL10n.format("fileInfo.status.locked_all", defaultValue: "Locked all %lld items", Int64(localURLs.count))
+                            : GotooL10n.text("fileInfo.status.locked_single", defaultValue: "File locked"))
+                        : (entryCountAtStart > 1
+                            ? GotooL10n.format("fileInfo.status.unlocked_all", defaultValue: "Unlocked all %lld items", Int64(localURLs.count))
+                            : GotooL10n.text("fileInfo.status.unlocked_single", defaultValue: "File unlocked"))
                     self.setStatusHint(message, severity: .success)
                 }
                 self.onMetadataChanged?()
@@ -4755,9 +4863,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             pair.button.tagSelectionState = state
             pair.button.tagRingColor = pair.color
             switch state {
-            case .on: pair.button.setAccessibilityValue("已选")
-            case .mixed: pair.button.setAccessibilityValue("部分已选")
-            case .off: pair.button.setAccessibilityValue("未选")
+            case .on: pair.button.setAccessibilityValue(GotooL10n.text("common.accessibility.selected", defaultValue: "Selected"))
+            case .mixed: pair.button.setAccessibilityValue(GotooL10n.text("common.accessibility.partially_selected", defaultValue: "Partially selected"))
+            case .off: pair.button.setAccessibilityValue(GotooL10n.text("common.accessibility.unselected", defaultValue: "Not selected"))
             }
         }
         let common = FileService.commonTagNames(in: localEntries)
@@ -4770,7 +4878,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private func reportTagOperation(_ report: FileService.FinderTagOperationReport) {
         if report.hasFailures {
             setStatusHint(
-                "部分标签写入失败（成功 \(report.affectedCount) 项）：\(report.failures.first ?? "")",
+                GotooL10n.format(
+                    "fileInfo.status.tag_partial_failure",
+                    defaultValue: "Some tags failed to save (%lld succeeded): %@",
+                    Int64(report.affectedCount),
+                    report.failures.first ?? ""
+                ),
                 severity: .error
             )
             return
@@ -4778,13 +4891,25 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let message: String
         switch report.action {
         case .added(let name):
-            message = entries.count > 1 ? "已为 \(report.affectedCount) 项添加标签「\(name)」" : "已添加标签「\(name)」"
+            message =
+                entries.count > 1
+                ? GotooL10n.format("fileInfo.status.tag_added_multi", defaultValue: "Added tag “%@” to %lld items", name, Int64(report.affectedCount))
+                : GotooL10n.format("fileInfo.status.tag_added_single", defaultValue: "Added tag “%@”", name)
         case .removed(let name):
-            message = entries.count > 1 ? "已从 \(report.affectedCount) 项移除标签「\(name)」" : "已移除标签「\(name)」"
+            message =
+                entries.count > 1
+                ? GotooL10n.format("fileInfo.status.tag_removed_multi", defaultValue: "Removed tag “%@” from %lld items", name, Int64(report.affectedCount))
+                : GotooL10n.format("fileInfo.status.tag_removed_single", defaultValue: "Removed tag “%@”", name)
         case .updated:
-            message = entries.count > 1 ? "已更新 \(report.affectedCount) 项标签" : "已更新标签"
+            message =
+                entries.count > 1
+                ? GotooL10n.format("fileInfo.status.tags_updated_multi", defaultValue: "Updated tags on %lld items", Int64(report.affectedCount))
+                : GotooL10n.text("fileInfo.status.tags_updated_single", defaultValue: "Tags updated")
         case .cleared:
-            message = entries.count > 1 ? "已清除 \(report.affectedCount) 项标签" : "已清除标签"
+            message =
+                entries.count > 1
+                ? GotooL10n.format("fileInfo.status.tags_cleared_multi", defaultValue: "Cleared tags on %lld items", Int64(report.affectedCount))
+                : GotooL10n.text("fileInfo.status.tags_cleared_single", defaultValue: "Tags cleared")
         }
         setStatusHint(message, severity: .success)
     }
@@ -4903,7 +5028,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         guard let currentEntry = entries.first else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(currentEntry.url.path, forType: .string)
-        setStatusHint("已复制文件路径", severity: .success)
+        setStatusHint(GotooL10n.text("fileInfo.status.path_copied", defaultValue: "File path copied"), severity: .success)
     }
 
     @objc private func copyAllPaths() {
@@ -4911,7 +5036,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let joined = entries.map(\.url.path).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(joined, forType: .string)
-        setStatusHint("已复制 \(entries.count) 条路径", severity: .success)
+        setStatusHint(
+            GotooL10n.format("fileInfo.status.paths_copied", defaultValue: "Copied %lld paths", Int64(entries.count)),
+            severity: .success
+        )
     }
 
     @objc private func openHash() {
@@ -4947,7 +5075,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             window?.title =
                 isInspectorMode
                 ? String(format: GotooL10n.text("fileInfo.inspector.titleSingle", defaultValue: "%@ Inspector"), trimmed)
-                : "\(trimmed) 简介"
+                : GotooL10n.format("fileInfo.title.single", defaultValue: "%@ Info", trimmed)
         }
         window?.makeFirstResponder(nil)
     }

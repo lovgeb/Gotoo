@@ -38,7 +38,7 @@ public final class GotooFontPickerButton: NSView, TextScaleResponsive {
         self.selectedFamily = selectedFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         super.init(frame: frame)
         wantsLayer = true
-        toolTip = "选择系统已安装字体（空格 / ↵ 展开）"
+        toolTip = GotooL10n.text("fontPicker.button.tooltip", defaultValue: "Choose an installed system font (Space / ↵ to open)")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -144,7 +144,9 @@ public final class GotooFontPickerButton: NSView, TextScaleResponsive {
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
     public override func accessibilityLabel() -> String? {
-        mode == .terminal ? "终端字体" : "界面字体"
+        mode == .terminal
+            ? GotooL10n.text("fontPicker.mode.terminal", defaultValue: "Terminal Font")
+            : GotooL10n.text("fontPicker.mode.ui", defaultValue: "Interface Font")
     }
     public override func accessibilityValue() -> Any? {
         SystemFontCatalog.displayTitle(for: selectedFamily, isTerminal: mode == .terminal)
@@ -259,14 +261,21 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     private let basePanelHeight: CGFloat = 368
 
     private let searchField = GotooCapsuleSearchField(frame: .zero)
-    private let filterPill = GotooSegmentedPill(titles: ["等宽字体", "全部字体"])
+    private let filterPill = GotooSegmentedPill(titles: [
+        GotooL10n.text("fontPicker.filter.monospace", defaultValue: "Monospace"),
+        GotooL10n.text("fontPicker.filter.all", defaultValue: "All Fonts"),
+    ])
     private let countLabel = NSTextField(labelWithString: "")
     private let topHairline = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let tableView = GotooAccessibleTableView(frame: .zero)
-    private let emptyLabel = NSTextField(labelWithString: "未找到匹配的系统字体")
+    private let emptyLabel = NSTextField(
+        labelWithString: GotooL10n.text("fontPicker.announce.empty", defaultValue: "No matching system fonts found")
+    )
     private let bottomHairline = HairlineView(frame: .zero)
-    private let footerHintsLabel = NSTextField(labelWithString: "↑↓ 选择 · ↵ 应用 · ⌘⌫ 恢复默认 · Esc 关闭")
+    private let footerHintsLabel = NSTextField(
+        labelWithString: GotooL10n.text("fontPicker.footer.hints", defaultValue: "↑↓ Select · ↵ Apply · ⌘⌫ Reset · Esc Close")
+    )
 
     private var allOptions: [SystemFontOption] = []
     private var filteredOptions: [SystemFontOption] = []
@@ -318,7 +327,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     }
 
     private func setupViews() {
-        searchField.placeholderString = "搜索系统已安装字体（中/英文）…"
+        searchField.placeholderString = GotooL10n.text("fontPicker.search.placeholder", defaultValue: "Search installed fonts…")
         searchField.onTextChanged = { [weak self] query in
             guard let self else { return }
             self.applySearchQuery(query, announce: self.isShown)
@@ -352,7 +361,10 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         tableView.delegate = self
         tableView.target = self
         tableView.action = #selector(tableClicked)
-        GotooAccessibilityHelpers.labelTable(tableView, label: "字体候选列表")
+        GotooAccessibilityHelpers.labelTable(
+            tableView,
+            label: GotooL10n.text("fontPicker.table.a11y", defaultValue: "Font options list")
+        )
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false
@@ -581,9 +593,18 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         let totalInstalled = max(0, allOptions.count - (allOptions.first?.isSystemDefault == true ? 1 : 0))
         let shownInstalled = filteredOptions.filter { !$0.isSystemDefault }.count
         if currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            countLabel.stringValue = "\(totalInstalled) 款系统字体"
+            countLabel.stringValue = GotooL10n.format(
+                "fontPicker.count.totalFormat",
+                defaultValue: "%lld system fonts",
+                Int64(totalInstalled)
+            )
         } else {
-            countLabel.stringValue = "匹配 \(shownInstalled) / \(totalInstalled)"
+            countLabel.stringValue = GotooL10n.format(
+                "fontPicker.count.matchedFormat",
+                defaultValue: "%lld / %lld matched",
+                Int64(shownInstalled),
+                Int64(totalInstalled)
+            )
         }
 
         if let selectedIdx = filteredOptions.firstIndex(where: {
@@ -774,7 +795,12 @@ internal final class FontOptionRowCell: NSView {
 
     var onActivate: (() -> Void)?
 
-    private let checkIcon = GotooCenteredSymbolView(symbol: "checkmark", pointSize: 10.5, weight: .semibold, accessibilityLabel: "已选中")
+    private let checkIcon = GotooCenteredSymbolView(
+        symbol: "checkmark",
+        pointSize: 10.5,
+        weight: .semibold,
+        accessibilityLabel: GotooL10n.text("fontPicker.a11y.selected", defaultValue: "Selected")
+    )
     private let titleLabel = NSTextField(labelWithString: "")
     private let secondaryLabel = NSTextField(labelWithString: "")
     private let monoBadge = GotooStatusBadge(frame: .zero)
@@ -808,7 +834,7 @@ internal final class FontOptionRowCell: NSView {
         secondaryLabel.alignment = .right
 
         monoBadge.configure(
-            text: "等宽",
+            text: GotooL10n.text("fontPicker.badge.mono", defaultValue: "Mono"),
             tone: .accent,
             surface: .surfaceRaised,
             style: .mini,
@@ -857,7 +883,10 @@ internal final class FontOptionRowCell: NSView {
         secondaryLabel.font = DesignTokens.fontSmall(10.5)
         secondaryLabel.textColor = theme.inkTertiary
         if option.isSystemDefault {
-            secondaryLabel.stringValue = isTerminal ? "系统等宽" : "系统默认"
+            secondaryLabel.stringValue =
+                isTerminal
+                ? GotooL10n.text("fontPicker.default.systemMono", defaultValue: "System Monospace")
+                : GotooL10n.text("fontPicker.default.systemDefault", defaultValue: "System Default")
         } else {
             secondaryLabel.stringValue = option.secondaryName ?? ""
         }
@@ -1000,8 +1029,8 @@ public final class GotooFontPreviewStripView: NSView {
 
     private var sampleText: String {
         mode == .terminal
-            ? "$ ls -la ~/Gotoo  # 0O 1lI 中文等宽对齐"
-            : "Gotoo 文件管理 · AaBbCc 0123456789 清晰排版"
+            ? GotooL10n.text("fontPicker.preview.sampleTerminal", defaultValue: "$ ls -la ~/Gotoo  # 0O 1lI Monospace Alignment")
+            : GotooL10n.text("fontPicker.preview.sampleUI", defaultValue: "Gotoo Files · AaBbCc 0123456789 Crisp Typography")
     }
 
     public init(mode: FontPickerMode, familyName: String, fontSize: CGFloat, frame: NSRect = .zero) {
@@ -1041,7 +1070,10 @@ public final class GotooFontPreviewStripView: NSView {
         path.stroke()
 
         let scale = GotooTextMetrics.resolvedBackingScale(fallback: window?.backingScaleFactor ?? 2.0)
-        let badgeText = mode == .terminal ? "终端预览" : "界面预览"
+        let badgeText =
+            mode == .terminal
+            ? GotooL10n.text("fontPicker.preview.badgeTerminal", defaultValue: "Terminal Preview")
+            : GotooL10n.text("fontPicker.preview.badgeUI", defaultValue: "UI Preview")
         let badgeFont = DesignTokens.fontMicro(10)
         let badgeAttrs: [NSAttributedString.Key: Any] = [
             .font: badgeFont,

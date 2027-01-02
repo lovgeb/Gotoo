@@ -370,7 +370,7 @@ struct SinglePointerControlsTests {
 
         let btn = ctrl.splitLayoutButtonForTesting
         #expect(btn.acceptsKeyboardFocus == true)
-        #expect(btn.accessibilityLabel() == "调整分栏比例")
+        #expect(btn.accessibilityLabel() == GotooL10n.text("timeline.splitLayout.tooltip", defaultValue: "Adjust split ratio"))
         #expect(btn.frame.width >= 24)
         #expect(btn.frame.height >= 24)
 

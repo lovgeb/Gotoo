@@ -1360,7 +1360,11 @@ struct IterationOptimizationTests {
         )
         #expect(previewDispatchDuration < baselinePreviewDuration)
         await inspector.waitForPreviewForTesting()
-        #expect(inspector.previewTextForTesting.contains("仅显示前 512 KB 预览"))
+        #expect(
+            inspector.previewTextForTesting.contains(
+                GotooL10n.text("archiveInspector.preview.truncatedNotice", defaultValue: "\n\n…(Showing first 512 KB only)")
+            )
+        )
 
         let asyncExtractDir = dir.appendingPathComponent("AsyncBenchOut", isDirectory: true)
         let extractDispatchDuration = clock.measure {

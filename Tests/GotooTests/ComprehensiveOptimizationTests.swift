@@ -3437,10 +3437,12 @@ struct ComprehensiveOptimizationTests {
                 pressure: 1
             ))
         let chipMenu = try #require(chipViews[0].menu(for: dummyEvent))
-        let newTabMenuItem = try #require(chipMenu.items.first { $0.title == "新建终端标签" })
+        let newTabTitle = GotooL10n.text("terminal.tabBar.newTab", defaultValue: "New Terminal Tab")
+        let newTabMenuItem = try #require(chipMenu.items.first { $0.title == newTabTitle })
         #expect(newTabMenuItem.keyEquivalent == "n")
         #expect(newTabMenuItem.keyEquivalentModifierMask == [.control, .option])
-        let closeTabMenuItem = try #require(chipMenu.items.first { $0.title == "关闭标签" })
+        let closeTabTitle = GotooL10n.text("terminal.tabBar.closeTab", defaultValue: "Close Tab")
+        let closeTabMenuItem = try #require(chipMenu.items.first { $0.title == closeTabTitle })
         #expect(closeTabMenuItem.keyEquivalent == "w")
         #expect(closeTabMenuItem.keyEquivalentModifierMask == [.control, .option])
 

@@ -181,7 +181,11 @@ public final class FileHashWindowController:
         alignment: .left,
         lineBreakMode: .byTruncatingMiddle
     )
-    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("正在计算哈希…", font: DesignTokens.fontSmall(11.5), alignment: .left)
+    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.hash.computing", defaultValue: "Computing hashes…"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
     private var valueFields: [(String, GotooCapsuleTextField)] = []
     private var secondaryLabels: [NSTextField] = []
     private let cmpDivider = HairlineView(frame: .zero)
@@ -194,8 +198,12 @@ public final class FileHashWindowController:
         style: .neutral
     )
     private let operationBar = ToolOperationBar(frame: .zero)
-    private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
-    private let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
+    private let closeBtn = GotooPillButton(title: GotooL10n.text("common.close", defaultValue: "Close"), style: .neutral)
+    private let copyAllBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.hash.copyAllReport", defaultValue: "Copy Full Report"),
+        symbol: "doc.on.doc",
+        style: .accent
+    )
 
     // Batch-mode controls
     private let algorithmLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -341,7 +349,7 @@ public final class FileHashWindowController:
             backing: .buffered,
             defer: false
         )
-        win.title = "文件哈希值 · \(url.lastPathComponent)"
+        win.title = GotooL10n.format("fileTools.hash.windowTitleFormat", defaultValue: "File Checksums · %@", url.lastPathComponent)
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
@@ -524,7 +532,7 @@ public final class FileHashWindowController:
             content.addSubview(tf)
             valueFields.append((algo, tf))
 
-            let copyBtn = GotooPillButton(title: "复制", style: .neutral)
+            let copyBtn = GotooPillButton(title: GotooL10n.text("common.copy", defaultValue: "Copy"), style: .neutral)
             copyBtn.controlSize = .small
             copyBtn.tag = idx
             copyBtn.target = self
@@ -538,13 +546,20 @@ public final class FileHashWindowController:
         cmpDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(cmpDivider)
 
-        let cmpLbl = NSTextField.gotooOpticallyCenteredLabel("校验比对", font: DesignTokens.fontSmall(11.5), alignment: .right)
+        let cmpLbl = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("fileTools.hash.compareLabel", defaultValue: "Verify"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
         cmpLbl.textColor = theme.inkSecondary
         cmpLbl.frame = NSRect(x: 20, y: 108, width: 64, height: 26)
         secondaryLabels.append(cmpLbl)
         content.addSubview(cmpLbl)
 
-        compareField.placeholderString = "粘贴期望的 MD5 / SHA / CRC32 进行自动比对"
+        compareField.placeholderString = GotooL10n.text(
+            "fileTools.hash.comparePlaceholder",
+            defaultValue: "Paste expected MD5 / SHA / CRC32 to verify automatically"
+        )
         compareField.font = DesignTokens.fontMonospace(10.5)
         compareField.lineBreakMode = .byTruncatingMiddle
         compareField.frame = NSRect(x: 90, y: 108, width: W - 118, height: 26)
@@ -1059,7 +1074,7 @@ public final class FileHashWindowController:
             )
         } else {
             statusLabel.setAccessibleStatus(
-                "已取消计算",
+                GotooL10n.text("fileTools.hash.cancelled", defaultValue: "Calculation cancelled"),
                 priority: .medium,
                 channel: .fileTools,
                 service: announcementService,
@@ -1352,7 +1367,10 @@ public final class FileHashWindowController:
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
         hashCancelToken = token
-        operationBar.startDeterminate(status: "正在计算哈希…", fraction: 0.0)
+        operationBar.startDeterminate(
+            status: GotooL10n.text("fileTools.hash.computing", defaultValue: "Computing hashes…"),
+            fraction: 0.0
+        )
 
         hashTask = Task { @MainActor [weak self] in
             let res = await BlockingIOExecutor.run(qos: .userInitiated) {
@@ -1390,7 +1408,7 @@ public final class FileHashWindowController:
             result = h
             let sz = FileSizeFormatter.formatCompact(h.byteCount)
             statusLabel.setAccessibleStatus(
-                "大小：\(sz) · 6 项算法已完成",
+                GotooL10n.format("fileTools.hash.completedSummaryFormat", defaultValue: "Size: %@ · 6 algorithms completed", sz),
                 priority: .medium,
                 channel: .fileTools,
                 service: announcementService,
@@ -1403,7 +1421,7 @@ public final class FileHashWindowController:
             evaluateComparison(announce: !compareField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         case .failure(let err):
             statusLabel.setAccessibleStatus(
-                "计算失败：\(err.message)",
+                GotooL10n.format("fileTools.hash.failedFormat", defaultValue: "Calculation failed: %@", err.message),
                 priority: .high,
                 channel: .fileTools,
                 service: announcementService,
@@ -1436,22 +1454,28 @@ public final class FileHashWindowController:
             return
         }
         if let matched = matchedName {
-            matchBadge.configure(text: "✓ 匹配 \(matched)", tint: theme.success)
+            matchBadge.configure(
+                text: GotooL10n.format("fileTools.hash.matchBadgeFormat", defaultValue: "✓ Matches %@", matched),
+                tint: theme.success
+            )
             matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
             if announce {
                 announcementService.announce(
-                    "校验匹配 \(matched)",
+                    GotooL10n.format("fileTools.hash.a11y.matchedFormat", defaultValue: "Checksum matches %@", matched),
                     priority: .medium,
                     channel: .fileTools,
                     element: window
                 )
             }
         } else {
-            matchBadge.configure(text: "✕ 不匹配", tint: theme.danger)
+            matchBadge.configure(
+                text: GotooL10n.text("fileTools.hash.mismatchBadge", defaultValue: "✕ Mismatch"),
+                tint: theme.danger
+            )
             matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
             if announce {
                 announcementService.announce(
-                    "校验不匹配",
+                    GotooL10n.text("fileTools.hash.a11y.mismatch", defaultValue: "Checksum mismatch"),
                     priority: .high,
                     channel: .fileTools,
                     element: window
@@ -2752,9 +2776,11 @@ public final class FileHashWindowController:
         }
 
         guard let h = result else { return }
+        let fileLine = GotooL10n.format("fileTools.hash.report.fileLineFormat", defaultValue: "File: %@", h.fileName)
+        let sizeLine = GotooL10n.format("fileTools.hash.report.sizeLineFormat", defaultValue: "Size: %lld bytes", Int64(h.byteCount))
         let txt = """
-            文件: \(h.fileName)
-            大小: \(h.byteCount) 字节
+            \(fileLine)
+            \(sizeLine)
             MD5: \(h.md5)
             SHA-1: \(h.sha1)
             SHA-256: \(h.sha256)
@@ -2764,7 +2790,10 @@ public final class FileHashWindowController:
             """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(txt, forType: .string)
-        AppState.shared.setStatus("已复制全部 6 项哈希报告", severity: .success)
+        AppState.shared.setStatus(
+            GotooL10n.text("fileTools.hash.report.copiedAllSix", defaultValue: "Copied all 6 checksums"),
+            severity: .success
+        )
     }
 
     @objc private func copyHash(_ sender: NSButton) {
@@ -2775,7 +2804,10 @@ public final class FileHashWindowController:
         else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        AppState.shared.setStatus("已复制 \(valueFields[sender.tag].0) 哈希值", severity: .success)
+        AppState.shared.setStatus(
+            GotooL10n.format("fileTools.hash.copiedSingleFormat", defaultValue: "Copied %@ checksum", valueFields[sender.tag].0),
+            severity: .success
+        )
     }
 
     // MARK: - NSTableViewDataSource & NSTableViewDelegate (Batch Mode)
@@ -4901,9 +4933,13 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let formScrollView = NSScrollView(frame: .zero)
     private let formDocumentView = FlippedView(frame: .zero)
     private let savedPopUp = GotooPopUpButton(frame: .zero)
-    private let deleteServerBtn = GotooPillButton(title: "删除", style: .neutral)
+    private let deleteServerBtn = GotooPillButton(title: GotooL10n.text("common.delete", defaultValue: "Delete"), style: .neutral)
     private let tailscalePopUp = GotooPopUpButton(frame: .zero)
-    private let tailscaleSettingsBtn = GotooPillButton(title: "Tailscale 设置", style: .neutral, tooltip: "打开 Tailscale 与远程设置")
+    private let tailscaleSettingsBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.tailscaleSettings", defaultValue: "Tailscale Settings"),
+        style: .neutral,
+        tooltip: GotooL10n.text("connectServer.tailscaleSettingsTooltip", defaultValue: "Open Tailscale and remote settings")
+    )
     private let nameField = GotooCapsuleTextField(frame: .zero)
     private let groupField = GotooCapsuleTextField(frame: .zero)
     private let kindPopUp = GotooPopUpButton(frame: .zero)
@@ -4914,7 +4950,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let pathField = GotooCapsuleTextField(frame: .zero)
     private let webURLField = GotooCapsuleTextField(frame: .zero)
     private let webRootPathField = GotooCapsuleTextField(frame: .zero)
-    private let proxyJumpLabel = NSTextField.gotooOpticallyCenteredLabel("跳板机", font: DesignTokens.fontSmall(11.5), alignment: .right)
+    private let proxyJumpLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.proxyJumpLabel", defaultValue: "Jump Host"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
     private let proxyJumpField = GotooCapsuleTextField(frame: .zero)
     private let s3PresetLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("connectServer.s3PresetLabel", defaultValue: "S3 Provider"),
@@ -5092,20 +5132,40 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     )
     private let proxyPassField = GotooCapsuleTextField(secure: true, frame: .zero)
     private var isAdvancedSectionExpanded = false
-    internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
-    let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
-    internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
+    internal let tlsCheck = GotooCheckBox(
+        title: GotooL10n.text("connectServer.useTLS", defaultValue: "Use TLS / HTTPS"),
+        isChecked: true
+    )
+    let allowInsecureTLSCheck = GotooCheckBox(
+        title: GotooL10n.text("connectServer.allowInsecureTLS", defaultValue: "Allow Self-Signed Certificates"),
+        isChecked: false
+    )
+    internal let tsSSHCheck = GotooCheckBox(
+        title: GotooL10n.text("connectServer.useTailscaleSSH", defaultValue: "Use Tailscale SSH"),
+        isChecked: false
+    )
     internal let saveServerCheck = GotooCheckBox(
         title: GotooL10n.text("connectServer.saveToSavedServers", defaultValue: "Save to Saved Servers"),
         isChecked: true
     )
 
-    private let sshKeyLabel = NSTextField.gotooOpticallyCenteredLabel("SSH 私钥", font: DesignTokens.fontSmall(11.5), alignment: .right)
+    private let sshKeyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.sshKeyLabel", defaultValue: "SSH Key"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
     private let sshKeyPopUp = GotooPopUpButton(frame: .zero)
     private let sshPermLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .left)
-    internal let sshFixPermBtn = GotooPillButton(title: "修复权限", style: .accent)
+    internal let sshFixPermBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.fixPermissions", defaultValue: "Fix Permissions"),
+        style: .accent
+    )
     let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
-    let testConnectionBtn = GotooPillButton(title: "测试连接", style: .neutral, tooltip: "探测服务器连通性与认证状态")
+    let testConnectionBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.testConnection", defaultValue: "Test Connection"),
+        style: .neutral,
+        tooltip: GotooL10n.text("connectServer.testConnectionTooltip", defaultValue: "Probe server reachability and authentication")
+    )
     let importBookmarksBtn = GotooPillButton(
         title: GotooL10n.text("connectServer.importBookmarksBtn", defaultValue: "Import Bookmarks…"),
         symbol: "square.and.arrow.down",
@@ -5124,12 +5184,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "Export a standalone macOS upload droplet app for Desktop or Dock"
         )
     )
-    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+    private let cancelBtn = GotooPillButton(title: GotooL10n.text("common.cancel", defaultValue: "Cancel"), style: .neutral)
     internal let saveServerBtn = GotooPillButton(
         title: GotooL10n.text("common.save", defaultValue: "Save"),
         style: .neutral
     )
-    internal let connectBtn = GotooPillButton(title: "连接", style: .accent)
+    internal let connectBtn = GotooPillButton(title: GotooL10n.text("connectServer.connect", defaultValue: "Connect"), style: .accent)
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var lastValidationError: String?
 
@@ -5196,7 +5256,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             backing: .buffered,
             defer: false
         )
-        win.title = "连接服务器"
+        win.title = GotooL10n.text("connectServer.windowTitle", defaultValue: "Connect to Server")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
@@ -5915,13 +5975,20 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let headerTitle = NSTextField.gotooOpticallyCenteredLabel("连接远程服务器", font: DesignTokens.fontTitle(15), alignment: .left)
+        let headerTitle = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("connectServer.headerTitle", defaultValue: "Connect to Remote Server"),
+            font: DesignTokens.fontTitle(15),
+            alignment: .left
+        )
         headerTitle.textColor = theme.inkPrimary
         headerTitleLabel = headerTitle
         content.addSubview(headerTitle)
 
         let headerSub = NSTextField(
-            wrappingLabelWithString: "支持 WebDAV / SFTP / SSH / SMB / FTP 与 Tailscale 节点，密码与密钥安全存储"
+            wrappingLabelWithString: GotooL10n.text(
+                "connectServer.headerSubtitle",
+                defaultValue: "Supports WebDAV, SFTP, SSH, SMB, FTP, and Tailscale nodes. Credentials are stored securely."
+            )
         )
         headerSub.font = DesignTokens.fontSmall(11)
         headerSub.textColor = theme.inkTertiary
@@ -5966,7 +6033,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         sshFixPermBtn.action = #selector(fixSSHPermissions)
         sshFixPermBtn.isHidden = true
 
-        nameField.placeholderString = "例如：生产服务器"
+        nameField.placeholderString = GotooL10n.text("connectServer.namePlaceholder", defaultValue: "e.g. Production Server")
         groupField.placeholderString = GotooL10n.text("connectServer.groupPlaceholder", defaultValue: "Optional, e.g. Production / EU")
         hostField.placeholderString = GotooL10n.text(
             "connectServer.hostPlaceholder",
@@ -5994,7 +6061,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             "connectServer.webRootPathPlaceholder",
             defaultValue: "Optional, defaults to Base Path (e.g. /var/www)"
         )
-        proxyJumpField.placeholderString = "可选，例如：bastion 或 user@jump:22"
+        proxyJumpField.placeholderString = GotooL10n.text(
+            "connectServer.proxyJumpPlaceholder",
+            defaultValue: "Optional, e.g. bastion or user@jump:22"
+        )
         s3PresetPopUp.setCases(S3ProviderPreset.allCases, selected: .custom, title: \.localizedTitle)
         s3PresetPopUp.onSelect = { [weak self] _, _ in self?.s3PresetChanged() }
         s3RegionField.placeholderString = GotooL10n.text("connectServer.s3RegionPlaceholder", defaultValue: "e.g. us-east-1 or auto")
@@ -6110,12 +6180,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         formDocumentView.addSubview(savedDivider)
 
         let rows: [(String, NSView)] = [
-            ("已存配置", savedPopUp),
+            (GotooL10n.text("connectServer.savedConfigLabel", defaultValue: "Saved"), savedPopUp),
             ("Tailscale", tailscalePopUp),
-            ("连接名称", nameField),
+            (GotooL10n.text("connectServer.nameLabel", defaultValue: "Name"), nameField),
             (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField),
-            ("协议", kindPopUp),
-            ("主机地址", hostField),
+            (GotooL10n.text("connectServer.protocolLabel", defaultValue: "Protocol"), kindPopUp),
+            (GotooL10n.text("connectServer.hostLabel", defaultValue: "Host"), hostField),
             (GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username"), userField),
             (GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password"), passField),
             (GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path"), pathField),
@@ -6142,7 +6212,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             formDocumentView.addSubview(control)
         }
 
-        let portLbl = NSTextField.gotooOpticallyCenteredLabel("端口", font: DesignTokens.fontSmall(11.5), alignment: .right)
+        let portLbl = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("connectServer.portLabel", defaultValue: "Port"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
         portLbl.textColor = theme.inkSecondary
         portLabel = portLbl
         formLabels.append(portLbl)
@@ -6740,21 +6814,30 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 if lhs.isOnline != rhs.isOnline { return lhs.isOnline && !rhs.isOnline }
                 return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
             }
-        var titles = ["从 Tailscale 节点快速填入…"]
+        var titles = [GotooL10n.text("connectServer.tailscale.quickFill", defaultValue: "Quick fill from Tailscale node…")]
         if tailscaleNodes.isEmpty {
             switch tsStatus.state {
             case .notInstalled:
-                titles[0] = "Tailscale 未启用（点击右侧设置启用内置服务）"
+                titles[0] = GotooL10n.text(
+                    "connectServer.tailscale.notInstalled",
+                    defaultValue: "Tailscale disabled (click Settings on right to enable)"
+                )
             case .needsLogin:
-                titles[0] = "Tailscale 等待登录（点击右侧设置完成登录）"
+                titles[0] = GotooL10n.text(
+                    "connectServer.tailscale.needsLogin",
+                    defaultValue: "Tailscale awaiting login (click Settings on right)"
+                )
             default:
-                titles[0] = "暂无可用远程 Tailscale 节点"
+                titles[0] = GotooL10n.text("connectServer.tailscale.noNodes", defaultValue: "No remote Tailscale nodes available")
             }
             tailscalePopUp.setItems(titles, selectedIndex: 0)
             return
         }
         for node in tailscaleNodes {
-            let status = node.isOnline ? (node.ipv4 ?? "在线") : "离线"
+            let status =
+                node.isOnline
+                ? (node.ipv4 ?? GotooL10n.text("connectServer.tailscale.online", defaultValue: "Online"))
+                : GotooL10n.text("connectServer.tailscale.offline", defaultValue: "Offline")
             titles.append("\(node.hostName)  [\(status)]")
         }
         tailscalePopUp.setItems(titles, selectedIndex: 0)
@@ -6772,7 +6855,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     private func reloadSaved(selectingServerID: UUID?) {
         savedServers = AppState.shared.settings.savedServers
-        var titles: [String] = ["新建服务器配置"]
+        var titles: [String] = [GotooL10n.text("connectServer.newServerConfig", defaultValue: "New Server Configuration")]
         var entries: [ServerConnectionConfig?] = [nil]
         var disabledIndices: Set<Int> = []
 
@@ -6852,14 +6935,19 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private func reloadSSHKeys(selecting path: String?, announce: Bool = true) {
         sshCandidates = NetworkService.discoverSSHIdentityFiles()
         selectedSSHKeyPath = path
-        var titles = ["不使用私钥（改用密码或系统代理）"]
+        var titles = [GotooL10n.text("connectServer.sshKey.none", defaultValue: "No private key (use password or ssh-agent)")]
         for cand in sshCandidates {
-            let badge = cand.isPermissionsSecure ? "安全" : "权限过宽"
+            let badge =
+                cand.isPermissionsSecure
+                ? GotooL10n.text("connectServer.sshKey.permSecure", defaultValue: "Secure")
+                : GotooL10n.text("connectServer.sshKey.permTooOpen", defaultValue: "Too Open")
             titles.append("~/.ssh/\(cand.name)  [\(badge)]")
         }
         if let path, !path.isEmpty, !sshCandidates.contains(where: { $0.path == path }) {
             let name = URL(fileURLWithPath: path).lastPathComponent
-            titles.append("自定义：\(name) (\(path))")
+            titles.append(
+                GotooL10n.format("connectServer.sshKey.customFormat", defaultValue: "Custom: %@ (%@)", name, path)
+            )
             sshCandidates.append(
                 NetworkService.SSHIdentityCandidate(
                     path: path,
@@ -6868,7 +6956,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                     isPermissionsSecure: ((FileService.readPOSIXPermissions(for: URL(fileURLWithPath: path)) ?? 0o644) & 0o077) == 0
                 ))
         }
-        titles.append("浏览其他私钥文件…")
+        titles.append(GotooL10n.text("connectServer.sshKey.browseOther", defaultValue: "Browse Other Private Key…"))
 
         let selIdx: Int
         if let path, let idx = sshCandidates.firstIndex(where: { $0.path == path }) {
@@ -6895,7 +6983,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             return
         }
         guard let keyPath = selectedSSHKeyPath, !keyPath.isEmpty else {
-            sshPermLabel.stringValue = "可选从 ~/.ssh/ 选择 id_ed25519 / id_rsa 等私钥"
+            sshPermLabel.stringValue = GotooL10n.text(
+                "connectServer.sshKey.hint",
+                defaultValue: "Optionally select id_ed25519 / id_rsa from ~/.ssh/"
+            )
             sshPermLabel.textColor = theme.inkTertiary
             sshFixPermBtn.isHidden = true
             return
@@ -6904,7 +6995,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let secure = perm.map { ($0 & 0o077) == 0 } ?? false
         if secure {
             sshPermLabel.setAccessibleStatus(
-                "✓ 私钥文件权限安全（仅当前用户可读）",
+                GotooL10n.text("connectServer.sshKey.permSecureDetail", defaultValue: "✓ Private key permissions are secure (readable only by you)"),
                 priority: .medium,
                 channel: .fileTools,
                 service: announcementService,
@@ -6915,7 +7006,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             sshFixPermBtn.isHidden = true
         } else {
             sshPermLabel.setAccessibleStatus(
-                "⚠ 私钥文件权限过宽，远程服务器将拒绝连接",
+                GotooL10n.text("connectServer.sshKey.permTooOpenDetail", defaultValue: "⚠ Private key permissions are too open; remote server will reject it"),
                 priority: .high,
                 channel: .fileTools,
                 service: announcementService,
@@ -7130,7 +7221,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         ), (k == .ssh || k == .sftp || k == .smb) {
             lastValidationError = nil
             statusLabel.setAccessibleStatus(
-                "检测到本机地址（\(reason.displayDescription)）· 将直接打开本地目录/终端",
+                GotooL10n.format(
+                    "connectServer.localAddressDetectedFormat",
+                    defaultValue: "Local address detected (%@) · Will open local folder/terminal directly",
+                    reason.displayDescription
+                ),
                 priority: .low,
                 channel: .fileTools,
                 service: announcementService,
@@ -7199,7 +7294,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             }
         }
         guard !host.isEmpty else {
-            return .failure(FileOpError(message: "请输入主机地址或域名"))
+            return .failure(
+                FileOpError(message: GotooL10n.text("connectServer.error.emptyHost", defaultValue: "Please enter a host address or domain"))
+            )
         }
         guard !host.contains("<") && !host.contains(">") else {
             return .failure(
@@ -7243,7 +7340,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         } else if let parsed = Int(trimmedPort), (1...65535).contains(parsed) {
             port = parsed
         } else {
-            return .failure(FileOpError(message: "端口无效，请输入 1–65535 之间的数字"))
+            return .failure(
+                FileOpError(message: GotooL10n.text("connectServer.error.invalidPort", defaultValue: "Invalid port. Enter a number between 1 and 65535."))
+            )
         }
 
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -8069,11 +8168,26 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
     let keyPopUp = GotooPopUpButton(frame: .zero)
     let jumpField = GotooCapsuleTextField(frame: .zero)
     let remotePathField = GotooCapsuleTextField(frame: .zero)
-    let tsSSHCheck = GotooCheckBox(title: "优先使用 Tailscale SSH", isChecked: false)
+    let tsSSHCheck = GotooCheckBox(
+        title: GotooL10n.text("sshQuickConnect.preferTailscaleSSH", defaultValue: "Prefer Tailscale SSH"),
+        isChecked: false
+    )
     let errorLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
-    let cancelBtn = GotooPillButton(title: "取消", style: .neutral, tooltip: "取消 (Esc)")
-    let extBtn = GotooPillButton(title: "外部终端", style: .neutral, tooltip: "在外部终端打开 SSH")
-    let embBtn = GotooPillButton(title: "内置终端连接", style: .accent, tooltip: "在内置终端连接 (↵)")
+    let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral,
+        tooltip: GotooL10n.text("sshQuickConnect.cancelTooltip", defaultValue: "Cancel (Esc)")
+    )
+    let extBtn = GotooPillButton(
+        title: GotooL10n.text("sshQuickConnect.externalTerminal", defaultValue: "External Terminal"),
+        style: .neutral,
+        tooltip: GotooL10n.text("sshQuickConnect.externalTerminalTooltip", defaultValue: "Open SSH in external terminal")
+    )
+    let embBtn = GotooPillButton(
+        title: GotooL10n.text("sshQuickConnect.embeddedTerminal", defaultValue: "Connect in Terminal"),
+        style: .accent,
+        tooltip: GotooL10n.text("sshQuickConnect.embeddedTerminalTooltip", defaultValue: "Connect in embedded terminal (↵)")
+    )
     public private(set) var formRowViews: [(label: NSTextField, control: NSView)] = []
     public private(set) var lastValidationError: String?
 
@@ -8092,7 +8206,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
             backing: .buffered,
             defer: false
         )
-        win.title = "SSH 快速连接"
+        win.title = GotooL10n.text("sshQuickConnect.windowTitle", defaultValue: "SSH Quick Connect")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
@@ -8278,13 +8392,20 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let title = NSTextField.gotooOpticallyCenteredLabel("SSH 快速连接", font: DesignTokens.fontTitle(15), alignment: .left)
+        let title = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("sshQuickConnect.windowTitle", defaultValue: "SSH Quick Connect"),
+            font: DesignTokens.fontTitle(15),
+            alignment: .left
+        )
         title.textColor = theme.inkPrimary
         headerTitleLabel = title
         content.addSubview(title)
 
         let sub = NSTextField(
-            wrappingLabelWithString: "输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机"
+            wrappingLabelWithString: GotooL10n.text(
+                "sshQuickConnect.subtitle",
+                defaultValue: "Enter user@host[:port], or choose a Tailscale or ~/.ssh/config host"
+            )
         )
         sub.font = DesignTokens.fontSmall(11)
         sub.textColor = theme.inkTertiary
@@ -8295,18 +8416,21 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         content.addSubview(card)
 
         presetPopUp.onSelect = { [weak self] _, _ in self?.presetPicked() }
-        targetField.placeholderString = "例如：ubuntu@prod-server 或 100.64.0.10"
+        targetField.placeholderString = GotooL10n.text("sshQuickConnect.targetPlaceholder", defaultValue: "e.g. ubuntu@prod-server or 100.64.0.10")
         portField.stringValue = "22"
-        jumpField.placeholderString = "可选 ProxyJump，例如：bastion"
-        remotePathField.placeholderString = "可选初始远程目录，例如：~/workspace"
+        jumpField.placeholderString = GotooL10n.text("sshQuickConnect.jumpPlaceholder", defaultValue: "Optional ProxyJump, e.g. bastion")
+        remotePathField.placeholderString = GotooL10n.text(
+            "sshQuickConnect.remotePathPlaceholder",
+            defaultValue: "Optional initial remote folder, e.g. ~/workspace"
+        )
 
         formRowViews.removeAll()
         let rows: [(String, NSView)] = [
-            ("快速选择", presetPopUp),
-            ("连接目标", targetField),
-            ("SSH 私钥", keyPopUp),
-            ("跳板机", jumpField),
-            ("初始路径", remotePathField),
+            (GotooL10n.text("sshQuickConnect.quickSelectLabel", defaultValue: "Quick Select"), presetPopUp),
+            (GotooL10n.text("sshQuickConnect.targetLabel", defaultValue: "Target"), targetField),
+            (GotooL10n.text("connectServer.sshKeyLabel", defaultValue: "SSH Key"), keyPopUp),
+            (GotooL10n.text("connectServer.proxyJumpLabel", defaultValue: "Jump Host"), jumpField),
+            (GotooL10n.text("sshQuickConnect.initialPathLabel", defaultValue: "Initial Path"), remotePathField),
         ]
         for (labelText, control) in rows {
             let l = NSTextField.gotooOpticallyCenteredLabel(
@@ -8323,7 +8447,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         }
 
         let portLbl = NSTextField.gotooOpticallyCenteredLabel(
-            "端口",
+            GotooL10n.text("connectServer.portLabel", defaultValue: "Port"),
             font: DesignTokens.fontSmall(11.5),
             alignment: .right
         )
@@ -8343,16 +8467,16 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.toolTip = "取消 (Esc)"
+        cancelBtn.toolTip = GotooL10n.text("sshQuickConnect.cancelTooltip", defaultValue: "Cancel (Esc)")
 
         extBtn.target = self
         extBtn.action = #selector(connectExternal)
-        extBtn.toolTip = "在外部终端打开 SSH"
+        extBtn.toolTip = GotooL10n.text("sshQuickConnect.externalTerminalTooltip", defaultValue: "Open SSH in external terminal")
 
         embBtn.target = self
         embBtn.action = #selector(connectEmbedded)
         embBtn.keyEquivalent = "\r"
-        embBtn.toolTip = "在内置终端连接 (↵)"
+        embBtn.toolTip = GotooL10n.text("sshQuickConnect.embeddedTerminalTooltip", defaultValue: "Connect in embedded terminal (↵)")
 
         content.addSubview(cancelBtn)
         content.addSubview(extBtn)
@@ -8361,7 +8485,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
 
     private func reloadPresetsAndKeys() {
         presetTargets.removeAll()
-        var titles = ["手动输入连接信息"]
+        var titles = [GotooL10n.text("sshQuickConnect.manualEntry", defaultValue: "Enter connection details manually")]
 
         let tsStatus = AppState.shared.tailscaleStatus
         let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
@@ -8379,9 +8503,12 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         }
         for srv in AppState.shared.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
             let target = SSHLaunchTarget.savedServer(srv)
-            let suffix = localIdentity.classify(serverConfig: srv).isLocal ? "本机 · \(srv.host)" : srv.host
+            let suffix =
+                localIdentity.classify(serverConfig: srv).isLocal
+                ? GotooL10n.format("sshQuickConnect.localHostFormat", defaultValue: "Local · %@", srv.host)
+                : srv.host
             presetTargets.append((srv.name, target))
-            titles.append("已存 · \(srv.name) (\(suffix))")
+            titles.append(GotooL10n.format("sshQuickConnect.savedPresetFormat", defaultValue: "Saved · %@ (%@)", srv.name, suffix))
         }
         for entry in AppState.shared.sshConfigHosts where !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: entry) {
             let target = SSHLaunchTarget.sshConfigHost(entry)
@@ -8395,7 +8522,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
     }
 
     private func rebuildKeyPopUpItems(selectingPath: String?) {
-        var keyTitles = ["自动 / ssh-agent"]
+        var keyTitles = [GotooL10n.text("sshQuickConnect.keyAuto", defaultValue: "Auto / ssh-agent")]
         for cand in sshKeys {
             keyTitles.append("~/.ssh/\(cand.name)")
         }
@@ -8578,7 +8705,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
 
     @objc func connectEmbedded() {
         guard let (target, remotePath) = resolveTarget() else {
-            showValidationError("请输入有效的连接目标与端口")
+            showValidationError(GotooL10n.text("sshQuickConnect.error.invalidTargetOrPort", defaultValue: "Please enter a valid target and port"))
             return
         }
         let settings = AppState.shared.settings
@@ -8604,7 +8731,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
 
     @objc func connectExternal() {
         guard let (target, remotePath) = resolveTarget() else {
-            showValidationError("请输入有效的连接目标与端口")
+            showValidationError(GotooL10n.text("sshQuickConnect.error.invalidTargetOrPort", defaultValue: "Please enter a valid target and port"))
             return
         }
         let settings = AppState.shared.settings
