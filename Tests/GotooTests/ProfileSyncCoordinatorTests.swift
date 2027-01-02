@@ -781,4 +781,57 @@ struct ProfileSyncCoordinatorTests {
         #expect(finalDiskState == coordinator.localStateForTesting)
         #expect(finalDiskState.bookmarkTombstones[duringSyncID] == duringSyncTime)
     }
+
+    @Test("ProfileSyncMergeEngine round-trips multi-collection bookmarks and custom titles without data loss")
+    func multiCollectionBookmarkAndCustomTitleSyncRoundTrip() throws {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let colA = BookmarkCollection(id: UUID(), name: "Design", createdAt: t0, updatedAt: t0)
+        let colB = BookmarkCollection(id: UUID(), name: "Engineering", createdAt: t0, updatedAt: t0)
+        let bookmarkID = UUID()
+        let bookmark = SavedBookmark(
+            id: bookmarkID,
+            title: "My Curated Title",
+            path: "https://swift.org/documentation/",
+            iconName: "globe",
+            kind: .webLink,
+            webURL: "https://swift.org/documentation/",
+            collectionIDs: [colA.id, colB.id, colA.id],
+            hasCustomTitle: true,
+            updatedAt: t0
+        )
+
+        let macASnapshot = ProfileSyncSnapshot(
+            bookmarks: [bookmark],
+            bookmarkCollections: [colA, colB],
+            workspaces: [],
+            savedServers: [],
+            syncPresets: []
+        )
+        let macAPush = ProfileSyncMergeEngine.merge(
+            local: macASnapshot,
+            localState: ProfileSyncLocalState(deviceID: "mac-a"),
+            remote: nil,
+            now: t0
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let bundleData = try encoder.encode(macAPush.mergedBundle)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decodedBundle = try decoder.decode(ProfileSyncBundle.self, from: bundleData)
+
+        let macBPull = ProfileSyncMergeEngine.merge(
+            local: ProfileSyncSnapshot(bookmarks: [], bookmarkCollections: [], workspaces: [], savedServers: [], syncPresets: []),
+            localState: ProfileSyncLocalState(deviceID: "mac-b"),
+            remote: decodedBundle,
+            now: t0.addingTimeInterval(30)
+        )
+
+        let syncedBookmark = macBPull.mergedSnapshot.bookmarks.first(where: { $0.id == bookmarkID })
+        #expect(syncedBookmark?.collectionIDs == [colA.id, colB.id])
+        #expect(syncedBookmark?.collectionID == colA.id)
+        #expect(syncedBookmark?.hasCustomTitle == true)
+        #expect(syncedBookmark?.displayTitle == "My Curated Title")
+    }
 }

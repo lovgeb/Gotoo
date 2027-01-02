@@ -13,25 +13,34 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
         let sessionID: UUID
         let byteSize: Int64
         var lastAccess: Date
+        let generation: UInt64
     }
 
     private let lock = NSLock()
+    private let cleanupQueue = DispatchQueue(
+        label: "com.gotoo.session-disk-lru-cache.cleanup",
+        qos: .utility
+    )
     internal let rootDirectory: URL
     internal let maxCacheBytes: Int64
     private let evictedFileCleanup: EvictedFileCleanup
+    private let fileExistsCheck: @Sendable (String) -> Bool
     private var records: [Key: CacheRecord] = [:]
     private var pinnedPaths: Set<String> = []
     private var deferredEvictionSessionIDs: Set<UUID> = []
+    private var nextGeneration: UInt64 = 0
 
     internal init(
         rootDirectory: URL,
         maxCacheBytes: Int64,
         minCacheBytes: Int64,
-        evictedFileCleanup: EvictedFileCleanup = .removeFileOnly
+        evictedFileCleanup: EvictedFileCleanup = .removeFileOnly,
+        fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) {
         self.rootDirectory = rootDirectory
         self.maxCacheBytes = max(max(0, minCacheBytes), maxCacheBytes)
         self.evictedFileCleanup = evictedFileCleanup
+        self.fileExistsCheck = fileExists
     }
 
     internal var currentTotalBytes: Int64 {
@@ -47,9 +56,24 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
     }
 
     internal func cachedFileURL(for key: Key) -> URL? {
-        lock.withLock {
-            guard var rec = records[key] else { return nil }
-            if FileManager.default.fileExists(atPath: rec.fileURL.path) {
+        let candidate: (url: URL, generation: UInt64)? = lock.withLock {
+            guard let rec = records[key] else { return nil }
+            return (rec.fileURL, rec.generation)
+        }
+        guard let candidate else {
+            return nil
+        }
+
+        let exists = fileExistsCheck(candidate.url.path)
+
+        return lock.withLock {
+            guard var rec = records[key],
+                rec.fileURL == candidate.url,
+                rec.generation == candidate.generation
+            else {
+                return nil
+            }
+            if exists {
                 rec.lastAccess = Date()
                 records[key] = rec
                 return rec.fileURL
@@ -66,17 +90,17 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
         byteSize: Int64
     ) {
         let evictedURLs: [URL] = lock.withLock {
+            nextGeneration &+= 1
             records[key] = CacheRecord(
                 fileURL: fileURL,
                 sessionID: sessionID,
                 byteSize: max(0, byteSize),
-                lastAccess: Date()
+                lastAccess: Date(),
+                generation: nextGeneration
             )
             return enforceCapLocked(preserving: key)
         }
-        for oldURL in evictedURLs {
-            removeFile(at: oldURL)
-        }
+        scheduleCleanup(fileURLs: evictedURLs, sessionIDsToRemoveDirs: [])
     }
 
     internal func pin(fileURL: URL) {
@@ -89,10 +113,10 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
     internal func unpin(fileURL: URL) {
         let stdURL = fileURL.standardizedFileURL
         let path = stdURL.path
-        let (urlsToRemove, dirsToRemove): ([URL], [URL]) = lock.withLock {
+        let (urlsToRemove, sessionIDsToRemoveDirs): ([URL], [UUID]) = lock.withLock {
             pinnedPaths.remove(path)
             var removeFiles: [URL] = []
-            var removeDirs: [URL] = []
+            var removeSessionDirs: [UUID] = []
 
             let matchingDeferredKeys = records.compactMap { entry -> Key? in
                 guard entry.value.fileURL.standardizedFileURL.path == path,
@@ -113,19 +137,14 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
                 let stillHasRecords = records.values.contains { $0.sessionID == sessionID }
                 if !stillHasRecords {
                     deferredEvictionSessionIDs.remove(sessionID)
-                    removeDirs.append(rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true))
+                    removeSessionDirs.append(sessionID)
                 }
             }
 
             removeFiles.append(contentsOf: enforceCapLocked(preserving: nil))
-            return (removeFiles, removeDirs)
+            return (removeFiles, removeSessionDirs)
         }
-        for url in urlsToRemove {
-            removeFile(at: url)
-        }
-        for dir in dirsToRemove {
-            try? FileManager.default.removeItem(at: dir)
-        }
+        scheduleCleanup(fileURLs: urlsToRemove, sessionIDsToRemoveDirs: sessionIDsToRemoveDirs)
     }
 
     internal func isPinned(fileURL: URL) -> Bool {
@@ -134,7 +153,6 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
     }
 
     internal func evictSession(_ sessionID: UUID) {
-        let sessionDir = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
         let (evictedURLs, canRemoveSessionDir): ([URL], Bool) = lock.withLock {
             var toRemove: [URL] = []
             var hasPinned = false
@@ -161,10 +179,49 @@ internal final class SessionDiskLRUCache<Key: Hashable & Sendable>: @unchecked S
             return (toRemove, !hasPinned)
         }
         if canRemoveSessionDir {
-            try? FileManager.default.removeItem(at: sessionDir)
+            scheduleCleanup(fileURLs: [], sessionIDsToRemoveDirs: [sessionID])
         } else {
-            for url in evictedURLs {
-                removeFile(at: url)
+            scheduleCleanup(fileURLs: evictedURLs, sessionIDsToRemoveDirs: [])
+        }
+    }
+
+    internal func waitForPendingCleanups() {
+        cleanupQueue.sync {}
+    }
+
+    internal func enqueueCleanupTaskForTesting(_ work: @escaping @Sendable () -> Void) {
+        cleanupQueue.async(execute: work)
+    }
+
+    private func scheduleCleanup(fileURLs: [URL], sessionIDsToRemoveDirs: [UUID]) {
+        guard !fileURLs.isEmpty || !sessionIDsToRemoveDirs.isEmpty else { return }
+        cleanupQueue.async { [weak self] in
+            guard let self else { return }
+            for url in fileURLs {
+                let stdPath = url.standardizedFileURL.path
+                let shouldSkip: Bool = self.lock.withLock {
+                    if self.pinnedPaths.contains(stdPath) {
+                        return true
+                    }
+                    return self.records.values.contains { $0.fileURL.standardizedFileURL.path == stdPath }
+                }
+                guard !shouldSkip else { continue }
+                self.removeFile(at: url)
+            }
+            for sessionID in sessionIDsToRemoveDirs {
+                let sessionDir = self.rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
+                let dirPrefix = sessionDir.standardizedFileURL.path + "/"
+                let shouldSkip: Bool = self.lock.withLock {
+                    if self.deferredEvictionSessionIDs.contains(sessionID) {
+                        return true
+                    }
+                    if self.records.values.contains(where: { $0.sessionID == sessionID }) {
+                        return true
+                    }
+                    return self.pinnedPaths.contains { $0.hasPrefix(dirPrefix) }
+                }
+                guard !shouldSkip else { continue }
+                try? FileManager.default.removeItem(at: sessionDir)
             }
         }
     }

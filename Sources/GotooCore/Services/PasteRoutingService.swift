@@ -422,6 +422,20 @@ public enum PasteRoutingService {
         }
     }
 
+    public struct RemoteCopyTarget: Sendable, Equatable {
+        public let fromPath: String
+        public let toPath: String
+        public let overwrite: Bool
+        public let name: String
+
+        public init(fromPath: String, toPath: String, overwrite: Bool = false, name: String) {
+            self.fromPath = fromPath
+            self.toPath = toPath
+            self.overwrite = overwrite
+            self.name = name
+        }
+    }
+
     public struct RemoteDeleteTarget: Sendable, Equatable {
         public let remotePath: String
         public let isDirectory: Bool
@@ -465,6 +479,25 @@ public enum PasteRoutingService {
         public init(succeededCount: Int, failures: [RemoteBatchOperationFailure], wasCancelled: Bool) {
             self.succeededCount = succeededCount
             self.failures = failures
+            self.wasCancelled = wasCancelled
+        }
+    }
+
+    public struct RemoteCopyBatchResult: Sendable, Equatable {
+        public let succeededCount: Int
+        public let failures: [RemoteBatchOperationFailure]
+        public let unsupportedIndices: [Int]
+        public let wasCancelled: Bool
+
+        public init(
+            succeededCount: Int,
+            failures: [RemoteBatchOperationFailure],
+            unsupportedIndices: [Int],
+            wasCancelled: Bool
+        ) {
+            self.succeededCount = succeededCount
+            self.failures = failures
+            self.unsupportedIndices = unsupportedIndices
             self.wasCancelled = wasCancelled
         }
     }
@@ -666,6 +699,318 @@ public enum PasteRoutingService {
                         defaultValue: "Server-side remote copy is not supported for this protocol"
                     )
                 )
+            )
+        }
+    }
+
+    private static func waitIfPausedForCopy(taskItem: TaskQueue.TaskItem?) async -> Bool {
+        if let taskItem {
+            let canContinue = await taskItem.pauseGate.waitIfPausedAsync()
+            return canContinue && !taskItem.isCancelled && !Task.isCancelled
+        }
+        return !Task.isCancelled
+    }
+
+    public static func copyRemoteItemsBatch(
+        config: ServerConnectionConfig,
+        targets: [RemoteCopyTarget],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxConcurrency: Int? = nil,
+        taskItem: TaskQueue.TaskItem? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> RemoteCopyBatchResult {
+        await copyRemoteItemsBatch(
+            config: config,
+            targets: targets,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxConcurrency: maxConcurrency,
+            taskItem: taskItem,
+            webdavSessionPool: .shared,
+            onProgress: onProgress
+        )
+    }
+
+    internal static func copyRemoteItemsBatch(
+        config: ServerConnectionConfig,
+        targets: [RemoteCopyTarget],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxConcurrency: Int? = nil,
+        taskItem: TaskQueue.TaskItem? = nil,
+        webdavSessionPool: WebDAVSessionPool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> RemoteCopyBatchResult {
+        guard !targets.isEmpty else {
+            return RemoteCopyBatchResult(succeededCount: 0, failures: [], unsupportedIndices: [], wasCancelled: false)
+        }
+        if Task.isCancelled || taskItem?.isCancelled == true {
+            return RemoteCopyBatchResult(succeededCount: 0, failures: [], unsupportedIndices: [], wasCancelled: true)
+        }
+
+        let total = targets.count
+        switch config.kind {
+        case .webdav:
+            let limit = max(1, min(maxConcurrency ?? defaultBatchConcurrency(for: .webdav), targets.count))
+            let completedCounter = LockedCompletedCounter()
+            var outcomes: [(index: Int, result: Result<Void, NetworkService.RemoteServerCopyError>)] = []
+            outcomes.reserveCapacity(targets.count)
+            var nextIndex = 0
+            var cancelled = false
+            var sawUnsupported = false
+
+            await withTaskGroup(of: (Int, Result<Void, NetworkService.RemoteServerCopyError>).self) { group in
+                func enqueueOne(
+                    into group: inout TaskGroup<(Int, Result<Void, NetworkService.RemoteServerCopyError>)>,
+                    index idx: Int
+                ) {
+                    let target = targets[idx]
+                    group.addTask {
+                        if Task.isCancelled || taskItem?.isCancelled == true {
+                            return (idx, .failure(.cancelled))
+                        }
+                        let res = await NetworkService.copyWebDAV(
+                            config: config,
+                            fromPath: target.fromPath,
+                            toPath: target.toPath,
+                            password: password,
+                            overwrite: target.overwrite,
+                            tailscaleRoute: tailscaleRoute,
+                            sessionPool: webdavSessionPool
+                        )
+                        if case .success = res {
+                            let done = completedCounter.add(1)
+                            onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
+                        }
+                        return (idx, res)
+                    }
+                }
+
+                while nextIndex < limit && !Task.isCancelled && taskItem?.isCancelled != true {
+                    guard await waitIfPausedForCopy(taskItem: taskItem) else {
+                        cancelled = true
+                        break
+                    }
+                    enqueueOne(into: &group, index: nextIndex)
+                    nextIndex += 1
+                }
+
+                while let pair = await group.next() {
+                    outcomes.append(pair)
+                    if case .failure(.cancelled) = pair.1 {
+                        cancelled = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if Task.isCancelled || taskItem?.isCancelled == true {
+                        cancelled = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if case .failure(.unsupported) = pair.1 {
+                        sawUnsupported = true
+                        continue
+                    }
+                    if !sawUnsupported && nextIndex < targets.count {
+                        if await waitIfPausedForCopy(taskItem: taskItem) {
+                            enqueueOne(into: &group, index: nextIndex)
+                            nextIndex += 1
+                        } else {
+                            cancelled = true
+                            group.cancelAll()
+                        }
+                    }
+                }
+            }
+
+            if cancelled || Task.isCancelled || taskItem?.isCancelled == true {
+                let succeeded = outcomes.filter {
+                    if case .success = $0.result { return true }
+                    return false
+                }.count
+                return RemoteCopyBatchResult(succeededCount: succeeded, failures: [], unsupportedIndices: [], wasCancelled: true)
+            }
+
+            outcomes.sort { $0.index < $1.index }
+            var succeeded = 0
+            var failures: [RemoteBatchOperationFailure] = []
+            var unsupportedIndices: [Int] = []
+            for entry in outcomes {
+                switch entry.result {
+                case .success:
+                    succeeded += 1
+                case .failure(.unsupported):
+                    unsupportedIndices.append(entry.index)
+                case .failure(.failed(let err)):
+                    let target = targets[entry.index]
+                    failures.append(RemoteBatchOperationFailure(name: target.name, sourcePath: target.fromPath, error: err))
+                case .failure(.cancelled):
+                    break
+                }
+            }
+            if sawUnsupported && nextIndex < targets.count {
+                unsupportedIndices.append(contentsOf: nextIndex..<targets.count)
+            }
+            if failures.isEmpty && unsupportedIndices.isEmpty {
+                onProgress?(1.0, Int64(total), Int64(total))
+            }
+            return RemoteCopyBatchResult(
+                succeededCount: succeeded,
+                failures: failures,
+                unsupportedIndices: unsupportedIndices,
+                wasCancelled: false
+            )
+
+        case .sftp:
+            let completedCounter = LockedCompletedCounter()
+            let sftpTargets = targets.map {
+                NetworkService.SFTPCopyTarget(
+                    fromPath: $0.fromPath,
+                    toPath: $0.toPath,
+                    overwrite: $0.overwrite
+                )
+            }
+            let sftpResult = await NetworkService.copyRemoteSFTPBatch(
+                config: config,
+                targets: sftpTargets,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                isCancelled: { taskItem?.isCancelled == true },
+                waitIfPaused: { await waitIfPausedForCopy(taskItem: taskItem) },
+                onChunkSucceeded: { chunkDone in
+                    let done = min(total, completedCounter.add(chunkDone))
+                    onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
+                }
+            )
+            if sftpResult.wasCancelled || Task.isCancelled || taskItem?.isCancelled == true {
+                return RemoteCopyBatchResult(
+                    succeededCount: sftpResult.succeededIndices.count,
+                    failures: [],
+                    unsupportedIndices: [],
+                    wasCancelled: true
+                )
+            }
+            let failures = sftpResult.failures.compactMap { failure -> RemoteBatchOperationFailure? in
+                guard targets.indices.contains(failure.index) else { return nil }
+                let target = targets[failure.index]
+                return RemoteBatchOperationFailure(name: target.name, sourcePath: target.fromPath, error: failure.error)
+            }
+            if failures.isEmpty && sftpResult.unsupportedIndices.isEmpty {
+                onProgress?(1.0, Int64(total), Int64(total))
+            }
+            return RemoteCopyBatchResult(
+                succeededCount: sftpResult.succeededIndices.count,
+                failures: failures,
+                unsupportedIndices: sftpResult.unsupportedIndices,
+                wasCancelled: false
+            )
+
+        case .s3:
+            let limit = max(1, min(maxConcurrency ?? defaultBatchConcurrency(for: .s3), targets.count))
+            let completedCounter = LockedCompletedCounter()
+            var outcomes: [(index: Int, result: OpResult)] = []
+            outcomes.reserveCapacity(targets.count)
+            var nextIndex = 0
+            var cancelled = false
+
+            await withTaskGroup(of: (Int, OpResult).self) { group in
+                func enqueueOne(into group: inout TaskGroup<(Int, OpResult)>, index idx: Int) {
+                    let target = targets[idx]
+                    group.addTask {
+                        if Task.isCancelled || taskItem?.isCancelled == true {
+                            return (
+                                idx,
+                                .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                            )
+                        }
+                        let res = await NetworkService.copyS3(
+                            config: config,
+                            sourcePath: target.fromPath,
+                            destinationPath: target.toPath,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                        if case .success = res {
+                            let done = completedCounter.add(1)
+                            onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
+                        }
+                        return (idx, res)
+                    }
+                }
+
+                while nextIndex < limit && !Task.isCancelled && taskItem?.isCancelled != true {
+                    guard await waitIfPausedForCopy(taskItem: taskItem) else {
+                        cancelled = true
+                        break
+                    }
+                    enqueueOne(into: &group, index: nextIndex)
+                    nextIndex += 1
+                }
+
+                while let pair = await group.next() {
+                    outcomes.append(pair)
+                    if Task.isCancelled || taskItem?.isCancelled == true {
+                        cancelled = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if nextIndex < targets.count {
+                        if await waitIfPausedForCopy(taskItem: taskItem) {
+                            enqueueOne(into: &group, index: nextIndex)
+                            nextIndex += 1
+                        } else {
+                            cancelled = true
+                            group.cancelAll()
+                        }
+                    }
+                }
+            }
+
+            if cancelled || Task.isCancelled || taskItem?.isCancelled == true {
+                let succeeded = outcomes.filter {
+                    if case .success = $0.result { return true }
+                    return false
+                }.count
+                return RemoteCopyBatchResult(succeededCount: succeeded, failures: [], unsupportedIndices: [], wasCancelled: true)
+            }
+
+            outcomes.sort { $0.index < $1.index }
+            var succeeded = 0
+            var failures: [RemoteBatchOperationFailure] = []
+            for entry in outcomes {
+                switch entry.result {
+                case .success:
+                    succeeded += 1
+                case .failure(let err):
+                    let target = targets[entry.index]
+                    failures.append(RemoteBatchOperationFailure(name: target.name, sourcePath: target.fromPath, error: err))
+                }
+            }
+            if failures.isEmpty {
+                onProgress?(1.0, Int64(total), Int64(total))
+            }
+            return RemoteCopyBatchResult(
+                succeededCount: succeeded,
+                failures: failures,
+                unsupportedIndices: [],
+                wasCancelled: false
+            )
+
+        case .ftp:
+            return RemoteCopyBatchResult(
+                succeededCount: 0,
+                failures: [],
+                unsupportedIndices: Array(0..<targets.count),
+                wasCancelled: false
+            )
+
+        default:
+            return RemoteCopyBatchResult(
+                succeededCount: 0,
+                failures: [],
+                unsupportedIndices: Array(0..<targets.count),
+                wasCancelled: false
             )
         }
     }

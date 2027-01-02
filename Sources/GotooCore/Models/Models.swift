@@ -1387,6 +1387,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let ownerName: String?
     public let groupName: String?
     public let symlinkTarget: String?
+    public let isBrokenSymlink: Bool
     public let remoteMD5Checksum: String?
 
     public init(
@@ -1415,6 +1416,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         ownerName: String? = nil,
         groupName: String? = nil,
         symlinkTarget: String? = nil,
+        isBrokenSymlink: Bool = false,
         remoteMD5Checksum: String? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
@@ -1450,6 +1452,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.ownerName = ownerName
         self.groupName = groupName
         self.symlinkTarget = symlinkTarget
+        self.isBrokenSymlink = isBrokenSymlink
         self.remoteMD5Checksum = Self.normalizedMD5Hex(remoteMD5Checksum)
     }
 
@@ -1967,13 +1970,39 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var iconName: String
     public var kind: SavedBookmarkKind
     public var webURL: String?
-    public var collectionID: UUID?
+    public var collectionIDs: [UUID]
+    public var hasCustomTitle: Bool
     public var isStarred: Bool
     public var tags: [String]
     public var linkMetadata: WebLinkMetadata?
     public var linkedHubID: UUID?
     public var createdAt: Date?
     public var updatedAt: Date?
+
+    /// Primary collection compatibility property backed by `collectionIDs`.
+    public var collectionID: UUID? {
+        get { collectionIDs.first }
+        set {
+            if let newValue {
+                collectionIDs = [newValue]
+            } else {
+                collectionIDs = []
+            }
+        }
+    }
+
+    public static func deduplicatedCollectionIDs(_ ids: [UUID]) -> [UUID] {
+        var seen = Set<UUID>()
+        var result: [UUID] = []
+        for id in ids where seen.insert(id).inserted {
+            result.append(id)
+        }
+        return result
+    }
+
+    public func belongsToCollection(_ id: UUID) -> Bool {
+        collectionIDs.contains(id)
+    }
 
     public init(
         id: UUID = UUID(),
@@ -1983,6 +2012,8 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         kind: SavedBookmarkKind = .localFolder,
         webURL: String? = nil,
         collectionID: UUID? = nil,
+        collectionIDs: [UUID]? = nil,
+        hasCustomTitle: Bool = false,
         isStarred: Bool = false,
         tags: [String] = [],
         linkMetadata: WebLinkMetadata? = nil,
@@ -1996,7 +2027,12 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         self.iconName = iconName
         self.kind = kind
         self.webURL = webURL
-        self.collectionID = collectionID
+        var mergedCollections = collectionIDs ?? []
+        if let collectionID {
+            mergedCollections.insert(collectionID, at: 0)
+        }
+        self.collectionIDs = Self.deduplicatedCollectionIDs(mergedCollections)
+        self.hasCustomTitle = hasCustomTitle
         self.isStarred = isStarred
         self.tags = tags
         self.linkMetadata = linkMetadata
@@ -2006,7 +2042,9 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, createdAt, updatedAt
+        case id, title, path, iconName, kind, webURL
+        case collectionID, collectionIDs, hasCustomTitle
+        case isStarred, tags, linkMetadata, linkedHubID, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -2025,13 +2063,46 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         } else {
             kind = .localFolder
         }
-        collectionID = try c.decodeIfPresent(UUID.self, forKey: .collectionID)
+        let decodedCollectionIDs = try c.decodeIfPresent([UUID].self, forKey: .collectionIDs)
+        let legacyCollectionID = try c.decodeIfPresent(UUID.self, forKey: .collectionID)
+        if let decodedCollectionIDs {
+            if decodedCollectionIDs.isEmpty, let legacyCollectionID {
+                collectionIDs = [legacyCollectionID]
+            } else {
+                collectionIDs = Self.deduplicatedCollectionIDs(decodedCollectionIDs)
+            }
+        } else if let legacyCollectionID {
+            collectionIDs = [legacyCollectionID]
+        } else {
+            collectionIDs = []
+        }
+        hasCustomTitle = try c.decodeIfPresent(Bool.self, forKey: .hasCustomTitle) ?? false
         isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
         linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(path, forKey: .path)
+        try c.encode(iconName, forKey: .iconName)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(webURL, forKey: .webURL)
+        let deduplicated = Self.deduplicatedCollectionIDs(collectionIDs)
+        try c.encodeIfPresent(deduplicated.first, forKey: .collectionID)
+        try c.encode(deduplicated, forKey: .collectionIDs)
+        try c.encode(hasCustomTitle, forKey: .hasCustomTitle)
+        try c.encode(isStarred, forKey: .isStarred)
+        try c.encode(tags, forKey: .tags)
+        try c.encodeIfPresent(linkMetadata, forKey: .linkMetadata)
+        try c.encodeIfPresent(linkedHubID, forKey: .linkedHubID)
+        try c.encodeIfPresent(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(updatedAt, forKey: .updatedAt)
     }
 
     public var effectiveContentType: BookmarkContentType {
@@ -2064,11 +2135,15 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var displayTitle: String {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasCustomTitle, !trimmedTitle.isEmpty {
+            return trimmedTitle
+        }
         if isWebLink, let metaTitle = linkMetadata?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !metaTitle.isEmpty {
             return metaTitle
         }
-        if !title.isEmpty {
-            return title
+        if !trimmedTitle.isEmpty {
+            return trimmedTitle
         }
         if let host = resolvedWebURL?.host, !host.isEmpty {
             return host
@@ -3199,6 +3274,112 @@ public enum ServerChecksumVerificationOverride: String, CaseIterable, Codable, H
     }
 }
 
+public enum FTPTLSMode: String, CaseIterable, Codable, Hashable, Sendable {
+    case plain
+    case explicit
+    case implicit
+
+    public var usesTLS: Bool {
+        self != .plain
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .plain:
+            return GotooL10n.text("enum.ftpTLSMode.plain", defaultValue: "Plain FTP (No Encryption)")
+        case .explicit:
+            return GotooL10n.text("enum.ftpTLSMode.explicit", defaultValue: "Explicit FTPS (AUTH TLS)")
+        case .implicit:
+            return GotooL10n.text("enum.ftpTLSMode.implicit", defaultValue: "Implicit FTPS (TLS)")
+        }
+    }
+}
+
+public enum FTPDataMode: String, CaseIterable, Codable, Hashable, Sendable {
+    case passive
+    case passiveIPv4
+    case active
+
+    public var localizedTitle: String {
+        switch self {
+        case .passive:
+            return GotooL10n.text("enum.ftpDataMode.passive", defaultValue: "Passive (EPSV / PASV)")
+        case .passiveIPv4:
+            return GotooL10n.text("enum.ftpDataMode.passiveIPv4", defaultValue: "Passive (IPv4 PASV Fallback)")
+        case .active:
+            return GotooL10n.text("enum.ftpDataMode.active", defaultValue: "Active (PORT)")
+        }
+    }
+}
+
+public enum FTPTransferType: String, CaseIterable, Codable, Hashable, Sendable {
+    case binary
+    case ascii
+    case auto
+
+    public var localizedTitle: String {
+        switch self {
+        case .binary:
+            return GotooL10n.text("enum.ftpTransferType.binary", defaultValue: "Binary (TYPE I)")
+        case .ascii:
+            return GotooL10n.text("enum.ftpTransferType.ascii", defaultValue: "ASCII (TYPE A)")
+        case .auto:
+            return GotooL10n.text("enum.ftpTransferType.auto", defaultValue: "Auto by Extension")
+        }
+    }
+}
+
+public enum FTPCharacterEncoding: String, CaseIterable, Codable, Hashable, Sendable {
+    case utf8 = "utf-8"
+    case isoLatin1 = "iso-8859-1"
+    case windows1252 = "windows-1252"
+    case gb18030 = "gb18030"
+    case shiftJIS = "shift_jis"
+    case big5 = "big5"
+
+    public var stringEncoding: String.Encoding {
+        switch self {
+        case .utf8:
+            return .utf8
+        case .isoLatin1:
+            return .isoLatin1
+        case .windows1252:
+            return .windowsCP1252
+        case .gb18030:
+            return String.Encoding(
+                rawValue: CFStringConvertEncodingToNSStringEncoding(
+                    CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+                )
+            )
+        case .shiftJIS:
+            return .shiftJIS
+        case .big5:
+            return String.Encoding(
+                rawValue: CFStringConvertEncodingToNSStringEncoding(
+                    CFStringEncoding(CFStringEncodings.big5.rawValue)
+                )
+            )
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .utf8:
+            return GotooL10n.text("enum.ftpCharset.utf8", defaultValue: "UTF-8 (Default)")
+        case .isoLatin1:
+            return GotooL10n.text("enum.ftpCharset.isoLatin1", defaultValue: "ISO-8859-1 (Western European)")
+        case .windows1252:
+            return GotooL10n.text("enum.ftpCharset.windows1252", defaultValue: "Windows-1252 (Western)")
+        case .gb18030:
+            return GotooL10n.text("enum.ftpCharset.gb18030", defaultValue: "GB18030 (Simplified Chinese)")
+        case .shiftJIS:
+            return GotooL10n.text("enum.ftpCharset.shiftJIS", defaultValue: "Shift_JIS (Japanese)")
+        case .big5:
+            return GotooL10n.text("enum.ftpCharset.big5", defaultValue: "Big5 (Traditional Chinese)")
+        }
+    }
+}
+
 public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -3221,10 +3402,52 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var webRootPath: String?
     public var conflictPolicyOverride: ConflictPolicyOption?
     public var checksumVerificationOverride: ServerChecksumVerificationOverride
+    public var transferMetadataOverrideMode: ServerTransferMetadataOverrideMode
+    public var preserveTimestampsOverride: Bool?
+    public var preservePermissionsOverride: Bool?
+    public var uploadFileModeOverride: String?
+    public var uploadFolderModeOverride: String?
     public var s3Region: String?
     public var s3Bucket: String?
     public var s3UsePathStyle: Bool
     public var s3SessionTokenKeychainKey: String?
+    public var ftpTLSMode: FTPTLSMode
+    public var ftpDataMode: FTPDataMode
+    public var ftpTransferType: FTPTransferType
+    public var ftpASCIIExtensions: [String]
+    public var ftpCharacterEncoding: FTPCharacterEncoding
+
+    public static let defaultFTPASCIIExtensions: [String] = [
+        "txt", "csv", "tsv", "log", "md", "html", "htm", "css", "js", "json", "xml",
+        "yaml", "yml", "ini", "conf", "cfg", "sh", "py", "rb", "php", "pl", "sql",
+    ]
+
+    public static func legacyFTPTLSMode(useTLS: Bool, port: Int) -> FTPTLSMode {
+        guard useTLS else { return .plain }
+        return port == 990 ? .implicit : .explicit
+    }
+
+    public static func normalizeFTPASCIIExtensions(_ extensions: [String]) -> [String] {
+        var seen: Set<String> = []
+        var normalized: [String] = []
+        for raw in extensions {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                .lowercased()
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            normalized.append(trimmed)
+        }
+        return normalized
+    }
+
+    public static func parseFTPASCIIExtensions(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: ",; \t\r\n")
+        return normalizeFTPASCIIExtensions(raw.components(separatedBy: separators))
+    }
+
+    public var ftpASCIIExtensionsDisplayString: String {
+        ftpASCIIExtensions.joined(separator: ", ")
+    }
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3373,19 +3596,31 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         webRootPath: String? = nil,
         conflictPolicyOverride: ConflictPolicyOption? = nil,
         checksumVerificationOverride: ServerChecksumVerificationOverride = .inherit,
+        transferMetadataOverrideMode: ServerTransferMetadataOverrideMode = .inherit,
+        preserveTimestampsOverride: Bool? = nil,
+        preservePermissionsOverride: Bool? = nil,
+        uploadFileModeOverride: String? = nil,
+        uploadFolderModeOverride: String? = nil,
         s3Region: String? = nil,
         s3Bucket: String? = nil,
         s3UsePathStyle: Bool = false,
-        s3SessionTokenKeychainKey: String? = nil
+        s3SessionTokenKeychainKey: String? = nil,
+        ftpTLSMode: FTPTLSMode? = nil,
+        ftpDataMode: FTPDataMode = .passive,
+        ftpTransferType: FTPTransferType = .binary,
+        ftpASCIIExtensions: [String] = ServerConnectionConfig.defaultFTPASCIIExtensions,
+        ftpCharacterEncoding: FTPCharacterEncoding = .utf8
     ) {
+        let resolvedPort = port ?? kind.defaultPort
+        let resolvedFTPTLSMode = ftpTLSMode ?? Self.legacyFTPTLSMode(useTLS: useTLS, port: resolvedPort)
         self.id = id
         self.name = name
         self.kind = kind
         self.host = host
-        self.port = port ?? kind.defaultPort
+        self.port = resolvedPort
         self.username = username
         self.basePath = basePath
-        self.useTLS = useTLS
+        self.useTLS = (kind == .ftp && ftpTLSMode != nil) ? resolvedFTPTLSMode.usesTLS : useTLS
         self.allowInsecureTLS = allowInsecureTLS
         self.sshIdentityFile = sshIdentityFile
         self.proxyJump = proxyJump
@@ -3399,6 +3634,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.webRootPath = Self.normalizedWebRootPath(webRootPath)
         self.conflictPolicyOverride = conflictPolicyOverride
         self.checksumVerificationOverride = checksumVerificationOverride
+        self.transferMetadataOverrideMode = transferMetadataOverrideMode
+        self.preserveTimestampsOverride = preserveTimestampsOverride
+        self.preservePermissionsOverride = preservePermissionsOverride
+        self.uploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(uploadFileModeOverride)
+        self.uploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(uploadFolderModeOverride)
         let trimmedRegion = s3Region?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.s3Region = (trimmedRegion?.isEmpty == false) ? trimmedRegion : nil
         let trimmedBucket = s3Bucket?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3406,6 +3646,11 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.s3UsePathStyle = s3UsePathStyle
         let trimmedTokenKey = s3SessionTokenKeychainKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.s3SessionTokenKeychainKey = (trimmedTokenKey?.isEmpty == false) ? trimmedTokenKey : nil
+        self.ftpTLSMode = resolvedFTPTLSMode
+        self.ftpDataMode = ftpDataMode
+        self.ftpTransferType = ftpTransferType
+        self.ftpASCIIExtensions = Self.normalizeFTPASCIIExtensions(ftpASCIIExtensions)
+        self.ftpCharacterEncoding = ftpCharacterEncoding
     }
 
     public var effectiveS3Region: String {
@@ -3430,6 +3675,22 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
             return true
         case .disabled:
             return false
+        }
+    }
+
+    public func effectiveTransferMetadataPolicy(
+        global: TransferMetadataPolicy = TransferMetadataPolicy.currentGlobal()
+    ) -> TransferMetadataPolicy {
+        switch transferMetadataOverrideMode {
+        case .inherit:
+            return global
+        case .custom:
+            return TransferMetadataPolicy(
+                preserveTimestamps: preserveTimestampsOverride ?? global.preserveTimestamps,
+                preservePermissions: preservePermissionsOverride ?? global.preservePermissions,
+                defaultUploadFileMode: uploadFileModeOverride,
+                defaultUploadFolderMode: uploadFolderModeOverride
+            )
         }
     }
 
@@ -3458,6 +3719,16 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         conflictPolicyOverride = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .conflictPolicyOverride)
         checksumVerificationOverride =
             try c.decodeIfPresent(ServerChecksumVerificationOverride.self, forKey: .checksumVerificationOverride) ?? .inherit
+        transferMetadataOverrideMode =
+            try c.decodeIfPresent(ServerTransferMetadataOverrideMode.self, forKey: .transferMetadataOverrideMode) ?? .inherit
+        preserveTimestampsOverride = try c.decodeIfPresent(Bool.self, forKey: .preserveTimestampsOverride)
+        preservePermissionsOverride = try c.decodeIfPresent(Bool.self, forKey: .preservePermissionsOverride)
+        uploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(
+            try c.decodeIfPresent(String.self, forKey: .uploadFileModeOverride)
+        )
+        uploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(
+            try c.decodeIfPresent(String.self, forKey: .uploadFolderModeOverride)
+        )
         let decodedRegion = try c.decodeIfPresent(String.self, forKey: .s3Region)?.trimmingCharacters(in: .whitespacesAndNewlines)
         s3Region = (decodedRegion?.isEmpty == false) ? decodedRegion : nil
         let decodedBucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3465,6 +3736,22 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         s3UsePathStyle = try c.decodeIfPresent(Bool.self, forKey: .s3UsePathStyle) ?? false
         let decodedTokenKey = try c.decodeIfPresent(String.self, forKey: .s3SessionTokenKeychainKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
         s3SessionTokenKeychainKey = (decodedTokenKey?.isEmpty == false) ? decodedTokenKey : nil
+        if let decodedFTPTLSMode = try c.decodeIfPresent(FTPTLSMode.self, forKey: .ftpTLSMode) {
+            ftpTLSMode = decodedFTPTLSMode
+            if kind == .ftp {
+                useTLS = decodedFTPTLSMode.usesTLS
+            }
+        } else {
+            ftpTLSMode = Self.legacyFTPTLSMode(useTLS: useTLS, port: port)
+        }
+        ftpDataMode = try c.decodeIfPresent(FTPDataMode.self, forKey: .ftpDataMode) ?? .passive
+        ftpTransferType = try c.decodeIfPresent(FTPTransferType.self, forKey: .ftpTransferType) ?? .binary
+        if let decodedASCIIExtensions = try c.decodeIfPresent([String].self, forKey: .ftpASCIIExtensions) {
+            ftpASCIIExtensions = Self.normalizeFTPASCIIExtensions(decodedASCIIExtensions)
+        } else {
+            ftpASCIIExtensions = Self.defaultFTPASCIIExtensions
+        }
+        ftpCharacterEncoding = try c.decodeIfPresent(FTPCharacterEncoding.self, forKey: .ftpCharacterEncoding) ?? .utf8
     }
 
     public var displayURL: String {
@@ -3479,7 +3766,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         case .smb:
             return "smb://\(host)\(basePath)"
         case .ftp:
-            let scheme = useTLS ? "ftps" : "ftp"
+            let scheme = ftpTLSMode.usesTLS ? "ftps" : "ftp"
             return "\(scheme)://\(host):\(port)\(basePath)"
         case .s3:
             if let bucket = s3Bucket, !bucket.isEmpty {

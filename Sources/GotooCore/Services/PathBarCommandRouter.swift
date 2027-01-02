@@ -10,6 +10,46 @@ public enum PathBarCommandRoute: Equatable, Sendable {
     case error(message: String)
 }
 
+/// Ranked live command suggestion surfaced in the inline path-bar suggestion popover.
+public struct PathBarCommandSuggestion: Identifiable, Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case terminal
+        case builtInEditor(appPath: String)
+        case quickLaunch(QuickLaunchItem)
+    }
+
+    public let id: String
+    public let command: String
+    public let displayName: String
+    public let subtitle: String
+    public let symbolName: String
+    public let badge: String
+    public let score: Int
+    public let kind: Kind
+
+    public var completionText: String { command }
+
+    public init(
+        id: String,
+        command: String,
+        displayName: String,
+        subtitle: String,
+        symbolName: String,
+        badge: String,
+        score: Int,
+        kind: Kind
+    ) {
+        self.id = id
+        self.command = command
+        self.displayName = displayName
+        self.subtitle = subtitle
+        self.symbolName = symbolName
+        self.badge = badge
+        self.score = score
+        self.kind = kind
+    }
+}
+
 /// Shared path-bar command parser, router, and command-prefix Tab completion helper
 /// used by both `StatusBarPathView` and `PathBarView`.
 public enum PathBarCommandRouter {
@@ -227,6 +267,129 @@ public enum PathBarCommandRouter {
         if builtInEditors.contains(where: { $0.command == lower }) { return true }
         return quickLaunchItems.contains { item in
             item.isEnabled && item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
+        }
+    }
+
+    /// Ranks built-in commands (`terminal`, `code`, `cursor`, `zed`, `xed`, `subl`) and enabled
+    /// `QuickLaunchItem` entries against the current inline path-bar input.
+    ///
+    /// Returns an empty list for non-local locations, explicit path expressions, or inputs containing
+    /// path separators or whitespace.
+    public static func suggestCommands(
+        matching rawInput: String,
+        isLocalLocation: Bool = true,
+        installedEditors: [(name: String, path: String)]? = nil,
+        customEditorPath: String? = nil,
+        quickLaunchItems: [QuickLaunchItem] = [],
+        limit: Int = 6
+    ) -> [PathBarCommandSuggestion] {
+        guard isLocalLocation else { return [] }
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            !isExplicitPathExpression(trimmed),
+            !trimmed.contains("/"),
+            !trimmed.contains(where: \.isWhitespace)
+        else {
+            return []
+        }
+
+        let commandBadge = GotooL10n.text("pathBar.suggestion.commandBadge", defaultValue: "Command")
+        let terminalDisplayName = GotooL10n.text("pathBar.suggestion.terminalName", defaultValue: "Terminal")
+        let terminalSubtitle = GotooL10n.text(
+            "pathBar.suggestion.openTerminalSubtitle",
+            defaultValue: "Open terminal in current folder"
+        )
+        let openInAppFormat = GotooL10n.text(
+            "pathBar.suggestion.openInAppFormat",
+            defaultValue: "Open current folder in %@"
+        )
+
+        var suggestions: [PathBarCommandSuggestion] = []
+        var seenCommands: Set<String> = []
+
+        if let terminalScore = bestCommandScore(query: trimmed, command: "terminal", displayName: terminalDisplayName) {
+            seenCommands.insert("terminal")
+            suggestions.append(
+                PathBarCommandSuggestion(
+                    id: "cmd:terminal",
+                    command: "terminal",
+                    displayName: terminalDisplayName,
+                    subtitle: terminalSubtitle,
+                    symbolName: "terminal",
+                    badge: commandBadge,
+                    score: terminalScore,
+                    kind: .terminal
+                )
+            )
+        }
+
+        let editors = installedEditors ?? QuickLaunchService.detectInstalledEditors(including: customEditorPath)
+        for spec in builtInEditors {
+            guard let matched = matchInstalledEditor(spec: spec, installedEditors: editors) else { continue }
+            guard let score = bestCommandScore(query: trimmed, command: spec.command, displayName: matched.name) else {
+                continue
+            }
+            seenCommands.insert(spec.command.lowercased())
+            suggestions.append(
+                PathBarCommandSuggestion(
+                    id: "cmd:editor:\(spec.command)",
+                    command: spec.command,
+                    displayName: matched.name,
+                    subtitle: String(format: openInAppFormat, matched.name),
+                    symbolName: "chevron.left.forwardslash.chevron.right",
+                    badge: commandBadge,
+                    score: score,
+                    kind: .builtInEditor(appPath: matched.path)
+                )
+            )
+        }
+
+        for item in quickLaunchItems where item.isEnabled {
+            let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { continue }
+            let lowerName = trimmedName.lowercased()
+            guard !seenCommands.contains(lowerName) else { continue }
+            guard let score = PathCompletionEngine.rankScore(query: trimmed, candidateName: trimmedName) else {
+                continue
+            }
+            seenCommands.insert(lowerName)
+            let symbol = item.symbolName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "bolt.fill" : item.symbolName
+            suggestions.append(
+                PathBarCommandSuggestion(
+                    id: "cmd:quick:\(item.id.uuidString)",
+                    command: trimmedName,
+                    displayName: trimmedName,
+                    subtitle: String(format: openInAppFormat, trimmedName),
+                    symbolName: symbol,
+                    badge: commandBadge,
+                    score: score,
+                    kind: .quickLaunch(item)
+                )
+            )
+        }
+
+        suggestions.sort { lhs, rhs in
+            if lhs.score != rhs.score {
+                return lhs.score > rhs.score
+            }
+            return lhs.command.localizedStandardCompare(rhs.command) == .orderedAscending
+        }
+
+        return Array(suggestions.prefix(max(1, limit)))
+    }
+
+    private static func bestCommandScore(query: String, command: String, displayName: String) -> Int? {
+        let cmdScore = PathCompletionEngine.rankScore(query: query, candidateName: command)
+        let nameScore = PathCompletionEngine.rankScore(query: query, candidateName: displayName)
+        switch (cmdScore, nameScore) {
+        case (let c?, let n?):
+            return max(c + 20, n)
+        case (let c?, nil):
+            return c + 20
+        case (nil, let n?):
+            return n
+        case (nil, nil):
+            return nil
         }
     }
 

@@ -48,7 +48,6 @@
     "Sources/GotooCore/Services/SearchService.swift": 31,
     "Sources/GotooCore/Services/SettingsStore.swift": 33,
     "Sources/GotooCore/Services/StashSmartClassifierService.swift": 86,
-    "Sources/GotooCore/Services/SystemIntegrationService.swift": 2,
     "Sources/GotooCore/Services/TabDragAndWindowManager.swift": 5,
     "Sources/GotooCore/Services/TailscaleEmbeddedManager.swift": 18,
     "Sources/GotooCore/Services/TailscaleService.swift": 24,

@@ -52,6 +52,7 @@ internal enum RemoteUploadPipelineExecutor {
                 ) -> OpResult
             )?
         var uploadSFTP: (@Sendable (URL, String, Bool, Int64, @escaping ProgressCallback) -> OpResult)?
+        var planWebDAVTarget: (@Sendable (URL, String, [TransferSkipRule]) -> Result<LocalDirectoryUploadPlanner.UploadPlan, FileOpError>)?
     }
 
     internal static func prepareSFTPUpload(
@@ -184,31 +185,55 @@ internal enum RemoteUploadPipelineExecutor {
         }
 
         private func executeWebDAV(skipRules: [TransferSkipRule]) async -> OpResult {
-            var directoriesToCreate: [String] = []
-            var seenDirectories: Set<String> = []
-            var uploadItems: [NetworkService.WebDAVUploadItem] = []
-
-            for target in targets {
-                if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
-                    localURL: target.localURL, remoteRootPath: target.remoteTarget, skipRules: skipRules
-                ) {
-                    if plan.skippedCount > 0 { taskItem.incrementSkippedCount(by: plan.skippedCount) }
-                    for dir in plan.directories where seenDirectories.insert(dir).inserted { directoriesToCreate.append(dir) }
-                    uploadItems.append(
-                        contentsOf: plan.files.map { NetworkService.WebDAVUploadItem(localURL: $0.localURL, remotePath: $0.remotePath, byteSize: $0.size) }
-                    )
-                } else {
-                    uploadItems.append(NetworkService.WebDAVUploadItem(localURL: target.localURL, remotePath: target.remoteTarget))
-                }
+            struct WebDAVScanResult: Sendable {
+                let directories: [String]
+                let items: [NetworkService.WebDAVUploadItem]
+                let skippedCount: Int
             }
 
-            if !directoriesToCreate.isEmpty {
+            let planTarget = hooks?.planWebDAVTarget
+            let scan = await BlockingIOExecutor.run {
+                var directoriesToCreate: [String] = []
+                var seenDirectories: Set<String> = []
+                var uploadItems: [NetworkService.WebDAVUploadItem] = []
+                var skippedCount = 0
+
+                for target in targets {
+                    let planResult =
+                        planTarget?(target.localURL, target.remoteTarget, skipRules)
+                        ?? LocalDirectoryUploadPlanner.plan(
+                            localURL: target.localURL, remoteRootPath: target.remoteTarget, skipRules: skipRules
+                        )
+                    if case .success(let plan) = planResult {
+                        skippedCount += plan.skippedCount
+                        for dir in plan.directories where seenDirectories.insert(dir).inserted {
+                            directoriesToCreate.append(dir)
+                        }
+                        uploadItems.append(
+                            contentsOf: plan.files.map {
+                                NetworkService.WebDAVUploadItem(localURL: $0.localURL, remotePath: $0.remotePath, byteSize: $0.size)
+                            }
+                        )
+                    } else {
+                        uploadItems.append(NetworkService.WebDAVUploadItem(localURL: target.localURL, remotePath: target.remoteTarget))
+                    }
+                }
+                return WebDAVScanResult(
+                    directories: directoriesToCreate,
+                    items: uploadItems,
+                    skippedCount: skippedCount
+                )
+            }
+
+            if scan.skippedCount > 0 { taskItem.incrementSkippedCount(by: scan.skippedCount) }
+
+            if !scan.directories.isEmpty {
                 let mkRes: OpResult
                 if let hook = hooks?.createWebDAVDirectories {
-                    mkRes = await hook(directoriesToCreate, options.webDAVMaxConcurrency, options.webDAVSessionPool)
+                    mkRes = await hook(scan.directories, options.webDAVMaxConcurrency, options.webDAVSessionPool)
                 } else {
                     mkRes = await NetworkService.createWebDAVDirectoriesBatch(
-                        remotePaths: directoriesToCreate, config: config, password: password, tailscaleRoute: tailscaleRoute,
+                        remotePaths: scan.directories, config: config, password: password, tailscaleRoute: tailscaleRoute,
                         allowExisting: true, maxConcurrency: options.webDAVMaxConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool
                     )
                 }
@@ -217,15 +242,15 @@ internal enum RemoteUploadPipelineExecutor {
 
             let uploadRes: OpResult
             if let hook = hooks?.uploadWebDAVBatch {
-                uploadRes = await hook(uploadItems, options.webDAVMaxConcurrency, options.webDAVSessionPool, onProgress)
+                uploadRes = await hook(scan.items, options.webDAVMaxConcurrency, options.webDAVSessionPool, onProgress)
             } else {
                 uploadRes = await NetworkService.uploadWebDAVBatch(
-                    items: uploadItems, config: config, password: password, tailscaleRoute: tailscaleRoute,
+                    items: scan.items, config: config, password: password, tailscaleRoute: tailscaleRoute,
                     maxConcurrency: options.webDAVMaxConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool, onProgress: onProgress
                 )
             }
             guard case .success = uploadRes else { return uploadRes }
-            let verifyItems = uploadItems.map {
+            let verifyItems = scan.items.map {
                 TransferChecksumVerifier.VerificationItem(localURL: $0.localURL, remotePath: $0.remotePath, byteCount: $0.byteSize)
             }
             return await verifyUploadedItems(verifyItems)

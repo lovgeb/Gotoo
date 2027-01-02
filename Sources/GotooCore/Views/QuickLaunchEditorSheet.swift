@@ -1,9 +1,19 @@
 import AppKit
 import Foundation
 
+/// Flipped container view used as the document view inside `QuickLaunchEditorSheetController`'s form scroll view.
+@MainActor
+private final class QuickLaunchFlippedFormView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// Themed sheet editor for editing a `QuickLaunchItem`, including execution mode, refresh behavior, and hotkey recording.
 @MainActor
-public final class QuickLaunchEditorSheetController: GotooAccessibleWindowController, NSWindowDelegate {
+public final class QuickLaunchEditorSheetController: GotooAccessibleWindowController,
+    NSWindowDelegate,
+    GotooThemeable,
+    TextScaleResponsive
+{
 
     public let nameField = GotooCapsuleTextField(frame: .zero)
     public let kindSegment: GotooSegmentedPill
@@ -17,7 +27,13 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
     public let cancelButton: GotooPillButton
     public let saveButton: GotooPillButton
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var resultItem: QuickLaunchItem?
+
+    internal var visibleScreenFrameOverrideForTesting: NSRect?
+    internal var formScrollViewForTesting: NSScrollView { formScrollView }
+    internal var shortcutLabelForTesting: NSTextField { shortcutLabel }
+    internal var refreshLabelForTesting: NSTextField { refreshLabel }
 
     private let existingItem: QuickLaunchItem
     private let allQuickLaunchItems: [QuickLaunchItem]
@@ -31,6 +47,19 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
     private let executionModes: [QuickLaunchExecutionMode] = QuickLaunchExecutionMode.allCases
 
+    private let headingLabel: NSTextField
+    private let nameLabel: NSTextField
+    private let kindLabel: NSTextField
+    private let targetLabel: NSTextField
+    private let argsLabel: NSTextField
+    private let varsHintLabel: NSTextField
+    private let modeLabel: NSTextField
+    private let refreshLabel: NSTextField
+    private let shortcutLabel: NSTextField
+    private let formScrollView = NSScrollView(frame: .zero)
+    private let formDocumentView = QuickLaunchFlippedFormView(frame: .zero)
+    private let footerDivider = HairlineView(frame: .zero)
+
     public init(existing: QuickLaunchItem, allQuickLaunchItems: [QuickLaunchItem]) {
         self.existingItem = existing
         self.allQuickLaunchItems = allQuickLaunchItems
@@ -38,6 +67,48 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         self.selectedExecutionMode = existing.executionMode
         self.refreshPanesOnExit = existing.refreshPanesOnExit
         self.recordedShortcut = existing.shortcut
+
+        let winTitle = GotooL10n.text("prefs.quickLaunch.editor.title", defaultValue: "Edit Quick Launch Item")
+        self.headingLabel = NSTextField.gotooOpticallyCenteredLabel(
+            winTitle,
+            font: DesignTokens.fontTitle(14)
+        )
+        self.nameLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("prefs.quickLaunch.editor.fieldName", defaultValue: "Name"),
+            font: DesignTokens.fontSmall(11.5)
+        )
+        self.kindLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("prefs.quickLaunch.editor.fieldKind", defaultValue: "Type"),
+            font: DesignTokens.fontSmall(11.5)
+        )
+        self.targetLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("prefs.quickLaunch.editor.fieldTarget", defaultValue: "Command or Application Path"),
+            font: DesignTokens.fontSmall(11.5)
+        )
+        self.argsLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("prefs.quickLaunch.editor.fieldArguments", defaultValue: "Arguments (Optional)"),
+            font: DesignTokens.fontSmall(11.5)
+        )
+        self.varsHintLabel = NSTextField(
+            wrappingLabelWithString: String(
+                format: GotooL10n.text("prefs.quickLaunch.editor.variablesHint", defaultValue: "Macros: %@"),
+                QuickLaunchService.supportedVariablesSummary
+            )
+        )
+        self.modeLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("prefs.quickLaunch.editor.fieldExecutionMode", defaultValue: "Shell Execution Mode"),
+            font: DesignTokens.fontSmall(11.5)
+        )
+        self.refreshLabel = NSTextField(
+            wrappingLabelWithString: GotooL10n.text(
+                "prefs.quickLaunch.editor.refreshPanesOnExit",
+                defaultValue: "Refresh affected local panes after command exits"
+            )
+        )
+        self.shortcutLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("prefs.quickLaunch.editor.fieldShortcut", defaultValue: "Keyboard Shortcut"),
+            font: DesignTokens.fontSmall(11.5)
+        )
 
         self.kindSegment = GotooSegmentedPill(titles: [
             QuickLaunchKind.shellCommand.localizedTitle,
@@ -59,23 +130,25 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             style: .accent
         )
 
-        let winTitle = GotooL10n.text("prefs.quickLaunch.editor.title", defaultValue: "Edit Quick Launch Item")
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 472),
-            styleMask: [.titled],
+            styleMask: [.titled, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.minSize = NSSize(width: 440, height: 340)
         win.title = winTitle
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
-        buildUI(sheetTitle: winTitle)
+        buildUI()
+        registerForThemeUpdates()
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func buildUI(sheetTitle: String) {
+    private func buildUI() {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
         win.appearance = theme.appearance
@@ -84,36 +157,19 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let pad: CGFloat = 20
-        let contentW = content.bounds.width - pad * 2
-        var topY = content.bounds.height - 20
+        content.addSubview(headingLabel)
 
-        let heading = NSTextField.gotooOpticallyCenteredLabel(
-            sheetTitle,
-            font: DesignTokens.fontTitle(14),
-            textColor: theme.inkPrimary
-        )
-        heading.frame = NSRect(x: pad, y: topY - 22, width: contentW, height: 22)
-        content.addSubview(heading)
-        topY -= 34
+        formScrollView.drawsBackground = false
+        formScrollView.borderType = .noBorder
+        formScrollView.hasVerticalScroller = true
+        formScrollView.hasHorizontalScroller = false
+        formScrollView.autohidesScrollers = true
+        formScrollView.documentView = formDocumentView
+        content.addSubview(formScrollView)
 
         // Row 1: Name + Kind
-        let kindW: CGFloat = 176
-        let nameW = contentW - kindW - 10
-        let nameLbl = makeFieldLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.fieldName", defaultValue: "Name"),
-            frame: NSRect(x: pad, y: topY - 16, width: nameW, height: 16),
-            theme: theme
-        )
-        content.addSubview(nameLbl)
-
-        let kindLbl = makeFieldLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.fieldKind", defaultValue: "Type"),
-            frame: NSRect(x: pad + nameW + 10, y: topY - 16, width: kindW, height: 16),
-            theme: theme
-        )
-        content.addSubview(kindLbl)
-        topY -= 20
+        formDocumentView.addSubview(nameLabel)
+        formDocumentView.addSubview(kindLabel)
 
         nameField.stringValue = existingItem.name
         nameField.placeholderString = GotooL10n.text(
@@ -121,31 +177,21 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             defaultValue: "Display name, e.g. Git Status / Preview Script"
         )
         nameField.font = DesignTokens.fontBody(13)
-        nameField.frame = NSRect(x: pad, y: topY - 28, width: nameW, height: 28)
-        nameField.applyTheme()
         nameField.onTextChanged = { [weak self] _ in self?.updateSaveEnabled() }
-        GotooAccessibilityHelpers.associateLabel(nameLbl, with: nameField, fallbackLabel: nameLbl.stringValue)
-        content.addSubview(nameField)
+        GotooAccessibilityHelpers.associateLabel(nameLabel, with: nameField, fallbackLabel: nameLabel.stringValue)
+        formDocumentView.addSubview(nameField)
 
         kindSegment.selectedIndex = (selectedKind == .application) ? 1 : 0
-        kindSegment.frame = NSRect(x: pad + nameW + 10, y: topY - 28, width: kindW, height: 28)
-        kindSegment.setAccessibilityLabel(kindLbl.stringValue)
+        GotooAccessibilityHelpers.associateLabel(kindLabel, with: kindSegment, fallbackLabel: kindLabel.stringValue)
         kindSegment.onSelect = { [weak self] idx in
             guard let self else { return }
             self.selectedKind = (idx == 1) ? .application : .shellCommand
             self.updateShellControlsEnabled()
         }
-        content.addSubview(kindSegment)
-        topY -= 40
+        formDocumentView.addSubview(kindSegment)
 
         // Row 2: Target
-        let targetLbl = makeFieldLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.fieldTarget", defaultValue: "Command or Application Path"),
-            frame: NSRect(x: pad, y: topY - 16, width: contentW, height: 16),
-            theme: theme
-        )
-        content.addSubview(targetLbl)
-        topY -= 20
+        formDocumentView.addSubview(targetLabel)
 
         targetField.stringValue = existingItem.target
         targetField.placeholderString = GotooL10n.text(
@@ -153,21 +199,12 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             defaultValue: "Command or app path, e.g. open -a Fork $folder"
         )
         targetField.font = DesignTokens.fontMonoDigits(12)
-        targetField.frame = NSRect(x: pad, y: topY - 28, width: contentW, height: 28)
-        targetField.applyTheme()
         targetField.onTextChanged = { [weak self] _ in self?.updateSaveEnabled() }
-        GotooAccessibilityHelpers.associateLabel(targetLbl, with: targetField, fallbackLabel: targetLbl.stringValue)
-        content.addSubview(targetField)
-        topY -= 40
+        GotooAccessibilityHelpers.associateLabel(targetLabel, with: targetField, fallbackLabel: targetLabel.stringValue)
+        formDocumentView.addSubview(targetField)
 
-        // Row 3: Arguments
-        let argsLbl = makeFieldLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.fieldArguments", defaultValue: "Arguments (Optional)"),
-            frame: NSRect(x: pad, y: topY - 16, width: contentW, height: 16),
-            theme: theme
-        )
-        content.addSubview(argsLbl)
-        topY -= 20
+        // Row 3: Arguments + Macros Hint
+        formDocumentView.addSubview(argsLabel)
 
         argumentsField.stringValue = existingItem.arguments
         argumentsField.placeholderString = GotooL10n.text(
@@ -175,111 +212,70 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             defaultValue: "e.g. -av --progress $files $target_folder"
         )
         argumentsField.font = DesignTokens.fontMonoDigits(12)
-        argumentsField.frame = NSRect(x: pad, y: topY - 28, width: contentW, height: 28)
-        argumentsField.applyTheme()
-        GotooAccessibilityHelpers.associateLabel(argsLbl, with: argumentsField, fallbackLabel: argsLbl.stringValue)
-        content.addSubview(argumentsField)
-        topY -= 34
+        GotooAccessibilityHelpers.associateLabel(argsLabel, with: argumentsField, fallbackLabel: argsLabel.stringValue)
+        formDocumentView.addSubview(argumentsField)
 
-        let varsHint = NSTextField(
-            wrappingLabelWithString: String(
-                format: GotooL10n.text("prefs.quickLaunch.editor.variablesHint", defaultValue: "Macros: %@"),
-                QuickLaunchService.supportedVariablesSummary
-            )
-        )
-        varsHint.font = DesignTokens.fontSmall(10.5)
-        varsHint.textColor = theme.inkTertiary
-        varsHint.frame = NSRect(x: pad, y: topY - 28, width: contentW, height: 28)
-        content.addSubview(varsHint)
-        topY -= 36
+        varsHintLabel.font = DesignTokens.fontSmall(10.5)
+        varsHintLabel.maximumNumberOfLines = 0
+        formDocumentView.addSubview(varsHintLabel)
 
         // Row 4: Execution Mode
-        let modeLbl = makeFieldLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.fieldExecutionMode", defaultValue: "Shell Execution Mode"),
-            frame: NSRect(x: pad, y: topY - 16, width: contentW, height: 16),
-            theme: theme
-        )
-        content.addSubview(modeLbl)
-        topY -= 20
+        formDocumentView.addSubview(modeLabel)
 
         let modeTitles = executionModes.map(\.localizedTitle)
         let modeIndex = executionModes.firstIndex(of: selectedExecutionMode) ?? 0
         executionModePopUp.setItems(modeTitles, selectedIndex: modeIndex)
-        executionModePopUp.frame = NSRect(x: pad, y: topY - 28, width: contentW, height: 28)
-        executionModePopUp.setAccessibilityLabel(modeLbl.stringValue)
+        GotooAccessibilityHelpers.associateLabel(modeLabel, with: executionModePopUp, fallbackLabel: modeLabel.stringValue)
         executionModePopUp.onSelect = { [weak self] idx, _ in
             guard let self, let mode = self.executionModes[safe: idx] else { return }
             self.selectedExecutionMode = mode
         }
-        content.addSubview(executionModePopUp)
-        topY -= 40
+        formDocumentView.addSubview(executionModePopUp)
 
         // Row 5: Refresh panes on exit toggle
-        let refreshRowH: CGFloat = 26
-        let refreshLbl = NSTextField.gotooOpticallyCenteredLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.refreshPanesOnExit", defaultValue: "Refresh affected local panes after command exits"),
-            font: DesignTokens.fontBody(12.5),
-            textColor: theme.inkPrimary
-        )
-        refreshLbl.frame = NSRect(x: pad, y: topY - refreshRowH, width: contentW - 46, height: refreshRowH)
-        content.addSubview(refreshLbl)
+        refreshLabel.font = DesignTokens.fontBody(12.5)
+        refreshLabel.maximumNumberOfLines = 0
+        formDocumentView.addSubview(refreshLabel)
 
-        refreshToggle.frame = NSRect(x: content.bounds.width - pad - 36, y: topY - refreshRowH + 3, width: 36, height: 20)
-        refreshToggle.setAccessibilityLabel(refreshLbl.stringValue)
+        GotooAccessibilityHelpers.associateLabel(refreshLabel, with: refreshToggle, fallbackLabel: refreshLabel.stringValue)
         refreshToggle.onToggle = { [weak self] on in
             self?.refreshPanesOnExit = on
         }
-        content.addSubview(refreshToggle)
-        topY -= 38
+        formDocumentView.addSubview(refreshToggle)
 
         // Row 6: Shortcut recorder
-        let shortcutLbl = makeFieldLabel(
-            GotooL10n.text("prefs.quickLaunch.editor.fieldShortcut", defaultValue: "Keyboard Shortcut"),
-            frame: NSRect(x: pad, y: topY - 16, width: contentW, height: 16),
-            theme: theme
-        )
-        content.addSubview(shortcutLbl)
-        topY -= 20
+        formDocumentView.addSubview(shortcutLabel)
 
-        let clearW: CGFloat = 68
-        let recordW = contentW - clearW - 8
-        shortcutButton.frame = NSRect(x: pad, y: topY - 28, width: recordW, height: 28)
         shortcutButton.target = self
         shortcutButton.action = #selector(toggleShortcutRecording)
-        shortcutButton.setAccessibilityLabel(shortcutLbl.stringValue)
-        content.addSubview(shortcutButton)
+        shortcutButton.setAccessibilityTitleUIElement(shortcutLabel)
+        formDocumentView.addSubview(shortcutButton)
 
-        clearShortcutButton.frame = NSRect(x: pad + recordW + 8, y: topY - 28, width: clearW, height: 28)
         clearShortcutButton.target = self
         clearShortcutButton.action = #selector(clearShortcutAction)
-        content.addSubview(clearShortcutButton)
-        topY -= 34
+        formDocumentView.addSubview(clearShortcutButton)
 
         conflictLabel.font = DesignTokens.fontSmall(11)
-        conflictLabel.textColor = theme.danger
-        conflictLabel.frame = NSRect(x: pad, y: topY - 28, width: contentW, height: 28)
+        conflictLabel.maximumNumberOfLines = 0
         conflictLabel.isHidden = true
-        content.addSubview(conflictLabel)
+        formDocumentView.addSubview(conflictLabel)
 
-        // Footer buttons
-        saveButton.target = self
-        saveButton.action = #selector(saveAction)
-        saveButton.keyEquivalent = "\r"
-        let saveW = max(84, ceil(saveButton.intrinsicContentSize.width) + 12)
-        saveButton.frame = NSRect(x: content.bounds.width - pad - saveW, y: 18, width: saveW, height: 28)
-        content.addSubview(saveButton)
+        // Footer divider & buttons (left-to-right visual focus order: Cancel -> Save)
+        content.addSubview(footerDivider)
 
         cancelButton.target = self
         cancelButton.action = #selector(cancelAction)
         cancelButton.keyEquivalent = "\u{1b}"
-        let cancelW = max(76, ceil(cancelButton.intrinsicContentSize.width) + 12)
-        cancelButton.frame = NSRect(x: saveButton.frame.minX - 10 - cancelW, y: 18, width: cancelW, height: 28)
         content.addSubview(cancelButton)
 
-        refreshShortcutButtonState()
-        updateShellControlsEnabled()
-        updateSaveEnabled()
-        rebuildKeyViewLoop()
+        saveButton.target = self
+        saveButton.action = #selector(saveAction)
+        saveButton.keyEquivalent = "\r"
+        content.addSubview(saveButton)
+
+        refreshShortcutButtonState(rebuildLoop: false)
+        updateShellControlsEnabled(rebuildLoop: false)
+        updateSaveEnabled(rebuildLoop: false)
 
         DispatchQueue.main.async { [weak self] in
             guard let self, let win = self.window else { return }
@@ -287,67 +283,415 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         }
     }
 
-    private func makeFieldLabel(_ text: String, frame: NSRect, theme: ResolvedTheme) -> NSTextField {
-        let lbl = NSTextField.gotooOpticallyCenteredLabel(
-            text,
-            font: DesignTokens.fontSmall(11.5),
-            textColor: theme.inkSecondary
-        )
-        lbl.frame = frame
-        return lbl
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        headingLabel.textColor = theme.inkPrimary
+        nameLabel.textColor = theme.inkSecondary
+        kindLabel.textColor = theme.inkSecondary
+        targetLabel.textColor = theme.inkSecondary
+        argsLabel.textColor = theme.inkSecondary
+        varsHintLabel.textColor = theme.inkTertiary
+        modeLabel.textColor = theme.inkSecondary
+        refreshLabel.textColor = theme.inkPrimary
+        shortcutLabel.textColor = theme.inkSecondary
+        conflictLabel.textColor = theme.danger
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+
+        nameField.applyTheme()
+        targetField.applyTheme()
+        argumentsField.applyTheme()
+        kindSegment.applyTheme()
+        executionModePopUp.applyTheme()
+        refreshToggle.applyTheme()
+        shortcutButton.applyTheme()
+        clearShortcutButton.applyTheme()
+        cancelButton.applyTheme()
+        saveButton.applyTheme()
+
+        applyTextScale()
+        window?.contentView?.subviews.forEach { $0.needsDisplay = true }
     }
 
-    private func updateShellControlsEnabled() {
+    public func applyTextScale() {
+        headingLabel.font = DesignTokens.fontTitle(14)
+        let fieldLabelFont = DesignTokens.fontSmall(11.5)
+        nameLabel.font = fieldLabelFont
+        kindLabel.font = fieldLabelFont
+        targetLabel.font = fieldLabelFont
+        argsLabel.font = fieldLabelFont
+        modeLabel.font = fieldLabelFont
+        shortcutLabel.font = fieldLabelFont
+        varsHintLabel.font = DesignTokens.fontSmall(10.5)
+        refreshLabel.font = DesignTokens.fontBody(12.5)
+        conflictLabel.font = DesignTokens.fontSmall(11)
+
+        nameField.font = DesignTokens.fontBody(13)
+        nameField.applyTextScale()
+        targetField.font = DesignTokens.fontMonoDigits(12)
+        targetField.applyTextScale()
+        argumentsField.font = DesignTokens.fontMonoDigits(12)
+        argumentsField.applyTextScale()
+        kindSegment.applyTextScale()
+        executionModePopUp.applyTextScale()
+
+        let buttonFont = DesignTokens.fontBody(12.5)
+        shortcutButton.font = buttonFont
+        clearShortcutButton.font = buttonFont
+        cancelButton.font = buttonFont
+        saveButton.font = buttonFont
+
+        layoutControls(resizeWindow: true)
+        rebuildKeyViewLoopPreservingFirstResponder()
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        layoutControls(resizeWindow: false)
+    }
+
+    private func layoutControls(resizeWindow: Bool) {
+        guard let win = window, let content = win.contentView else { return }
+
+        let pad: CGFloat = 20
+        let colGap = GotooScaledSheetLayout.rowSpacing(10)
+        let labelGap = GotooScaledSheetLayout.rowSpacing(4)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(12)
+        let smallGap = GotooScaledSheetLayout.rowSpacing(6)
+
+        let titleFont = headingLabel.font ?? DesignTokens.fontTitle(14)
+        let fieldLabelFont = nameLabel.font ?? DesignTokens.fontSmall(11.5)
+        let hintFont = varsHintLabel.font ?? DesignTokens.fontSmall(10.5)
+        let refreshFont = refreshLabel.font ?? DesignTokens.fontBody(12.5)
+        let conflictFont = conflictLabel.font ?? DesignTokens.fontSmall(11)
+
+        let headingH = GotooScaledSheetLayout.singleLineHeight(
+            for: titleFont,
+            minimum: GotooScaledSheetLayout.textHeight(22)
+        )
+        let fieldLblH = GotooScaledSheetLayout.singleLineHeight(
+            for: fieldLabelFont,
+            minimum: GotooScaledSheetLayout.textHeight(16)
+        )
+        let fieldH = max(GotooScaledSheetLayout.controlHeight(28), ceil(nameField.intrinsicContentSize.height))
+        let monoFieldH = max(fieldH, ceil(targetField.intrinsicContentSize.height))
+        let segH = max(fieldH, ceil(kindSegment.intrinsicContentSize.height))
+        let popH = max(fieldH, ceil(executionModePopUp.intrinsicContentSize.height))
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+
+        let toggleIntrinsic = refreshToggle.intrinsicContentSize
+        let toggleW = max(36, ceil(toggleIntrinsic.width))
+        let toggleH = max(DesignTokens.minPointerTarget, ceil(toggleIntrinsic.height))
+
+        let rawKindW = max(GotooScaledSheetLayout.textHeight(176), ceil(kindSegment.intrinsicContentSize.width))
+        let clearW = GotooScaledSheetLayout.buttonWidth(for: clearShortcutButton, minimum: 68, extraPadding: 12)
+        let saveW = GotooScaledSheetLayout.buttonWidth(for: saveButton, minimum: 84, extraPadding: 12)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelButton, minimum: 76, extraPadding: 12)
+
+        let headerTopPad: CGFloat = 16
+        let headerBottomPad = GotooScaledSheetLayout.rowSpacing(10)
+        let headerH = headerTopPad + headingH + headerBottomPad
+        let footerPadV: CGFloat = 14
+        let footerH = footerPadV + btnH + footerPadV
+
+        func computeDocHeight(for contentW: CGFloat) -> CGFloat {
+            let safeW = max(200, contentW)
+            var y: CGFloat = 4
+            // Row 1: Name + Kind
+            y += fieldLblH + labelGap + max(fieldH, segH) + rowGap
+            // Row 2: Target
+            y += fieldLblH + labelGap + monoFieldH + rowGap
+            // Row 3: Arguments + varsHint
+            y += fieldLblH + labelGap + monoFieldH + smallGap
+            let varsHintH = GotooScaledSheetLayout.wrappingTextHeight(
+                for: varsHintLabel.stringValue,
+                font: hintFont,
+                width: safeW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+            )
+            y += varsHintH + rowGap
+            // Row 4: Execution Mode
+            y += fieldLblH + labelGap + popH + rowGap
+            // Row 5: Refresh toggle
+            let refreshLblW = max(100, safeW - toggleW - colGap)
+            let refreshLblH = GotooScaledSheetLayout.wrappingTextHeight(
+                for: refreshLabel.stringValue,
+                font: refreshFont,
+                width: refreshLblW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: refreshFont, minimum: 18)
+            )
+            y += max(toggleH, refreshLblH) + rowGap
+            // Row 6: Shortcut recorder
+            y += fieldLblH + labelGap + btnH + smallGap
+            // Conflict label
+            if !conflictLabel.isHidden {
+                let conflictH = GotooScaledSheetLayout.wrappingTextHeight(
+                    for: conflictLabel.stringValue,
+                    font: conflictFont,
+                    width: safeW,
+                    minimum: GotooScaledSheetLayout.singleLineHeight(for: conflictFont, minimum: 16)
+                )
+                y += conflictH + smallGap
+            }
+            y += 8
+            return y
+        }
+
+        if resizeWindow {
+            let minNameW = GotooScaledSheetLayout.textHeight(200)
+            let minRecordW = GotooScaledSheetLayout.textHeight(220)
+            let desiredContentW = max(
+                GotooScaledSheetLayout.textHeight(520) - pad * 2,
+                max(minNameW + colGap + rawKindW, max(minRecordW + smallGap + clearW, cancelW + colGap + saveW))
+            )
+            let desiredW = desiredContentW + pad * 2
+            let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
+            let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+                desired: NSSize(width: desiredW, height: 472),
+                minSize: NSSize(width: 440, height: 340),
+                screenVisibleFrame: visibleFrame
+            )
+            let estimatedDocH = computeDocHeight(for: widthBounded.width - pad * 2)
+            let desiredH = max(472, headerH + estimatedDocH + footerH)
+            let bounded = GotooScaledSheetLayout.boundedSheetSize(
+                desired: NSSize(width: desiredW, height: desiredH),
+                minSize: NSSize(width: 440, height: 340),
+                screenVisibleFrame: visibleFrame
+            )
+            GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+        }
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+
+        // Pinned header
+        headingLabel.frame = NSRect(
+            x: pad,
+            y: height - headerTopPad - headingH,
+            width: max(120, width - pad * 2),
+            height: headingH
+        )
+
+        // Pinned footer
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: width, height: DesignTokens.strokeHairline)
+        saveButton.frame = NSRect(
+            x: width - pad - saveW,
+            y: footerPadV,
+            width: saveW,
+            height: btnH
+        )
+        cancelButton.frame = NSRect(
+            x: saveButton.frame.minX - colGap - cancelW,
+            y: footerPadV,
+            width: cancelW,
+            height: btnH
+        )
+
+        // Scrollable form body
+        let scrollH = max(100, height - headerH - footerH)
+        formScrollView.frame = NSRect(x: 0, y: footerH, width: width, height: scrollH)
+
+        let docW = max(240, formScrollView.contentSize.width)
+        let contentW = max(200, docW - pad * 2)
+        let kindW = min(rawKindW, max(120, contentW - 120 - colGap))
+        let nameW = max(120, contentW - kindW - colGap)
+
+        var y: CGFloat = 4
+
+        // Row 1: Name + Kind
+        nameLabel.frame = NSRect(x: pad, y: y, width: nameW, height: fieldLblH)
+        kindLabel.frame = NSRect(x: pad + nameW + colGap, y: y, width: kindW, height: fieldLblH)
+        y += fieldLblH + labelGap
+
+        let row1ControlH = max(fieldH, segH)
+        nameField.frame = NSRect(x: pad, y: y + floor((row1ControlH - fieldH) / 2), width: nameW, height: fieldH)
+        kindSegment.frame = NSRect(
+            x: pad + nameW + colGap,
+            y: y + floor((row1ControlH - segH) / 2),
+            width: kindW,
+            height: segH
+        )
+        y += row1ControlH + rowGap
+
+        // Row 2: Target
+        targetLabel.frame = NSRect(x: pad, y: y, width: contentW, height: fieldLblH)
+        y += fieldLblH + labelGap
+        targetField.frame = NSRect(x: pad, y: y, width: contentW, height: monoFieldH)
+        y += monoFieldH + rowGap
+
+        // Row 3: Arguments + Macros Hint
+        argsLabel.frame = NSRect(x: pad, y: y, width: contentW, height: fieldLblH)
+        y += fieldLblH + labelGap
+        argumentsField.frame = NSRect(x: pad, y: y, width: contentW, height: monoFieldH)
+        y += monoFieldH + smallGap
+
+        let varsHintH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: varsHintLabel.stringValue,
+            font: hintFont,
+            width: contentW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+        )
+        varsHintLabel.frame = NSRect(x: pad, y: y, width: contentW, height: varsHintH)
+        y += varsHintH + rowGap
+
+        // Row 4: Execution Mode
+        modeLabel.frame = NSRect(x: pad, y: y, width: contentW, height: fieldLblH)
+        y += fieldLblH + labelGap
+        executionModePopUp.frame = NSRect(x: pad, y: y, width: contentW, height: popH)
+        y += popH + rowGap
+
+        // Row 5: Refresh panes on exit toggle
+        let refreshLblW = max(100, contentW - toggleW - colGap)
+        let refreshLblH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: refreshLabel.stringValue,
+            font: refreshFont,
+            width: refreshLblW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: refreshFont, minimum: 18)
+        )
+        let refreshRowH = max(toggleH, refreshLblH)
+        refreshLabel.frame = NSRect(
+            x: pad,
+            y: y + floor((refreshRowH - refreshLblH) / 2),
+            width: refreshLblW,
+            height: refreshLblH
+        )
+        refreshToggle.frame = NSRect(
+            x: pad + contentW - toggleW,
+            y: y + floor((refreshRowH - toggleH) / 2),
+            width: toggleW,
+            height: toggleH
+        )
+        y += refreshRowH + rowGap
+
+        // Row 6: Shortcut recorder
+        shortcutLabel.frame = NSRect(x: pad, y: y, width: contentW, height: fieldLblH)
+        y += fieldLblH + labelGap
+
+        let fittedClearW = min(clearW, max(DesignTokens.minPointerTarget, contentW - 120 - smallGap))
+        let recordW = max(120, contentW - fittedClearW - smallGap)
+        shortcutButton.frame = NSRect(x: pad, y: y, width: recordW, height: btnH)
+        clearShortcutButton.frame = NSRect(x: pad + recordW + smallGap, y: y, width: fittedClearW, height: btnH)
+        y += btnH + smallGap
+
+        if !conflictLabel.isHidden {
+            let conflictH = GotooScaledSheetLayout.wrappingTextHeight(
+                for: conflictLabel.stringValue,
+                font: conflictFont,
+                width: contentW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: conflictFont, minimum: 16)
+            )
+            conflictLabel.frame = NSRect(x: pad, y: y, width: contentW, height: conflictH)
+            y += conflictH + smallGap
+        } else {
+            conflictLabel.frame = NSRect(x: pad, y: y, width: contentW, height: 0)
+        }
+
+        let finalDocH = max(y + 8, formScrollView.contentSize.height)
+        formDocumentView.frame = NSRect(x: 0, y: 0, width: docW, height: finalDocH)
+    }
+
+    private func updateShellControlsEnabled(rebuildLoop: Bool = true) {
         let isShell = (selectedKind == .shellCommand)
+        let changed = (executionModePopUp.isEnabled != isShell) || (refreshToggle.isEnabled != isShell)
         executionModePopUp.isEnabled = isShell
         executionModePopUp.alphaValue = isShell ? 1.0 : 0.45
         refreshToggle.isEnabled = isShell
         refreshToggle.alphaValue = isShell ? 1.0 : 0.45
+        if rebuildLoop && changed {
+            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: kindSegment)
+        }
     }
 
-    private func refreshShortcutButtonState() {
+    private func refreshShortcutButtonState(rebuildLoop: Bool = true) {
+        let stateSuffix: String
         if isRecordingShortcut {
-            shortcutButton.title = GotooL10n.text(
+            let prompt = GotooL10n.text(
                 "prefs.quickLaunch.editor.recordingShortcut",
                 defaultValue: "Press shortcut… (Esc to cancel, Delete to clear)"
             )
+            shortcutButton.title = prompt
             shortcutButton.style = .accent
+            stateSuffix = prompt
         } else if let shortcut = recordedShortcut, !shortcut.keyEquivalent.isEmpty {
             shortcutButton.title = shortcut.displayString
             shortcutButton.style = .neutral
+            stateSuffix = shortcut.displayString
         } else {
             shortcutButton.title = GotooL10n.text(
                 "prefs.quickLaunch.editor.recordShortcutPlaceholder",
                 defaultValue: "Click to Record Shortcut…"
             )
             shortcutButton.style = .neutral
+            stateSuffix = GotooL10n.text(
+                "prefs.quickLaunch.editor.a11y.shortcutNotAssigned",
+                defaultValue: "Not assigned"
+            )
         }
-        clearShortcutButton.isEnabled = recordedShortcut != nil && !isRecordingShortcut
+
+        shortcutButton.setAccessibilityTitleUIElement(shortcutLabel)
+        shortcutButton.setAccessibilityLabel(
+            GotooAccessibilityHelpers.stateAwareLabel(
+                baseLabel: shortcutLabel.stringValue,
+                stateSuffix: stateSuffix
+            )
+        )
+
+        let shouldEnableClear = recordedShortcut != nil && !isRecordingShortcut
+        let clearChanged = (clearShortcutButton.isEnabled != shouldEnableClear)
+        clearShortcutButton.isEnabled = shouldEnableClear
+        if rebuildLoop && clearChanged {
+            rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: shortcutButton)
+        }
     }
 
-    private func stopShortcutRecording() {
+    private func stopShortcutRecording(announceCancel: Bool = false) {
+        let wasRecording = isRecordingShortcut
         if let monitor = shortcutMonitor {
             NSEvent.removeMonitor(monitor)
             shortcutMonitor = nil
         }
         isRecordingShortcut = false
         refreshShortcutButtonState()
+        if announceCancel && wasRecording {
+            announcementService.announce(
+                GotooL10n.text(
+                    "prefs.quickLaunch.editor.a11y.recordingCancelled",
+                    defaultValue: "Shortcut recording cancelled."
+                ),
+                priority: .low,
+                channel: .quickLaunch,
+                element: window
+            )
+        }
     }
 
     @objc private func toggleShortcutRecording() {
         if isRecordingShortcut {
-            stopShortcutRecording()
+            stopShortcutRecording(announceCancel: true)
             return
         }
         conflictLabel.stringValue = ""
         conflictLabel.isHidden = true
+        layoutControls(resizeWindow: false)
         isRecordingShortcut = true
         refreshShortcutButtonState()
+
+        announcementService.announce(
+            GotooL10n.text(
+                "prefs.quickLaunch.editor.a11y.recordingStarted",
+                defaultValue: "Recording keyboard shortcut. Press a key combination, Escape to cancel, or Delete to clear."
+            ),
+            priority: .medium,
+            channel: .quickLaunch,
+            element: window
+        )
 
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.isRecordingShortcut else { return event }
             if event.keyCode == 53 {  // Esc cancels recording
-                self.stopShortcutRecording()
+                self.stopShortcutRecording(announceCancel: true)
                 return nil
             }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -355,17 +699,44 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
                 self.recordedShortcut = nil
                 self.conflictLabel.stringValue = ""
                 self.conflictLabel.isHidden = true
-                self.stopShortcutRecording()
+                self.layoutControls(resizeWindow: false)
+                self.stopShortcutRecording(announceCancel: false)
+                self.announceShortcutCleared()
                 return nil
             }
             guard let binding = KeyBinding.from(event: event) else {
-                NSSound.beep()
+                self.handleInvalidShortcutAttempt()
                 return nil
             }
-            self.stopShortcutRecording()
+            self.stopShortcutRecording(announceCancel: false)
             self.applyRecordedBinding(binding)
             return nil
         }
+    }
+
+    private func handleInvalidShortcutAttempt() {
+        NSSound.beep()
+        announcementService.announce(
+            GotooL10n.text(
+                "prefs.quickLaunch.editor.a11y.invalidShortcut",
+                defaultValue: "Invalid keyboard shortcut. Include a modifier key such as Command, Option, or Control."
+            ),
+            priority: .high,
+            channel: .quickLaunch,
+            element: window
+        )
+    }
+
+    private func announceShortcutCleared() {
+        announcementService.announce(
+            GotooL10n.text(
+                "prefs.quickLaunch.editor.a11y.shortcutCleared",
+                defaultValue: "Keyboard shortcut cleared."
+            ),
+            priority: .medium,
+            channel: .quickLaunch,
+            element: window
+        )
     }
 
     private func applyRecordedBinding(_ binding: KeyBinding) {
@@ -377,10 +748,11 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
             preset: settings.shortcutPreset,
             customShortcuts: settings.customShortcuts
         ) {
+            let message: String
             switch conflict {
             case .shortcutAction(let actionID):
                 let conflictTitle = ShortcutRegistry.descriptor(for: actionID).title
-                conflictLabel.stringValue = String(
+                message = String(
                     format: GotooL10n.text(
                         "prefs.quickLaunch.editor.conflictBuiltin",
                         defaultValue: "%@ is already assigned to \"%@\". Choose another shortcut."
@@ -388,10 +760,8 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
                     binding.displayString,
                     conflictTitle
                 )
-                conflictLabel.isHidden = false
-                NSSound.beep()
             case .quickLaunchItem(_, let otherName):
-                conflictLabel.stringValue = String(
+                message = String(
                     format: GotooL10n.text(
                         "prefs.quickLaunch.editor.conflictQuickLaunch",
                         defaultValue: "%@ is already assigned to Quick Launch item \"%@\". Choose another shortcut."
@@ -399,9 +769,17 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
                     binding.displayString,
                     otherName
                 )
-                conflictLabel.isHidden = false
-                NSSound.beep()
             }
+            conflictLabel.stringValue = message
+            conflictLabel.isHidden = false
+            layoutControls(resizeWindow: false)
+            NSSound.beep()
+            announcementService.announce(
+                message,
+                priority: .high,
+                channel: .quickLaunch,
+                element: window
+            )
             return
         }
 
@@ -409,37 +787,68 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
         conflictLabel.isHidden = true
         recordedShortcut = binding
         refreshShortcutButtonState()
+        layoutControls(resizeWindow: false)
+        announcementService.announce(
+            String(
+                format: GotooL10n.text(
+                    "prefs.quickLaunch.editor.a11y.shortcutAssigned",
+                    defaultValue: "Keyboard shortcut set to %@."
+                ),
+                binding.displayString
+            ),
+            priority: .medium,
+            channel: .quickLaunch,
+            element: window
+        )
     }
 
     @objc private func clearShortcutAction() {
-        stopShortcutRecording()
+        stopShortcutRecording(announceCancel: false)
         recordedShortcut = nil
         conflictLabel.stringValue = ""
         conflictLabel.isHidden = true
         refreshShortcutButtonState()
+        layoutControls(resizeWindow: false)
+        announceShortcutCleared()
+    }
+
+    internal func selectKindForTesting(_ kind: QuickLaunchKind) {
+        kindSegment.selectedIndex = (kind == .application) ? 1 : 0
+        selectedKind = kind
+        updateShellControlsEnabled()
+    }
+
+    internal func applyRecordedBindingForTesting(_ binding: KeyBinding) {
+        applyRecordedBinding(binding)
+    }
+
+    internal func handleInvalidShortcutForTesting() {
+        handleInvalidShortcutAttempt()
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
         nameField.textField
     }
 
-    private func updateSaveEnabled() {
+    private func updateSaveEnabled(rebuildLoop: Bool = true) {
         let hasName = !nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasTarget = !targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let shouldEnable = hasName && hasTarget
         if saveButton.isEnabled != shouldEnable {
             saveButton.isEnabled = shouldEnable
-            rebuildKeyViewLoop()
+            if rebuildLoop {
+                rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponder: cancelButton)
+            }
         }
     }
 
     public func windowWillClose(_ notification: Notification) {
-        stopShortcutRecording()
+        stopShortcutRecording(announceCancel: false)
     }
 
     public override func cancelOperation(_ sender: Any?) {
         if isRecordingShortcut {
-            stopShortcutRecording()
+            stopShortcutRecording(announceCancel: true)
             return
         }
         cancelAction()
@@ -447,7 +856,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
     @objc public func saveAction() {
         guard !didFinish else { return }
-        stopShortcutRecording()
+        stopShortcutRecording(announceCancel: false)
         let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTarget = targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, !trimmedTarget.isEmpty else { return }
@@ -479,7 +888,7 @@ public final class QuickLaunchEditorSheetController: GotooAccessibleWindowContro
 
     @objc public func cancelAction() {
         guard !didFinish else { return }
-        stopShortcutRecording()
+        stopShortcutRecording(announceCancel: false)
         didFinish = true
         resultItem = nil
         if let win = window {

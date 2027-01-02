@@ -120,7 +120,15 @@ public final class PeekWindowController: GotooAccessibleWindowController, NSWind
 
     public override func keyViewLoopRoots() -> [NSView] {
         guard let overlayView else { return [] }
-        return [overlayView]
+        return overlayView.keyViewLoopRootsForContainer
+    }
+
+    @discardableResult
+    public override func rebuildKeyViewLoop() -> [NSView] {
+        guard let overlayView else {
+            return super.rebuildKeyViewLoop()
+        }
+        return overlayView.rebuildKeyViewLoop()
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {

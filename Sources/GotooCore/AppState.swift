@@ -142,6 +142,7 @@ public final class AppState {
         case tailscale
         case pluginSettings
         case menuBarSettings
+        case spotlightSettings
         case profileSync
     }
 
@@ -340,6 +341,7 @@ public final class AppState {
     public var remoteServerHealth: [UUID: RemoteConnectionHealth] = [:]
     public var cloudAccountHealth: [UUID: RemoteConnectionHealth] = [:]
     internal var notificationServiceForTesting: NotificationService?
+    internal var spotlightCoordinatorForTesting: SpotlightIndexCoordinator?
     private var hasObservedInitialTailscaleSnapshot = false
     private var lastNotifiedTailscaleStateKey: String?
 
@@ -456,6 +458,7 @@ public final class AppState {
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, loaded.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, loaded.downloadBandwidthLimitKBps)
         TransferSkipRuleEngine.configureGlobal(enabled: loaded.transferSkipRulesEnabled, rules: loaded.transferSkipRules)
+        TransferMetadataPolicy.configureGlobal(loaded.transferMetadataPolicy)
         TaskQueue.shared.autoRetryMaxAttempts = max(0, min(10, loaded.autoRetryMaxAttempts))
         TaskQueue.shared.autoRetryBaseDelaySeconds = min(60.0, max(0.5, loaded.autoRetryBaseDelaySeconds))
         TransferChecksumVerifier.isGlobalVerificationEnabled = loaded.verifyTransferChecksums
@@ -1649,8 +1652,13 @@ public final class AppState {
         let prevProfileSyncFolderPath = settings.profileSyncFolderPath
         let prevBookmarks = settings.bookmarks
         let prevBookmarkCollections = settings.bookmarkCollections
+        let prevProjectHubs = settings.projectHubs
         let prevWorkspaces = settings.workspaces
         let prevSavedServers = settings.savedServers
+        let prevSpotlightWorkspaces = settings.spotlightIndexWorkspaces
+        let prevSpotlightProjectHubs = settings.spotlightIndexProjectHubs
+        let prevSpotlightBookmarkCollections = settings.spotlightIndexBookmarkCollections
+        let prevSpotlightSavedLinks = settings.spotlightIndexSavedLinks
         let prevAI = settings.ai
         mutate(&settings)
         let portableProfileChanged =
@@ -1663,6 +1671,7 @@ public final class AppState {
                 prevSavedServers: prevSavedServers
             )
         TransferSkipRuleEngine.configureGlobal(enabled: settings.transferSkipRulesEnabled, rules: settings.transferSkipRules)
+        TransferMetadataPolicy.configureGlobal(settings.transferMetadataPolicy)
         settings.toolbarActionIDs = ToolbarActionID.deduplicated(settings.toolbarActionIDs)
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = settings.sshPromptOnUnknownHostKey
         scheduleDeferredSettingsSave()
@@ -1688,6 +1697,16 @@ public final class AppState {
         {
             emit(.menuBarSettings)
         }
+        reconcileSpotlightMutations(
+            prevWorkspaces: prevWorkspaces,
+            prevProjectHubs: prevProjectHubs,
+            prevBookmarkCollections: prevBookmarkCollections,
+            prevBookmarks: prevBookmarks,
+            prevSpotlightWorkspaces: prevSpotlightWorkspaces,
+            prevSpotlightProjectHubs: prevSpotlightProjectHubs,
+            prevSpotlightBookmarkCollections: prevSpotlightBookmarkCollections,
+            prevSpotlightSavedLinks: prevSpotlightSavedLinks
+        )
         if settings.showSSHConfigHosts != prevShowSSHConfigHosts {
             rebuildSidebarNodes()
         }
@@ -1701,6 +1720,74 @@ public final class AppState {
             }
         } else if portableProfileChanged && self === AppState.shared {
             ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+        }
+    }
+
+    private func reconcileSpotlightMutations(
+        prevWorkspaces: [SavedWorkspace],
+        prevProjectHubs: [ProjectHub],
+        prevBookmarkCollections: [BookmarkCollection],
+        prevBookmarks: [SavedBookmark],
+        prevSpotlightWorkspaces: Bool,
+        prevSpotlightProjectHubs: Bool,
+        prevSpotlightBookmarkCollections: Bool,
+        prevSpotlightSavedLinks: Bool
+    ) {
+        let togglesChanged =
+            settings.spotlightIndexWorkspaces != prevSpotlightWorkspaces
+            || settings.spotlightIndexProjectHubs != prevSpotlightProjectHubs
+            || settings.spotlightIndexBookmarkCollections != prevSpotlightBookmarkCollections
+            || settings.spotlightIndexSavedLinks != prevSpotlightSavedLinks
+        if togglesChanged {
+            emit(.spotlightSettings)
+        }
+
+        let coordinator: SpotlightIndexCoordinator?
+        if let injected = spotlightCoordinatorForTesting {
+            coordinator = injected
+        } else if self === AppState.shared {
+            coordinator = SystemIntegrationService.shared.spotlightCoordinator
+        } else {
+            coordinator = nil
+        }
+        guard let coordinator else { return }
+
+        var toggledDomains: Set<SpotlightDomain> = []
+        let togglePairs: [(SpotlightDomain, Bool, Bool)] = [
+            (.workspaces, prevSpotlightWorkspaces, settings.spotlightIndexWorkspaces),
+            (.projectHubs, prevSpotlightProjectHubs, settings.spotlightIndexProjectHubs),
+            (.bookmarkCollections, prevSpotlightBookmarkCollections, settings.spotlightIndexBookmarkCollections),
+            (.savedLinks, prevSpotlightSavedLinks, settings.spotlightIndexSavedLinks),
+        ]
+        for (domain, wasEnabled, isEnabled) in togglePairs where wasEnabled != isEnabled {
+            toggledDomains.insert(domain)
+            if isEnabled {
+                coordinator.syncDomain(domain, from: settings, immediate: true)
+            } else {
+                coordinator.disableDomain(domain)
+            }
+        }
+
+        var mutatedDomains: Set<SpotlightDomain> = []
+        if settings.spotlightIndexWorkspaces && !toggledDomains.contains(.workspaces) && settings.workspaces != prevWorkspaces {
+            mutatedDomains.insert(.workspaces)
+        }
+        if settings.spotlightIndexProjectHubs && !toggledDomains.contains(.projectHubs) && settings.projectHubs != prevProjectHubs {
+            mutatedDomains.insert(.projectHubs)
+        }
+        let bookmarksMutated = settings.bookmarks != prevBookmarks
+        if settings.spotlightIndexBookmarkCollections
+            && !toggledDomains.contains(.bookmarkCollections)
+            && (settings.bookmarkCollections != prevBookmarkCollections || bookmarksMutated)
+        {
+            mutatedDomains.insert(.bookmarkCollections)
+        }
+        if settings.spotlightIndexSavedLinks && !toggledDomains.contains(.savedLinks) && bookmarksMutated {
+            mutatedDomains.insert(.savedLinks)
+        }
+
+        if !mutatedDomains.isEmpty {
+            coordinator.scheduleSync(for: mutatedDomains, settings: settings)
         }
     }
 
@@ -2006,6 +2093,7 @@ public final class AppState {
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         TransferSkipRuleEngine.configureGlobal(enabled: sanitized.transferSkipRulesEnabled, rules: sanitized.transferSkipRules)
+        TransferMetadataPolicy.configureGlobal(sanitized.transferMetadataPolicy)
         TaskQueue.shared.autoRetryMaxAttempts = max(0, min(10, sanitized.autoRetryMaxAttempts))
         TaskQueue.shared.autoRetryBaseDelaySeconds = min(60.0, max(0.5, sanitized.autoRetryBaseDelaySeconds))
         TransferChecksumVerifier.isGlobalVerificationEnabled = sanitized.verifyTransferChecksums
@@ -3525,9 +3613,64 @@ public final class AppState {
 
     // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
 
-    public func addBookmark(url: URL, collectionID: UUID? = nil) {
+    public static func isLeadingPinnedFavoriteNode(_ node: SidebarNode) -> Bool {
+        node.id == "loc-home-start"
+    }
+
+    public static func isTrailingPinnedFavoriteNode(_ node: SidebarNode) -> Bool {
+        node.id == "loc-trash" || node.id == "loc-smart-clean" || node.kind == .trash || node.kind == .smartClean
+    }
+
+    public static func isReorderableFavoriteNode(_ node: SidebarNode) -> Bool {
+        !isLeadingPinnedFavoriteNode(node)
+            && !isTrailingPinnedFavoriteNode(node)
+            && (node.kind == .location || node.kind == .bookmark)
+    }
+
+    public func reorderFavorite(nodeID: String, toIndex: Int) {
         if let sharedParent {
-            sharedParent.addBookmark(url: url, collectionID: collectionID)
+            sharedParent.reorderFavorite(nodeID: nodeID, toIndex: toIndex)
+            return
+        }
+        guard sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let favSection = sidebarNodes.first(where: { $0.id == "sec-fav" })
+        else {
+            return
+        }
+        let leadingPinnedCount = favSection.children.prefix(while: { Self.isLeadingPinnedFavoriteNode($0) }).count
+        var reorderableIDs = favSection.children.filter { Self.isReorderableFavoriteNode($0) }.map(\.id)
+        guard let fromIndex = reorderableIDs.firstIndex(of: nodeID) else { return }
+        let rawTargetIndex = max(0, min(reorderableIDs.count, toIndex - leadingPinnedCount))
+        let originalOrder = reorderableIDs
+        reorderableIDs.remove(at: fromIndex)
+        let insertIndex = fromIndex < rawTargetIndex ? rawTargetIndex - 1 : rawTargetIndex
+        reorderableIDs.insert(nodeID, at: max(0, min(reorderableIDs.count, insertIndex)))
+        guard reorderableIDs != originalOrder else { return }
+        updateSettings { $0.sidebarFavoriteOrder = reorderableIDs }
+        rebuildSidebarNodes()
+    }
+
+    public func setSidebarSectionCollapsed(id: String, collapsed: Bool) {
+        if let sharedParent {
+            sharedParent.setSidebarSectionCollapsed(id: id, collapsed: collapsed)
+            return
+        }
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var next = settings.collapsedSidebarSectionIDs
+        let currentlyCollapsed = next.contains(trimmed)
+        guard currentlyCollapsed != collapsed else { return }
+        if collapsed {
+            next.append(trimmed)
+        } else {
+            next.removeAll { $0 == trimmed }
+        }
+        updateSettings { $0.collapsedSidebarSectionIDs = next }
+    }
+
+    public func addBookmark(url: URL, collectionID: UUID? = nil, atFavoriteIndex: Int? = nil) {
+        if let sharedParent {
+            sharedParent.addBookmark(url: url, collectionID: collectionID, atFavoriteIndex: atFavoriteIndex)
             return
         }
         if LinkMetadataService.isSupportedWebURL(url) {
@@ -3583,7 +3726,23 @@ public final class AppState {
             kind: isFolder ? .localFolder : .localFile,
             collectionID: collectionID
         )
-        updateSettings { $0.bookmarks.append(bm) }
+        if let atFavoriteIndex,
+            sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let favSection = sidebarNodes.first(where: { $0.id == "sec-fav" })
+        {
+            let leadingPinnedCount = favSection.children.prefix(while: { Self.isLeadingPinnedFavoriteNode($0) }).count
+            var reorderableIDs = favSection.children.filter { Self.isReorderableFavoriteNode($0) }.map(\.id)
+            let newNodeID = "bm-\(bm.id.uuidString)"
+            reorderableIDs.removeAll { $0 == newNodeID }
+            let insertIndex = max(0, min(reorderableIDs.count, atFavoriteIndex - leadingPinnedCount))
+            reorderableIDs.insert(newNodeID, at: insertIndex)
+            updateSettings { s in
+                s.bookmarks.append(bm)
+                s.sidebarFavoriteOrder = reorderableIDs
+            }
+        } else {
+            updateSettings { $0.bookmarks.append(bm) }
+        }
         rebuildSidebarNodes()
         refreshPathAvailabilityAsync(force: true)
         setStatus("已添加书签：\(bm.title)", severity: .success)
@@ -3651,6 +3810,22 @@ public final class AppState {
         rebuildSidebarNodes()
     }
 
+    public func renameBookmark(id: UUID, title: String) {
+        if let sharedParent {
+            sharedParent.renameBookmark(id: id, title: title)
+            return
+        }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].title = trimmed
+            s.bookmarks[idx].hasCustomTitle = true
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
     public func assignBookmark(id: UUID, toCollection collectionID: UUID?) {
         if let sharedParent {
             sharedParent.assignBookmark(id: id, toCollection: collectionID)
@@ -3665,6 +3840,47 @@ public final class AppState {
             s.bookmarks[idx].updatedAt = Date()
         }
         rebuildSidebarNodes()
+    }
+
+    public func setBookmarkCollections(id: UUID, collectionIDs: [UUID]) {
+        if let sharedParent {
+            sharedParent.setBookmarkCollections(id: id, collectionIDs: collectionIDs)
+            return
+        }
+        let validIDs = Set(settings.bookmarkCollections.map(\.id))
+        let filtered = SavedBookmark.deduplicatedCollectionIDs(collectionIDs.filter { validIDs.contains($0) })
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].collectionIDs = filtered
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func toggleBookmarkCollection(id: UUID, collectionID: UUID) -> Bool {
+        if let sharedParent {
+            return sharedParent.toggleBookmarkCollection(id: id, collectionID: collectionID)
+        }
+        guard settings.bookmarkCollections.contains(where: { $0.id == collectionID }) else {
+            return false
+        }
+        var isNowMember = false
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            if s.bookmarks[idx].belongsToCollection(collectionID) {
+                s.bookmarks[idx].collectionIDs.removeAll { $0 == collectionID }
+                isNowMember = false
+            } else {
+                s.bookmarks[idx].collectionIDs = SavedBookmark.deduplicatedCollectionIDs(
+                    s.bookmarks[idx].collectionIDs + [collectionID]
+                )
+                isNowMember = true
+            }
+            s.bookmarks[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+        return isNowMember
     }
 
     public func setBookmarksLayoutMode(_ mode: BookmarkLayoutMode) {
@@ -3774,11 +3990,13 @@ public final class AppState {
         let abs = url.absoluteString
         if let existingIdx = settings.bookmarks.firstIndex(where: { $0.isWebLink && ($0.webURL == abs || $0.path == abs) }) {
             if let collectionID,
-                settings.bookmarks[existingIdx].collectionID == nil,
+                !settings.bookmarks[existingIdx].belongsToCollection(collectionID),
                 settings.bookmarkCollections.contains(where: { $0.id == collectionID })
             {
                 updateSettings { s in
-                    s.bookmarks[existingIdx].collectionID = collectionID
+                    s.bookmarks[existingIdx].collectionIDs = SavedBookmark.deduplicatedCollectionIDs(
+                        s.bookmarks[existingIdx].collectionIDs + [collectionID]
+                    )
                     s.bookmarks[existingIdx].updatedAt = Date()
                 }
                 rebuildSidebarNodes()
@@ -3853,8 +4071,9 @@ public final class AppState {
         }
         updateSettings { s in
             s.bookmarkCollections.removeAll { $0.id == id }
-            for idx in s.bookmarks.indices where s.bookmarks[idx].collectionID == id {
-                s.bookmarks[idx].collectionID = nil
+            for idx in s.bookmarks.indices where s.bookmarks[idx].belongsToCollection(id) {
+                s.bookmarks[idx].collectionIDs.removeAll { $0 == id }
+                s.bookmarks[idx].updatedAt = Date()
             }
         }
         rebuildSidebarNodes()
@@ -4325,7 +4544,7 @@ public final class AppState {
                     && (s.bookmarks[bIdx].webURL == urlString || s.bookmarks[bIdx].path == urlString)
                 {
                     s.bookmarks[bIdx].linkMetadata = metadata
-                    if let title = metadata.title, !title.isEmpty {
+                    if !s.bookmarks[bIdx].hasCustomTitle, let title = metadata.title, !title.isEmpty {
                         s.bookmarks[bIdx].title = title
                     }
                     didChange = true
@@ -4526,7 +4745,6 @@ public final class AppState {
             removeStashedWorkspaceState(for: result.id)
         }
         (sharedParent ?? self).rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         (sharedParent ?? self).emit(.workspace)
         setStatus("已保存工作区「\(trimmed)」", severity: .success)
         return result
@@ -4551,7 +4769,6 @@ public final class AppState {
         guard let result else { return nil }
         removeStashedWorkspaceState(for: result.id)
         (sharedParent ?? self).rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         (sharedParent ?? self).emit(.workspace)
         setStatus("已保存工作区「\(result.name)」的变动", severity: .success)
         return result
@@ -4576,7 +4793,6 @@ public final class AppState {
             s.workspaces[idx].updatedAt = Date()
         }
         rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
         setStatus("已更新工作区「\(trimmed)」", severity: .success)
     }
@@ -4875,7 +5091,6 @@ public final class AppState {
             }
         }
         rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
         return record
     }
@@ -4899,7 +5114,6 @@ public final class AppState {
             }
         }
         rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
         return record.workspace
     }
@@ -5745,9 +5959,9 @@ public final class AppState {
         let musicURL = home.appendingPathComponent("Music")
         let trashURL = home.appendingPathComponent(".Trash")
 
-        var favChildren: [SidebarNode] = []
+        var leadingFavChildren: [SidebarNode] = []
         if settings.openHomeOnNewWindow || settings.openHomeOnNewTab {
-            favChildren.append(
+            leadingFavChildren.append(
                 SidebarNode(
                     id: "loc-home-start",
                     kind: .location,
@@ -5757,7 +5971,7 @@ public final class AppState {
                 )
             )
         }
-        favChildren.append(contentsOf: [
+        var reorderableFavChildren: [SidebarNode] = [
             SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: home.path),
             SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: desktopURL.path),
             SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: docsURL.path),
@@ -5766,7 +5980,7 @@ public final class AppState {
             SidebarNode(id: "loc-pictures", kind: .location, title: "图片", iconName: "photo.fill", path: picturesURL.path),
             SidebarNode(id: "loc-movies", kind: .location, title: "影片", iconName: "film.fill", path: moviesURL.path),
             SidebarNode(id: "loc-music", kind: .location, title: "音乐", iconName: "music.note", path: musicURL.path),
-        ])
+        ]
 
         var seenFavPaths = Set<String>([
             home.standardizedFileURL.path,
@@ -5794,7 +6008,7 @@ public final class AppState {
             let isHidden = hiddenItemSet.contains(hideKey)
             if isHidden && !showHiddenItems { continue }
             let unavailable = !pathExists(stdPath)
-            favChildren.append(
+            reorderableFavChildren.append(
                 SidebarNode(
                     id: "finder-fav-\(stdPath)",
                     kind: .location,
@@ -5812,7 +6026,7 @@ public final class AppState {
 
         for bm in settings.bookmarks where !bm.isWebLink {
             let unavailable = !pathExists(bm.path)
-            favChildren.append(
+            reorderableFavChildren.append(
                 SidebarNode(
                     id: "bm-\(bm.id.uuidString)",
                     kind: .bookmark,
@@ -5828,14 +6042,37 @@ public final class AppState {
                     statusTooltip: unavailable ? missingFavoriteTooltip : nil
                 ))
         }
-        favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
-        favChildren.append(
+
+        if !settings.sidebarFavoriteOrder.isEmpty {
+            var byID: [String: SidebarNode] = [:]
+            byID.reserveCapacity(reorderableFavChildren.count)
+            for node in reorderableFavChildren {
+                byID[node.id] = node
+            }
+            var ordered: [SidebarNode] = []
+            ordered.reserveCapacity(reorderableFavChildren.count)
+            var seenIDs: Set<String> = []
+            for id in settings.sidebarFavoriteOrder where seenIDs.insert(id).inserted {
+                if let node = byID[id] {
+                    ordered.append(node)
+                }
+            }
+            for node in reorderableFavChildren where seenIDs.insert(node.id).inserted {
+                ordered.append(node)
+            }
+            reorderableFavChildren = ordered
+        }
+
+        let trailingFavChildren: [SidebarNode] = [
+            SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path),
             SidebarNode(
                 id: "loc-smart-clean",
                 kind: .smartClean,
                 title: GotooL10n.text("sidebar.smartClean", defaultValue: "Smart Clean"),
                 iconName: "sparkles.rectangle.stack"
-            ))
+            ),
+        ]
+        var favChildren = leadingFavChildren + reorderableFavChildren + trailingFavChildren
         favChildren = favChildren.filter {
             matches($0.title)
                 || ($0.subtitle.map(matches) ?? false)
@@ -5874,7 +6111,7 @@ public final class AppState {
         }
         for col in settings.bookmarkCollections {
             guard matches(col.name) else { continue }
-            let count = webBookmarks.filter { $0.collectionID == col.id }.count
+            let count = webBookmarks.filter { $0.belongsToCollection(col.id) }.count
             bookmarkChildren.append(
                 SidebarNode(
                     id: "bm-col-\(col.id.uuidString)",

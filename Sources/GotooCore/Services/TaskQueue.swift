@@ -528,6 +528,7 @@ public final class TaskQueue {
             var pauseHook: (() -> Void)?
             var resumeHook: (() -> Void)?
             var completedPairs: [(from: URL, to: URL)] = []
+            var replacedTrashPairs: [(original: URL, trashed: URL)] = []
             var failedSourceURLs: [URL] = []
             var stagedErrorEntries: [TaskErrorEntry] = []
             var skippedItemCount: Int = 0
@@ -581,6 +582,11 @@ public final class TaskQueue {
         public var completedPairs: [(from: URL, to: URL)] {
             get { lockedState.withLockUnchecked { $0.completedPairs } }
             set { lockedState.withLockUnchecked { $0.completedPairs = newValue } }
+        }
+
+        public var replacedTrashPairs: [(original: URL, trashed: URL)] {
+            get { lockedState.withLockUnchecked { $0.replacedTrashPairs } }
+            set { lockedState.withLockUnchecked { $0.replacedTrashPairs = newValue } }
         }
 
         public var skippedItemCount: Int {
@@ -720,6 +726,7 @@ public final class TaskQueue {
                 state.pauseHook = nil
                 state.resumeHook = nil
                 state.completedPairs = []
+                state.replacedTrashPairs = []
                 state.failedSourceURLs = []
                 state.stagedErrorEntries = []
                 state.accumulator = nil
@@ -907,6 +914,7 @@ public final class TaskQueue {
     public private(set) var persistedSpecsScanCountForTesting = 0
     public var onDestinationUpdated: ((URL) -> Void)?
     public var onTransferCompleted: ((Kind, [(from: URL, to: URL)]) -> Void)?
+    public var onTransferCompletedWithReplacements: ((Kind, [(from: URL, to: URL)], [(original: URL, trashed: URL)]) -> Void)?
     public var onTaskFailed: ((TaskItem, String) -> Void)?
     public var onRemoteTransferFinished: ((TaskItem, Bool) -> Void)?
 
@@ -1596,6 +1604,7 @@ public final class TaskQueue {
         let totalCount = Double(urls.count)
         let acc = task?.accumulator ?? TransferAccumulator()
         var transferred: [(from: URL, to: URL)] = []
+        var replacedTrashPairs: [(original: URL, trashed: URL)] = []
         var failures: [String] = []
         var failedEntries: [TaskErrorEntry] = []
         var failedURLs: [URL] = []
@@ -1611,10 +1620,12 @@ public final class TaskQueue {
         for (index, src) in urls.enumerated() {
             if let task, !task.pauseGate.waitIfPaused() {
                 task.completedPairs = transferred
+                task.replacedTrashPairs = replacedTrashPairs
                 return .failure(FileOpError(message: "任务已取消"))
             }
             if let task, task.isCancelled {
                 task.completedPairs = transferred
+                task.replacedTrashPairs = replacedTrashPairs
                 return .failure(FileOpError(message: "任务已取消"))
             }
             let fileName = src.lastPathComponent
@@ -1691,14 +1702,18 @@ public final class TaskQueue {
                             try fm.moveItem(at: tmp, to: target)
                         }
                     } else if (effectivePolicy == .overwrite || effectivePolicy == .resume) && FileService.itemExistsAtPath(target.path, fm: fm) {
-                        let backup = target.deletingLastPathComponent().appendingPathComponent(".gotoo-tmp-\(UUID().uuidString)")
-                        try fm.moveItem(at: target, to: backup)
-                        do {
-                            try fm.moveItem(at: src, to: target)
-                            try? fm.removeItem(at: backup)
-                        } catch {
-                            try? fm.moveItem(at: backup, to: target)
-                            throw error
+                        let trashedPair = try FileService.performTrashBackedOverwrite(
+                            at: target,
+                            fm: fm,
+                            rollbackStaged: { staged in
+                                try? fm.moveItem(at: staged, to: src)
+                            },
+                            stageItem: { tempURL in
+                                try fm.moveItem(at: src, to: tempURL)
+                            }
+                        )
+                        if let trashedPair {
+                            replacedTrashPairs.append(trashedPair)
                         }
                     } else {
                         try fm.moveItem(at: src, to: target)
@@ -1741,6 +1756,10 @@ public final class TaskQueue {
                     itemSkipCounter.increment()
                     task?.incrementSkippedCount()
                 }
+                let itemReplacedCollector = OSAllocatedUnfairLock<[(original: URL, trashed: URL)]>(initialState: [])
+                let onReplacedTarget: @Sendable ((original: URL, trashed: URL)) -> Void = { pair in
+                    itemReplacedCollector.withLock { $0.append(pair) }
+                }
                 let copyRes: OpResult
                 if shouldMergeDirectories {
                     copyRes = FileService.mergeDirectoryStreaming(
@@ -1751,6 +1770,7 @@ public final class TaskQueue {
                         waitIfPaused: { task?.pauseGate.waitIfPaused() ?? true },
                         skipRules: activeSkipRules,
                         onItemSkipped: onItemSkipped,
+                        onReplacedTarget: onReplacedTarget,
                         onBytesCopied: onBytesCopied
                     )
                 } else {
@@ -1761,6 +1781,7 @@ public final class TaskQueue {
                         waitIfPaused: { task?.pauseGate.waitIfPaused() ?? true },
                         skipRules: activeSkipRules,
                         onItemSkipped: onItemSkipped,
+                        onReplacedTarget: onReplacedTarget,
                         onBytesCopied: onBytesCopied
                     )
                 }
@@ -1782,6 +1803,10 @@ public final class TaskQueue {
                         }
                     }
                     transferred.append((from: src, to: target))
+                    let itemReplaced = itemReplacedCollector.withLock { $0 }
+                    if !itemReplaced.isEmpty {
+                        replacedTrashPairs.append(contentsOf: itemReplaced)
+                    }
                     let snap = acc.snapshot(totalBytes: totalBytes)
                     let prog = totalBytes > 0 ? min(1.0, Double(snap.bytesCompleted) / Double(totalBytes)) : Double(index + 1) / totalCount
                     let skippedTotal = task?.skippedItemCount ?? 0
@@ -1807,6 +1832,7 @@ public final class TaskQueue {
             }
         }
         task?.completedPairs = transferred
+        task?.replacedTrashPairs = replacedTrashPairs
         task?.stagedErrorEntries = failedEntries
         task?.failedSourceURLs = failedURLs
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -1935,12 +1961,15 @@ public final class TaskQueue {
                     task.detailText = "已完成"
                 }
                 let pairs = task.completedPairs
+                let replacedTrash = task.replacedTrashPairs
                 task.completedPairs = []
+                task.replacedTrashPairs = []
                 if !pairs.isEmpty
                     && (task.kind == .move || task.kind == .copy || task.kind == .compress || task.kind == .extract
                         || task.kind == .split || task.kind == .combine)
                 {
                     onTransferCompleted?(task.kind, pairs)
+                    onTransferCompletedWithReplacements?(task.kind, pairs, replacedTrash)
                 }
                 task.transferDescriptor = nil
                 task.persistedSpec = nil
@@ -1962,9 +1991,12 @@ public final class TaskQueue {
                 }
             case .failure(let err):
                 let pairs = task.completedPairs
+                let replacedTrash = task.replacedTrashPairs
                 task.completedPairs = []
+                task.replacedTrashPairs = []
                 if !pairs.isEmpty && (task.kind == .move || task.kind == .copy || task.kind == .extract) {
                     onTransferCompleted?(task.kind, pairs)
+                    onTransferCompletedWithReplacements?(task.kind, pairs, replacedTrash)
                 }
                 let staged = task.stagedErrorEntries
                 if !staged.isEmpty {
@@ -2860,6 +2892,7 @@ public final class TaskQueue {
         task.errorEntries = []
         task.stagedErrorEntries = []
         task.completedPairs = []
+        task.replacedTrashPairs = []
         task.failedSourceURLs = []
         task.checksumVerificationStatus = .none
         task.detailText = "等待重试"

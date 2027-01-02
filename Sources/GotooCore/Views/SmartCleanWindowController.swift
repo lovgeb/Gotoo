@@ -2,7 +2,7 @@ import AppKit
 import GotooAI
 @preconcurrency import Quartz
 
-/// Segmented horizontal disk usage bar displaying System & Apps, Safe to clear, Your call, and Available space.
+/// Segmented horizontal disk usage bar displaying System & Apps, Safe to clear, Your call, Trash, and Available space.
 @MainActor
 public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleResponsive {
 
@@ -11,28 +11,38 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleRe
         totalBytes: 0,
         availableBytes: 0,
         safeReclaimableBytes: 0,
-        yourCallReclaimableBytes: 0
+        yourCallReclaimableBytes: 0,
+        trashBytes: 0
     )
 
     private let trackView = NSView(frame: .zero)
     private let systemBar = NSView(frame: .zero)
     private let safeBar = NSView(frame: .zero)
     private let yourCallBar = NSView(frame: .zero)
+    private let trashBar = NSView(frame: .zero)
     private let legendStack = NSStackView(frame: .zero)
 
     private let systemLegendLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5))
     private let safeLegendLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5))
     private let yourCallLegendLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5))
+    private let trashLegendLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5))
     private let freeLegendLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5))
 
     private let systemDot = NSView(frame: .zero)
     private let safeDot = NSView(frame: .zero)
     private let yourCallDot = NSView(frame: .zero)
+    private let trashDot = NSView(frame: .zero)
     private let freeDot = NSView(frame: .zero)
 
     public var trackBorderWidthForTesting: CGFloat { trackView.layer?.borderWidth ?? 0 }
     internal var legendLabelsForTesting: [NSTextField] {
-        [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, freeLegendLabel]
+        [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, trashLegendLabel, freeLegendLabel]
+    }
+    internal var trashLegendTextForTesting: String { trashLegendLabel.stringValue }
+    internal var trashBarFrameForTesting: NSRect { trashBar.frame }
+    internal var isTrashBarHiddenForTesting: Bool { trashBar.isHidden }
+    internal var segmentFramesForTesting: (system: NSRect, safe: NSRect, yourCall: NSRect, trash: NSRect, trackWidth: CGFloat) {
+        (systemBar.frame, safeBar.frame, yourCallBar.frame, trashBar.frame, trackView.bounds.width)
     }
 
     public override init(frame frameRect: NSRect) {
@@ -52,14 +62,14 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleRe
         trackView.layer?.masksToBounds = true
         addSubview(trackView)
 
-        for bar in [systemBar, safeBar, yourCallBar] {
+        for bar in [systemBar, safeBar, yourCallBar, trashBar] {
             bar.wantsLayer = true
             trackView.addSubview(bar)
         }
 
         legendStack.orientation = .horizontal
         legendStack.alignment = .centerY
-        legendStack.spacing = 14
+        legendStack.spacing = 12
         legendStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(legendStack)
 
@@ -67,6 +77,7 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleRe
             (systemDot, systemLegendLabel),
             (safeDot, safeLegendLabel),
             (yourCallDot, yourCallLegendLabel),
+            (trashDot, trashLegendLabel),
             (freeDot, freeLegendLabel),
         ] {
             dot.wantsLayer = true
@@ -118,6 +129,10 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleRe
             format: GotooL10n.text("smartClean.legend.yourCall", defaultValue: "Your call %@"),
             FileSizeFormatter.formatSystem(breakdown.yourCallReclaimableBytes)
         )
+        trashLegendLabel.stringValue = String(
+            format: GotooL10n.text("smartClean.legend.trash", defaultValue: "Trash %@"),
+            FileSizeFormatter.formatSystem(breakdown.trashBytes)
+        )
         freeLegendLabel.stringValue = String(
             format: GotooL10n.text("smartClean.legend.free", defaultValue: "Free %@"),
             FileSizeFormatter.formatSystem(breakdown.availableBytes)
@@ -135,17 +150,22 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleRe
         let sysW = breakdown.totalBytes > 0 ? CGFloat(Double(breakdown.systemAndAppsBytes) / total) * w : 0
         let safeRawW = breakdown.totalBytes > 0 ? CGFloat(Double(breakdown.safeReclaimableBytes) / total) * w : 0
         let yourCallRawW = breakdown.totalBytes > 0 ? CGFloat(Double(breakdown.yourCallReclaimableBytes) / total) * w : 0
+        let trashRawW = breakdown.totalBytes > 0 ? CGFloat(Double(breakdown.trashBytes) / total) * w : 0
 
         let safeW: CGFloat = breakdown.safeReclaimableBytes > 0 ? max(4, safeRawW) : 0
         let yourCallW: CGFloat = breakdown.yourCallReclaimableBytes > 0 ? max(4, yourCallRawW) : 0
+        let trashW: CGFloat = breakdown.trashBytes > 0 ? max(4, trashRawW) : 0
 
-        let clampedSysW = max(0, min(w - safeW - yourCallW, sysW))
+        let clampedSysW = max(0, min(w - safeW - yourCallW - trashW, sysW))
         let clampedSafeW = max(0, min(w - clampedSysW, safeW))
         let clampedYourCallW = max(0, min(w - clampedSysW - clampedSafeW, yourCallW))
+        let clampedTrashW = max(0, min(w - clampedSysW - clampedSafeW - clampedYourCallW, trashW))
 
         systemBar.frame = NSRect(x: 0, y: 0, width: clampedSysW, height: h)
         safeBar.frame = NSRect(x: clampedSysW, y: 0, width: clampedSafeW, height: h)
         yourCallBar.frame = NSRect(x: clampedSysW + clampedSafeW, y: 0, width: clampedYourCallW, height: h)
+        trashBar.frame = NSRect(x: clampedSysW + clampedSafeW + clampedYourCallW, y: 0, width: clampedTrashW, height: h)
+        trashBar.isHidden = clampedTrashW <= 0
     }
 
     public func applyTheme() {
@@ -161,22 +181,24 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleRe
         systemBar.layer?.backgroundColor = usedColor.cgColor
         safeBar.layer?.backgroundColor = theme.success.cgColor
         yourCallBar.layer?.backgroundColor = theme.warning.cgColor
+        trashBar.layer?.backgroundColor = theme.danger.cgColor
 
         systemDot.layer?.backgroundColor = usedColor.cgColor
         safeDot.layer?.backgroundColor = theme.success.cgColor
         yourCallDot.layer?.backgroundColor = theme.warning.cgColor
+        trashDot.layer?.backgroundColor = theme.danger.cgColor
         freeDot.layer?.backgroundColor = theme.controlBg.cgColor
         freeDot.layer?.borderWidth = borderWidth
         freeDot.layer?.borderColor = borderColor.cgColor
 
-        for label in [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, freeLegendLabel] {
+        for label in [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, trashLegendLabel, freeLegendLabel] {
             label.textColor = theme.inkSecondary
         }
     }
 
     public func applyTextScale() {
         let font = DesignTokens.fontMonoDigits(10.5)
-        for label in [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, freeLegendLabel] {
+        for label in [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, trashLegendLabel, freeLegendLabel] {
             label.font = font
             label.invalidateIntrinsicContentSize()
         }
@@ -671,18 +693,20 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     }
 
     private func refreshVolumeCapacityNow(using env: SmartCleanEnvironment) async {
-        let cap = await BlockingIOExecutor.run(qos: .userInitiated) {
-            env.volumeCapacityProvider(env.volumeTargetURL)
-        }
-        if let cap {
-            breakdown = SmartCleanVolumeBreakdown(
-                volumeURL: breakdown.volumeURL,
-                totalBytes: cap.total,
-                availableBytes: cap.available,
-                safeReclaimableBytes: breakdown.safeReclaimableBytes,
-                yourCallReclaimableBytes: breakdown.yourCallReclaimableBytes
+        let snapshot = await BlockingIOExecutor.run(qos: .userInitiated) {
+            (
+                capacity: env.volumeCapacityProvider(env.volumeTargetURL),
+                trashBytes: max(0, env.trashSizeProvider())
             )
         }
+        breakdown = SmartCleanVolumeBreakdown(
+            volumeURL: breakdown.volumeURL,
+            totalBytes: snapshot.capacity?.total ?? breakdown.totalBytes,
+            availableBytes: snapshot.capacity?.available ?? breakdown.availableBytes,
+            safeReclaimableBytes: breakdown.safeReclaimableBytes,
+            yourCallReclaimableBytes: breakdown.yourCallReclaimableBytes,
+            trashBytes: snapshot.trashBytes
+        )
         refreshVolumeSummary()
     }
 
@@ -694,9 +718,18 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
             totalBytes: breakdown.totalBytes,
             availableBytes: breakdown.availableBytes,
             safeReclaimableBytes: safeBytes,
-            yourCallReclaimableBytes: yourCallBytes
+            yourCallReclaimableBytes: yourCallBytes,
+            trashBytes: breakdown.trashBytes
         )
         storageBar.update(breakdown: breakdown)
+        if breakdown.trashBytes > 0 {
+            emptyTrashButton.title = String(
+                format: GotooL10n.text("smartClean.action.emptyTrashWithSize", defaultValue: "Empty Trash (%@)…"),
+                FileSizeFormatter.formatSystem(breakdown.trashBytes)
+            )
+        } else {
+            emptyTrashButton.title = GotooL10n.text("smartClean.action.emptyTrash", defaultValue: "Empty Trash…")
+        }
         if breakdown.totalBytes > 0 {
             volumeSummaryLabel.stringValue = String(
                 format: GotooL10n.text("smartClean.volume.summary", defaultValue: "%@ available of %@"),
