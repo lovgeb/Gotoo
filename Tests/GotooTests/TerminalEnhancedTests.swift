@@ -1720,4 +1720,247 @@ struct TerminalEnhancedTests {
         #expect(cloudMenu.items.contains { $0.title == openExternalTitle } == false)
         #expect(cloudMenu.items.contains { $0.title == openRightTitle } == false)
     }
+
+    // MARK: - 13. Typed Termination State, Launch-Failure Banner & Recovery Actions
+
+    @Test("Failed local, SSH, and Quick Launch starts render danger error banner, clear PTY/coalescer, and persist across tab switches")
+    @MainActor
+    func launchFailureBannerRenderingAndTabSwitchPersistence() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let panel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 360, height: 480))
+        defer { panel.terminateSession() }
+        panel.layoutSubtreeIfNeeded()
+
+        let normalExitCopy = GotooL10n.text(
+            "terminal.exited.defaultMessage",
+            defaultValue: "Terminal session ended · Press Return or click Restart"
+        )
+
+        // 1. Failed local launch
+        let localError = FileOpError(message: "Local shell executable missing")
+        let expectedLocalMsg = UserFacingErrorMapper.map(
+            localError,
+            action: GotooL10n.text("terminal.action.startTerminal", defaultValue: "Start Terminal")
+        ).message
+        panel.localLaunchOverrideForTesting = { _, _ in
+            throw localError
+        }
+        panel.openNewLocalSession(in: dir, shell: "/bin/zsh")
+
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+        #expect(panel.terminationBannerBorderWidthForTesting == DesignTokens.strokeRegular)
+        #expect(panel.terminationBannerTextForTesting.contains(expectedLocalMsg))
+        #expect(panel.terminationBannerTextForTesting != normalExitCopy)
+        #expect(panel.activeSessionHasPTYForTesting == false)
+        #expect(panel.activeSessionHasCoalescerForTesting == false)
+        #expect(panel.isSecondaryRecoveryButtonVisibleForTesting == true)
+        #expect(
+            panel.secondaryRecoveryButtonTitleForTesting
+                == GotooL10n.text("terminal.launchFailed.fallbackShellButton", defaultValue: "Fallback Shell")
+        )
+
+        // 2. Failed SSH launch
+        let sshError = FileOpError(message: "SSH binary failed to spawn")
+        let expectedSSHMsg = UserFacingErrorMapper.map(
+            sshError,
+            action: GotooL10n.text("terminal.action.startRemote", defaultValue: "Start Remote Connection")
+        ).message
+        panel.processLaunchOverrideForTesting = { _, _, _ in
+            throw sshError
+        }
+        let sshTarget = SSHLaunchTarget.quickConnect(
+            host: "ssh-fail.example.com",
+            port: 22,
+            username: "deploy",
+            identityFile: nil,
+            proxyJump: nil,
+            remotePath: nil
+        )
+        let sshStarted = panel.openSSHSession(target: sshTarget, reuseExisting: false)
+        #expect(sshStarted == false)
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+        #expect(panel.terminationBannerBorderWidthForTesting == DesignTokens.strokeRegular)
+        #expect(panel.terminationBannerTextForTesting.contains(expectedSSHMsg))
+        #expect(panel.terminationBannerTextForTesting != normalExitCopy)
+        #expect(panel.activeSessionHasPTYForTesting == false)
+        #expect(panel.activeSessionHasCoalescerForTesting == false)
+        #expect(panel.isSecondaryRecoveryButtonVisibleForTesting == true)
+        #expect(
+            panel.secondaryRecoveryButtonTitleForTesting
+                == GotooL10n.text("terminal.launchFailed.openExternalButton", defaultValue: "Open External")
+        )
+
+        // 3. Failed Quick Launch command
+        let cmdError = FileOpError(message: "Quick Launch command spawn failed")
+        let expectedCmdMsg = UserFacingErrorMapper.map(
+            cmdError,
+            action: GotooL10n.text("quickLaunch.action.runCommand", defaultValue: "Run Quick Launch command")
+        ).message
+        panel.processLaunchOverrideForTesting = { _, _, _ in
+            throw cmdError
+        }
+        let cmdStarted = panel.openCommandSession(
+            title: "Build",
+            command: "echo hi",
+            workingDirectory: dir,
+            fontSize: 12
+        )
+        #expect(cmdStarted == false)
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+        #expect(panel.terminationBannerTextForTesting.contains(expectedCmdMsg))
+        #expect(panel.activeSessionHasPTYForTesting == false)
+        #expect(panel.activeSessionHasCoalescerForTesting == false)
+        #expect(
+            panel.secondaryRecoveryButtonTitleForTesting
+                == GotooL10n.text("terminal.launchFailed.openExternalButton", defaultValue: "Open External")
+        )
+
+        // 4. Add a running tab and verify switching away and back preserves each failed tab's error banner
+        panel.localLaunchOverrideForTesting = { _, _ in }
+        panel.openNewLocalSession(in: dir, shell: "/bin/zsh")
+        #expect(panel.isTerminationBannerVisibleForTesting == false)
+
+        // Switch back to Quick Launch tab
+        panel.selectPreviousSession()
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+        #expect(panel.terminationBannerTextForTesting.contains(expectedCmdMsg))
+        #expect(panel.terminationBannerTextForTesting != normalExitCopy)
+
+        // Switch back to SSH tab
+        panel.selectPreviousSession()
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+        #expect(panel.terminationBannerTextForTesting.contains(expectedSSHMsg))
+        #expect(panel.terminationBannerTextForTesting != normalExitCopy)
+
+        // Switch back to Local failed tab
+        panel.selectPreviousSession()
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+        #expect(panel.terminationBannerTextForTesting.contains(expectedLocalMsg))
+        #expect(panel.terminationBannerTextForTesting != normalExitCopy)
+    }
+
+    @Test("Secondary recovery button starts fallback /bin/zsh for failed local tabs and invokes external hooks for failed SSH and command tabs")
+    @MainActor
+    func launchFailureRecoveryActionsAndRestartReset() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let panel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 360, height: 480))
+        defer { panel.terminateSession() }
+        panel.layoutSubtreeIfNeeded()
+
+        // 1. Local launch failure -> Fallback Shell starts /bin/zsh in home directory
+        var localLaunches: [(shell: String, directory: URL)] = []
+        var shouldFailLocal = true
+        panel.localLaunchOverrideForTesting = { shell, directory in
+            localLaunches.append((shell, directory))
+            if shouldFailLocal {
+                throw FileOpError(message: "Broken local shell")
+            }
+        }
+        panel.openNewLocalSession(in: dir, shell: "/bin/zsh")
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        #expect(panel.isTerminationBannerErrorStyledForTesting == true)
+
+        shouldFailLocal = false
+        panel.clickSecondaryRecoveryButtonForTesting()
+        #expect(localLaunches.count == 2)
+        #expect(localLaunches[1].shell == "/bin/zsh")
+        #expect(localLaunches[1].directory.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path)
+        #expect(panel.isTerminationBannerVisibleForTesting == false)
+
+        // 2. SSH launch failure -> Open External invokes onOpenExternalSSH
+        var externalSSHSpecs: [SSHProcessSpec] = []
+        panel.onOpenExternalSSH = { externalSSHSpecs.append($0) }
+        panel.processLaunchOverrideForTesting = { _, _, _ in
+            throw FileOpError(message: "SSH launch error")
+        }
+        let sshTarget = SSHLaunchTarget.quickConnect(
+            host: "recover.example.com",
+            port: 2222,
+            username: "ops",
+            identityFile: nil,
+            proxyJump: nil,
+            remotePath: nil
+        )
+        _ = panel.openSSHSession(target: sshTarget, reuseExisting: false)
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        panel.clickSecondaryRecoveryButtonForTesting()
+        #expect(externalSSHSpecs.count == 1)
+        #expect(externalSSHSpecs[0].displayTitle.contains("recover.example.com"))
+
+        // 3. Command launch failure -> Open External invokes onOpenInExternalTerminal
+        var externalDirs: [URL] = []
+        panel.onOpenInExternalTerminal = { externalDirs.append($0) }
+        _ = panel.openCommandSession(
+            title: "Run Tests",
+            command: "swift test",
+            workingDirectory: dir,
+            fontSize: 12
+        )
+        #expect(panel.isTerminationBannerVisibleForTesting == true)
+        panel.clickSecondaryRecoveryButtonForTesting()
+        #expect(externalDirs.count == 1)
+        #expect(externalDirs[0].standardizedFileURL.path == dir.standardizedFileURL.path)
+
+        // 4. Restart button resets TerminationState to .running when retry succeeds
+        panel.processLaunchOverrideForTesting = { _, _, _ in }
+        panel.clickRestartBannerButtonForTesting()
+        #expect(panel.isTerminationBannerVisibleForTesting == false)
+    }
+
+    @Test("Launch-failure banner switches buttons to icon-only with tooltips and zero overlap at 208pt and 220pt widths")
+    @MainActor
+    func launchFailureBannerCompactWidthNoOverlap() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let panel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: DesignTokens.previewCompactMinWidth, height: 480))
+        defer { panel.terminateSession() }
+
+        panel.localLaunchOverrideForTesting = { _, _ in
+            throw FileOpError(message: "Failed to start configured shell at /opt/homebrew/bin/missing-shell because the file does not exist")
+        }
+        panel.openNewLocalSession(in: dir, shell: "/bin/zsh")
+
+        for width in [DesignTokens.previewCompactMinWidth, DesignTokens.previewMinWidth] {
+            panel.frame = NSRect(x: 0, y: 0, width: width, height: 480)
+            panel.layoutSubtreeIfNeeded()
+
+            #expect(panel.isCompactHeaderModeForTesting == true)
+            #expect(panel.isTerminationBannerVisibleForTesting == true)
+            #expect(panel.isBannerActionCompactIconOnlyForTesting == true)
+            #expect(!(panel.restartBannerButtonTooltipForTesting ?? "").isEmpty)
+            #expect(!(panel.secondaryRecoveryButtonTooltipForTesting ?? "").isEmpty)
+
+            let bannerBounds = panel.bannerBoundsForTesting
+            let frames = panel.bannerElementFramesForTesting
+            #expect(frames.count == 4)  // error icon, label, recovery button, restart button
+            for i in 0..<frames.count {
+                #expect(frames[i].width > 0)
+                #expect(frames[i].minX >= -0.5)
+                #expect(frames[i].maxX <= bannerBounds.width + 0.5)
+                for j in (i + 1)..<frames.count {
+                    #expect(!frames[i].intersects(frames[j]))
+                }
+            }
+        }
+
+        // Restoring standard width exits compact icon-only mode
+        panel.frame = NSRect(x: 0, y: 0, width: 340, height: 480)
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.isCompactHeaderModeForTesting == false)
+        #expect(panel.isBannerActionCompactIconOnlyForTesting == false)
+    }
 }

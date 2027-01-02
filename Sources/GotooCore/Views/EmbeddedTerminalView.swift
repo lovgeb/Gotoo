@@ -1811,6 +1811,12 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             case command(title: String, command: String)
         }
 
+        enum TerminationState: Equatable {
+            case running
+            case exited(code: Int32)
+            case launchFailed(message: String)
+        }
+
         let id = UUID()
         var kind: Kind
         var title: String
@@ -1824,9 +1830,10 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         var remoteCurrentDirectory: String?
         var lastExecutedCommand: (command: String, scopeKey: String)?
         var hasPendingUserInput = false
-        var isExited = false
-        var exitCode: Int32 = 0
+        var terminationState: TerminationState = .running
         var onExitCallback: (@MainActor (Int32) -> Void)?
+
+        var isExited: Bool { terminationState != .running }
 
         init(
             kind: Kind,
@@ -1967,16 +1974,33 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
     public var focusExitHintText: String { exitHintLabel.stringValue }
 
     private let exitedBanner = BackgroundView(frame: .zero)
+    private let exitedErrorIconView = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill",
+        pointSize: 11.5,
+        weight: .semibold,
+        tintColor: .systemRed,
+        accessibilityLabel: GotooL10n.text(
+            "terminal.launchFailed.iconAccessibility",
+            defaultValue: "Launch Error"
+        )
+    )
     private let exitedLabel = NSTextField(
         labelWithString: GotooL10n.text(
             "terminal.exited.defaultMessage",
             defaultValue: "Terminal session ended · Press Return or click Restart"
         )
     )
+    private let exitedActionStack = NSStackView(frame: .zero)
+    private let exitedRecoveryBtn = GotooPillButton(
+        title: GotooL10n.text("terminal.launchFailed.fallbackShellButton", defaultValue: "Fallback Shell"),
+        style: .neutral
+    )
     private let exitedRestartBtn = GotooPillButton(
         title: GotooL10n.text("terminal.exited.restartButton", defaultValue: "Restart Session"),
         style: .accent
     )
+    private var exitedLabelNormalLeadingConstraint: NSLayoutConstraint?
+    private var exitedLabelErrorLeadingConstraint: NSLayoutConstraint?
 
     private var sessions: [TerminalTabSession] = []
     private var activeSessionID: UUID?
@@ -2028,6 +2052,45 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
     }
 
     internal var runningTaskDescriptionsForTestingOverride: [String]?
+    internal var localLaunchOverrideForTesting: ((_ shell: String, _ directory: URL) throws -> Void)?
+    internal var processLaunchOverrideForTesting: ((_ executable: String, _ arguments: [String], _ directory: URL) throws -> Void)?
+
+    internal var isTerminationBannerVisibleForTesting: Bool { !exitedBanner.isHidden }
+    internal var terminationBannerTextForTesting: String { exitedLabel.stringValue }
+    internal var isTerminationBannerErrorStyledForTesting: Bool { !exitedErrorIconView.isHidden }
+    internal var terminationBannerBorderWidthForTesting: CGFloat { exitedBanner.borderWidth }
+    internal var isSecondaryRecoveryButtonVisibleForTesting: Bool { !exitedRecoveryBtn.isHidden }
+    internal var secondaryRecoveryButtonTitleForTesting: String { exitedRecoveryBtn.title }
+    internal var secondaryRecoveryButtonTooltipForTesting: String? { exitedRecoveryBtn.toolTip }
+    internal var restartBannerButtonTooltipForTesting: String? { exitedRestartBtn.toolTip }
+    internal var isBannerActionCompactIconOnlyForTesting: Bool {
+        exitedRestartBtn.compactIconOnly && (exitedRecoveryBtn.isHidden || exitedRecoveryBtn.compactIconOnly)
+    }
+    internal var activeSessionHasPTYForTesting: Bool { activeSession?.pty != nil }
+    internal var activeSessionHasCoalescerForTesting: Bool { activeSession?.coalescer != nil }
+    internal var bannerBoundsForTesting: NSRect { exitedBanner.bounds }
+    internal var bannerElementFramesForTesting: [NSRect] {
+        var frames: [NSRect] = []
+        if !exitedErrorIconView.isHidden {
+            frames.append(exitedErrorIconView.frame)
+        }
+        frames.append(exitedLabel.frame)
+        if !exitedRecoveryBtn.isHidden {
+            frames.append(exitedBanner.convert(exitedRecoveryBtn.bounds, from: exitedRecoveryBtn))
+        }
+        if !exitedRestartBtn.isHidden {
+            frames.append(exitedBanner.convert(exitedRestartBtn.bounds, from: exitedRestartBtn))
+        }
+        return frames
+    }
+
+    internal func clickSecondaryRecoveryButtonForTesting() {
+        exitedRecoveryBtn.performClick(nil)
+    }
+
+    internal func clickRestartBannerButtonForTesting() {
+        exitedRestartBtn.performClick(nil)
+    }
 
     public var hasRunningTasks: Bool {
         !runningTaskDescriptions.isEmpty
@@ -2084,11 +2147,13 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         statusStateLabel.font = scale.microFont
         shellBadge.font = scale.microFont
         exitedLabel.font = scale.metaFont
+        exitedRecoveryBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
         exitedRestartBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
         exitHintLabel.font = DesignTokens.fontMicro(tier == .standard ? 10 : scale.microSize)
         tabBarView.setTypographyTier(tier)
         completionPopup.setTypographyTier(tier)
         shellBadge.needsDisplay = true
+        exitedRecoveryBtn.needsDisplay = true
         exitedRestartBtn.needsDisplay = true
         needsLayout = true
     }
@@ -2219,25 +2284,60 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         }
 
         exitedBanner.cornerRadius = DesignTokens.radiusControl
-        exitedBanner.borderWidth = 0.5
+        exitedBanner.borderWidth = DesignTokens.strokeHairline
         exitedBanner.isHidden = true
         exitedBanner.translatesAutoresizingMaskIntoConstraints = false
+
+        exitedErrorIconView.isHidden = true
+        exitedErrorIconView.translatesAutoresizingMaskIntoConstraints = false
 
         let exitedCell = OpticallyCenteredTextFieldCell(textCell: exitedLabel.stringValue)
         exitedCell.lineBreakMode = .byTruncatingTail
         exitedLabel.cell = exitedCell
         exitedLabel.font = DesignTokens.fontSmall(11)
+        exitedLabel.lineBreakMode = .byTruncatingTail
+        exitedLabel.maximumNumberOfLines = 1
         exitedLabel.translatesAutoresizingMaskIntoConstraints = false
+        exitedLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        exitedLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        exitedActionStack.orientation = .horizontal
+        exitedActionStack.alignment = .centerY
+        exitedActionStack.spacing = 4
+        exitedActionStack.detachesHiddenViews = true
+        exitedActionStack.translatesAutoresizingMaskIntoConstraints = false
+        exitedActionStack.setHuggingPriority(.required, for: .horizontal)
+        exitedActionStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        exitedRecoveryBtn.font = DesignTokens.fontMicro(10.5)
+        exitedRecoveryBtn.cornerRadius = DesignTokens.radiusControl
+        exitedRecoveryBtn.horizontalPadding = 8
+        exitedRecoveryBtn.verticalPadding = 2
+        exitedRecoveryBtn.target = self
+        exitedRecoveryBtn.action = #selector(recoverFromBanner)
+        exitedRecoveryBtn.isHidden = true
+        exitedRecoveryBtn.translatesAutoresizingMaskIntoConstraints = false
+        exitedRecoveryBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         exitedRestartBtn.font = DesignTokens.fontMicro(10.5)
         exitedRestartBtn.cornerRadius = DesignTokens.radiusControl
         exitedRestartBtn.horizontalPadding = 8
         exitedRestartBtn.verticalPadding = 2
         exitedRestartBtn.target = self
         exitedRestartBtn.action = #selector(restartFromBanner)
+        exitedRestartBtn.toolTip = GotooL10n.text(
+            "terminal.exited.restartButtonTooltip",
+            defaultValue: "Restart Session"
+        )
         exitedRestartBtn.translatesAutoresizingMaskIntoConstraints = false
+        exitedRestartBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        exitedActionStack.addArrangedSubview(exitedRecoveryBtn)
+        exitedActionStack.addArrangedSubview(exitedRestartBtn)
+
+        exitedBanner.addSubview(exitedErrorIconView)
         exitedBanner.addSubview(exitedLabel)
-        exitedBanner.addSubview(exitedRestartBtn)
+        exitedBanner.addSubview(exitedActionStack)
 
         footerBar.translatesAutoresizingMaskIntoConstraints = false
         footerHairline.translatesAutoresizingMaskIntoConstraints = false
@@ -2349,14 +2449,25 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             exitedBanner.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -10),
             exitedBanner.heightAnchor.constraint(equalToConstant: 32),
 
-            exitedLabel.leadingAnchor.constraint(equalTo: exitedBanner.leadingAnchor, constant: 10),
+            exitedErrorIconView.leadingAnchor.constraint(equalTo: exitedBanner.leadingAnchor, constant: 8),
+            exitedErrorIconView.centerYAnchor.constraint(equalTo: exitedBanner.centerYAnchor),
+            exitedErrorIconView.widthAnchor.constraint(equalToConstant: 14),
+            exitedErrorIconView.heightAnchor.constraint(equalToConstant: 20),
+
             exitedLabel.centerYAnchor.constraint(equalTo: exitedBanner.centerYAnchor),
             exitedLabel.heightAnchor.constraint(equalToConstant: 20),
-            exitedLabel.trailingAnchor.constraint(lessThanOrEqualTo: exitedRestartBtn.leadingAnchor, constant: -8),
+            exitedLabel.trailingAnchor.constraint(lessThanOrEqualTo: exitedActionStack.leadingAnchor, constant: -6),
 
-            exitedRestartBtn.trailingAnchor.constraint(equalTo: exitedBanner.trailingAnchor, constant: -8),
-            exitedRestartBtn.centerYAnchor.constraint(equalTo: exitedBanner.centerYAnchor),
+            exitedActionStack.trailingAnchor.constraint(equalTo: exitedBanner.trailingAnchor, constant: -6),
+            exitedActionStack.centerYAnchor.constraint(equalTo: exitedBanner.centerYAnchor),
         ])
+
+        let normalExitedLead = exitedLabel.leadingAnchor.constraint(equalTo: exitedBanner.leadingAnchor, constant: 10)
+        let errorExitedLead = exitedLabel.leadingAnchor.constraint(equalTo: exitedErrorIconView.trailingAnchor, constant: 5)
+        exitedLabelNormalLeadingConstraint = normalExitedLead
+        exitedLabelErrorLeadingConstraint = errorExitedLead
+        normalExitedLead.isActive = true
+        errorExitedLead.isActive = false
 
         folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         shellBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -2489,10 +2600,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         shellBadge.needsDisplay = true
         tabBarView.applyTheme()
         completionPopup.applyTheme()
-        exitedBanner.backgroundColor = theme.surfaceRaised
-        exitedBanner.borderColor = theme.hairline
-        exitedLabel.textColor = theme.inkSecondary
-        exitedRestartBtn.needsDisplay = true
+        refreshTerminationBanner()
         for btn in [historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn] {
             btn.needsDisplay = true
         }
@@ -2550,6 +2658,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         shellBadge.horizontalPadding = compact ? 5 : 7
         statusStateLabel.isHidden = compact || !AppState.shared.resolvedTheme.differentiateWithoutColor
         shellBadge.invalidateIntrinsicContentSize()
+        refreshTerminationBanner()
         headerBar.needsLayout = true
     }
 
@@ -2835,6 +2944,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         }
         sessions.removeAll()
         activeSessionID = nil
+        refreshTerminationBanner()
         syncTabBar()
         onSSHSessionsChanged?()
     }
@@ -2922,23 +3032,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         canvasView.ghostText = ""
         canvasView.resizeGridToFit()
 
-        if tab.isExited {
-            exitedLabel.stringValue =
-                tab.exitCode == 0
-                ? GotooL10n.text(
-                    "terminal.exited.defaultMessage",
-                    defaultValue: "Terminal session ended · Press Return or click Restart"
-                )
-                : GotooL10n.format(
-                    "terminal.exited.withCodeMessage",
-                    defaultValue: "Terminal exited (code %lld) · Press Return or click Restart",
-                    Int(tab.exitCode)
-                )
-            exitedBanner.isHidden = false
-        } else {
-            exitedBanner.isHidden = true
-        }
-
+        refreshTerminationBanner()
         syncTabBar()
         refreshHeaderState()
     }
@@ -2950,7 +3044,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         session.badgeText = URL(fileURLWithPath: shell).lastPathComponent
         session.symbolName = "terminal"
         session.title = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
-        session.isExited = false
+        session.terminationState = .running
         session.hasPendingUserInput = false
         session.lastExecutedCommand = nil
         session.remoteCurrentDirectory = nil
@@ -2962,7 +3056,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             canvasView.isSessionExited = false
             canvasView.hasPendingUserInput = false
             canvasView.ghostText = ""
-            exitedBanner.isHidden = true
+            refreshTerminationBanner()
         }
 
         let coalescer = PTYOutputCoalescer()
@@ -2972,12 +3066,16 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         session.pty = pty
 
         do {
-            try pty.start(
-                shell: shell,
-                workingDirectory: directory,
-                cols: session.buffer.cols,
-                rows: session.buffer.rows
-            )
+            if let override = localLaunchOverrideForTesting {
+                try override(shell, directory)
+            } else {
+                try pty.start(
+                    shell: shell,
+                    workingDirectory: directory,
+                    cols: session.buffer.cols,
+                    rows: session.buffer.rows
+                )
+            }
         } catch {
             let mapped = UserFacingErrorMapper.map(
                 error,
@@ -2986,13 +3084,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             let msg = Data(
                 GotooL10n.format("terminal.error.localPrefix", defaultValue: "\r\n[Gotoo Terminal] %@\r\n", mapped.message).utf8
             )
-            session.buffer.feed(msg)
-            session.isExited = true
-            if activeSession?.id == session.id {
-                canvasView.isSessionExited = true
-                exitedBanner.isHidden = false
-                canvasView.needsDisplay = true
-            }
+            handleSessionLaunchFailure(session: session, errorMessage: mapped.message, terminalOutput: msg)
         }
         syncTabBar()
         refreshHeaderState()
@@ -3004,7 +3096,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         session.title = spec.displayTitle
         session.badgeText = spec.badgeText
         session.symbolName = (spec.badgeText == "TS-SSH") ? "bolt.horizontal.circle" : "network"
-        session.isExited = false
+        session.terminationState = .running
         session.hasPendingUserInput = false
         session.lastExecutedCommand = nil
         session.tracker.reset()
@@ -3015,7 +3107,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             canvasView.isSessionExited = false
             canvasView.hasPendingUserInput = false
             canvasView.ghostText = ""
-            exitedBanner.isHidden = true
+            refreshTerminationBanner()
         }
 
         let coalescer = PTYOutputCoalescer()
@@ -3034,13 +3126,18 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
 
         var started = true
         do {
-            try pty.startProcess(
-                executable: spec.executable,
-                arguments: spec.arguments,
-                workingDirectory: FileManager.default.homeDirectoryForCurrentUser,
-                cols: session.buffer.cols,
-                rows: session.buffer.rows
-            )
+            let workingDirectory = FileManager.default.homeDirectoryForCurrentUser
+            if let override = processLaunchOverrideForTesting {
+                try override(spec.executable, spec.arguments, workingDirectory)
+            } else {
+                try pty.startProcess(
+                    executable: spec.executable,
+                    arguments: spec.arguments,
+                    workingDirectory: workingDirectory,
+                    cols: session.buffer.cols,
+                    rows: session.buffer.rows
+                )
+            }
         } catch {
             started = false
             let mapped = UserFacingErrorMapper.map(
@@ -3050,13 +3147,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             let msg = Data(
                 GotooL10n.format("terminal.error.remotePrefix", defaultValue: "\r\n[Gotoo Remote Terminal] %@\r\n", mapped.message).utf8
             )
-            session.buffer.feed(msg)
-            session.isExited = true
-            if activeSession?.id == session.id {
-                canvasView.isSessionExited = true
-                exitedBanner.isHidden = false
-                canvasView.needsDisplay = true
-            }
+            handleSessionLaunchFailure(session: session, errorMessage: mapped.message, terminalOutput: msg)
             onSSHSessionUnexpectedExit?(spec.displayTitle, -1, spec.badgeText == "TS-SSH")
         }
         syncTabBar()
@@ -3077,8 +3168,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         session.badgeText = "CMD"
         session.symbolName = "bolt.fill"
         session.currentDirectory = directory
-        session.isExited = false
-        session.exitCode = 0
+        session.terminationState = .running
         session.hasPendingUserInput = false
         session.lastExecutedCommand = nil
         session.tracker.reset()
@@ -3089,7 +3179,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             canvasView.isSessionExited = false
             canvasView.hasPendingUserInput = false
             canvasView.ghostText = ""
-            exitedBanner.isHidden = true
+            refreshTerminationBanner()
         }
 
         let coalescer = PTYOutputCoalescer()
@@ -3106,13 +3196,17 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
 
         var started = true
         do {
-            try pty.startProcess(
-                executable: "/bin/zsh",
-                arguments: ["-lc", command],
-                workingDirectory: directory,
-                cols: session.buffer.cols,
-                rows: session.buffer.rows
-            )
+            if let override = processLaunchOverrideForTesting {
+                try override("/bin/zsh", ["-lc", command], directory)
+            } else {
+                try pty.startProcess(
+                    executable: "/bin/zsh",
+                    arguments: ["-lc", command],
+                    workingDirectory: directory,
+                    cols: session.buffer.cols,
+                    rows: session.buffer.rows
+                )
+            }
         } catch {
             started = false
             let mapped = UserFacingErrorMapper.map(
@@ -3120,19 +3214,152 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 action: GotooL10n.text("quickLaunch.action.runCommand", defaultValue: "Run Quick Launch command")
             )
             let msg = Data("\r\n[Quick Launch] \(mapped.message)\r\n".utf8)
-            session.buffer.feed(msg)
-            session.isExited = true
-            session.exitCode = -1
-            if activeSession?.id == session.id {
-                canvasView.isSessionExited = true
-                exitedBanner.isHidden = false
-                canvasView.needsDisplay = true
-            }
+            handleSessionLaunchFailure(session: session, errorMessage: mapped.message, terminalOutput: msg)
             session.onExitCallback?(-1)
         }
         syncTabBar()
         refreshHeaderState()
         return started
+    }
+
+    private func handleSessionLaunchFailure(
+        session: TerminalTabSession,
+        errorMessage: String,
+        terminalOutput: Data
+    ) {
+        stopSessionProcess(session)
+        session.buffer.feed(terminalOutput)
+        session.terminationState = .launchFailed(message: errorMessage)
+        if activeSession?.id == session.id {
+            canvasView.isSessionExited = true
+            canvasView.ghostText = ""
+            dismissCompletionPopup(restoreFocus: false)
+            refreshTerminationBanner()
+            canvasView.needsDisplay = true
+        }
+    }
+
+    private func refreshTerminationBanner() {
+        let theme = AppState.shared.resolvedTheme
+        let compact = isCompactHeaderMode
+
+        exitedRestartBtn.compactIconOnly = compact
+        exitedRestartBtn.symbolName = compact ? "arrow.clockwise" : nil
+        exitedRestartBtn.symbolPointSize = 10.5
+        exitedRestartBtn.horizontalPadding = compact ? 5 : 8
+        exitedRestartBtn.toolTip = GotooL10n.text(
+            "terminal.exited.restartButtonTooltip",
+            defaultValue: "Restart Session"
+        )
+
+        guard let active = activeSession else {
+            exitedBanner.isHidden = true
+            exitedErrorIconView.isHidden = true
+            exitedRecoveryBtn.isHidden = true
+            return
+        }
+
+        switch active.terminationState {
+        case .running:
+            exitedBanner.isHidden = true
+            exitedErrorIconView.isHidden = true
+            exitedRecoveryBtn.isHidden = true
+
+        case .exited(let code):
+            exitedBanner.backgroundColor = theme.surfaceRaised
+            exitedBanner.borderColor = theme.hairline
+            exitedBanner.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+
+            exitedErrorIconView.isHidden = true
+            exitedLabelErrorLeadingConstraint?.isActive = false
+            exitedLabelNormalLeadingConstraint?.isActive = true
+
+            let message =
+                code == 0
+                ? GotooL10n.text(
+                    "terminal.exited.defaultMessage",
+                    defaultValue: "Terminal session ended · Press Return or click Restart"
+                )
+                : GotooL10n.format(
+                    "terminal.exited.withCodeMessage",
+                    defaultValue: "Terminal exited (code %lld) · Press Return or click Restart",
+                    Int(code)
+                )
+            exitedLabel.stringValue = message
+            exitedLabel.toolTip = message
+            exitedLabel.textColor = theme.inkSecondary
+
+            exitedRestartBtn.style = .accent
+            exitedRecoveryBtn.isHidden = true
+            exitedBanner.isHidden = false
+
+        case .launchFailed(let message):
+            let dangerColors = theme.semanticChipColors(for: .danger, showsDefaultHairline: true)
+            exitedBanner.backgroundColor = dangerColors.background.composited(over: theme.surfaceRaised)
+            exitedBanner.borderColor = dangerColors.border ?? theme.danger
+            exitedBanner.borderWidth = DesignTokens.strokeRegular
+
+            exitedErrorIconView.tintColor = dangerColors.foreground
+            exitedErrorIconView.isHidden = false
+            exitedLabelNormalLeadingConstraint?.isActive = false
+            exitedLabelErrorLeadingConstraint?.isActive = true
+
+            let displayMessage =
+                theme.differentiateWithoutColor
+                ? GotooL10n.format(
+                    "terminal.launchFailed.bannerPrefix",
+                    defaultValue: "Error: %@",
+                    message
+                )
+                : message
+            exitedLabel.stringValue = displayMessage
+            exitedLabel.toolTip = message
+            exitedLabel.textColor = dangerColors.foreground
+
+            exitedRestartBtn.style = .accent
+
+            let recoveryTitle: String
+            let recoveryTooltip: String
+            let recoverySymbol: String
+            switch active.kind {
+            case .local:
+                recoveryTitle = GotooL10n.text(
+                    "terminal.launchFailed.fallbackShellButton",
+                    defaultValue: "Fallback Shell"
+                )
+                recoveryTooltip = GotooL10n.text(
+                    "terminal.launchFailed.fallbackShellTooltip",
+                    defaultValue: "Start fallback /bin/zsh session in home directory"
+                )
+                recoverySymbol = "terminal"
+            case .ssh, .command:
+                recoveryTitle = GotooL10n.text(
+                    "terminal.launchFailed.openExternalButton",
+                    defaultValue: "Open External"
+                )
+                recoveryTooltip = GotooL10n.text(
+                    "terminal.launchFailed.openExternalTooltip",
+                    defaultValue: "Open session in external terminal"
+                )
+                recoverySymbol = "arrow.up.forward.app"
+            }
+
+            exitedRecoveryBtn.style = .neutral
+            exitedRecoveryBtn.title = recoveryTitle
+            exitedRecoveryBtn.toolTip = recoveryTooltip
+            exitedRecoveryBtn.compactIconOnly = compact
+            exitedRecoveryBtn.symbolName = compact ? recoverySymbol : nil
+            exitedRecoveryBtn.symbolPointSize = 10.5
+            exitedRecoveryBtn.horizontalPadding = compact ? 5 : 8
+            exitedRecoveryBtn.isHidden = false
+            exitedBanner.isHidden = false
+        }
+
+        exitedRestartBtn.invalidateIntrinsicContentSize()
+        exitedRecoveryBtn.invalidateIntrinsicContentSize()
+        exitedRestartBtn.needsDisplay = true
+        exitedRecoveryBtn.needsDisplay = true
+        exitedBanner.needsLayout = true
     }
 
     private func wirePTYHandlers(pty: TerminalPTYSession, session: TerminalTabSession, coalescer: PTYOutputCoalescer) {
@@ -3152,8 +3379,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         pty.onExit = { [weak self, weak session, weak pty] code in
             Task { @MainActor [weak self, weak session] in
                 guard let self, let session, session.pty === pty else { return }
-                session.isExited = true
-                session.exitCode = code
+                session.terminationState = .exited(code: code)
                 if case .command = session.kind {
                     let statusLine = String(
                         format: GotooL10n.text(
@@ -3172,18 +3398,7 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                     self.canvasView.isSessionExited = true
                     self.canvasView.ghostText = ""
                     self.dismissCompletionPopup(restoreFocus: false)
-                    self.exitedLabel.stringValue =
-                        code == 0
-                        ? GotooL10n.text(
-                            "terminal.exited.defaultMessage",
-                            defaultValue: "Terminal session ended · Press Return or click Restart"
-                        )
-                        : GotooL10n.format(
-                            "terminal.exited.withCodeMessage",
-                            defaultValue: "Terminal exited (code %lld) · Press Return or click Restart",
-                            Int(code)
-                        )
-                    self.exitedBanner.isHidden = false
+                    self.refreshTerminationBanner()
                     self.refreshHeaderState()
                 }
                 self.syncTabBar()
@@ -3231,6 +3446,21 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
 
     @objc private func restartFromBanner() {
         restartSession()
+    }
+
+    @objc private func recoverFromBanner() {
+        guard let active = activeSession else { return }
+        guard case .launchFailed = active.terminationState else { return }
+        switch active.kind {
+        case .local:
+            dismissCompletionPopup(restoreFocus: false)
+            canvasView.clearTerminal()
+            let fallbackDir = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+            startLocalSession(session: active, in: fallbackDir, shell: "/bin/zsh")
+            focusTerminal()
+        case .ssh, .command:
+            openActiveInExternalTerminal()
+        }
     }
 
     public func syncToTargetDirectory() {

@@ -97362,6 +97362,22 @@
         }
       }
     },
+    "terminal.exited.restartButtonTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart Session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启会话"
+          }
+        }
+      }
+    },
     "terminal.exited.withCodeMessage": {
       "localizations": {
         "en": {
@@ -97374,6 +97390,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "终端已退出 (code %lld) · 按回车或点击重启"
+          }
+        }
+      }
+    },
+    "terminal.launchFailed.bannerPrefix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "错误：%@"
+          }
+        }
+      }
+    },
+    "terminal.launchFailed.fallbackShellButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fallback Shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回退 Shell"
+          }
+        }
+      }
+    },
+    "terminal.launchFailed.fallbackShellTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start fallback /bin/zsh session in home directory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在主目录启动默认 /bin/zsh 会话"
+          }
+        }
+      }
+    },
+    "terminal.launchFailed.iconAccessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch Error"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动失败"
+          }
+        }
+      }
+    },
+    "terminal.launchFailed.openExternalButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open External"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部终端"
+          }
+        }
+      }
+    },
+    "terminal.launchFailed.openExternalTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open session in external terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在外部终端中打开会话"
           }
         }
       }
