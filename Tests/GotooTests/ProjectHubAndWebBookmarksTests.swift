@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import GotooAI
 @testable import GotooCore
 
@@ -920,7 +921,7 @@ struct ProjectHubAndWebBookmarksTests {
 
     @MainActor
     @Test("ProjectHubView renders repair states, pinned strip shortcuts with fallback, and responsive Changed Lately rail")
-    func projectHubViewRepairPinsAndActivityRail() throws {
+    func projectHubViewRepairPinsAndActivityRail() async throws {
         _ = NSApplication.shared
 
         let unpluggedItem = ProjectHubItem(
@@ -952,6 +953,7 @@ struct ProjectHubAndWebBookmarksTests {
         view.onLocateItem = { itemID, _ in locatedIDs.append(itemID) }
 
         view.update(hub: hub)
+        await waitForActivityScanCompletion(in: view)
         view.layoutSubtreeIfNeeded()
 
         // Docked rail at >= 720pt
@@ -1025,7 +1027,7 @@ struct ProjectHubAndWebBookmarksTests {
         maxAttempts: Int = 100
     ) async {
         for _ in 0..<maxAttempts {
-            if view.activityRailState != .loading {
+            if !view.isAvailabilityRefreshInFlightForTesting && !view.isActivityScanInFlightForTesting && view.activityRailState != .loading {
                 return
             }
             try? await Task.sleep(for: .milliseconds(20))
@@ -1034,7 +1036,7 @@ struct ProjectHubAndWebBookmarksTests {
 
     @MainActor
     @Test("ProjectHubView classifies empty, non-folder, missing folder, and offline volume activity rail states")
-    func projectHubActivityRailStateClassification() {
+    func projectHubActivityRailStateClassification() async {
         _ = NSApplication.shared
 
         let mountedInternal = ProjectHubMountedVolumeSnapshot(uuid: "INTERNAL-UUID", name: "Macintosh HD", path: "/")
@@ -1042,7 +1044,7 @@ struct ProjectHubAndWebBookmarksTests {
         view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal]
         defer { view.stopActivityMonitoring() }
 
-        // 1. Empty hub -> .noLocalFolders
+        // 1. Empty hub -> immediate .noLocalFolders
         let emptyHub = ProjectHub(name: "Empty Hub", items: [])
         view.update(hub: emptyHub)
         #expect(view.activityRailState == .noLocalFolders)
@@ -1052,7 +1054,7 @@ struct ProjectHubAndWebBookmarksTests {
                 == ProjectHubActivityRailView.statusMessage(for: .noLocalFolders)
         )
 
-        // 2. Non-folder hub (pinned files, remote folder, web link) -> .nonFolderItemsOnly
+        // 2. Non-folder hub (pinned files, remote folder, web link) -> immediate .nonFolderItemsOnly
         let nonFolderHub = ProjectHub(
             name: "Links & Files",
             items: [
@@ -1072,8 +1074,9 @@ struct ProjectHubAndWebBookmarksTests {
             view.activityRailViewForTesting.emptyLabelForTesting.stringValue
                 != ProjectHubActivityRailView.statusMessage(for: .noLocalFolders)
         )
+        await waitForActivityScanCompletion(in: view)
 
-        // 3. Missing/moved local folder on mounted volume -> .missingLocalFolders
+        // 3. Missing/moved local folder on mounted volume -> .loading immediately, then .missingLocalFolders
         let missingFolderHub = ProjectHub(
             name: "Missing Folder Hub",
             items: [
@@ -1088,6 +1091,8 @@ struct ProjectHubAndWebBookmarksTests {
             ]
         )
         view.update(hub: missingFolderHub)
+        #expect(view.activityRailState == .loading)
+        await waitForActivityScanCompletion(in: view)
         #expect(view.activityRailState == .missingLocalFolders)
         #expect(view.activityRailViewForTesting.stateForTesting == .missingLocalFolders)
         #expect(
@@ -1095,7 +1100,7 @@ struct ProjectHubAndWebBookmarksTests {
                 == ProjectHubActivityRailView.statusMessage(for: .missingLocalFolders)
         )
 
-        // 4. Disconnected external volumes -> .offlineVolumes naming deduplicated volumes
+        // 4. Disconnected external volumes -> .loading immediately, then .offlineVolumes naming deduplicated volumes
         let offlineHub = ProjectHub(
             name: "External Drive Hub",
             items: [
@@ -1126,6 +1131,8 @@ struct ProjectHubAndWebBookmarksTests {
             ]
         )
         view.update(hub: offlineHub)
+        #expect(view.activityRailState == .loading)
+        await waitForActivityScanCompletion(in: view)
         #expect(view.activityRailState == .offlineVolumes(["StudioSSD", "ArchiveDrive"]))
         #expect(view.activityRailViewForTesting.stateForTesting == .offlineVolumes(["StudioSSD", "ArchiveDrive"]))
         let offlineMessage = view.activityRailViewForTesting.emptyLabelForTesting.stringValue
@@ -1258,6 +1265,7 @@ struct ProjectHubAndWebBookmarksTests {
         view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal]
         view.update(hub: hub)
         view.layoutSubtreeIfNeeded()
+        await waitForActivityScanCompletion(in: view)
 
         #expect(view.isActivityRailDockedForTesting == false)
         #expect(view.activityRailState == .offlineVolumes(["StudioSSD"]))
@@ -1278,25 +1286,193 @@ struct ProjectHubAndWebBookmarksTests {
         #expect(view.activityRailState == .loading)
         #expect(view.activityRailViewForTesting.stateForTesting == .loading)
         #expect(popoverRail.stateForTesting == .loading)
-        #expect(view.activeFolderWatcherCountForTesting == 1)
 
         await waitForActivityScanCompletion(in: view)
 
+        #expect(view.activeFolderWatcherCountForTesting == 1)
         #expect(view.activityItems.map(\.fileName) == ["timeline.fcpxml"])
         #expect(view.activityRailState == .loaded(view.activityItems))
         #expect(view.activityRailViewForTesting.stateForTesting == .loaded(view.activityItems))
         #expect(popoverRail.stateForTesting == .loaded(view.activityItems))
         #expect(popoverRail.rowViewsForTesting.count == 1)
 
-        // Simulate volume unmount -> refreshAvailability() immediately reverts both rail and popover to .offlineVolumes
+        // Simulate volume unmount -> refreshAvailability() reverts both rail and popover to .offlineVolumes
         try FileManager.default.removeItem(at: simulatedVolumeFolder)
         view.mountedVolumeSnapshotsOverrideForTesting = [mountedInternal]
 
         view.refreshAvailability()
+        await waitForActivityScanCompletion(in: view)
         #expect(view.activityRailState == .offlineVolumes(["StudioSSD"]))
         #expect(view.activityRailViewForTesting.stateForTesting == .offlineVolumes(["StudioSSD"]))
         #expect(popoverRail.stateForTesting == .offlineVolumes(["StudioSSD"]))
         #expect(popoverRail.emptyLabelForTesting.stringValue.contains("StudioSSD"))
         #expect(view.activeFolderWatcherCountForTesting == 0)
+    }
+
+    // MARK: - 14. BlockingIOExecutor Offload & Incremental Single-Folder Rescanning
+
+    @Test("ProjectHubActivityScanner runs filesystem scans on BlockingIOExecutor without stalling cooperative tasks")
+    func activityScannerRunsOnBlockingIOExecutorWithoutStallingCooperativePool() async throws {
+        let rootA = try makeTempDir()
+        let rootB = try makeTempDir()
+        let rootC = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+            try? FileManager.default.removeItem(at: rootC)
+        }
+
+        let folders = [rootA, rootB, rootC]
+        for (folderIdx, folder) in folders.enumerated() {
+            for fileIdx in 0..<40 {
+                let fileURL = folder.appendingPathComponent("f\(folderIdx)-item-\(fileIdx).txt")
+                try "payload-\(folderIdx)-\(fileIdx)".write(to: fileURL, atomically: true, encoding: .utf8)
+            }
+        }
+
+        let executorChecks = OSAllocatedUnfairLock(initialState: [Bool]())
+        let scanner = ProjectHubActivityScanner(onScanFolderForTesting: { _ in
+            executorChecks.withLock { $0.append(BlockingIOExecutor.isRunningOnExecutorForTesting) }
+        })
+
+        async let scannedItems = scanner.scan(
+            folderURLs: folders,
+            maxDepth: 4,
+            maxFilesPerFolder: 1_500,
+            maxResults: 40
+        )
+
+        let coopStart = ContinuousClock.now
+        let completedCount = await withTaskGroup(of: Int.self) { group in
+            for idx in 0..<16 {
+                group.addTask {
+                    await Task.yield()
+                    return idx
+                }
+            }
+            var count = 0
+            for await _ in group {
+                count += 1
+            }
+            return count
+        }
+        let coopElapsed = coopStart.duration(to: .now)
+        let coopSeconds = Double(coopElapsed.components.seconds) + Double(coopElapsed.components.attoseconds) / 1e18
+
+        let results = await scannedItems
+        let recordedChecks = executorChecks.withLock { $0 }
+
+        #expect(completedCount == 16)
+        #expect(coopSeconds < 0.50)
+        #expect(results.count == 40)
+        #expect(recordedChecks.count == folders.count)
+        #expect(recordedChecks.allSatisfy { $0 })
+
+        let byFolder = await scanner.scanByFolder(folderURLs: folders, maxDepth: 4, maxFilesPerFolder: 1_500)
+        #expect(byFolder.count == folders.count)
+        for folder in folders {
+            let folderItems = byFolder[folder.standardizedFileURL.path]
+            #expect(folderItems?.count == 40)
+        }
+        let merged = ProjectHubActivityScanner.mergeAndSort(byFolder, maxResults: 40)
+        #expect(merged == results)
+    }
+
+    @MainActor
+    @Test("ProjectHubView runs availability off MainActor and rescans only the modified folder on watcher events")
+    func projectHubViewSingleFolderWatcherRescanAndOffMainActorAvailability() async throws {
+        _ = NSApplication.shared
+
+        let folderA = try makeTempDir()
+        let folderB = try makeTempDir()
+        let folderC = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: folderA)
+            try? FileManager.default.removeItem(at: folderB)
+            try? FileManager.default.removeItem(at: folderC)
+        }
+
+        let fileA = folderA.appendingPathComponent("alpha.txt")
+        let fileB = folderB.appendingPathComponent("beta.txt")
+        let fileC = folderC.appendingPathComponent("gamma.txt")
+        try "a".write(to: fileA, atomically: true, encoding: .utf8)
+        try "b".write(to: fileB, atomically: true, encoding: .utf8)
+        try "c".write(to: fileC, atomically: true, encoding: .utf8)
+
+        let itemA = ProjectHubItem(kind: .folder, title: "Alpha", target: folderA.path, isDirectory: true)
+        let itemB = ProjectHubItem(kind: .folder, title: "Beta", target: folderB.path, isDirectory: true)
+        let itemC = ProjectHubItem(kind: .folder, title: "Gamma", target: folderC.path, isDirectory: true)
+        let hub = ProjectHub(name: "Multi-Folder Hub", items: [itemA, itemB, itemC])
+
+        let availabilityChecks = OSAllocatedUnfairLock(initialState: [(onExecutor: Bool, isMainThread: Bool)]())
+        let folderScans = OSAllocatedUnfairLock(initialState: [(path: String, onExecutor: Bool, isMainThread: Bool)]())
+
+        let view = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 820, height: 540))
+        view.mountedVolumeSnapshotsOverrideForTesting = [
+            ProjectHubMountedVolumeSnapshot(uuid: "INTERNAL-UUID", name: "Macintosh HD", path: "/")
+        ]
+        view.onAvailabilityEvaluatedForTesting = { onExecutor in
+            let isMain = Thread.isMainThread
+            availabilityChecks.withLock { $0.append((onExecutor: onExecutor, isMainThread: isMain)) }
+        }
+        view.onActivityFolderScannedForTesting = { url in
+            let onExecutor = BlockingIOExecutor.isRunningOnExecutorForTesting
+            let isMain = Thread.isMainThread
+            folderScans.withLock {
+                $0.append((path: url.standardizedFileURL.path, onExecutor: onExecutor, isMainThread: isMain))
+            }
+        }
+        defer { view.stopActivityMonitoring() }
+
+        view.update(hub: hub)
+        #expect(view.activityRailState == .loading)
+
+        await waitForActivityScanCompletion(in: view)
+
+        let initialAvailability = availabilityChecks.withLock { $0 }
+        let initialScans = folderScans.withLock { $0 }
+        #expect(initialAvailability.count == 1)
+        #expect(initialAvailability.allSatisfy { $0.onExecutor && !$0.isMainThread })
+        #expect(initialScans.count == 3)
+        #expect(initialScans.allSatisfy { $0.onExecutor && !$0.isMainThread })
+        #expect(view.activeFolderWatcherCountForTesting == 3)
+        #expect(Set(view.activityItems.map(\.fileName)) == Set(["alpha.txt", "beta.txt", "gamma.txt"]))
+
+        // Modify a single folder (folderB) and trigger its watcher callback -> only folderB is rescanned.
+        availabilityChecks.withLock { $0.removeAll() }
+        folderScans.withLock { $0.removeAll() }
+
+        let updatedFileB = folderB.appendingPathComponent("beta-updated.md")
+        try "updated".write(to: updatedFileB, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: 60)],
+            ofItemAtPath: updatedFileB.path
+        )
+
+        view.simulateFolderChangeForTesting(at: folderB)
+        await waitForActivityScanCompletion(in: view)
+
+        let incrementalAvailability = availabilityChecks.withLock { $0 }
+        let incrementalScans = folderScans.withLock { $0 }
+        #expect(incrementalAvailability.isEmpty)
+        #expect(incrementalScans.count == 1)
+        #expect(incrementalScans.first?.path == folderB.standardizedFileURL.path)
+        #expect(incrementalScans.allSatisfy { $0.onExecutor && !$0.isMainThread })
+        #expect(view.activityItems.first?.fileName == "beta-updated.md")
+        #expect(Set(view.activityItems.map(\.fileName)) == Set(["alpha.txt", "beta.txt", "beta-updated.md", "gamma.txt"]))
+
+        // Deleting a watched folder triggers an async availability refresh off MainActor and stops its watcher.
+        availabilityChecks.withLock { $0.removeAll() }
+        try FileManager.default.removeItem(at: folderC)
+        view.simulateFolderChangeForTesting(at: folderC)
+        await waitForActivityScanCompletion(in: view)
+
+        let deletionAvailability = availabilityChecks.withLock { $0 }
+        #expect(!deletionAvailability.isEmpty)
+        #expect(deletionAvailability.allSatisfy { $0.onExecutor && !$0.isMainThread })
+        #expect(view.activeFolderWatcherCountForTesting == 2)
+        let cardC = try #require(view.itemCardViewsForTesting.first(where: { $0.item.id == itemC.id }))
+        #expect(cardC.availabilityForTesting == .missingMoved)
+        #expect(!view.activityItems.map(\.fileName).contains("gamma.txt"))
     }
 }

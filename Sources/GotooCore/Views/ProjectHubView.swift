@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Explicit state model for the "Changed Lately" activity rail in `ProjectHubView`.
 public enum ProjectHubActivityRailState: Equatable, Hashable, Sendable {
@@ -69,8 +70,17 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         pinnedChipViews
     }
 
+    internal var onAvailabilityEvaluatedForTesting: (@Sendable (Bool) -> Void)?
+    internal var onActivityFolderScannedForTesting: (@Sendable (URL) -> Void)?
+    internal var isAvailabilityRefreshInFlightForTesting: Bool { availabilityTask != nil }
+    internal var isActivityScanInFlightForTesting: Bool { activityScanTask != nil }
+
     internal func triggerToggleActivityPopoverForTesting() {
         handleToggleActivityPopover()
+    }
+
+    internal func simulateFolderChangeForTesting(at folderURL: URL) {
+        enqueueDirtyActivityFolder(folderURL)
     }
 
     private var displayedItems: [ProjectHubItem] = []
@@ -84,6 +94,13 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
 
     private let activityScanner = ProjectHubActivityScanner()
     private var folderWatchers: [String: DirectoryWatcher] = [:]
+    private var itemAvailabilityByID: [UUID: ProjectHubItemAvailability] = [:]
+    private var availabilityGeneration: UInt64 = 0
+    private var activityScanGeneration: UInt64 = 0
+    private var activityItemsByFolderPath: [String: [ProjectHubActivityItem]] = [:]
+    private var pendingDirtyFolderURLs: [String: URL] = [:]
+    private var trackedActivityFolderPaths: Set<String> = []
+    nonisolated(unsafe) private var availabilityTask: Task<Void, Never>?
     nonisolated(unsafe) private var activityScanTask: Task<Void, Never>?
 
     private let headerContainer = BackgroundView(frame: .zero)
@@ -151,6 +168,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        availabilityTask?.cancel()
         activityScanTask?.cancel()
     }
 
@@ -261,14 +279,20 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         if window == nil {
             stopActivityMonitoring()
         } else if !isHidden, currentHub != nil {
-            syncActivityMonitoringAndScan()
+            scheduleAvailabilityRefresh(syncActivity: true)
         }
     }
 
     public func stopActivityMonitoring() {
         announcementService.cancelPending(for: .projectHub)
+        availabilityGeneration &+= 1
+        availabilityTask?.cancel()
+        availabilityTask = nil
+        activityScanGeneration &+= 1
         activityScanTask?.cancel()
         activityScanTask = nil
+        pendingDirtyFolderURLs.removeAll()
+        trackedActivityFolderPaths.removeAll()
         for watcher in folderWatchers.values {
             watcher.stop()
         }
@@ -280,12 +304,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
 
     public func refreshAvailability() {
         guard currentHub != nil else { return }
-        let snapshots = currentMountedVolumes()
-        for card in itemCardViews {
-            card.updateAvailability(card.item.resolveAvailability(mountedVolumes: snapshots))
-        }
-        syncFolderWatchers(mountedVolumes: snapshots)
-        scheduleActivityScan(mountedVolumes: snapshots)
+        scheduleAvailabilityRefresh(syncActivity: !isHidden)
         needsLayout = true
     }
 
@@ -298,21 +317,35 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
             inlineFilterQuery = ""
             filterField.stringValue = ""
             selectedItemID = nil
+            itemAvailabilityByID.removeAll()
             activityItems = []
+            activityItemsByFolderPath.removeAll()
+            pendingDirtyFolderURLs.removeAll()
+            trackedActivityFolderPaths.removeAll()
             updateCategoryButtonStyles()
+        } else if let hub {
+            let validIDs = Set(hub.items.map(\.id))
+            itemAvailabilityByID = itemAvailabilityByID.filter { validIDs.contains($0.key) }
         }
         hubIconView.symbolName = hub?.iconName ?? ProjectHub.defaultIconName
         titleLabel.stringValue = hub?.name ?? GotooL10n.text("hub.defaultTitle", defaultValue: "Project Hub")
         reloadPinnedStrip()
         reloadItems()
-        if hub == nil || isHidden {
+        if hub == nil {
             stopActivityMonitoring()
-            if hub == nil || hubChanged {
+            activityItems = []
+            activityItemsByFolderPath.removeAll()
+            applyActivityRailState(.noLocalFolders)
+        } else if isHidden {
+            stopActivityMonitoring()
+            if hubChanged {
                 activityItems = []
+                activityItemsByFolderPath.removeAll()
                 applyActivityRailState(.noLocalFolders)
             }
+            scheduleAvailabilityRefresh(syncActivity: false)
         } else {
-            syncActivityMonitoringAndScan()
+            scheduleAvailabilityRefresh(syncActivity: true)
         }
         applyTheme()
         needsLayout = true
@@ -437,18 +470,30 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         needsLayout = true
     }
 
-    private func currentMountedVolumes() -> [ProjectHubMountedVolumeSnapshot] {
-        mountedVolumeSnapshotsOverrideForTesting ?? ProjectHubItem.currentMountedVolumeSnapshots()
-    }
-
     internal enum ActivityFolderResolution: Equatable {
         case scanFolders([URL])
         case nonScanning(ProjectHubActivityRailState)
     }
 
+    private static func hasLocalFolderCandidates(in hub: ProjectHub) -> Bool {
+        hub.items.contains { $0.isLocalDiskReference && ($0.kind == .folder || $0.isDirectory) }
+    }
+
     internal static func resolveActivityFolders(
         in hub: ProjectHub,
         mountedVolumes: [ProjectHubMountedVolumeSnapshot]
+    ) -> ActivityFolderResolution {
+        var availabilityByItemID: [UUID: ProjectHubItemAvailability] = [:]
+        availabilityByItemID.reserveCapacity(hub.items.count)
+        for item in hub.items where item.isLocalDiskReference && (item.kind == .folder || item.isDirectory) {
+            availabilityByItemID[item.id] = item.resolveAvailability(mountedVolumes: mountedVolumes)
+        }
+        return resolveActivityFolders(in: hub, availabilityByItemID: availabilityByItemID)
+    }
+
+    internal static func resolveActivityFolders(
+        in hub: ProjectHub,
+        availabilityByItemID: [UUID: ProjectHubItemAvailability]
     ) -> ActivityFolderResolution {
         guard !hub.items.isEmpty else {
             return .nonScanning(.noLocalFolders)
@@ -463,7 +508,8 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
             guard item.isLocalDiskReference, item.kind == .folder || item.isDirectory else {
                 continue
             }
-            switch item.resolveAvailability(mountedVolumes: mountedVolumes) {
+            let availability = availabilityByItemID[item.id] ?? .missingMoved
+            switch availability {
             case .available:
                 if let url = item.resolvedURL, url.isFileURL {
                     availableFolderURLs.append(url)
@@ -497,83 +543,255 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
         return .nonScanning(.nonFolderItemsOnly)
     }
 
-    private func localAvailableFolderURLs(
-        in hub: ProjectHub,
-        mountedVolumes: [ProjectHubMountedVolumeSnapshot]
-    ) -> [URL] {
-        switch Self.resolveActivityFolders(in: hub, mountedVolumes: mountedVolumes) {
-        case .scanFolders(let urls):
-            return urls
-        case .nonScanning:
-            return []
-        }
-    }
-
     private func applyActivityRailState(_ state: ProjectHubActivityRailState) {
         activityRailState = state
         activityRailView.update(state: state)
         popoverRailView?.update(state: state)
     }
 
-    private func syncActivityMonitoringAndScan() {
-        let snapshots = currentMountedVolumes()
-        syncFolderWatchers(mountedVolumes: snapshots)
-        scheduleActivityScan(mountedVolumes: snapshots)
+    private func stopFolderWatchersAndClearCache() {
+        for watcher in folderWatchers.values {
+            watcher.stop()
+        }
+        folderWatchers.removeAll()
+        trackedActivityFolderPaths.removeAll()
+        activityItemsByFolderPath.removeAll()
+        pendingDirtyFolderURLs.removeAll()
     }
 
-    private func syncFolderWatchers(mountedVolumes: [ProjectHubMountedVolumeSnapshot]) {
-        guard let hub = currentHub, !isHidden else {
-            for watcher in folderWatchers.values {
-                watcher.stop()
+    private func scheduleAvailabilityRefresh(syncActivity: Bool) {
+        availabilityGeneration &+= 1
+        let generation = availabilityGeneration
+        availabilityTask?.cancel()
+        availabilityTask = nil
+
+        if syncActivity {
+            activityScanGeneration &+= 1
+            activityScanTask?.cancel()
+            activityScanTask = nil
+            pendingDirtyFolderURLs.removeAll()
+        }
+
+        guard let hub = currentHub else {
+            if syncActivity {
+                stopFolderWatchersAndClearCache()
+                activityItems = []
+                applyActivityRailState(.noLocalFolders)
             }
-            folderWatchers.removeAll()
             return
         }
-        let folders = localAvailableFolderURLs(in: hub, mountedVolumes: mountedVolumes)
-        let desiredPaths = Set(folders.map(\.path))
+
+        let hubID = hub.id
+        let items = hub.items
+
+        if syncActivity {
+            if items.isEmpty {
+                stopFolderWatchersAndClearCache()
+                activityItems = []
+                applyActivityRailState(.noLocalFolders)
+                return
+            }
+            if !Self.hasLocalFolderCandidates(in: hub) {
+                stopFolderWatchersAndClearCache()
+                activityItems = []
+                applyActivityRailState(.nonFolderItemsOnly)
+            } else {
+                activityItems = []
+                activityItemsByFolderPath.removeAll()
+                applyActivityRailState(.loading)
+            }
+        } else if items.isEmpty {
+            itemAvailabilityByID.removeAll()
+            return
+        }
+
+        let overrideSnapshots = mountedVolumeSnapshotsOverrideForTesting
+        let onAvailabilityEvaluated = onAvailabilityEvaluatedForTesting
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+
+        availabilityTask = Task { [weak self] in
+            let resolvedAvailability: [UUID: ProjectHubItemAvailability]? = await withTaskCancellationHandler {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    if cancelledFlag.withLock({ $0 }) {
+                        return nil
+                    }
+                    onAvailabilityEvaluated?(BlockingIOExecutor.isRunningOnExecutorForTesting)
+                    let snapshots = overrideSnapshots ?? ProjectHubItem.currentMountedVolumeSnapshots()
+                    var result: [UUID: ProjectHubItemAvailability] = [:]
+                    result.reserveCapacity(items.count)
+                    for item in items {
+                        if cancelledFlag.withLock({ $0 }) {
+                            return nil
+                        }
+                        result[item.id] = item.resolveAvailability(mountedVolumes: snapshots)
+                    }
+                    return result
+                }
+            } onCancel: {
+                cancelledFlag.withLock { $0 = true }
+            }
+
+            guard
+                !Task.isCancelled,
+                let resolvedAvailability,
+                let self,
+                self.availabilityGeneration == generation,
+                let currentHub = self.currentHub,
+                currentHub.id == hubID
+            else {
+                return
+            }
+
+            self.availabilityTask = nil
+            self.itemAvailabilityByID = resolvedAvailability
+            for card in self.itemCardViews {
+                card.updateAvailability(resolvedAvailability[card.item.id] ?? .available)
+            }
+
+            guard syncActivity, !self.isHidden else { return }
+            let resolution = Self.resolveActivityFolders(
+                in: currentHub,
+                availabilityByItemID: resolvedAvailability
+            )
+            switch resolution {
+            case .nonScanning(let state):
+                self.stopFolderWatchersAndClearCache()
+                self.activityItems = []
+                self.applyActivityRailState(state)
+            case .scanFolders(let folders):
+                self.syncFolderWatchers(availableFolders: folders)
+                self.scheduleFullActivityScan(folderURLs: folders)
+            }
+        }
+    }
+
+    private func syncFolderWatchers(availableFolders: [URL]) {
+        guard currentHub != nil, !isHidden else {
+            stopFolderWatchersAndClearCache()
+            return
+        }
+
+        var normalizedByPath: [String: URL] = [:]
+        var normalizedFolders: [URL] = []
+        for url in availableFolders where url.isFileURL {
+            let stdURL = url.standardizedFileURL
+            let stdPath = stdURL.path
+            if normalizedByPath[stdPath] == nil {
+                normalizedByPath[stdPath] = stdURL
+                normalizedFolders.append(stdURL)
+            }
+        }
+        let desiredPaths = Set(normalizedByPath.keys)
+        trackedActivityFolderPaths = desiredPaths
 
         for (path, watcher) in folderWatchers where !desiredPaths.contains(path) {
             watcher.stop()
             folderWatchers.removeValue(forKey: path)
+            activityItemsByFolderPath.removeValue(forKey: path)
+            pendingDirtyFolderURLs.removeValue(forKey: path)
         }
-        for url in folders where folderWatchers[url.path] == nil {
+
+        for stdURL in normalizedFolders {
+            let stdPath = stdURL.path
+            guard folderWatchers[stdPath] == nil else { continue }
             let watcher = DirectoryWatcher()
+            let watchedURL = stdURL
             watcher.onChange = { [weak self] in
-                guard let self else { return }
-                self.scheduleActivityScan(mountedVolumes: self.currentMountedVolumes())
+                self?.enqueueDirtyActivityFolder(watchedURL)
             }
-            watcher.watch(url: url)
-            folderWatchers[url.path] = watcher
+            watcher.watch(url: stdURL)
+            folderWatchers[stdPath] = watcher
         }
     }
 
-    private func scheduleActivityScan(mountedVolumes: [ProjectHubMountedVolumeSnapshot]) {
+    private func enqueueDirtyActivityFolder(_ folderURL: URL) {
+        guard currentHub != nil, !isHidden else { return }
+        let stdURL = folderURL.standardizedFileURL
+        let stdPath = stdURL.path
+        guard trackedActivityFolderPaths.contains(stdPath) else { return }
+        pendingDirtyFolderURLs[stdPath] = stdURL
+        guard activityScanTask == nil else { return }
+        drainPendingDirtyFolders()
+    }
+
+    private func drainPendingDirtyFolders() {
+        guard !pendingDirtyFolderURLs.isEmpty else { return }
+        let dirtyFolders = Array(pendingDirtyFolderURLs.values)
+        pendingDirtyFolderURLs.removeAll()
+        startActivityScan(folderURLs: dirtyFolders, isIncremental: true)
+    }
+
+    private func scheduleFullActivityScan(folderURLs: [URL]) {
+        activityScanGeneration &+= 1
         activityScanTask?.cancel()
         activityScanTask = nil
+        pendingDirtyFolderURLs.removeAll()
+        activityItemsByFolderPath.removeAll()
+        activityItems = []
+        applyActivityRailState(.loading)
+        startActivityScan(folderURLs: folderURLs, isIncremental: false)
+    }
+
+    private func startActivityScan(folderURLs: [URL], isIncremental: Bool) {
         guard let hub = currentHub, !isHidden else {
             activityItems = []
             applyActivityRailState(.noLocalFolders)
             return
         }
         let hubID = hub.id
-        switch Self.resolveActivityFolders(in: hub, mountedVolumes: mountedVolumes) {
-        case .nonScanning(let state):
-            activityItems = []
-            applyActivityRailState(state)
-            return
-        case .scanFolders(let folders):
-            activityItems = []
-            applyActivityRailState(.loading)
-            let scanner = activityScanner
-            activityScanTask = Task { [weak self] in
-                let scanned = await scanner.scan(folderURLs: folders)
-                guard !Task.isCancelled else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, !Task.isCancelled, self.currentHub?.id == hubID else { return }
-                    self.activityItems = scanned
-                    let resolvedState: ProjectHubActivityRailState = scanned.isEmpty ? .noRecentChanges : .loaded(scanned)
-                    self.applyActivityRailState(resolvedState)
+        let generation = activityScanGeneration
+        let scanner = activityScanner
+        let onFolderScan = onActivityFolderScannedForTesting
+        let normalizedTargets = folderURLs.map(\.standardizedFileURL)
+
+        activityScanTask = Task { [weak self] in
+            let batch = await scanner.scanFoldersBatch(
+                folderURLs: normalizedTargets,
+                onFolderScanForTesting: onFolderScan
+            )
+            guard
+                !Task.isCancelled,
+                let self,
+                self.activityScanGeneration == generation,
+                self.currentHub?.id == hubID,
+                !self.isHidden
+            else {
+                return
+            }
+            self.activityScanTask = nil
+
+            for targetURL in normalizedTargets {
+                let stdPath = targetURL.path
+                if batch.missingFolderPaths.contains(stdPath) || !self.trackedActivityFolderPaths.contains(stdPath) {
+                    self.activityItemsByFolderPath.removeValue(forKey: stdPath)
+                } else if let items = batch.itemsByFolderPath[stdPath] {
+                    self.activityItemsByFolderPath[stdPath] = items
+                } else {
+                    self.activityItemsByFolderPath[stdPath] = []
                 }
+            }
+
+            let activeByFolder = self.activityItemsByFolderPath.filter {
+                self.trackedActivityFolderPaths.contains($0.key)
+            }
+            self.activityItemsByFolderPath = activeByFolder
+
+            let merged = ProjectHubActivityScanner.mergeAndSort(
+                activeByFolder,
+                maxResults: ProjectHubActivityScanner.defaultMaxResults
+            )
+            self.activityItems = merged
+            let resolvedState: ProjectHubActivityRailState = merged.isEmpty ? .noRecentChanges : .loaded(merged)
+            self.applyActivityRailState(resolvedState)
+
+            if isIncremental, !batch.missingFolderPaths.isEmpty {
+                self.pendingDirtyFolderURLs.removeAll()
+                self.refreshAvailability()
+                return
+            }
+
+            if !self.pendingDirtyFolderURLs.isEmpty {
+                self.drainPendingDirtyFolders()
             }
         }
     }
@@ -638,12 +856,11 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegat
             return
         }
 
-        let snapshots = currentMountedVolumes()
         displayedItems = hub.filteredItems(category: activeCategory, query: inlineFilterQuery)
         countBadgeLabel.stringValue = "\(displayedItems.count)"
 
         for item in displayedItems {
-            let availability = item.resolveAvailability(mountedVolumes: snapshots)
+            let availability = itemAvailabilityByID[item.id] ?? .available
             let card = ProjectHubItemCardView(
                 item: item,
                 availability: availability,
