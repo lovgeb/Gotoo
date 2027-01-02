@@ -821,6 +821,10 @@ public struct UserSettings: Codable, Sendable {
     public var flatViewMaxItemCount: Int = FlatViewOptions.defaultMaxItemCount
     public var peekSizingMode: PeekSizingMode = .fixed
     public var peekWindowFrame: SavedWindowFrame? = nil
+    public var spotlightIndexWorkspaces: Bool = true
+    public var spotlightIndexProjectHubs: Bool = true
+    public var spotlightIndexBookmarkCollections: Bool = true
+    public var spotlightIndexSavedLinks: Bool = true
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
@@ -880,6 +884,7 @@ public struct UserSettings: Codable, Sendable {
         case profileSyncEnabled, profileSyncFolderPath
         case flatViewMaxDepth, flatViewMaxItemCount
         case peekSizingMode, peekWindowFrame
+        case spotlightIndexWorkspaces, spotlightIndexProjectHubs, spotlightIndexBookmarkCollections, spotlightIndexSavedLinks
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -1123,6 +1128,10 @@ public struct UserSettings: Codable, Sendable {
         flatViewMaxItemCount = clampedFlat.maxItemCount
         peekSizingMode = try c.decodeIfPresent(PeekSizingMode.self, forKey: .peekSizingMode) ?? .fixed
         peekWindowFrame = try c.decodeIfPresent(SavedWindowFrame.self, forKey: .peekWindowFrame)
+        spotlightIndexWorkspaces = try c.decodeIfPresent(Bool.self, forKey: .spotlightIndexWorkspaces) ?? true
+        spotlightIndexProjectHubs = try c.decodeIfPresent(Bool.self, forKey: .spotlightIndexProjectHubs) ?? true
+        spotlightIndexBookmarkCollections = try c.decodeIfPresent(Bool.self, forKey: .spotlightIndexBookmarkCollections) ?? true
+        spotlightIndexSavedLinks = try c.decodeIfPresent(Bool.self, forKey: .spotlightIndexSavedLinks) ?? true
     }
 
     public static let maxRecentLocationsCount: Int = 50

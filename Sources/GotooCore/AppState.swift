@@ -142,6 +142,7 @@ public final class AppState {
         case tailscale
         case pluginSettings
         case menuBarSettings
+        case spotlightSettings
         case profileSync
     }
 
@@ -340,6 +341,7 @@ public final class AppState {
     public var remoteServerHealth: [UUID: RemoteConnectionHealth] = [:]
     public var cloudAccountHealth: [UUID: RemoteConnectionHealth] = [:]
     internal var notificationServiceForTesting: NotificationService?
+    internal var spotlightCoordinatorForTesting: SpotlightIndexCoordinator?
     private var hasObservedInitialTailscaleSnapshot = false
     private var lastNotifiedTailscaleStateKey: String?
 
@@ -1648,8 +1650,13 @@ public final class AppState {
         let prevProfileSyncFolderPath = settings.profileSyncFolderPath
         let prevBookmarks = settings.bookmarks
         let prevBookmarkCollections = settings.bookmarkCollections
+        let prevProjectHubs = settings.projectHubs
         let prevWorkspaces = settings.workspaces
         let prevSavedServers = settings.savedServers
+        let prevSpotlightWorkspaces = settings.spotlightIndexWorkspaces
+        let prevSpotlightProjectHubs = settings.spotlightIndexProjectHubs
+        let prevSpotlightBookmarkCollections = settings.spotlightIndexBookmarkCollections
+        let prevSpotlightSavedLinks = settings.spotlightIndexSavedLinks
         let prevAI = settings.ai
         mutate(&settings)
         let portableProfileChanged =
@@ -1687,6 +1694,16 @@ public final class AppState {
         {
             emit(.menuBarSettings)
         }
+        reconcileSpotlightMutations(
+            prevWorkspaces: prevWorkspaces,
+            prevProjectHubs: prevProjectHubs,
+            prevBookmarkCollections: prevBookmarkCollections,
+            prevBookmarks: prevBookmarks,
+            prevSpotlightWorkspaces: prevSpotlightWorkspaces,
+            prevSpotlightProjectHubs: prevSpotlightProjectHubs,
+            prevSpotlightBookmarkCollections: prevSpotlightBookmarkCollections,
+            prevSpotlightSavedLinks: prevSpotlightSavedLinks
+        )
         if settings.showSSHConfigHosts != prevShowSSHConfigHosts {
             rebuildSidebarNodes()
         }
@@ -1700,6 +1717,74 @@ public final class AppState {
             }
         } else if portableProfileChanged && self === AppState.shared {
             ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+        }
+    }
+
+    private func reconcileSpotlightMutations(
+        prevWorkspaces: [SavedWorkspace],
+        prevProjectHubs: [ProjectHub],
+        prevBookmarkCollections: [BookmarkCollection],
+        prevBookmarks: [SavedBookmark],
+        prevSpotlightWorkspaces: Bool,
+        prevSpotlightProjectHubs: Bool,
+        prevSpotlightBookmarkCollections: Bool,
+        prevSpotlightSavedLinks: Bool
+    ) {
+        let togglesChanged =
+            settings.spotlightIndexWorkspaces != prevSpotlightWorkspaces
+            || settings.spotlightIndexProjectHubs != prevSpotlightProjectHubs
+            || settings.spotlightIndexBookmarkCollections != prevSpotlightBookmarkCollections
+            || settings.spotlightIndexSavedLinks != prevSpotlightSavedLinks
+        if togglesChanged {
+            emit(.spotlightSettings)
+        }
+
+        let coordinator: SpotlightIndexCoordinator?
+        if let injected = spotlightCoordinatorForTesting {
+            coordinator = injected
+        } else if self === AppState.shared {
+            coordinator = SystemIntegrationService.shared.spotlightCoordinator
+        } else {
+            coordinator = nil
+        }
+        guard let coordinator else { return }
+
+        var toggledDomains: Set<SpotlightDomain> = []
+        let togglePairs: [(SpotlightDomain, Bool, Bool)] = [
+            (.workspaces, prevSpotlightWorkspaces, settings.spotlightIndexWorkspaces),
+            (.projectHubs, prevSpotlightProjectHubs, settings.spotlightIndexProjectHubs),
+            (.bookmarkCollections, prevSpotlightBookmarkCollections, settings.spotlightIndexBookmarkCollections),
+            (.savedLinks, prevSpotlightSavedLinks, settings.spotlightIndexSavedLinks),
+        ]
+        for (domain, wasEnabled, isEnabled) in togglePairs where wasEnabled != isEnabled {
+            toggledDomains.insert(domain)
+            if isEnabled {
+                coordinator.syncDomain(domain, from: settings, immediate: true)
+            } else {
+                coordinator.disableDomain(domain)
+            }
+        }
+
+        var mutatedDomains: Set<SpotlightDomain> = []
+        if settings.spotlightIndexWorkspaces && !toggledDomains.contains(.workspaces) && settings.workspaces != prevWorkspaces {
+            mutatedDomains.insert(.workspaces)
+        }
+        if settings.spotlightIndexProjectHubs && !toggledDomains.contains(.projectHubs) && settings.projectHubs != prevProjectHubs {
+            mutatedDomains.insert(.projectHubs)
+        }
+        let bookmarksMutated = settings.bookmarks != prevBookmarks
+        if settings.spotlightIndexBookmarkCollections
+            && !toggledDomains.contains(.bookmarkCollections)
+            && (settings.bookmarkCollections != prevBookmarkCollections || bookmarksMutated)
+        {
+            mutatedDomains.insert(.bookmarkCollections)
+        }
+        if settings.spotlightIndexSavedLinks && !toggledDomains.contains(.savedLinks) && bookmarksMutated {
+            mutatedDomains.insert(.savedLinks)
+        }
+
+        if !mutatedDomains.isEmpty {
+            coordinator.scheduleSync(for: mutatedDomains, settings: settings)
         }
     }
 
@@ -4595,7 +4680,6 @@ public final class AppState {
             removeStashedWorkspaceState(for: result.id)
         }
         (sharedParent ?? self).rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         (sharedParent ?? self).emit(.workspace)
         setStatus("已保存工作区「\(trimmed)」", severity: .success)
         return result
@@ -4620,7 +4704,6 @@ public final class AppState {
         guard let result else { return nil }
         removeStashedWorkspaceState(for: result.id)
         (sharedParent ?? self).rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         (sharedParent ?? self).emit(.workspace)
         setStatus("已保存工作区「\(result.name)」的变动", severity: .success)
         return result
@@ -4645,7 +4728,6 @@ public final class AppState {
             s.workspaces[idx].updatedAt = Date()
         }
         rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
         setStatus("已更新工作区「\(trimmed)」", severity: .success)
     }
@@ -4944,7 +5026,6 @@ public final class AppState {
             }
         }
         rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
         return record
     }
@@ -4968,7 +5049,6 @@ public final class AppState {
             }
         }
         rebuildSidebarNodes()
-        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
         return record.workspace
     }

@@ -42279,6 +42279,198 @@
         }
       }
     },
+    "intents.dialog.linkAlreadySaved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link \"%@\" is already saved in Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接「%@」已保存在 Gotoo 中。"
+          }
+        }
+      }
+    },
+    "intents.dialog.openedBookmarkCollection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened bookmark collection \"%@\" in Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Gotoo 中打开书签合集「%@」。"
+          }
+        }
+      }
+    },
+    "intents.dialog.openedSavedLink": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened saved link \"%@\" in your browser."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在默认浏览器中打开保存的链接「%@」。"
+          }
+        }
+      }
+    },
+    "intents.dialog.openedSmartClean": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened Smart Clean in Gotoo for review."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 Gotoo 中打开智能清理供您审阅。"
+          }
+        }
+      }
+    },
+    "intents.dialog.savedLink": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved \"%@\" to Gotoo Bookmarks."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将「%@」保存到 Gotoo 书签。"
+          }
+        }
+      }
+    },
+    "intents.error.bookmarkCollectionNotFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmark collection \"%@\" could not be found in Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 中找不到书签合集「%@」。"
+          }
+        }
+      }
+    },
+    "intents.error.emptyWorkspaceName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please provide a non-empty name for the new workspace."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为新工作区提供非空名称。"
+          }
+        }
+      }
+    },
+    "intents.error.invalidFolderURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected folder could not be opened on this Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在此 Mac 上打开所选文件夹。"
+          }
+        }
+      }
+    },
+    "intents.error.invalidWebURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only valid http and https web links are supported: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅支持有效的 http 与 https 网页链接：%@"
+          }
+        }
+      }
+    },
+    "intents.error.noValidFilesToStash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No completed local files were available to add to Gotoo's Stash Shelf."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可添加到 Gotoo 暂存架的已完成本地文件。"
+          }
+        }
+      }
+    },
+    "intents.error.savedLinkNotFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved link \"%@\" could not be found in Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 中找不到保存的链接「%@」。"
+          }
+        }
+      }
+    },
+    "intents.error.workspaceNotFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workspace \"%@\" could not be found in Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 中找不到工作区「%@」。"
+          }
+        }
+      }
+    },
     "list.announcement.collapsedFolder": {
       "localizations": {
         "en": {
@@ -58917,13 +59109,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Open Workspace, Open Folder, New Workspace, Add Files to Stash, and Open Dedupe Studio in macOS Shortcuts"
+            "value": "Use Workspaces, Folders, Stash, Dedupe Studio, Smart Clean, Bookmark Collections, and Saved Links actions in macOS Shortcuts"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 macOS 快捷指令中使用「打开工作区」「打开文件夹」「新建工作区」「添加到暂存架」与「打开去重工作室」"
+            "value": "在 macOS 快捷指令中使用工作区、文件夹、暂存架、去重工作室、智能清理、书签合集与网页链接等快捷操作"
           }
         }
       }
@@ -59280,6 +59472,134 @@
           "stringUnit": {
             "state": "translated",
             "value": "快速添加通配符规则，例如 *.log, build, dist"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.bookmarkCollectionsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search and jump straight to Gotoo bookmark collections from Spotlight"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中直接搜索并打开 Gotoo 书签合集"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.bookmarkCollectionsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Index Bookmark Collections in Spotlight"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中索引书签合集"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.projectHubsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search and open active Project Hubs from Spotlight (archived hubs are excluded)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中搜索并打开活跃的项目中心（已归档项目中心不会纳入索引）"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.projectHubsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Index Project Hubs in Spotlight"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中索引项目中心"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.savedLinksSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search saved web bookmarks in Spotlight and open them in your default browser"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中搜索已保存的网页书签并在默认浏览器中打开"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.savedLinksTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Index Saved Links in Spotlight"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中索引已保存链接"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.workspacesSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search and launch saved Gotoo workspaces directly from macOS Spotlight"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接从 macOS 聚焦搜索中搜索并启动已保存的 Gotoo 工作区"
+          }
+        }
+      }
+    },
+    "prefs.general.spotlight.workspacesTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Index Workspaces in Spotlight"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在聚焦搜索中索引工作区"
           }
         }
       }
@@ -65416,13 +65736,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "shortcuts,siri,appintents,automation,apple shortcuts"
+            "value": "shortcuts,siri,appintents,automation,apple shortcuts,smart clean,bookmarks,links"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "快捷指令,Siri,自动化,AppIntents,shortcuts"
+            "value": "快捷指令,siri,appintents,自动化,apple shortcuts,智能清理,书签,链接"
           }
         }
       }
@@ -65432,13 +65752,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open the macOS Shortcuts app to run non-destructive Gotoo workspace, folder, Stash, and Dedupe Studio actions"
+            "value": "Open macOS Shortcuts to run non-destructive Gotoo workspace, folder, Stash, Dedupe Studio, Smart Clean, and bookmark actions"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开 macOS 快捷指令应用，运行无损的 Gotoo 工作区、文件夹、暂存架与去重工作室操作"
+            "value": "打开 macOS 快捷指令应用，运行无损的 Gotoo 工作区、文件夹、暂存架、去重工作室、智能清理与书签操作"
           }
         }
       }
@@ -65810,6 +66130,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "传输跳过规则与预设"
+          }
+        }
+      }
+    },
+    "prefs.search.general.spotlightBookmarkCollections.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,search,index,bookmarks,collections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,聚焦,搜索,索引,书签,合集,书签合集"
+          }
+        }
+      }
+    },
+    "prefs.search.general.spotlightProjectHubs.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,search,index,project hubs,hubs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,聚焦,搜索,索引,项目中心,hub"
+          }
+        }
+      }
+    },
+    "prefs.search.general.spotlightSavedLinks.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,search,index,saved links,web links,bookmarks,url"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,聚焦,搜索,索引,已保存链接,网页链接,书签,url"
+          }
+        }
+      }
+    },
+    "prefs.search.general.spotlightWorkspaces.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,search,index,workspaces,launch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spotlight,聚焦,搜索,索引,工作区,启动"
           }
         }
       }
@@ -68004,6 +68388,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "传输跳过规则"
+          }
+        }
+      }
+    },
+    "prefs.section.general.spotlight": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spotlight Search"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚焦搜索"
           }
         }
       }
@@ -81642,6 +82042,182 @@
           "stringUnit": {
             "state": "translated",
             "value": "设为中心焦点"
+          }
+        }
+      }
+    },
+    "spotlight.bookmarkCollection.descriptionFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo bookmark collection with %lld item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含 %lld 个书签的 Gotoo 书签合集"
+          }
+        }
+      }
+    },
+    "spotlight.bookmarkCollection.keyword": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书签合集"
+          }
+        }
+      }
+    },
+    "spotlight.bookmarkCollection.titleFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Collection · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 书签合集 · %@"
+          }
+        }
+      }
+    },
+    "spotlight.projectHub.descriptionFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo project hub with %lld item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含 %lld 个项目的 Gotoo 项目中心"
+          }
+        }
+      }
+    },
+    "spotlight.projectHub.keyword": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project Hub"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目中心"
+          }
+        }
+      }
+    },
+    "spotlight.projectHub.titleFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Project Hub · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 项目中心 · %@"
+          }
+        }
+      }
+    },
+    "spotlight.savedLink.descriptionFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved link on %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存自 %@ 的网页链接"
+          }
+        }
+      }
+    },
+    "spotlight.savedLink.keyword": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Link"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页链接"
+          }
+        }
+      }
+    },
+    "spotlight.workspace.descriptionFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo workspace with %lld tab(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含 %lld 个标签页的 Gotoo 工作区"
+          }
+        }
+      }
+    },
+    "spotlight.workspace.keyword": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区"
+          }
+        }
+      }
+    },
+    "spotlight.workspace.titleFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Workspace · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 工作区 · %@"
           }
         }
       }

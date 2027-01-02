@@ -244,7 +244,7 @@ struct MenuBarPopoverAndAppIntentsTests {
         #expect(matched.first?.id == wsDesign.id)
     }
 
-    @Test("All five AppIntents execute non-destructively and GotooAppShortcutsProvider registers all 5 shortcuts")
+    @Test("Core AppIntents execute non-destructively and GotooAppShortcutsProvider registers all 9 shortcuts")
     func appIntentsNonDestructiveExecution() async throws {
         let dir = try makeTempDir("gotoo-intents")
         defer { cleanup(dir) }
@@ -294,7 +294,7 @@ struct MenuBarPopoverAndAppIntentsTests {
             }
         }
 
-        #expect(GotooAppShortcutsProvider.appShortcuts.count == 5)
+        #expect(GotooAppShortcutsProvider.appShortcuts.count == 9)
 
         let openWS = OpenWorkspaceIntent(workspace: WorkspaceAppEntity(workspace: targetWS))
         _ = try await openWS.perform()
