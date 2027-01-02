@@ -513,31 +513,162 @@ struct LocalizationAndEnumCompatibilityTests {
 
         let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 640, height: SearchFilterBarView.barHeight))
         let localExpected: [(scope: SearchScope, shortTitle: String)] = [
-            (.currentFolder, "当前目录"),
-            (.spotlight, "本机"),
-            (.semantic, "语义"),
+            (.currentFolder, GotooL10n.text("search.filterBar.scope.currentFolder", defaultValue: "Current Folder")),
+            (.spotlight, GotooL10n.text("search.filterBar.scope.spotlight", defaultValue: "This Mac")),
+            (.semantic, GotooL10n.text("search.filterBar.scope.semantic", defaultValue: "Semantic")),
         ]
         let localPills = findSubviews(of: GotooPillButton.self, in: bar).filter(\.isToggleable)
         #expect(localPills.count == localExpected.count)
         for (pill, expected) in zip(localPills, localExpected) {
             #expect(pill.title == expected.shortTitle)
-            #expect(pill.toolTip == "搜索范围：\(expected.scope.localizedTitle)")
-            #expect(pill.toolTip != "搜索范围：\(expected.scope.rawValue)")
-            #expect(pill.accessibilityLabel() == "搜索范围 \(expected.shortTitle)")
+            #expect(
+                pill.toolTip
+                    == GotooL10n.format(
+                        "search.filterBar.scopeTooltipFormat",
+                        defaultValue: "Search scope: %@",
+                        expected.scope.localizedTitle
+                    )
+            )
+            #expect(
+                pill.toolTip
+                    != GotooL10n.format(
+                        "search.filterBar.scopeTooltipFormat",
+                        defaultValue: "Search scope: %@",
+                        expected.scope.rawValue
+                    )
+            )
+            #expect(
+                pill.accessibilityLabel()
+                    == GotooL10n.format(
+                        "search.filterBar.scopeA11yFormat",
+                        defaultValue: "Search scope %@",
+                        expected.shortTitle
+                    )
+            )
         }
 
         bar.update(queryText: "", scope: .remote, matchContent: false, isRemotePane: true)
         let remoteExpected: [(scope: SearchScope, shortTitle: String)] = [
-            (.remote, "远程")
+            (.remote, GotooL10n.text("search.filterBar.scope.remote", defaultValue: "Remote"))
         ]
         let remotePills = findSubviews(of: GotooPillButton.self, in: bar).filter(\.isToggleable)
         #expect(remotePills.count == remoteExpected.count)
         for (pill, expected) in zip(remotePills, remoteExpected) {
             #expect(pill.title == expected.shortTitle)
-            #expect(pill.toolTip == "搜索范围：\(expected.scope.localizedTitle)")
-            #expect(pill.toolTip != "搜索范围：\(expected.scope.rawValue)")
-            #expect(pill.accessibilityLabel() == "搜索范围 \(expected.shortTitle)")
+            #expect(
+                pill.toolTip
+                    == GotooL10n.format(
+                        "search.filterBar.scopeTooltipFormat",
+                        defaultValue: "Search scope: %@",
+                        expected.scope.localizedTitle
+                    )
+            )
+            #expect(
+                pill.toolTip
+                    != GotooL10n.format(
+                        "search.filterBar.scopeTooltipFormat",
+                        defaultValue: "Search scope: %@",
+                        expected.scope.rawValue
+                    )
+            )
+            #expect(
+                pill.accessibilityLabel()
+                    == GotooL10n.format(
+                        "search.filterBar.scopeA11yFormat",
+                        defaultValue: "Search scope %@",
+                        expected.shortTitle
+                    )
+            )
         }
+    }
+
+    @Test("GotooL10n resolves Wave 5A, 5B, and 5C strings in en and zh-Hans with format placeholder parity")
+    func wave5WorkspaceViewsAndPanelsLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            // Wave 5A: primary workspace views
+            ("list.column.name", "Name", "名称"),
+            ("list.column.modified", "Modified", "修改日期"),
+            ("list.column.sizeOnDisk", "On Disk", "磁盘占用"),
+            ("preview.title.inspector", "Inspector", "预览"),
+            ("preview.empty.noSelection", "No Selection", "未选择项目"),
+            ("inspector.action.hash", "Hash", "哈希"),
+            ("inspector.action.findSimilar", "Find Similar", "找相似"),
+            ("tabBar.newTab", "New Tab", "新建标签页"),
+            ("tabBar.closeTab", "Close Tab", "关闭标签页"),
+            ("search.filterBar.saveSmartFolder", "Save as Smart Folder", "保存为智能文件夹"),
+            ("search.compact.matchContent", "Contents", "含内容"),
+            ("pathBar.homeTitle", "Home", "主目录"),
+            ("browser.remote.reconnect", "Reconnect", "重新连接"),
+            ("finderTag.popover.title", "Edit Tags", "编辑标签"),
+            ("a11y.state.hidden", "Hidden", "隐藏"),
+            // Wave 5B: models & routine controller prompts
+            ("enum.searchScope.short.currentFolder", "Current", "当前"),
+            ("enum.searchScope.short.spotlight", "All Disks", "全盘"),
+            ("workspace.newFolder.defaultName", "Untitled Folder", "新建文件夹"),
+            ("workspace.newFolder.title", "New Folder", "新建文件夹"),
+            ("smartFolder.save.title", "Save as Smart Folder", "保存为智能文件夹"),
+            // Wave 5C: secondary workspace panels
+            ("terminal.title", "Embedded Terminal", "内置终端"),
+            ("terminal.menu.clearScreen", "Clear Screen", "清屏"),
+            ("workspace.switcher.defaultTitle", "Workspace", "工作区"),
+            ("workspace.switcher.status.synced", "Synced", "已同步"),
+            ("paneHeader.aiOrganize.title", "AI Organize", "AI 整理"),
+            ("workspace.splitMenu.balanceAll", "Balance All Panes", "均分所有窗格"),
+            ("stash.shelf.title", "Stash", "暂存架"),
+            ("stash.menu.moveHere", "Move Here", "移动到此处"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        // Format placeholder parity across Wave 5 format keys
+        let formatKeys: [(key: String, placeholders: [String])] = [
+            ("preview.multiSelect.titleFormat", ["%lld"]),
+            ("preview.multiSelect.subtitleFormat", ["%lld", "%lld"]),
+            ("preview.size.folderWithCountFormat", ["%@", "%lld"]),
+            ("browser.quickFilter.filteredCountFormat", ["%lld", "%lld"]),
+            ("browser.quickFilter.noMatchFormat", ["%@"]),
+            ("tabBar.contextMenu.combineEdgeTooltipFormat", ["%@", "%@"]),
+            ("workspace.newFolderWithSelection.message", ["%lld"]),
+            ("terminal.exited.withCodeMessage", ["%lld"]),
+            ("stash.stack.a11yLabel", ["%@", "%lld"]),
+            ("workspace.switcher.overwriteTooltip", ["%@"]),
+        ]
+        for item in formatKeys {
+            let en = GotooL10n.text(item.key, localeIdentifier: "en")
+            let zh = GotooL10n.text(item.key, localeIdentifier: "zh-Hans")
+            for placeholder in item.placeholders {
+                #expect(en.contains(placeholder), "Missing \(placeholder) in en for \(item.key)")
+                #expect(zh.contains(placeholder), "Missing \(placeholder) in zh-Hans for \(item.key)")
+            }
+        }
+    }
+
+    @Test("SearchScope.shortLabel resolves localized compact labels while preserving ASCII rawValue persistence")
+    func searchScopeShortLabelLocalized() throws {
+        for scope in SearchScope.allCases {
+            #expect(!scope.shortLabel.isEmpty)
+            #expect(scope.shortLabel != scope.rawValue)
+            #expect(scope.rawValue.unicodeScalars.allSatisfy(\.isASCII))
+        }
+        try verifyEnumCompatibility(SearchScope.self, localizedTitle: \.shortLabel)
+    }
+
+    @MainActor
+    @Test("PreviewPanelView preserves localized tooltips when narrow (< 246pt) switches action buttons to icon-only chrome")
+    func previewPanelViewNarrowIconOnlyTooltips() {
+        _ = NSApplication.shared
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
+        preview.layoutSubtreeIfNeeded()
+
+        let hashTooltip = preview.hashButtonForTesting.toolTip ?? ""
+        let similarTooltip = preview.similarButtonForTesting.toolTip ?? ""
+        #expect(!hashTooltip.isEmpty)
+        #expect(!similarTooltip.isEmpty)
+        #expect(similarTooltip == GotooL10n.text("inspector.action.findSimilarTooltip", defaultValue: "Find Similar Files"))
     }
 
     @MainActor

@@ -186,21 +186,29 @@ struct AccessibilityHelpersAndFormsTests {
         #expect(table.accessibilityLabel() == "快捷键列表")
         #expect(table.accessibilityHelp() == "按回车编辑快捷键")
 
+        let hiddenState = GotooL10n.text("a11y.state.hidden", defaultValue: "Hidden")
+        let unavailableState = GotooL10n.text("a11y.state.unavailable", defaultValue: "Unavailable")
+        let listSep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
         #expect(
             GotooAccessibilityHelpers.sidebarItemLabel(baseTitle: "文稿", isHiddenItem: false, isUnavailable: false)
                 == "文稿"
         )
         #expect(
             GotooAccessibilityHelpers.sidebarItemLabel(baseTitle: "文稿", isHiddenItem: true, isUnavailable: false)
-                == "文稿（已隐藏）"
+                == GotooL10n.format("a11y.sidebarItemWithStateFormat", defaultValue: "%@ (%@)", "文稿", hiddenState)
         )
         #expect(
             GotooAccessibilityHelpers.sidebarItemLabel(baseTitle: "文稿", isHiddenItem: false, isUnavailable: true)
-                == "文稿（不可用）"
+                == GotooL10n.format("a11y.sidebarItemWithStateFormat", defaultValue: "%@ (%@)", "文稿", unavailableState)
         )
         #expect(
             GotooAccessibilityHelpers.sidebarItemLabel(baseTitle: "文稿", isHiddenItem: true, isUnavailable: true)
-                == "文稿（已隐藏、不可用）"
+                == GotooL10n.format(
+                    "a11y.sidebarItemWithStateFormat",
+                    defaultValue: "%@ (%@)",
+                    "文稿",
+                    "\(hiddenState)\(listSep)\(unavailableState)"
+                )
         )
         #expect(
             GotooAccessibilityHelpers.sidebarItemLabel(
@@ -418,25 +426,37 @@ struct AccessibilityHelpersAndFormsTests {
             isHiddenItem: true
         )
 
+        let hiddenState = GotooL10n.text("a11y.state.hidden", defaultValue: "Hidden")
+        let unavailableState = GotooL10n.text("a11y.state.unavailable", defaultValue: "Unavailable")
+        let listSep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
+        let expectedHidden = GotooL10n.format("a11y.sidebarItemWithStateFormat", defaultValue: "%@ (%@)", "项目归档", hiddenState)
+        let expectedUnavailable = GotooL10n.format("a11y.sidebarItemWithStateFormat", defaultValue: "%@ (%@)", "外置硬盘", unavailableState)
+        let expectedBoth = GotooL10n.format(
+            "a11y.sidebarItemWithStateFormat",
+            defaultValue: "%@ (%@)",
+            "旧工作区",
+            "\(hiddenState)\(listSep)\(unavailableState)"
+        )
+
         let standardCell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
         standardCell.configure(node: hiddenNode, selected: false, isCompactRail: false)
-        #expect(standardCell.accessibilityLabel() == "项目归档（已隐藏）")
+        #expect(standardCell.accessibilityLabel() == expectedHidden)
 
         standardCell.configure(node: unavailableNode, selected: false, isCompactRail: false)
-        #expect(standardCell.accessibilityLabel() == "外置硬盘（不可用）")
+        #expect(standardCell.accessibilityLabel() == expectedUnavailable)
 
         standardCell.configure(node: bothNode, selected: false, isCompactRail: false)
-        #expect(standardCell.accessibilityLabel() == "旧工作区（已隐藏、不可用）")
+        #expect(standardCell.accessibilityLabel() == expectedBoth)
 
         let compactCell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 48, height: 28))
         compactCell.configure(node: hiddenNode, selected: false, isCompactRail: true)
-        #expect(compactCell.accessibilityLabel() == "项目归档（已隐藏）")
+        #expect(compactCell.accessibilityLabel() == expectedHidden)
 
         compactCell.configure(node: unavailableNode, selected: false, isCompactRail: true)
-        #expect(compactCell.accessibilityLabel() == "外置硬盘（不可用）")
+        #expect(compactCell.accessibilityLabel() == expectedUnavailable)
 
         compactCell.configure(node: bothNode, selected: false, isCompactRail: true)
-        #expect(compactCell.accessibilityLabel() == "旧工作区（已隐藏、不可用）")
+        #expect(compactCell.accessibilityLabel() == expectedBoth)
     }
 
     @MainActor

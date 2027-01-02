@@ -57,14 +57,14 @@ public final class PreviewPanelView: NSView {
     private let panelCard = FramedPanelCardView(frame: .zero)
     private var cardContainer: NSView { panelCard.contentContainer }
     private let headerIcon = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "检查器")
-    private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
+    private let titleLabel = NSTextField(labelWithString: GotooL10n.text("preview.title.inspector", defaultValue: "Inspector"))
+    private let subtitleLabel = NSTextField(labelWithString: GotooL10n.text("preview.empty.noSelection", defaultValue: "No Selection"))
     private let quickLookContainer = BackgroundView(frame: .zero)
     private let previewSurface = InlineQuickLookSurface(frame: .zero)
     private let folderTreeView = FolderTreePreviewView(frame: .zero)
     private let emptyPreviewBox = NSView(frame: .zero)
     private let emptyPreviewIcon = NSImageView()
-    private let emptyPreviewLabel = NSTextField(labelWithString: "选择项目以预览")
+    private let emptyPreviewLabel = NSTextField(labelWithString: GotooL10n.text("preview.empty.selectToPreview", defaultValue: "Select an item to preview"))
     private let lazyPreviewBox = NSView(frame: .zero)
     private let lazyPreviewScrollView = GotooScrollView(frame: .zero)
     private let lazyPreviewDocView = FlippedView(frame: .zero)
@@ -73,9 +73,15 @@ public final class PreviewPanelView: NSView {
     private let lazyCloudIcon = NSImageView()
     private let lazyProgressSpinner = NSProgressIndicator(frame: .zero)
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
-    private static let idleDownloadTitle = "下载并预览 (≤ 8 MB)"
-    private static let idleDownloadTooltip = "下载云端文件并在检查器中预览 (≤ 8 MB)"
-    private static let idleDownloadStatus = "未下载到本地，不自动下载以节省流量与空间"
+    private static var idleDownloadTitle: String {
+        GotooL10n.text("preview.download.button.idle", defaultValue: "Download & Preview (≤ 8 MB)")
+    }
+    private static var idleDownloadTooltip: String {
+        GotooL10n.text("preview.download.tooltip.idle", defaultValue: "Download cloud file and preview in Inspector (≤ 8 MB)")
+    }
+    private static var idleDownloadStatus: String {
+        GotooL10n.text("preview.download.status.idle", defaultValue: "Not downloaded locally to save bandwidth and storage")
+    }
 
     private let downloadPreviewBtn = GotooPillButton(title: PreviewPanelView.idleDownloadTitle, symbol: "icloud.and.arrow.down", style: .accent)
     private let calculateRemoteSizeBtn = GotooPillButton(
@@ -127,12 +133,12 @@ public final class PreviewPanelView: NSView {
     private let metaDivider = HairlineView(frame: .zero)
     private let actionDivider = HairlineView(frame: .zero)
     private let metaStack = FullWidthStackView(frame: .zero)
-    private let kindRow = MetaRowView(key: "类型")
-    private let tagsRow = MetaRowView(key: "标签")
-    private let sizeRow = MetaRowView(key: "大小")
-    private let availabilityRow = MetaRowView(key: "可用性")
-    private let sizeOnDiskRow = MetaRowView(key: "占用空间")
-    private let dimsRow = MetaRowView(key: "尺寸")
+    private let kindRow = MetaRowView(key: GotooL10n.text("preview.meta.kind", defaultValue: "Kind"))
+    private let tagsRow = MetaRowView(key: GotooL10n.text("preview.meta.tags", defaultValue: "Tags"))
+    private let sizeRow = MetaRowView(key: GotooL10n.text("preview.meta.size", defaultValue: "Size"))
+    private let availabilityRow = MetaRowView(key: GotooL10n.text("preview.meta.availability", defaultValue: "Availability"))
+    private let sizeOnDiskRow = MetaRowView(key: GotooL10n.text("preview.meta.sizeOnDisk", defaultValue: "Size on Disk"))
+    private let dimsRow = MetaRowView(key: GotooL10n.text("preview.meta.dimensions", defaultValue: "Dimensions"))
     private let cameraRow = MetaRowView(key: GotooL10n.text("preview.meta.camera", defaultValue: "Camera"))
     private let lensRow = MetaRowView(key: GotooL10n.text("preview.meta.lens", defaultValue: "Lens"))
     private let colorProfileRow = MetaRowView(key: GotooL10n.text("preview.meta.colorProfile", defaultValue: "Color Profile"))
@@ -152,14 +158,18 @@ public final class PreviewPanelView: NSView {
         emphasizeWarning: true
     )
     private let xattrCountRow = MetaRowView(key: GotooL10n.text("preview.meta.xattrs", defaultValue: "Xattrs"))
-    private let permRow = MetaRowView(key: "权限")
-    private let modifiedRow = MetaRowView(key: "修改时间")
-    private let createdRow = MetaRowView(key: "创建时间")
-    private let pathRow = MetaRowView(key: "路径")
+    private let permRow = MetaRowView(key: GotooL10n.text("preview.meta.permissions", defaultValue: "Permissions"))
+    private let modifiedRow = MetaRowView(key: GotooL10n.text("preview.meta.modified", defaultValue: "Modified"))
+    private let createdRow = MetaRowView(key: GotooL10n.text("preview.meta.created", defaultValue: "Created"))
+    private let pathRow = MetaRowView(key: GotooL10n.text("preview.meta.path", defaultValue: "Path"))
 
     private let tagBar = NSStackView()
     private var dotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
-    private let clearTagBtn = GotooPillButton(title: "清除", style: .neutral, tooltip: "清除标签")
+    private let clearTagBtn = GotooPillButton(
+        title: GotooL10n.text("preview.tags.clear", defaultValue: "Clear"),
+        style: .neutral,
+        tooltip: GotooL10n.text("preview.tags.clearTooltip", defaultValue: "Clear Tags")
+    )
     private let tagTokenField = FinderTagTokenField(frame: .zero)
     private var previousCommonTags: [String] = []
     private let actionBar = NSStackView()
@@ -175,7 +185,12 @@ public final class PreviewPanelView: NSView {
         style: .neutral,
         tooltip: GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
     )
-    private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
+    private let hashBtn = GotooPillButton(
+        title: GotooL10n.text("inspector.action.hash", defaultValue: "Hash"),
+        symbol: "number",
+        style: .neutral,
+        tooltip: GotooL10n.text("inspector.action.hashInitialTooltip", defaultValue: "Hash (⌥⌘H)")
+    )
     private let hexBtn = GotooPillButton(
         title: GotooL10n.text("hex.action.hex", defaultValue: "Hex"),
         symbol: "number.square",
@@ -183,7 +198,12 @@ public final class PreviewPanelView: NSView {
         tooltip: GotooL10n.text("hex.inspector.tooltip.toggle", defaultValue: "Toggle Hex View"),
         isToggleable: true
     )
-    private let similarBtn = GotooPillButton(title: "查找相似", symbol: "sparkles", style: .neutral, tooltip: "查找相似文件")
+    private let similarBtn = GotooPillButton(
+        title: GotooL10n.text("inspector.action.findSimilar", defaultValue: "Find Similar"),
+        symbol: "sparkles",
+        style: .neutral,
+        tooltip: GotooL10n.text("inspector.action.findSimilarTooltip", defaultValue: "Find Similar Files")
+    )
     private var isHexModeEnabled = false
     private var actionBarHeightConstraints: [NSLayoutConstraint] = []
     private var headerIconTopConstraint: NSLayoutConstraint?
@@ -513,7 +533,10 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.addSubview(folderTreeView)
 
         emptyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
-        emptyPreviewIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "未选择项目")
+        emptyPreviewIcon.image = NSImage(
+            systemSymbolName: "doc.text.magnifyingglass",
+            accessibilityDescription: GotooL10n.text("preview.empty.noSelection", defaultValue: "No Selection")
+        )
         emptyPreviewIcon.imageScaling = .scaleProportionallyUpOrDown
         emptyPreviewIcon.translatesAutoresizingMaskIntoConstraints = false
         emptyPreviewLabel.alignment = .center
@@ -546,7 +569,10 @@ public final class PreviewPanelView: NSView {
         lazyActionContainer.detachesHiddenViews = true
         lazyActionContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        lazyCloudIcon.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "云端文件")
+        lazyCloudIcon.image = NSImage(
+            systemSymbolName: "icloud.and.arrow.down",
+            accessibilityDescription: GotooL10n.text("preview.cloud.fileA11y", defaultValue: "Cloud file")
+        )
         lazyCloudIcon.imageScaling = .scaleProportionallyUpOrDown
         lazyCloudIcon.translatesAutoresizingMaskIntoConstraints = false
         lazyCloudIcon.setContentHuggingPriority(.required, for: .vertical)
@@ -993,8 +1019,11 @@ public final class PreviewPanelView: NSView {
     public func refreshShortcutTooltips() {
         shareBtn.toolTip = GotooL10n.text("inspector.action.shareTooltip", defaultValue: "Share selected items")
         quickActionsBtn.toolTip = GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
-        hashBtn.toolTip = GotooTooltipController.tooltipText("哈希", action: .calcHash)
-        similarBtn.toolTip = "查找相似文件"
+        hashBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("inspector.action.hash", defaultValue: "Hash"),
+            action: .calcHash
+        )
+        similarBtn.toolTip = GotooL10n.text("inspector.action.findSimilarTooltip", defaultValue: "Find Similar Files")
     }
 
     private func setMetaRow(_ row: MetaRowView, dataVisible: Bool) {
@@ -1755,9 +1784,9 @@ public final class PreviewPanelView: NSView {
         guard !entries.isEmpty else {
             clearMarkdownPreviewState()
             setHeaderVisible(false)
-            titleLabel.stringValue = "检查器"
+            titleLabel.stringValue = GotooL10n.text("preview.title.inspector", defaultValue: "Inspector")
             titleLabel.toolTip = nil
-            subtitleLabel.stringValue = "未选择项目"
+            subtitleLabel.stringValue = GotooL10n.text("preview.empty.noSelection", defaultValue: "No Selection")
             headerIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
             previewSurface.clear()
             previewSurface.isHidden = true
@@ -1790,11 +1819,18 @@ public final class PreviewPanelView: NSView {
 
         if entries.count > 1 {
             clearMarkdownPreviewState()
-            titleLabel.stringValue = "已选择 \(entries.count) 个项目"
+            titleLabel.stringValue = String(
+                format: GotooL10n.text("preview.multiSelect.titleFormat", defaultValue: "%lld items selected"),
+                Int64(entries.count)
+            )
             titleLabel.toolTip = nil
             let dirs = entries.filter(\.isDirectory).count
             let files = entries.count - dirs
-            subtitleLabel.stringValue = "\(dirs) 个文件夹 · \(files) 个文件"
+            subtitleLabel.stringValue = String(
+                format: GotooL10n.text("preview.multiSelect.subtitleFormat", defaultValue: "%lld folders · %lld files"),
+                Int64(dirs),
+                Int64(files)
+            )
             headerIcon.image = NSImage(systemSymbolName: "square.stack.fill", accessibilityDescription: nil)
             previewSurface.isHidden = false
             previewSurface.showFallbackImage(NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil))
@@ -1803,7 +1839,7 @@ public final class PreviewPanelView: NSView {
             stopLazyProgressSpinner()
             lazyPreviewBox.isHidden = true
             let knownBytes = entries.compactMap(\.fileSize).reduce(0, +)
-            kindRow.setValue("多项选择")
+            kindRow.setValue(GotooL10n.text("preview.multiSelect.kind", defaultValue: "Multiple Selection"))
             setMetaRow(kindRow, dataVisible: true)
             setMetaRow(tagsRow, dataVisible: false)
             sizeRow.setValue(FileSizeFormatter.formatSystem(knownBytes))
@@ -1946,7 +1982,11 @@ public final class PreviewPanelView: NSView {
         similarBtn.isEnabled = !entry.isDirectory && !entry.isRemote
 
         if entry.isDirectory {
-            sizeRow.setValue(entry.isRemote ? "—" : "计算中…")
+            sizeRow.setValue(
+                entry.isRemote
+                    ? "—"
+                    : GotooL10n.text("preview.size.calculating", defaultValue: "Calculating…")
+            )
         } else {
             sizeRow.setValue(entry.formattedSize)
         }
@@ -1969,12 +2009,15 @@ public final class PreviewPanelView: NSView {
                 stopLazyProgressSpinner()
                 lazyCloudIcon.isHidden = false
                 lazyCloudIcon.contentTintColor = AppState.shared.resolvedTheme.inkSecondary
-                lazyCloudIcon.image = NSImage(systemSymbolName: "icloud", accessibilityDescription: "云端文件夹")
+                lazyCloudIcon.image = NSImage(
+                    systemSymbolName: "icloud",
+                    accessibilityDescription: GotooL10n.text("preview.cloud.folderA11y", defaultValue: "Cloud folder")
+                )
                 lazyStatusLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
                 lazyStatusLabel.stringValue =
                     canCalculateRemoteSize
                     ? GotooL10n.text("preview.remoteSize.folderPrompt", defaultValue: "Remote folder — double-click to open")
-                    : "云端文件夹，双击打开查看内容"
+                    : GotooL10n.text("preview.cloud.folderPrompt", defaultValue: "Cloud folder — double-click to view contents")
                 downloadPreviewBtn.isHidden = true
                 calculateRemoteSizeBtn.isHidden = !canCalculateRemoteSize
                 syncCalculateRemoteSizeButtonState()
@@ -1986,9 +2029,15 @@ public final class PreviewPanelView: NSView {
                 stopLazyProgressSpinner()
                 lazyCloudIcon.isHidden = false
                 lazyCloudIcon.contentTintColor = AppState.shared.resolvedTheme.inkSecondary
-                lazyCloudIcon.image = NSImage(systemSymbolName: "exclamationmark.icloud", accessibilityDescription: "大文件")
+                lazyCloudIcon.image = NSImage(
+                    systemSymbolName: "exclamationmark.icloud",
+                    accessibilityDescription: GotooL10n.text("preview.cloud.largeFileA11y", defaultValue: "Large file")
+                )
                 lazyStatusLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
-                lazyStatusLabel.stringValue = "文件较大，请双击或右键下载后查看"
+                lazyStatusLabel.stringValue = GotooL10n.text(
+                    "preview.cloud.largeFilePrompt",
+                    defaultValue: "File is too large to preview — double-click or right-click to download"
+                )
                 downloadPreviewBtn.isHidden = true
                 calculateRemoteSizeBtn.isHidden = true
             }
@@ -2116,7 +2165,13 @@ public final class PreviewPanelView: NSView {
             }
             if let dirStats {
                 let sizeTxt = FileSizeFormatter.formatSystem(dirStats.bytes)
-                self.sizeRow.setValue("\(sizeTxt) (\(dirStats.itemCount) 项)")
+                self.sizeRow.setValue(
+                    String(
+                        format: GotooL10n.text("preview.size.folderWithCountFormat", defaultValue: "%@ (%lld items)"),
+                        sizeTxt,
+                        Int64(dirStats.itemCount)
+                    )
+                )
             } else if isDirectory && !isRemote {
                 self.sizeRow.setValue("—")
             }
@@ -2320,7 +2375,10 @@ public final class PreviewPanelView: NSView {
             stopLazyProgressSpinner()
             lazyCloudIcon.isHidden = false
             lazyCloudIcon.contentTintColor = theme.inkSecondary
-            lazyCloudIcon.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "云端文件")
+            lazyCloudIcon.image = NSImage(
+                systemSymbolName: "icloud.and.arrow.down",
+                accessibilityDescription: GotooL10n.text("preview.cloud.fileA11y", defaultValue: "Cloud file")
+            )
             lazyStatusLabel.textColor = theme.inkSecondary
             lazyStatusLabel.stringValue = Self.idleDownloadStatus
             downloadPreviewBtn.isEnabled = true
@@ -2421,11 +2479,11 @@ public final class PreviewPanelView: NSView {
             pair.button.tagRingColor = pair.color
             switch state {
             case .on:
-                pair.button.setAccessibilityValue("已选")
+                pair.button.setAccessibilityValue(GotooL10n.text("tag.state.selected", defaultValue: "Selected"))
             case .mixed:
-                pair.button.setAccessibilityValue("部分已选")
+                pair.button.setAccessibilityValue(GotooL10n.text("tag.state.mixed", defaultValue: "Partially selected"))
             case .off:
-                pair.button.setAccessibilityValue("未选")
+                pair.button.setAccessibilityValue(GotooL10n.text("tag.state.unselected", defaultValue: "Not selected"))
             }
         }
         let common = enabled ? FileService.commonTagNames(in: localEntries) : []

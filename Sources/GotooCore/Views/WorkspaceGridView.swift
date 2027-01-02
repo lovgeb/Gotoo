@@ -93,10 +93,11 @@ public final class PaneTopDragHandleView: GotooFocusableView {
         pillLayer.cornerRadius = Self.compactPillSize.height * 0.5
         layer?.addSublayer(pillLayer)
 
-        toolTip = "拖动调整窗格位置"
+        let dragTooltip = GotooL10n.text("workspace.pane.dragHandle", defaultValue: "Drag to reposition pane")
+        toolTip = dragTooltip
         setAccessibilityElement(true)
         setAccessibilityRole(.handle)
-        setAccessibilityLabel("拖动调整窗格位置")
+        setAccessibilityLabel(dragTooltip)
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -1320,9 +1321,14 @@ public final class PaneView: GotooFocusableView {
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
     public override func accessibilityLabel() -> String? {
-        let statePrefix = isActivePane ? "当前活动窗格" : "非活动窗格"
+        let statePrefix =
+            isActivePane
+            ? GotooL10n.text("workspace.pane.a11y.active", defaultValue: "Active Pane")
+            : GotooL10n.text("workspace.pane.a11y.inactive", defaultValue: "Inactive Pane")
         let displayPath = header.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        return displayPath.isEmpty ? statePrefix : "\(statePrefix)：\(displayPath)"
+        return displayPath.isEmpty
+            ? statePrefix
+            : GotooL10n.format("workspace.pane.a11y.withPath", defaultValue: "%@: %@", statePrefix, displayPath)
     }
     public override func accessibilityPerformPress() -> Bool {
         onActivated?(paneID)
@@ -1353,23 +1359,50 @@ public final class PaneHeaderBar: GotooFocusableView {
     private let statsLabel = NSTextField.gotooOpticallyCenteredLabel(
         "", font: DesignTokens.fontMonoDigits(11), alignment: .left, lineBreakMode: .byTruncatingTail, centerByInkContent: true)
     private let aiOrganizeBtn = GotooPillButton(
-        title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
-    private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+        title: GotooL10n.text("paneHeader.aiOrganize.title", defaultValue: "AI Organize"),
+        symbol: "sparkles",
+        style: .ghost,
+        compactIconOnly: false,
+        tooltip: GotooL10n.text("paneHeader.aiOrganize.tooltipWithShortcut", defaultValue: "AI Organize Current Folder (⌥⌘O)")
+    )
+    private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("archive.badge.readOnly", defaultValue: "Read-Only Archive"),
+        font: DesignTokens.fontMicro(10),
+        alignment: .center
+    )
     private let writableArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP"),
         font: DesignTokens.fontMicro(10),
         alignment: .center
     )
-    private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
-    private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
-    private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
+    private let syncBadge = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("paneHeader.badge.sync", defaultValue: "Sync"),
+        alignment: .center
+    )
+    private let copyOtherBtn = IconToolButton(
+        symbol: "doc.on.doc",
+        tooltip: GotooL10n.text("paneHeader.tooltip.copyToOtherPane", defaultValue: "Copy to Other Pane")
+    )
+    private let moveOtherBtn = IconToolButton(
+        symbol: "arrow.right.doc.on.clipboard",
+        tooltip: GotooL10n.text("paneHeader.tooltip.moveToOtherPane", defaultValue: "Move to Other Pane")
+    )
     private let newPaneTabBtn = IconToolButton(
         symbol: "plus.rectangle.on.rectangle",
         tooltip: GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane")
     )
-    private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
-    private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
-    private let closeBtn = IconToolButton(symbol: "xmark", tooltip: "关闭当前窗格 (⌘W)")
+    private let splitLayoutBtn = IconToolButton(
+        symbol: "rectangle.split.2x1",
+        tooltip: GotooL10n.text("paneHeader.tooltip.adjustSplitRatio", defaultValue: "Adjust Split Ratio")
+    )
+    private let maxBtn = IconToolButton(
+        symbol: "arrow.up.left.and.arrow.down.right",
+        tooltip: GotooL10n.text("paneHeader.tooltip.maximizeRestoreWithShortcut", defaultValue: "Maximize/Restore Pane (⇧⌘M)")
+    )
+    private let closeBtn = IconToolButton(
+        symbol: "xmark",
+        tooltip: GotooL10n.text("paneHeader.tooltip.closePaneWithShortcut", defaultValue: "Close Current Pane (⌘W)")
+    )
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
     private var currentBrief: FolderBrief?
@@ -1501,7 +1534,7 @@ public final class PaneHeaderBar: GotooFocusableView {
 
         statsLabel.font = DesignTokens.fontMonoDigits(11)
         statsLabel.lineBreakMode = .byTruncatingTail
-        statsLabel.setAccessibilityLabel("目录项目统计")
+        statsLabel.setAccessibilityLabel(GotooL10n.text("paneHeader.a11y.folderStats", defaultValue: "Folder Item Summary"))
 
         aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
         aiOrganizeBtn.cornerRadius = DesignTokens.radiusControl
@@ -1524,7 +1557,9 @@ public final class PaneHeaderBar: GotooFocusableView {
         }
         splitLayoutBtn.acceptsKeyboardFocus = true
         splitLayoutBtn.symbolPointSize = 11.5
-        splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
+        splitLayoutBtn.setAccessibilityLabel(
+            GotooL10n.text("paneHeader.tooltip.adjustSplitRatio", defaultValue: "Adjust Split Ratio")
+        )
         splitLayoutBtn.onClick = { [weak self] in
             guard let self, let menu = self.onRequestSplitLayoutMenu?() else { return }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: self.splitLayoutBtn.bounds.height + 2), in: self.splitLayoutBtn)
@@ -1532,15 +1567,20 @@ public final class PaneHeaderBar: GotooFocusableView {
         maxBtn.onClick = { [weak self] in self?.onToggleMaximize?() }
         closeBtn.acceptsKeyboardFocus = true
         closeBtn.symbolPointSize = 10.5
-        closeBtn.setAccessibilityLabel("关闭当前窗格")
+        closeBtn.setAccessibilityLabel(GotooL10n.text("paneHeader.tooltip.closePane", defaultValue: "Close Current Pane"))
         closeBtn.onClick = { [weak self] in self?.onClosePane?() }
 
         readOnlyArchiveBadge.wantsLayer = true
         readOnlyArchiveBadge.layer?.cornerRadius = 5
         readOnlyArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
         readOnlyArchiveBadge.isHidden = true
-        readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
-        readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
+        readOnlyArchiveBadge.setAccessibilityLabel(
+            GotooL10n.text("archive.badge.readOnly", defaultValue: "Read-Only Archive")
+        )
+        readOnlyArchiveBadge.toolTip = GotooL10n.text(
+            "archive.badge.readOnly.tooltip",
+            defaultValue: "Currently browsing archive contents in read-only mode"
+        )
 
         writableArchiveBadge.wantsLayer = true
         writableArchiveBadge.layer?.cornerRadius = 5
@@ -1584,12 +1624,18 @@ public final class PaneHeaderBar: GotooFocusableView {
     }
 
     public func refreshShortcutTooltips() {
-        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneHeader.aiOrganize.tooltip", defaultValue: "AI Organize Current Folder"),
+            action: .aiOrganize
+        )
         newPaneTabBtn.toolTip = GotooTooltipController.tooltipText(
             GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane"),
             action: .newPaneTab
         )
-        closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
+        closeBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneHeader.tooltip.closePane", defaultValue: "Close Current Pane"),
+            action: .closeTab
+        )
         copyOtherBtn.toolTip = GotooTooltipController.tooltipText(
             isReadOnlyArchive
                 ? GotooL10n.text("paneHeader.tooltip.extractToOtherPane", defaultValue: "Extract to Other Pane")
@@ -1752,13 +1798,24 @@ public final class PaneHeaderBar: GotooFocusableView {
 
         refreshStatsDisplay()
 
-        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneHeader.aiOrganize.tooltip", defaultValue: "AI Organize Current Folder"),
+            action: .aiOrganize
+        )
         newPaneTabBtn.toolTip = GotooTooltipController.tooltipText(
             GotooL10n.text("paneTab.new.title", defaultValue: "New Tab in This Pane"),
             action: .newPaneTab
         )
-        maxBtn.toolTip = GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane)
-        closeBtn.toolTip = GotooTooltipController.tooltipText("关闭当前窗格", action: .closeTab)
+        maxBtn.toolTip = GotooTooltipController.tooltipText(
+            isMaximized
+                ? GotooL10n.text("paneHeader.tooltip.restorePane", defaultValue: "Restore Pane")
+                : GotooL10n.text("paneHeader.tooltip.maximizePane", defaultValue: "Maximize Pane"),
+            action: .maximizePane
+        )
+        closeBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("paneHeader.tooltip.closePane", defaultValue: "Close Current Pane"),
+            action: .closeTab
+        )
 
         let showTransferBtns = isMultiPane && isActive
         copyOtherBtn.isHidden = !showTransferBtns
@@ -1813,7 +1870,9 @@ public final class PaneHeaderBar: GotooFocusableView {
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    public override func accessibilityLabel() -> String? { "窗格状态栏" }
+    public override func accessibilityLabel() -> String? {
+        GotooL10n.text("paneHeader.a11y.statusBar", defaultValue: "Pane Status Bar")
+    }
 
     public override func accessibilityPerformPress() -> Bool {
         onActivatePane?()
@@ -1947,7 +2006,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         }
 
         let hasStats = !statsLabel.stringValue.isEmpty
-        let aiOrganizeTitle = "AI 整理"
+        let aiOrganizeTitle = GotooL10n.text("paneHeader.aiOrganize.title", defaultValue: "AI Organize")
 
         if !isMultiPane {
             locationIconView.isHidden = true
@@ -2787,22 +2846,36 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         let hasVerticalSplit = ancestorSplit(for: paneID, vertical: false) != nil
 
         if hasHorizontalSplit {
-            let widen = NSMenuItem(title: "加宽当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            let widen = NSMenuItem(
+                title: GotooL10n.text("workspace.splitMenu.widenPane", defaultValue: "Widen Current Pane (40pt)"),
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
             widen.target = self
             widen.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: true, delta: step)
-            widen.toolTip = "将当前窗格加宽 40pt"
+            widen.toolTip = GotooL10n.text(
+                "workspace.splitMenu.widenPane.tooltip",
+                defaultValue: "Widen the current pane by 40pt"
+            )
             menu.addItem(widen)
 
-            let narrow = NSMenuItem(title: "收窄当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            let narrow = NSMenuItem(
+                title: GotooL10n.text("workspace.splitMenu.narrowPane", defaultValue: "Narrow Current Pane (40pt)"),
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
             narrow.target = self
             narrow.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: true, delta: -step)
-            narrow.toolTip = "将当前窗格收窄 40pt"
+            narrow.toolTip = GotooL10n.text(
+                "workspace.splitMenu.narrowPane.tooltip",
+                defaultValue: "Narrow the current pane by 40pt"
+            )
             menu.addItem(narrow)
 
             let ratioItems: [(String, CGFloat)] = [
-                ("宽度设为 33%", 1.0 / 3.0),
-                ("宽度设为 50%", 0.5),
-                ("宽度设为 67%", 2.0 / 3.0),
+                (GotooL10n.text("workspace.splitMenu.width33", defaultValue: "Set Width to 33%"), 1.0 / 3.0),
+                (GotooL10n.text("workspace.splitMenu.width50", defaultValue: "Set Width to 50%"), 0.5),
+                (GotooL10n.text("workspace.splitMenu.width67", defaultValue: "Set Width to 67%"), 2.0 / 3.0),
             ]
             for (title, ratio) in ratioItems {
                 let item = NSMenuItem(title: title, action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
@@ -2818,22 +2891,36 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
 
         if hasVerticalSplit {
-            let taller = NSMenuItem(title: "增高当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            let taller = NSMenuItem(
+                title: GotooL10n.text("workspace.splitMenu.tallerPane", defaultValue: "Make Current Pane Taller (40pt)"),
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
             taller.target = self
             taller.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: false, delta: step)
-            taller.toolTip = "将当前窗格增高 40pt"
+            taller.toolTip = GotooL10n.text(
+                "workspace.splitMenu.tallerPane.tooltip",
+                defaultValue: "Increase the current pane height by 40pt"
+            )
             menu.addItem(taller)
 
-            let shorter = NSMenuItem(title: "减低当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            let shorter = NSMenuItem(
+                title: GotooL10n.text("workspace.splitMenu.shorterPane", defaultValue: "Make Current Pane Shorter (40pt)"),
+                action: #selector(handleGridSplitMenuAction(_:)),
+                keyEquivalent: ""
+            )
             shorter.target = self
             shorter.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: false, delta: -step)
-            shorter.toolTip = "将当前窗格减低 40pt"
+            shorter.toolTip = GotooL10n.text(
+                "workspace.splitMenu.shorterPane.tooltip",
+                defaultValue: "Decrease the current pane height by 40pt"
+            )
             menu.addItem(shorter)
 
             let ratioItems: [(String, CGFloat)] = [
-                ("高度设为 33%", 1.0 / 3.0),
-                ("高度设为 50%", 0.5),
-                ("高度设为 67%", 2.0 / 3.0),
+                (GotooL10n.text("workspace.splitMenu.height33", defaultValue: "Set Height to 33%"), 1.0 / 3.0),
+                (GotooL10n.text("workspace.splitMenu.height50", defaultValue: "Set Height to 50%"), 0.5),
+                (GotooL10n.text("workspace.splitMenu.height67", defaultValue: "Set Height to 67%"), 2.0 / 3.0),
             ]
             for (title, ratio) in ratioItems {
                 let item = NSMenuItem(title: title, action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
@@ -2847,10 +2934,17 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         if !menu.items.isEmpty {
             menu.addItem(.separator())
         }
-        let balance = NSMenuItem(title: "均分所有窗格", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+        let balance = NSMenuItem(
+            title: GotooL10n.text("workspace.splitMenu.balanceAll", defaultValue: "Balance All Panes"),
+            action: #selector(handleGridSplitMenuAction(_:)),
+            keyEquivalent: ""
+        )
         balance.target = self
         balance.representedObject = GridSplitMenuAction.balanceAll
-        balance.toolTip = "将当前多窗格布局恢复为均分比例"
+        balance.toolTip = GotooL10n.text(
+            "workspace.splitMenu.balanceAll.tooltip",
+            defaultValue: "Restore equal split proportions across all panes"
+        )
         menu.addItem(balance)
 
         let newPaneTabItem = NSMenuItem(
@@ -2936,34 +3030,43 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             }
 
             let detachToTab = NSMenuItem(
-                title: "拆分为独立标签页",
+                title: GotooL10n.text("contextMenu.detachPaneToTab", defaultValue: "Move Pane to New Tab"),
                 action: #selector(handleGridSplitMenuAction(_:)),
                 keyEquivalent: ""
             )
             detachToTab.target = self
             detachToTab.representedObject = GridSplitMenuAction.detachToTab(paneID: paneID)
-            detachToTab.toolTip = "将此窗格拆分为当前窗口的新标签页"
+            detachToTab.toolTip = GotooL10n.text(
+                "workspace.splitMenu.detachToTab.tooltip",
+                defaultValue: "Detach this pane into a new tab in the current window"
+            )
             menu.addItem(detachToTab)
 
             let detachToWindow = NSMenuItem(
-                title: "移至新窗口",
+                title: GotooL10n.text("contextMenu.detachPaneToNewWindow", defaultValue: "Move to New Window"),
                 action: #selector(handleGridSplitMenuAction(_:)),
                 keyEquivalent: ""
             )
             detachToWindow.target = self
             detachToWindow.representedObject = GridSplitMenuAction.detachToNewWindow(paneID: paneID)
-            detachToWindow.toolTip = "将此窗格拆出到独立窗口"
+            detachToWindow.toolTip = GotooL10n.text(
+                "workspace.splitMenu.detachToWindow.tooltip",
+                defaultValue: "Detach this pane into a separate window"
+            )
             menu.addItem(detachToWindow)
 
             let closeItem = NSMenuItem(
-                title: "关闭此窗格",
+                title: GotooL10n.text("contextMenu.closePane", defaultValue: "Close This Pane"),
                 action: #selector(handleGridSplitMenuAction(_:)),
                 keyEquivalent: ""
             )
             closeItem.target = self
             closeItem.representedObject = GridSplitMenuAction.closePane(paneID: paneID)
             closeItem.applyShortcut(.closeTab)
-            closeItem.toolTip = "关闭当前分栏窗格"
+            closeItem.toolTip = GotooL10n.text(
+                "workspace.splitMenu.closePane.tooltip",
+                defaultValue: "Close the current split pane"
+            )
             menu.addItem(closeItem)
         }
 

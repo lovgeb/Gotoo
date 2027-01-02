@@ -34,12 +34,12 @@ public final class SearchFilterBarView: NSView {
         symbol: "plus",
         style: .neutral,
         compactIconOnly: true,
-        tooltip: "添加搜索条件"
+        tooltip: GotooL10n.text("search.filterBar.addCriteria", defaultValue: "Add Search Criteria")
     )
     private let saveButton = GotooPillButton(
-        title: "保存",
+        title: GotooL10n.text("common.save", defaultValue: "Save"),
         style: .accent,
-        tooltip: "保存为智能文件夹"
+        tooltip: GotooL10n.text("search.filterBar.saveSmartFolder", defaultValue: "Save as Smart Folder")
     )
 
     public private(set) var currentScope: SearchScope = .currentFolder
@@ -87,7 +87,9 @@ public final class SearchFilterBarView: NSView {
         addChipButton.verticalPadding = 2
         addChipButton.target = self
         addChipButton.action = #selector(showAddFilterMenu)
-        addChipButton.setAccessibilityLabel("添加搜索条件")
+        addChipButton.setAccessibilityLabel(
+            GotooL10n.text("search.filterBar.addCriteria", defaultValue: "Add Search Criteria")
+        )
         chipsDocumentView.addSubview(addChipButton)
 
         saveButton.font = DesignTokens.fontMedium(11)
@@ -97,7 +99,9 @@ public final class SearchFilterBarView: NSView {
         saveButton.verticalPadding = 2
         saveButton.target = self
         saveButton.action = #selector(handleSaveClicked)
-        saveButton.setAccessibilityLabel("保存为智能文件夹")
+        saveButton.setAccessibilityLabel(
+            GotooL10n.text("search.filterBar.saveSmartFolder", defaultValue: "Save as Smart Folder")
+        )
         addSubview(saveButton)
 
         rebuildScopeButtons()
@@ -145,9 +149,22 @@ public final class SearchFilterBarView: NSView {
         syncScopeSelection()
         rebuildChipViews()
 
-        saveButton.title = isReadOnlySmartFolder ? "另存为" : "保存"
-        saveButton.toolTip = isReadOnlySmartFolder ? "复制为可编辑的 Gotoo 智能文件夹" : "保存为智能文件夹"
-        saveButton.setAccessibilityLabel(isReadOnlySmartFolder ? "另存为智能文件夹" : "保存为智能文件夹")
+        saveButton.title =
+            isReadOnlySmartFolder
+            ? GotooL10n.text("search.filterBar.saveAs", defaultValue: "Save As")
+            : GotooL10n.text("common.save", defaultValue: "Save")
+        saveButton.toolTip =
+            isReadOnlySmartFolder
+            ? GotooL10n.text(
+                "search.filterBar.saveAsSmartFolderTooltip",
+                defaultValue: "Duplicate as an editable Gotoo Smart Folder"
+            )
+            : GotooL10n.text("search.filterBar.saveSmartFolder", defaultValue: "Save as Smart Folder")
+        saveButton.setAccessibilityLabel(
+            isReadOnlySmartFolder
+                ? GotooL10n.text("search.filterBar.saveAsSmartFolderA11y", defaultValue: "Save as Smart Folder")
+                : GotooL10n.text("search.filterBar.saveSmartFolder", defaultValue: "Save as Smart Folder")
+        )
         needsLayout = true
     }
 
@@ -243,10 +260,14 @@ public final class SearchFilterBarView: NSView {
             return GotooL10n.text("search.scope.archive.title", defaultValue: "Archive")
         }
         switch scope {
-        case .currentFolder: return "当前目录"
-        case .spotlight: return "本机"
-        case .semantic: return "语义"
-        case .remote: return "远程"
+        case .currentFolder:
+            return GotooL10n.text("search.filterBar.scope.currentFolder", defaultValue: "Current Folder")
+        case .spotlight:
+            return GotooL10n.text("search.filterBar.scope.spotlight", defaultValue: "This Mac")
+        case .semantic:
+            return GotooL10n.text("search.filterBar.scope.semantic", defaultValue: "Semantic")
+        case .remote:
+            return GotooL10n.text("search.filterBar.scope.remote", defaultValue: "Remote")
         }
     }
 
@@ -262,7 +283,10 @@ public final class SearchFilterBarView: NSView {
             if searchBackend == .archive {
                 tooltip = GotooL10n.text("search.scope.archive.tooltip", defaultValue: "Search current archive")
             } else {
-                tooltip = "搜索范围：\(scope.localizedTitle)"
+                tooltip = String(
+                    format: GotooL10n.text("search.filterBar.scopeTooltipFormat", defaultValue: "Search scope: %@"),
+                    scope.localizedTitle
+                )
             }
             let btn = GotooPillButton(
                 title: scopeDisplayTitle(scope),
@@ -277,7 +301,12 @@ public final class SearchFilterBarView: NSView {
             btn.verticalPadding = 2
             btn.target = self
             btn.action = #selector(handleScopeButtonClicked(_:))
-            btn.setAccessibilityLabel("搜索范围 \(scopeDisplayTitle(scope))")
+            btn.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text("search.filterBar.scopeA11yFormat", defaultValue: "Search scope %@"),
+                    scopeDisplayTitle(scope)
+                )
+            )
             scopeTrack.addSubview(btn)
             scopeButtons.append((scope, btn))
         }
@@ -332,7 +361,10 @@ public final class SearchFilterBarView: NSView {
             let chips = currentQuery.filterChips
             for chip in chips {
                 let btn = SearchFilterChipButton(label: chip.label, font: font)
-                btn.toolTip = "移除筛选条件：\(chip.label)"
+                btn.toolTip = String(
+                    format: GotooL10n.text("search.filterBar.removeChipTooltipFormat", defaultValue: "Remove filter: %@"),
+                    chip.label
+                )
                 btn.onRemove = { [weak self] in
                     guard let self else { return }
                     let updated = self.currentQuery.removingTerm(groupIndex: chip.groupIndex, termIndex: chip.termIndex)
@@ -347,8 +379,14 @@ public final class SearchFilterBarView: NSView {
         }
 
         if matchContent {
-            let contentBtn = SearchFilterChipButton(label: "名称与内容", font: font)
-            contentBtn.toolTip = "取消匹配文件内容（仅匹配文件名）"
+            let contentBtn = SearchFilterChipButton(
+                label: GotooL10n.text("search.filterBar.matchContentChip", defaultValue: "Name & Content"),
+                font: font
+            )
+            contentBtn.toolTip = GotooL10n.text(
+                "search.filterBar.matchContentChipTooltip",
+                defaultValue: "Stop matching file contents (match file names only)"
+            )
             contentBtn.onRemove = { [weak self] in
                 guard let self else { return }
                 self.matchContent = false
@@ -392,9 +430,17 @@ public final class SearchFilterBarView: NSView {
         menu.autoenablesItems = false
 
         // Kind submenu
-        let kindItem = NSMenuItem(title: "类型 (Kind)", action: nil, keyEquivalent: "")
+        let kindItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.kindMenu", defaultValue: "Kind"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let kindMenu = NSMenu()
-        let pdfItem = NSMenuItem(title: "PDF 文档 (ext:pdf)", action: #selector(addExtTerm(_:)), keyEquivalent: "")
+        let pdfItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.pdfDocument", defaultValue: "PDF Document (ext:pdf)"),
+            action: #selector(addExtTerm(_:)),
+            keyEquivalent: ""
+        )
         pdfItem.target = self
         pdfItem.representedObject = "pdf"
         kindMenu.addItem(pdfItem)
@@ -409,7 +455,11 @@ public final class SearchFilterBarView: NSView {
         menu.addItem(kindItem)
 
         // Size submenu
-        let sizeItem = NSMenuItem(title: "大小 (Size)", action: nil, keyEquivalent: "")
+        let sizeItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.sizeMenu", defaultValue: "Size"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let sizeMenu = NSMenu()
         let sizePresets: [(title: String, raw: String)] = [
             ("> 1 MB", ">1MB"),
@@ -436,13 +486,17 @@ public final class SearchFilterBarView: NSView {
         menu.addItem(sizeItem)
 
         // Modified submenu
-        let modItem = NSMenuItem(title: "修改时间 (Modified)", action: nil, keyEquivalent: "")
+        let modItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.modifiedDateMenu", defaultValue: "Modified Date"),
+            action: nil,
+            keyEquivalent: ""
+        )
         let modMenu = NSMenu()
         let modPresets: [(title: String, days: Int, token: String)] = [
-            ("今天 (modified:today)", 1, "today"),
-            ("最近 7 天 (modified:7d)", 7, "7d"),
-            ("最近 30 天 (modified:30d)", 30, "30d"),
-            ("最近 90 天 (modified:90d)", 90, "90d"),
+            (GotooL10n.text("search.filterBar.modifiedToday", defaultValue: "Today (modified:today)"), 1, "today"),
+            (GotooL10n.text("search.filterBar.modified7d", defaultValue: "Last 7 Days (modified:7d)"), 7, "7d"),
+            (GotooL10n.text("search.filterBar.modified30d", defaultValue: "Last 30 Days (modified:30d)"), 30, "30d"),
+            (GotooL10n.text("search.filterBar.modified90d", defaultValue: "Last 90 Days (modified:90d)"), 90, "90d"),
         ]
         for preset in modPresets {
             let item = NSMenuItem(title: preset.title, action: #selector(addModifiedTerm(_:)), keyEquivalent: "")
@@ -493,7 +547,11 @@ public final class SearchFilterBarView: NSView {
 
         // Tag submenu (populated from AppState.shared.tagCatalog; disabled on non-local panes)
         let isLocalBackend = (searchBackend == .local)
-        let tagItem = NSMenuItem(title: "标签 (Tag)", action: nil, keyEquivalent: "")
+        let tagItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.tagMenu", defaultValue: "Tag"),
+            action: nil,
+            keyEquivalent: ""
+        )
         tagItem.isEnabled = isLocalBackend
         let tagMenu = NSMenu()
         tagMenu.autoenablesItems = false
@@ -521,7 +579,11 @@ public final class SearchFilterBarView: NSView {
         menu.addItem(.separator())
 
         // Match content toggle (supported on local and remote panes; disabled on cloud; kept last for keyboard test parity)
-        let contentItem = NSMenuItem(title: "同时匹配文件内容 (Name & Content)", action: #selector(toggleMatchContent), keyEquivalent: "")
+        let contentItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.matchContentMenu", defaultValue: "Also Match File Contents (Name & Content)"),
+            action: #selector(toggleMatchContent),
+            keyEquivalent: ""
+        )
         contentItem.target = self
         contentItem.state = matchContent ? .on : .off
         contentItem.isEnabled = searchBackend.allowsMatchContent
@@ -711,7 +773,14 @@ internal final class SearchFilterChipButton: GotooFocusableView {
         wantsLayer = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(showsCloseGlyph ? "移除筛选条件 \(label)" : label)
+        setAccessibilityLabel(
+            showsCloseGlyph
+                ? String(
+                    format: GotooL10n.text("search.filterBar.removeChipA11yFormat", defaultValue: "Remove filter %@"),
+                    label
+                )
+                : label
+        )
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -808,7 +877,7 @@ internal final class SearchFilterChipButton: GotooFocusableView {
                 weight: .semibold,
                 tint: isHovered ? theme.inkPrimary : theme.inkSecondary,
                 in: closeRect,
-                accessibilityDescription: "移除",
+                accessibilityDescription: GotooL10n.text("search.filterBar.removeChipIconA11y", defaultValue: "Remove"),
                 backingScale: scale,
                 isFlipped: isFlipped
             )

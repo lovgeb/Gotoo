@@ -78,7 +78,7 @@ internal final class SidebarSearchClearButton: GotooFocusableView {
             let parsed = GotooTooltipController.parseTooltipLine(custom).label
             if !parsed.isEmpty { return parsed }
         }
-        return "清除搜索"
+        return GotooL10n.text("search.compact.clearA11y", defaultValue: "Clear Search")
     }
     override func accessibilityHelp() -> String? { customTooltipText }
     override func isAccessibilityEnabled() -> Bool { isEnabled }
@@ -325,53 +325,65 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         symbol: "magnifyingglass",
         pointSize: 11,
         weight: .medium,
-        accessibilityLabel: "搜索"
+        accessibilityLabel: GotooL10n.text("search.compact.searchIconA11y", defaultValue: "Search")
     )
     private let searchField = GotooFocusAwareTextField(frame: .zero)
     private let clearBtn = SidebarSearchClearButton(
         symbol: "xmark",
         pointSize: 9.5,
         weight: .semibold,
-        tooltip: "关闭搜索 (Esc)"
+        tooltip: GotooL10n.text("search.compact.closeTooltip", defaultValue: "Close Search (Esc)")
     )
     private let headerDivider = HairlineView(frame: .zero)
 
     private let folderScopeBtn = GotooPillButton(
-        title: "当前文件夹",
+        title: GotooL10n.text("search.compact.scope.currentFolder", defaultValue: "Current Folder"),
         style: .ghost,
-        tooltip: "仅搜索当前目录及子目录",
+        tooltip: GotooL10n.text("search.compact.scope.currentFolderTooltip", defaultValue: "Search only the current folder and subfolders"),
         isToggleable: true
     )
     private let spotlightScopeBtn = GotooPillButton(
-        title: "全盘 Spotlight",
+        title: GotooL10n.text("search.compact.scope.spotlight", defaultValue: "Spotlight (All Disks)"),
         style: .ghost,
-        tooltip: "全局 Spotlight 检索",
+        tooltip: GotooL10n.text("search.compact.scope.spotlightTooltip", defaultValue: "Search across all indexed disks via Spotlight"),
         isToggleable: true
     )
     private let contentToggleBtn = GotooPillButton(
-        title: "包含内容",
+        title: GotooL10n.text("search.compact.matchContent", defaultValue: "Contents"),
         style: .ghost,
-        tooltip: "同时匹配文件正文内容",
+        tooltip: GotooL10n.text("search.compact.matchContentTooltip", defaultValue: "Also match text inside file contents"),
         isToggleable: true
     )
     private let remoteScopeBtn = GotooPillButton(
-        title: "远程目录",
+        title: GotooL10n.text("search.scope.remoteDir.title", defaultValue: "Remote Folder"),
         style: .neutral,
-        tooltip: "搜索远程服务器当前目录",
+        tooltip: GotooL10n.text("search.scope.remoteDir.tooltip", defaultValue: "Search current remote server folder"),
         isToggleable: true
     )
 
     private let chipSpecs: [(title: String, token: String, tooltip: String)] = [
-        ("PDF", "ext:pdf", "追加条件 ext:pdf"),
-        ("图片", "kind:image", "追加条件 kind:image"),
-        ("近7天", "modified:7d", "追加条件 modified:7d"),
-        ("大文件", "size:>10MB", "追加条件 size:>10MB"),
+        ("PDF", "ext:pdf", GotooL10n.text("search.compact.chip.pdfTooltip", defaultValue: "Append filter ext:pdf")),
+        (
+            GotooL10n.text("search.compact.chip.images", defaultValue: "Images"),
+            "kind:image",
+            GotooL10n.text("search.compact.chip.imagesTooltip", defaultValue: "Append filter kind:image")
+        ),
+        (
+            GotooL10n.text("search.compact.chip.recent7d", defaultValue: "Last 7d"),
+            "modified:7d",
+            GotooL10n.text("search.compact.chip.recent7dTooltip", defaultValue: "Append filter modified:7d")
+        ),
+        (
+            GotooL10n.text("search.compact.chip.largeFiles", defaultValue: "Large"),
+            "size:>10MB",
+            GotooL10n.text("search.compact.chip.largeFilesTooltip", defaultValue: "Append filter size:>10MB")
+        ),
     ]
     private var quickChipButtons: [GotooPillButton] = []
 
     private let footerDivider = HairlineView(frame: .zero)
     private let hintLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "↩ 搜索 · Esc 清除/关闭",
+        GotooL10n.text("search.compact.footerHint", defaultValue: "↩ Search · Esc Clear/Close"),
         font: DesignTokens.fontMicro(10),
         alignment: .center
     )
@@ -421,7 +433,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         let scale = DesignTokens.typography(for: typographyTier)
         searchField.font = scale.controlFont
         searchField.delegate = self
-        searchField.setAccessibilityLabel("搜索文件")
+        searchField.setAccessibilityLabel(GotooL10n.text("search.compact.fieldA11y", defaultValue: "Search Files"))
         searchField.onFocusChanged = { [weak self] focused in
             guard let self else { return }
             self.isFieldFocused = focused
@@ -648,8 +660,18 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         searchField.font = scale.controlFont
         searchField.textColor = theme.inkPrimary
         let focusSC = AppState.shared.binding(for: .focusSearch).displayString
-        searchField.toolTip = focusSC.isEmpty ? "支持 ext: kind: -排除" : "支持 ext: kind: -排除 (\(focusSC))"
-        searchField.setTruncatedPlaceholder("搜索文件… 支持 ext: kind: -排除", font: scale.controlFont, color: theme.inkTertiary)
+        searchField.toolTip =
+            focusSC.isEmpty
+            ? GotooL10n.text("search.compact.syntaxTooltip", defaultValue: "Supports ext: kind: -exclude")
+            : String(
+                format: GotooL10n.text("search.compact.syntaxTooltipShortcutFormat", defaultValue: "Supports ext: kind: -exclude (%@)"),
+                focusSC
+            )
+        searchField.setTruncatedPlaceholder(
+            GotooL10n.text("search.compact.placeholder", defaultValue: "Search files… ext: kind: -exclude"),
+            font: scale.controlFont,
+            color: theme.inkTertiary
+        )
         searchField.recenterEditorIfNeeded()
 
         for btn in [folderScopeBtn, spotlightScopeBtn, contentToggleBtn, remoteScopeBtn] {
@@ -702,12 +724,12 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
             clearBtn.symbolName = "xmark.circle.fill"
             clearBtn.symbolPointSize = DesignTokens.scaledDimension(11)
             clearBtn.symbolWeight = .medium
-            clearBtn.toolTip = "清除搜索 (Esc)"
+            clearBtn.toolTip = GotooL10n.text("search.compact.clearTooltip", defaultValue: "Clear Search (Esc)")
         } else {
             clearBtn.symbolName = "xmark"
             clearBtn.symbolPointSize = isDefaultTextScale ? 9.5 : DesignTokens.scaledDimension(9.5)
             clearBtn.symbolWeight = .semibold
-            clearBtn.toolTip = "关闭搜索 (Esc)"
+            clearBtn.toolTip = GotooL10n.text("search.compact.closeTooltip", defaultValue: "Close Search (Esc)")
         }
         clearBtn.needsDisplay = true
     }

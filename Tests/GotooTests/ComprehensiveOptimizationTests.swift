@@ -735,8 +735,9 @@ struct ComprehensiveOptimizationTests {
         #expect(previewBtns.contains { ($0.toolTip ?? "").contains("⇧⌘Y") })
         #expect(!previewBtns.contains { $0.title == "打开" || $0.title == "预览" })
         #expect(!previewBtns.contains { ["arrow.up.forward.square", "eye", "info.circle"].contains($0.symbolName ?? "") })
-        #expect(previewBtns.contains { $0.title == "哈希" && $0.symbolName == "number" })
-        #expect(previewBtns.contains { $0.title == "查找相似" && $0.symbolName == "sparkles" })
+        #expect(previewBtns.contains { $0.title == GotooL10n.text("inspector.action.hash", defaultValue: "Hash") && $0.symbolName == "number" })
+        #expect(
+            previewBtns.contains { $0.title == GotooL10n.text("inspector.action.findSimilar", defaultValue: "Find Similar") && $0.symbolName == "sparkles" })
 
         let bottomAI = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
         bottomAI.refreshShortcutTooltips()
@@ -3453,12 +3454,15 @@ struct ComprehensiveOptimizationTests {
             for sub in root.subviews { out.append(contentsOf: allPillButtons(in: sub)) }
             return out
         }
-        let shellBadge = try #require(allPillButtons(in: panel).first { ($0.toolTip ?? "").contains("新建") })
+        let expectedNewHint = GotooL10n.format("terminal.connector.hintNew", defaultValue: "New %@", "⌃⌥N")
+        let shellBadge = try #require(allPillButtons(in: panel).first { ($0.toolTip ?? "").contains(expectedNewHint) })
         #expect((shellBadge.toolTip ?? "").contains("⌃⌥N"))
         #expect((shellBadge.toolTip ?? "").contains("⌃⌥S"))
 
         let canvasMenu = try #require(panel.canvasView.menu(for: dummyEvent))
-        let canvasCloseItem = try #require(canvasMenu.items.first { $0.title == "关闭终端标签" })
+        let canvasCloseItem = try #require(
+            canvasMenu.items.first { $0.title == GotooL10n.text("terminal.menu.closeTab", defaultValue: "Close Terminal Tab") }
+        )
         #expect(canvasCloseItem.keyEquivalent == "w")
         #expect(canvasCloseItem.keyEquivalentModifierMask == [.control, .option])
     }

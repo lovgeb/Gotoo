@@ -118,7 +118,7 @@ struct PaneHeaderLocationTests {
         #expect(inactiveBar.copyOtherButtonFrameForTesting == .zero)
         #expect(inactiveBar.moveOtherButtonFrameForTesting == .zero)
         #expect(inactiveBar.locationLabelForTesting.textColor == theme.inkSecondary)
-        #expect(inactiveBar.accessibilityLabel() == "窗格状态栏")
+        #expect(inactiveBar.accessibilityLabel() == GotooL10n.text("paneHeader.a11y.statusBar", defaultValue: "Pane Status Bar"))
     }
 
     @Test("PaneView multi-pane configuration resolves local, remote, cloud, and archive symbols and preserves accessibility")

@@ -30,7 +30,7 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
         }
     }
 
-    public private(set) var workspaceTitle: String = "工作区"
+    public private(set) var workspaceTitle: String = GotooL10n.text("workspace.switcher.defaultTitle", defaultValue: "Workspace")
     public private(set) var iconName: String = SavedWorkspace.defaultIconName
     public private(set) var isNamedWorkspace: Bool = false
     public private(set) var isModified: Bool = false
@@ -39,14 +39,16 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
         symbol: SavedWorkspace.defaultIconName,
         pointSize: 13,
         weight: .medium,
-        accessibilityLabel: "工作区"
+        accessibilityLabel: GotooL10n.text("workspace.switcher.defaultTitle", defaultValue: "Workspace")
     )
-    private let titleLabel = NSTextField(labelWithString: "工作区")
+    private let titleLabel = NSTextField(
+        labelWithString: GotooL10n.text("workspace.switcher.defaultTitle", defaultValue: "Workspace")
+    )
     private let chevronView = GotooCenteredSymbolView(
         symbol: "chevron.down",
         pointSize: 8.5,
         weight: .semibold,
-        accessibilityLabel: "切换工作区"
+        accessibilityLabel: GotooL10n.text("workspace.switcher.switchAccessibility", defaultValue: "Switch Workspace")
     )
 
     private var hovered = false
@@ -95,7 +97,9 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
         wantsLayer = true
         clipsToBounds = true
 
-        let titleCell = OpticallyCenteredTextFieldCell(textCell: "工作区")
+        let titleCell = OpticallyCenteredTextFieldCell(
+            textCell: GotooL10n.text("workspace.switcher.defaultTitle", defaultValue: "Workspace")
+        )
         titleCell.lineBreakMode = .byTruncatingTail
         titleLabel.cell = titleCell
         titleLabel.font = DesignTokens.fontMedium(12.5)
@@ -115,15 +119,22 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
         isModified: Bool,
         changeHint: String?
     ) {
-        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "工作区" : title
+        let defaultTitle = GotooL10n.text("workspace.switcher.defaultTitle", defaultValue: "Workspace")
+        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? defaultTitle : title
         let resolvedIcon = iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? SavedWorkspace.defaultIconName : iconName
         let resolvedTooltip: String
         if isNamedWorkspace {
-            let status = isModified ? (changeHint ?? "已变动") : "已同步"
+            let status =
+                isModified
+                ? (changeHint ?? GotooL10n.text("workspace.switcher.status.modified", defaultValue: "Modified"))
+                : GotooL10n.text("workspace.switcher.status.synced", defaultValue: "Synced")
             resolvedTooltip = "\(resolvedTitle) · \(status)"
         } else {
-            let status = isModified ? (changeHint ?? "已变动") : "未保存"
-            resolvedTooltip = "工作区 · \(status)"
+            let status =
+                isModified
+                ? (changeHint ?? GotooL10n.text("workspace.switcher.status.modified", defaultValue: "Modified"))
+                : GotooL10n.text("workspace.switcher.status.unsaved", defaultValue: "Unsaved")
+            resolvedTooltip = "\(defaultTitle) · \(status)"
         }
 
         if self.workspaceTitle == resolvedTitle,
@@ -301,7 +312,9 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
-    public override func accessibilityLabel() -> String? { "工作区：\(workspaceTitle)" }
+    public override func accessibilityLabel() -> String? {
+        GotooL10n.format("workspace.switcher.a11yLabel", defaultValue: "Workspace: %@", workspaceTitle)
+    }
     public override func accessibilityHelp() -> String? { customTooltipText }
     public override func accessibilityPerformPress() -> Bool {
         onClick?()
@@ -419,9 +432,17 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     // 1. 顶部一体化搜索栏
     let searchContainer = BackgroundView(frame: .zero)
-    private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 12, weight: .medium, accessibilityLabel: "搜索工作区")
+    private let searchIcon = GotooCenteredSymbolView(
+        symbol: "magnifyingglass",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("workspace.switcher.search.accessibility", defaultValue: "Search Workspaces")
+    )
     let searchField = GotooFocusAwareTextField(frame: .zero)
-    private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除搜索")
+    private let searchClearBtn = IconToolButton(
+        symbol: "xmark.circle.fill",
+        tooltip: GotooL10n.text("workspace.switcher.search.clear", defaultValue: "Clear Search")
+    )
     private let searchDivider = HairlineView(frame: .zero)
 
     // 2. 当前工作区状态与保存/恢复卡片
@@ -432,21 +453,39 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let activeSubtitleLabel = NSTextField(labelWithString: "")
     private let statusBadge = GotooStatusBadge(frame: .zero)
     private var statusBadgeText: String = ""
-    private let savePrimaryBtn = GotooPillButton(title: "保存工作区", symbol: "square.and.arrow.down", style: .accent)
-    private let restoreBtn = GotooPillButton(title: "恢复变动", symbol: "arrow.uturn.backward", style: .neutral)
+    private let savePrimaryBtn = GotooPillButton(
+        title: GotooL10n.text("workspace.switcher.saveWorkspace", defaultValue: "Save Workspace"),
+        symbol: "square.and.arrow.down",
+        style: .accent
+    )
+    private let restoreBtn = GotooPillButton(
+        title: GotooL10n.text("workspace.switcher.restoreChanges", defaultValue: "Revert Changes"),
+        symbol: "arrow.uturn.backward",
+        style: .neutral
+    )
 
     // 3. 内联保存 / 编辑表单（支持选图标 + 命名）
     private let formCard = BackgroundView(frame: .zero)
-    private let formHeaderLabel = NSTextField(labelWithString: "保存当前工作区")
+    private let formHeaderLabel = NSTextField(
+        labelWithString: GotooL10n.text("workspace.switcher.form.saveCurrent", defaultValue: "Save Current Workspace")
+    )
     private let formHintLabel = NSTextField(labelWithString: "")
     private var iconChoiceButtons: [WorkspaceIconChoiceButton] = []
     let nameFieldBg = BackgroundView(frame: .zero)
     let nameField = GotooFocusAwareTextField(frame: .zero)
-    private let formConfirmBtn = GotooPillButton(title: "保存", style: .accent)
-    private let formCancelBtn = GotooPillButton(title: "取消", style: .ghost)
+    private let formConfirmBtn = GotooPillButton(
+        title: GotooL10n.text("common.save", defaultValue: "Save"),
+        style: .accent
+    )
+    private let formCancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .ghost
+    )
 
     // 4. 已保存工作区列表
-    private let listSectionLabel = NSTextField(labelWithString: "已保存")
+    private let listSectionLabel = NSTextField(
+        labelWithString: GotooL10n.text("workspace.switcher.section.saved", defaultValue: "Saved")
+    )
     private let listCountLabel = NSTextField(labelWithString: "0")
     private let listScrollView = NSScrollView(frame: .zero)
     private let listDocumentView = FlippedView(frame: .zero)
@@ -455,7 +494,12 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     // 5. 条件底部操作栏 + 键盘快捷键提示条
     private let footerDivider = HairlineView(frame: .zero)
-    private let saveAsNewBtn = GotooPillButton(title: "另存为新工作区", symbol: "plus", style: .ghost, tooltip: "另存为新工作区 (⇧⌘S)")
+    private let saveAsNewBtn = GotooPillButton(
+        title: GotooL10n.text("workspace.switcher.saveAsNew", defaultValue: "Save as New Workspace"),
+        symbol: "plus",
+        style: .ghost,
+        tooltip: GotooL10n.text("workspace.switcher.saveAsNew.tooltipShiftCmdS", defaultValue: "Save as New Workspace (⇧⌘S)")
+    )
     private let saveAsNewShortcutLabel = NSTextField(labelWithString: "⇧⌘S")
     private let keyboardHintsLabel = NSTextField(labelWithString: "")
 
@@ -506,7 +550,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.font = DesignTokens.fontBody(12.5)
-        searchField.placeholderString = "搜索工作区…"
+        searchField.placeholderString = GotooL10n.text(
+            "workspace.switcher.search.placeholder",
+            defaultValue: "Search workspaces…"
+        )
         searchField.delegate = self
         searchField.onFocusChanged = { [weak self] focused in
             guard let self else { return }
@@ -583,7 +630,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         nameFieldBg.borderWidth = DesignTokens.strokeHairline
         nameField.cell?.lineBreakMode = .byTruncatingTail
         nameField.font = DesignTokens.fontSmall(12)
-        nameField.placeholderString = "输入工作区名称…"
+        nameField.placeholderString = GotooL10n.text(
+            "workspace.switcher.form.namePlaceholder",
+            defaultValue: "Enter workspace name…"
+        )
         nameField.delegate = self
         nameField.onFocusChanged = { [weak self] focused in
             guard let self else { return }
@@ -635,7 +685,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         saveAsNewBtn.cornerRadius = DesignTokens.radiusControl
         saveAsNewBtn.horizontalPadding = 8
         saveAsNewBtn.verticalPadding = 3
-        saveAsNewBtn.toolTip = "另存为新工作区 (⇧⌘S)"
+        saveAsNewBtn.toolTip = GotooL10n.text(
+            "workspace.switcher.saveAsNew.tooltipShiftCmdS",
+            defaultValue: "Save as New Workspace (⇧⌘S)"
+        )
         saveAsNewBtn.target = self
         saveAsNewBtn.action = #selector(openCreateFormClicked)
 
@@ -646,7 +699,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         keyboardHintsLabel.font = DesignTokens.fontSmall(10.5)
         keyboardHintsLabel.lineBreakMode = .byTruncatingTail
         keyboardHintsLabel.maximumNumberOfLines = 1
-        keyboardHintsLabel.stringValue = "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 保存  ·  Esc 关闭"
+        keyboardHintsLabel.stringValue = GotooL10n.text(
+            "workspace.switcher.hints.default",
+            defaultValue: "↑↓ Select  ·  ↵ Switch  ·  ⌘S Save  ·  Esc Close"
+        )
 
         for v: NSView in [
             searchContainer,
@@ -1041,7 +1097,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         searchIcon.tintColor = theme.inkTertiary
         searchField.textColor = theme.inkPrimary
         searchField.placeholderAttributedString = NSAttributedString(
-            string: "搜索工作区…",
+            string: GotooL10n.text("workspace.switcher.search.placeholder", defaultValue: "Search workspaces…"),
             attributes: [.font: DesignTokens.fontBody(12.5), .foregroundColor: theme.inkTertiary]
         )
         searchClearBtn.needsDisplay = true
@@ -1061,7 +1117,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         updateFieldFocusAppearances(theme: theme)
         nameField.textColor = theme.inkPrimary
         nameField.placeholderAttributedString = NSAttributedString(
-            string: "输入工作区名称…",
+            string: GotooL10n.text("workspace.switcher.form.namePlaceholder", defaultValue: "Enter workspace name…"),
             attributes: [.font: DesignTokens.fontSmall(12), .foregroundColor: theme.inkTertiary]
         )
         formConfirmBtn.applyTheme()
@@ -1143,37 +1199,59 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             activeTitleLabel.stringValue = activeWS.name
             activeSubtitleLabel.stringValue = activeWS.layoutSummaryText
             if summary.hasChanges {
-                savePrimaryBtn.title = "保存变动"
+                savePrimaryBtn.title = GotooL10n.text("workspace.switcher.saveChanges", defaultValue: "Save Changes")
                 savePrimaryBtn.symbolName = "checkmark.circle"
                 savePrimaryBtn.style = .accent
-                savePrimaryBtn.toolTip = "覆盖保存「\(activeWS.name)」 (⌘S)"
+                savePrimaryBtn.toolTip = GotooL10n.format(
+                    "workspace.switcher.overwriteTooltip",
+                    defaultValue: "Overwrite “%@” (⌘S)",
+                    activeWS.name
+                )
             } else {
-                savePrimaryBtn.title = "另存为…"
+                savePrimaryBtn.title = GotooL10n.text("workspace.switcher.saveAsEllipsis", defaultValue: "Save As…")
                 savePrimaryBtn.symbolName = "plus"
                 savePrimaryBtn.style = .neutral
-                savePrimaryBtn.toolTip = "另存为新工作区 (⌘S)"
+                savePrimaryBtn.toolTip = GotooL10n.text(
+                    "workspace.switcher.saveAsNew.tooltipCmdS",
+                    defaultValue: "Save as New Workspace (⌘S)"
+                )
             }
             restoreBtn.isEnabled = summary.hasChanges
             restoreBtn.toolTip =
                 summary.hasChanges
-                ? "恢复「\(activeWS.name)」布局"
-                : "与已保存布局一致"
+                ? GotooL10n.format(
+                    "workspace.switcher.restoreNamedTooltip",
+                    defaultValue: "Restore “%@” Layout",
+                    activeWS.name
+                )
+                : GotooL10n.text("workspace.switcher.matchesSavedLayout", defaultValue: "Matches saved layout")
             statusBadgeText = summary.shortDescription
             showFooterRow = summary.hasChanges
         } else {
             activeIconView.symbolName = SavedWorkspace.defaultIconName
-            activeTitleLabel.stringValue = "未命名工作区"
-            activeSubtitleLabel.stringValue = onLayoutSummaryRequested?() ?? "\(max(1, state.tabs.count)) 标签"
-            savePrimaryBtn.title = "保存工作区"
+            activeTitleLabel.stringValue = GotooL10n.text(
+                "workspace.switcher.unnamedWorkspace",
+                defaultValue: "Untitled Workspace"
+            )
+            activeSubtitleLabel.stringValue =
+                onLayoutSummaryRequested?()
+                ?? GotooL10n.format("workspace.switcher.tabCount", defaultValue: "%lld Tabs", max(1, state.tabs.count))
+            savePrimaryBtn.title = GotooL10n.text("workspace.switcher.saveWorkspace", defaultValue: "Save Workspace")
             savePrimaryBtn.symbolName = "square.and.arrow.down"
             savePrimaryBtn.style = .accent
-            savePrimaryBtn.toolTip = "保存当前布局 (⌘S)"
+            savePrimaryBtn.toolTip = GotooL10n.text(
+                "workspace.switcher.saveCurrentLayoutTooltip",
+                defaultValue: "Save Current Layout (⌘S)"
+            )
             restoreBtn.isEnabled = summary.hasChanges
             restoreBtn.toolTip =
                 summary.hasChanges
-                ? "恢复初始布局"
-                : "暂无变动"
-            statusBadgeText = summary.hasChanges ? summary.shortDescription : "未保存"
+                ? GotooL10n.text("workspace.switcher.restoreInitialLayout", defaultValue: "Restore Initial Layout")
+                : GotooL10n.text("workspace.switcher.noChanges", defaultValue: "No changes")
+            statusBadgeText =
+                summary.hasChanges
+                ? summary.shortDescription
+                : GotooL10n.text("workspace.switcher.status.unsaved", defaultValue: "Unsaved")
             showFooterRow = false
         }
 
@@ -1272,8 +1350,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             emptyLabel.isHidden = false
             emptyLabel.stringValue =
                 trimmed.isEmpty
-                ? "暂无工作区"
-                : "未找到「\(trimmed)」"
+                ? GotooL10n.text("workspace.switcher.empty", defaultValue: "No workspaces yet")
+                : GotooL10n.format("workspace.switcher.emptySearch", defaultValue: "No match for “%@”", trimmed)
             return
         }
 
@@ -1350,9 +1428,19 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         editingWorkspaceID = nil
         isFormVisible = true
         formCard.isHidden = false
-        formHeaderLabel.stringValue = "保存当前工作区"
-        formHintLabel.stringValue = "将记住 \(onLayoutSummaryRequested?() ?? "当前窗口布局")"
-        formConfirmBtn.title = "保存"
+        formHeaderLabel.stringValue = GotooL10n.text(
+            "workspace.switcher.form.saveCurrent",
+            defaultValue: "Save Current Workspace"
+        )
+        let layoutSummary =
+            onLayoutSummaryRequested?()
+            ?? GotooL10n.text("workspace.switcher.currentWindowLayout", defaultValue: "current window layout")
+        formHintLabel.stringValue = GotooL10n.format(
+            "workspace.switcher.form.willRemember",
+            defaultValue: "Will save %@",
+            layoutSummary
+        )
+        formConfirmBtn.title = GotooL10n.text("common.save", defaultValue: "Save")
         selectedIconName = AppState.shared.activeWorkspace?.iconName ?? SavedWorkspace.defaultIconName
         nameField.stringValue = AppState.shared.activeWorkspace?.name ?? suggestedWorkspaceName()
         syncIconSelection()
@@ -1368,9 +1456,12 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         editingWorkspaceID = ws.id
         isFormVisible = true
         formCard.isHidden = false
-        formHeaderLabel.stringValue = "编辑工作区"
+        formHeaderLabel.stringValue = GotooL10n.text(
+            "workspace.switcher.form.editTitle",
+            defaultValue: "Edit Workspace"
+        )
         formHintLabel.stringValue = ws.layoutSummaryText
-        formConfirmBtn.title = "更新"
+        formConfirmBtn.title = GotooL10n.text("workspace.switcher.form.update", defaultValue: "Update")
         selectedIconName = ws.iconName
         nameField.stringValue = ws.name
         syncIconSelection()
@@ -1469,10 +1560,16 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private func updateFooterHintsText() {
         keyboardHintsLabel.stringValue =
             isFormVisible
-            ? "↵ 保存工作区  ·  Esc 取消编辑"
+            ? GotooL10n.text("workspace.switcher.hints.form", defaultValue: "↵ Save Workspace  ·  Esc Cancel")
             : (showFooterRow
-                ? "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 更新  ·  ⇧⌘S 另存"
-                : "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 保存  ·  Esc 关闭")
+                ? GotooL10n.text(
+                    "workspace.switcher.hints.update",
+                    defaultValue: "↑↓ Select  ·  ↵ Switch  ·  ⌘S Update  ·  ⇧⌘S Save As"
+                )
+                : GotooL10n.text(
+                    "workspace.switcher.hints.default",
+                    defaultValue: "↑↓ Select  ·  ↵ Switch  ·  ⌘S Save  ·  Esc Close"
+                ))
     }
 
     private func suggestedWorkspaceName() -> String {
@@ -1482,10 +1579,12 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             return activeName
         }
         var n = AppState.shared.settings.workspaces.count + 1
-        while existing.contains("工作区 \(n)") {
+        while existing.contains(
+            GotooL10n.format("workspace.switcher.numberedName", defaultValue: "Workspace %lld", n)
+        ) {
             n += 1
         }
-        return "工作区 \(n)"
+        return GotooL10n.format("workspace.switcher.numberedName", defaultValue: "Workspace %lld", n)
     }
 
     private func submitForm() {
@@ -2078,14 +2177,25 @@ internal final class WorkspaceRowView: GotooFocusableView, TextScaleResponsive {
     private let iconView = GotooCenteredSymbolView(symbol: SavedWorkspace.defaultIconName, pointSize: 13, weight: .medium)
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
-    private let activeBadge = GotooCenteredSymbolView(symbol: "checkmark.circle.fill", pointSize: 12, weight: .medium, accessibilityLabel: "当前工作区")
+    private let activeBadge = GotooCenteredSymbolView(
+        symbol: "checkmark.circle.fill",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("workspace.switcher.row.activeState", defaultValue: "Current Workspace")
+    )
     private let returnHintLabel = NSTextField(labelWithString: "↵")
     private let hubBtn = IconToolButton(
         symbol: ProjectHub.defaultIconName,
         tooltip: GotooL10n.text("workspace.hub.openLinked", defaultValue: "Open Linked Project Hub")
     )
-    private let editBtn = IconToolButton(symbol: "pencil", tooltip: "编辑")
-    private let deleteBtn = IconToolButton(symbol: "trash", tooltip: "删除")
+    private let editBtn = IconToolButton(
+        symbol: "pencil",
+        tooltip: GotooL10n.text("workspace.switcher.action.edit", defaultValue: "Edit")
+    )
+    private let deleteBtn = IconToolButton(
+        symbol: "trash",
+        tooltip: GotooL10n.text("workspace.switcher.action.delete", defaultValue: "Delete")
+    )
 
     internal var hubButtonForTesting: IconToolButton { hubBtn }
     internal var editButtonForTesting: IconToolButton { editBtn }
@@ -2350,20 +2460,39 @@ internal final class WorkspaceRowView: GotooFocusableView, TextScaleResponsive {
 
     internal func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
-        let switchItem = NSMenuItem(title: "切换至此工作区", action: #selector(menuSwitch), keyEquivalent: "")
+        let switchItem = NSMenuItem(
+            title: GotooL10n.text("workspace.switcher.menu.switch", defaultValue: "Switch to This Workspace"),
+            action: #selector(menuSwitch),
+            keyEquivalent: ""
+        )
         switchItem.target = self
         menu.addItem(switchItem)
 
-        let updateItem = NSMenuItem(title: "用当前窗口布局更新", action: #selector(menuUpdateHere), keyEquivalent: "")
+        let updateItem = NSMenuItem(
+            title: GotooL10n.text(
+                "workspace.switcher.menu.updateWithCurrentLayout",
+                defaultValue: "Update with Current Window Layout"
+            ),
+            action: #selector(menuUpdateHere),
+            keyEquivalent: ""
+        )
         updateItem.target = self
         menu.addItem(updateItem)
 
-        let editItem = NSMenuItem(title: "重命名与更换图标…", action: #selector(menuEdit), keyEquivalent: "")
+        let editItem = NSMenuItem(
+            title: GotooL10n.text("workspace.switcher.menu.renameAndIcon", defaultValue: "Rename & Change Icon…"),
+            action: #selector(menuEdit),
+            keyEquivalent: ""
+        )
         editItem.target = self
         menu.addItem(editItem)
 
         menu.addItem(.separator())
-        let deleteItem = NSMenuItem(title: "删除工作区", action: #selector(menuDelete), keyEquivalent: "")
+        let deleteItem = NSMenuItem(
+            title: GotooL10n.text("workspace.switcher.menu.delete", defaultValue: "Delete Workspace"),
+            action: #selector(menuDelete),
+            keyEquivalent: ""
+        )
         deleteItem.target = self
         menu.addItem(deleteItem)
         return menu

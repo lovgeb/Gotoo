@@ -359,7 +359,10 @@ struct PreviewPanelGatingTests {
         // Multi-selection updates header without spawning background tasks
         preview.setEntries([entryA, entryB])
         #expect(preview.isHeaderVisible == true)
-        #expect(preview.titleTextForTesting == "已选择 2 个项目")
+        #expect(
+            preview.titleTextForTesting
+                == String(format: GotooL10n.text("preview.multiSelect.titleFormat", defaultValue: "%lld items selected"), 2)
+        )
         #expect(preview.backgroundTaskSpawnCountForTesting == 0)
         #expect(preview.setEntriesLoadCountForTesting == 2)
 

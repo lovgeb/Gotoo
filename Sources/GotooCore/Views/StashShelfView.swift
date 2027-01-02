@@ -38,18 +38,39 @@ public final class StashShelfView: NSView, TextScaleResponsive {
     internal var announcementService: AccessibilityAnnouncementService = .shared
 
     private let cardContainer = BackgroundView(frame: .zero)
-    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("暂存架", font: DesignTokens.fontSection(11))
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("stash.shelf.title", defaultValue: "Stash"),
+        font: DesignTokens.fontSection(11)
+    )
     private let autoStashIndicator = StashAutoIndicatorView(frame: .zero)
     private let countdownBadge = StashCountdownBadgeView(frame: .zero)
     private let stackSummaryView = StashStackSummaryView(frame: .zero)
     private let emptyHint = NSTextField.gotooOpticallyCenteredLabel(
-        "拖拽文件到此处，或右键「添加到暂存架」，跨目录统一处理",
+        GotooL10n.text(
+            "stash.shelf.emptyHint",
+            defaultValue: "Drag files here or right-click “Add to Stash” to organize across folders"
+        ),
         font: DesignTokens.fontSmall(11)
     )
 
-    private let smartClassifyBtn = GotooPillButton(title: "智能归类", symbol: "wand.and.stars", style: .neutral, isToggleable: true)
-    private let putHereBtn = GotooPillButton(title: "放入此处", symbol: "tray.and.arrow.up", style: .neutral, isToggleable: true)
-    private let moreBtn = GotooPillButton(title: "更多", symbol: "ellipsis.circle", style: .neutral, isToggleable: true)
+    private let smartClassifyBtn = GotooPillButton(
+        title: GotooL10n.text("stash.shelf.smartClassify", defaultValue: "Smart Classify"),
+        symbol: "wand.and.stars",
+        style: .neutral,
+        isToggleable: true
+    )
+    private let putHereBtn = GotooPillButton(
+        title: GotooL10n.text("stash.shelf.putHere", defaultValue: "Put Here"),
+        symbol: "tray.and.arrow.up",
+        style: .neutral,
+        isToggleable: true
+    )
+    private let moreBtn = GotooPillButton(
+        title: GotooL10n.text("stash.shelf.more", defaultValue: "More"),
+        symbol: "ellipsis.circle",
+        style: .neutral,
+        isToggleable: true
+    )
 
     private var items: [StashItem] = []
     private var isDropHighlighted = false
@@ -139,7 +160,10 @@ public final class StashShelfView: NSView, TextScaleResponsive {
 
         autoStashIndicator.isHidden = true
         countdownBadge.isHidden = true
-        countdownBadge.toolTip = "将鼠标停留在暂存架可暂停自动隐藏，任意操作后固定显示"
+        countdownBadge.toolTip = GotooL10n.text(
+            "stash.shelf.countdown.tooltip",
+            defaultValue: "Hover over the stash shelf to pause auto-hide; any action pins it open"
+        )
 
         stackSummaryView.isHidden = true
         stackSummaryView.onHoverChanged = { [weak self] hovered in
@@ -638,7 +662,10 @@ public final class StashShelfView: NSView, TextScaleResponsive {
         guard !items.isEmpty else { return nil }
         if let requester = onRequestSmartClassifyHover {
             let loadingVC = StashHoverLoadingController(
-                message: "正在分析智能归类建议…",
+                message: GotooL10n.text(
+                    "stash.shelf.smartClassifyLoading",
+                    defaultValue: "Analyzing smart classification suggestions…"
+                ),
                 symbol: "wand.and.stars",
                 announcementService: announcementService
             )
@@ -671,7 +698,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
         return StashHoverActionMenuController(
             sections: buildPutHereMenuSections(),
             width: 248,
-            footerHint: "↑↓ 选择 · ↵ 执行 · Esc 关闭",
+            footerHint: GotooL10n.text("stash.menu.footerHint", defaultValue: "↑↓ Select · ↵ Run · Esc Close"),
             onDismissRequested: { [weak self] in
                 self?.dismissAllHoverPanels()
             }
@@ -682,7 +709,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
         StashHoverActionMenuController(
             sections: buildMoreMenuSections(),
             width: 268,
-            footerHint: "↑↓ 选择 · ↵ 执行 · Esc 关闭",
+            footerHint: GotooL10n.text("stash.menu.footerHint", defaultValue: "↑↓ Select · ↵ Run · Esc Close"),
             onDismissRequested: { [weak self] in
                 self?.dismissAllHoverPanels()
             }
@@ -696,7 +723,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
             StashMenuActionSection(items: [
                 StashMenuActionItem(
                     id: "stash.moveHere",
-                    title: "移动到此处",
+                    title: GotooL10n.text("stash.menu.moveHere", defaultValue: "Move Here"),
                     symbol: "arrow.right.doc.on.clipboard",
                     shortcut: moveShortcut.isEmpty ? nil : moveShortcut,
                     isEnabled: hasItems,
@@ -706,7 +733,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
                 ),
                 StashMenuActionItem(
                     id: "stash.copyHere",
-                    title: "复制到此处",
+                    title: GotooL10n.text("stash.menu.copyHere", defaultValue: "Copy Here"),
                     symbol: "doc.on.doc",
                     isEnabled: hasItems,
                     action: { [weak self] in
@@ -715,7 +742,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
                 ),
                 StashMenuActionItem(
                     id: "stash.compress",
-                    title: "打包为压缩包",
+                    title: GotooL10n.text("stash.menu.compress", defaultValue: "Compress into Archive"),
                     symbol: "archivebox",
                     isEnabled: hasItems,
                     action: { [weak self] in
@@ -733,7 +760,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
         var footerSectionItems: [StashMenuActionItem] = [
             StashMenuActionItem(
                 id: "stash.clear",
-                title: "清空暂存架",
+                title: GotooL10n.text("stash.menu.clear", defaultValue: "Clear Stash"),
                 symbol: "trash",
                 isEnabled: hasItems,
                 isDestructive: true,
@@ -743,7 +770,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
             ),
             StashMenuActionItem(
                 id: "stash.preferences",
-                title: "暂存架设置…",
+                title: GotooL10n.text("stash.menu.preferences", defaultValue: "Stash Settings…"),
                 symbol: "gearshape",
                 isEnabled: true,
                 action: { [weak self] in
@@ -769,7 +796,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
             StashMenuActionSection(items: [
                 StashMenuActionItem(
                     id: "stash.pasteClipboard",
-                    title: "从剪贴板收入",
+                    title: GotooL10n.text("stash.menu.pasteClipboard", defaultValue: "Add from Clipboard"),
                     symbol: "doc.on.clipboard",
                     isEnabled: true,
                     action: { [weak self] in
@@ -778,9 +805,11 @@ public final class StashShelfView: NSView, TextScaleResponsive {
                 ),
                 StashMenuActionItem(
                     id: "stash.autoStash",
-                    title: "自动收入新文件",
+                    title: GotooL10n.text("stash.menu.autoStash", defaultValue: "Auto-Stash New Files"),
                     symbol: "tray.and.arrow.down",
-                    badgeText: isAutoStashEnabled ? "已开启" : "已关闭",
+                    badgeText: isAutoStashEnabled
+                        ? GotooL10n.text("stash.a11y.autoStashIndicator.enabled", defaultValue: "On")
+                        : GotooL10n.text("stash.a11y.autoStashIndicator.disabled", defaultValue: "Off"),
                     isToggledOn: isAutoStashEnabled,
                     isEnabled: true,
                     keepsOpenOnTrigger: true,
@@ -798,7 +827,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
             StashMenuActionSection(items: [
                 StashMenuActionItem(
                     id: "stash.batchRename",
-                    title: "批量重命名…",
+                    title: GotooL10n.text("stash.menu.batchRename", defaultValue: "Batch Rename…"),
                     symbol: "textformat.abc",
                     shortcut: renameShortcut.isEmpty ? nil : renameShortcut,
                     isEnabled: hasItems,
@@ -808,7 +837,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
                 ),
                 StashMenuActionItem(
                     id: "stash.calcHash",
-                    title: "计算文件哈希值…",
+                    title: GotooL10n.text("stash.menu.calcHash", defaultValue: "Calculate File Hashes…"),
                     symbol: "number.square",
                     shortcut: hashShortcut.isEmpty ? nil : hashShortcut,
                     isEnabled: hasItems,
@@ -818,7 +847,7 @@ public final class StashShelfView: NSView, TextScaleResponsive {
                 ),
                 StashMenuActionItem(
                     id: "stash.share",
-                    title: "系统共享…",
+                    title: GotooL10n.text("stash.menu.share", defaultValue: "Share…"),
                     symbol: "square.and.arrow.up",
                     isEnabled: hasItems,
                     keepsOpenOnTrigger: true,
@@ -840,7 +869,10 @@ public final class StashShelfView: NSView, TextScaleResponsive {
         autoStashIndicator.isEnabledState = enabled
         autoStashIndicator.toolTip =
             enabled
-            ? "已开启自动收入：监控目录（默认下载）的新增文件会自动进入暂存架（可在「更多」中切换）"
+            ? GotooL10n.text(
+                "stash.shelf.autoStash.tooltip",
+                defaultValue: "Auto-Stash is on: new files in watched folders (Downloads by default) are automatically added to the stash (toggle in More)"
+            )
             : nil
         needsLayout = true
         if !isHidden && bounds.width > 0 {
@@ -929,13 +961,13 @@ public final class StashShelfView: NSView, TextScaleResponsive {
         let buttonSpecs: [(GotooPillButton, CGFloat)]
         if w >= wideThreshold {
             smartClassifyBtn.compactIconOnly = false
-            smartClassifyBtn.title = "智能归类"
+            smartClassifyBtn.title = GotooL10n.text("stash.shelf.smartClassify", defaultValue: "Smart Classify")
             smartClassifyBtn.symbolName = "wand.and.stars"
             putHereBtn.compactIconOnly = false
-            putHereBtn.title = "放入此处"
+            putHereBtn.title = GotooL10n.text("stash.shelf.putHere", defaultValue: "Put Here")
             putHereBtn.symbolName = "tray.and.arrow.up"
             moreBtn.compactIconOnly = false
-            moreBtn.title = "更多"
+            moreBtn.title = GotooL10n.text("stash.shelf.more", defaultValue: "More")
             moreBtn.symbolName = "ellipsis.circle"
             buttonSpecs = [
                 (moreBtn, DesignTokens.scaledDimension(56)),
@@ -944,10 +976,10 @@ public final class StashShelfView: NSView, TextScaleResponsive {
             ]
         } else if w >= mediumThreshold {
             smartClassifyBtn.compactIconOnly = false
-            smartClassifyBtn.title = "智能归类"
+            smartClassifyBtn.title = GotooL10n.text("stash.shelf.smartClassify", defaultValue: "Smart Classify")
             smartClassifyBtn.symbolName = "wand.and.stars"
             putHereBtn.compactIconOnly = false
-            putHereBtn.title = "放入此处"
+            putHereBtn.title = GotooL10n.text("stash.shelf.putHere", defaultValue: "Put Here")
             putHereBtn.symbolName = "tray.and.arrow.up"
             moreBtn.compactIconOnly = true
             moreBtn.title = ""
@@ -1353,7 +1385,9 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
 
     var summaryTitleForTesting: String {
         guard let latest = items.first else { return "" }
-        return items.count > 1 ? "\(latest.entry.name) 等" : latest.entry.name
+        return items.count > 1
+            ? GotooL10n.format("stash.stack.summaryMultiple", defaultValue: "%@ and more", latest.entry.name)
+            : latest.entry.name
     }
 
     override var isKeyboardFocusable: Bool { !items.isEmpty }
@@ -1461,7 +1495,10 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
         let stackTotalW = thumbSize + CGFloat(max(0, stackCount - 1)) * staggerStep
         let stackStartX: CGFloat = 8
 
-        let countBadgeText = items.count > 1 ? "\(items.count) 项" : nil
+        let countBadgeText =
+            items.count > 1
+            ? GotooL10n.format("stash.stack.itemCount", defaultValue: "%lld items", items.count)
+            : nil
         let countBadgeAttrs: [NSAttributedString.Key: Any] = [
             .font: DesignTokens.fontMonoDigits(10.5),
             .foregroundColor: theme.inkSecondary,
@@ -1523,7 +1560,10 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
             weight: .semibold,
             tint: chevronTint,
             in: NSRect(x: chevronMinX, y: textMidY - 7, width: 12, height: 14),
-            accessibilityDescription: "悬停展开暂存架文件列表",
+            accessibilityDescription: GotooL10n.text(
+                "stash.stack.expandAccessibility",
+                defaultValue: "Hover to expand stashed files"
+            ),
             backingScale: scale,
             isFlipped: isFlipped
         )
@@ -1596,11 +1636,18 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
     override func accessibilityLabel() -> String? {
-        guard !items.isEmpty else { return "暂存架" }
-        return "\(summaryTitleForTesting)，共 \(items.count) 项"
+        guard !items.isEmpty else { return GotooL10n.text("stash.shelf.title", defaultValue: "Stash") }
+        return GotooL10n.format(
+            "stash.stack.a11yLabel",
+            defaultValue: "%@, %lld items total",
+            summaryTitleForTesting,
+            items.count
+        )
     }
     override func accessibilityValue() -> Any? {
-        isHoverMenuOpen ? "已展开" : "已收起"
+        isHoverMenuOpen
+            ? GotooL10n.text("common.expanded", defaultValue: "Expanded")
+            : GotooL10n.text("common.collapsed", defaultValue: "Collapsed")
     }
     override func accessibilityPerformPress() -> Bool {
         guard !items.isEmpty else { return false }

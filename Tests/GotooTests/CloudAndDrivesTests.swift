@@ -2442,7 +2442,9 @@ struct CloudAndDrivesTests {
         #expect(downloadForPreviewCalls == 0)
 
         let dlPreviewBtn = findSubviews(ofType: NSButton.self, in: preview)
-            .first(where: { $0.title == "下载并预览 (≤ 8 MB)" })
+            .first(where: {
+                $0.title == GotooL10n.text("preview.download.button.idle", defaultValue: "Download & Preview (≤ 8 MB)")
+            })
         #expect(dlPreviewBtn != nil)
         if let dlPreviewBtn {
             #expect(isEffectivelyVisible(dlPreviewBtn, within: preview))
@@ -2453,8 +2455,13 @@ struct CloudAndDrivesTests {
         preview.setEntries([largeCloudEntry])
         preview.layoutSubtreeIfNeeded()
         #expect(dlPreviewBtn?.isHidden == true)
+        let expectedLargeHint = GotooL10n.format(
+            "preview.cloud.largeFilePrompt",
+            defaultValue: "File is large (%@). Right-click to download locally",
+            largeCloudEntry.formattedSize
+        )
         let largeHintVisible = findSubviews(ofType: NSTextField.self, in: preview)
-            .contains(where: { $0.stringValue.contains("文件较大") && isEffectivelyVisible($0, within: preview) })
+            .contains(where: { $0.stringValue == expectedLargeHint && isEffectivelyVisible($0, within: preview) })
         #expect(largeHintVisible)
 
         // 3. ToolbarView.sync disables upBtn at cloud root and enables in subfolders; PathBarView populates cloud breadcrumbs

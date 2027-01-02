@@ -184,19 +184,50 @@ public final class FileListView: NSView {
     public private(set) var isSearchResultsMode: Bool = false
     public private(set) var isFlatViewMode: Bool = false
 
-    private static let columnSpecs: [String: (title: String, width: CGFloat, minWidth: CGFloat)] = [
-        "name": ("名称", 290, 120),
-        "location": ("位置", 190, 110),
-        "size": ("大小", 84, 66),
-        "kind": ("类型", 156, 108),
-        "date": ("修改时间", 142, 108),
-        "created": ("创建时间", 142, 108),
-        "dateAdded": ("添加时间", 142, 108),
-        "availability": ("可用性", 104, 76),
-        "sizeOnDisk": ("占用空间", 88, 66),
-        "tags": ("标签", 132, 84),
-        "comments": ("备注", 180, 100),
-    ]
+    private static func columnTitle(for id: String) -> String {
+        switch id {
+        case "name":
+            return GotooL10n.text("list.column.name", defaultValue: "Name")
+        case "location":
+            return GotooL10n.text("list.column.location", defaultValue: "Location")
+        case "size":
+            return GotooL10n.text("list.column.size", defaultValue: "Size")
+        case "kind":
+            return GotooL10n.text("list.column.kind", defaultValue: "Kind")
+        case "date":
+            return GotooL10n.text("list.column.modified", defaultValue: "Modified")
+        case "created":
+            return GotooL10n.text("list.column.created", defaultValue: "Created")
+        case "dateAdded":
+            return GotooL10n.text("list.column.dateAdded", defaultValue: "Added")
+        case "availability":
+            return GotooL10n.text("list.column.availability", defaultValue: "Availability")
+        case "sizeOnDisk":
+            return GotooL10n.text("list.column.sizeOnDisk", defaultValue: "On Disk")
+        case "tags":
+            return GotooL10n.text("list.column.tags", defaultValue: "Tags")
+        case "comments":
+            return GotooL10n.text("list.column.comments", defaultValue: "Comments")
+        default:
+            return id
+        }
+    }
+
+    private static var columnSpecs: [String: (title: String, width: CGFloat, minWidth: CGFloat)] {
+        [
+            "name": (columnTitle(for: "name"), 290, 120),
+            "location": (columnTitle(for: "location"), 190, 110),
+            "size": (columnTitle(for: "size"), 84, 66),
+            "kind": (columnTitle(for: "kind"), 156, 108),
+            "date": (columnTitle(for: "date"), 142, 108),
+            "created": (columnTitle(for: "created"), 142, 108),
+            "dateAdded": (columnTitle(for: "dateAdded"), 142, 108),
+            "availability": (columnTitle(for: "availability"), 104, 76),
+            "sizeOnDisk": (columnTitle(for: "sizeOnDisk"), 88, 66),
+            "tags": (columnTitle(for: "tags"), 132, 84),
+            "comments": (columnTitle(for: "comments"), 180, 100),
+        ]
+    }
 
     private static func columnMinWidth(for id: String) -> CGFloat {
         columnSpecs[id]?.minWidth ?? 66
@@ -2169,18 +2200,18 @@ public final class FileListView: NSView {
     private func updateHeaderTitles() {
         let arrow = sortAscending ? " ↑" : " ↓"
         let map: [String: (SortKey, String)] = [
-            "name": (.name, "名称"),
-            "size": (.size, "大小"),
-            "kind": (.kind, "类型"),
-            "date": (.date, "修改时间"),
-            "created": (.created, "创建时间"),
-            "dateAdded": (.dateAdded, "添加时间"),
-            "sizeOnDisk": (.sizeOnDisk, "占用空间"),
-            "tags": (.tag, "标签"),
+            "name": (.name, Self.columnTitle(for: "name")),
+            "size": (.size, Self.columnTitle(for: "size")),
+            "kind": (.kind, Self.columnTitle(for: "kind")),
+            "date": (.date, Self.columnTitle(for: "date")),
+            "created": (.created, Self.columnTitle(for: "created")),
+            "dateAdded": (.dateAdded, Self.columnTitle(for: "dateAdded")),
+            "sizeOnDisk": (.sizeOnDisk, Self.columnTitle(for: "sizeOnDisk")),
+            "tags": (.tag, Self.columnTitle(for: "tags")),
         ]
         let nonSortableMap: [String: String] = [
-            "availability": "可用性",
-            "comments": "备注",
+            "availability": Self.columnTitle(for: "availability"),
+            "comments": Self.columnTitle(for: "comments"),
         ]
         for col in table.tableColumns {
             let id = col.identifier.rawValue
@@ -2394,16 +2425,16 @@ extension FileListView: NSMenuDelegate {
             let settings = AppState.shared.settings
             let visible = Set(effectiveVisibleListColumns)
             let toggleable: [(id: String, title: String)] = [
-                ("location", "位置"),
-                ("size", "大小"),
-                ("kind", "类型"),
-                ("date", "修改时间"),
-                ("created", "创建时间"),
-                ("dateAdded", "添加时间"),
-                ("availability", "可用性"),
-                ("sizeOnDisk", "占用空间"),
-                ("tags", "标签"),
-                ("comments", "备注"),
+                ("location", Self.columnTitle(for: "location")),
+                ("size", Self.columnTitle(for: "size")),
+                ("kind", Self.columnTitle(for: "kind")),
+                ("date", Self.columnTitle(for: "date")),
+                ("created", Self.columnTitle(for: "created")),
+                ("dateAdded", Self.columnTitle(for: "dateAdded")),
+                ("availability", Self.columnTitle(for: "availability")),
+                ("sizeOnDisk", Self.columnTitle(for: "sizeOnDisk")),
+                ("tags", Self.columnTitle(for: "tags")),
+                ("comments", Self.columnTitle(for: "comments")),
             ]
             for col in toggleable {
                 let item = NSMenuItem(title: col.title, action: #selector(toggleColumnVisibility(_:)), keyEquivalent: "")
@@ -2413,7 +2444,11 @@ extension FileListView: NSMenuDelegate {
                 menu.addItem(item)
             }
             menu.addItem(.separator())
-            let autoItem = NSMenuItem(title: "自动隐藏窄列", action: #selector(toggleAutoHideColumns), keyEquivalent: "")
+            let autoItem = NSMenuItem(
+                title: GotooL10n.text("list.headerMenu.autoHideNarrowColumns", defaultValue: "Auto-Hide Narrow Columns"),
+                action: #selector(toggleAutoHideColumns),
+                keyEquivalent: ""
+            )
             autoItem.target = self
             autoItem.state = settings.autoCloseListColumns ? .on : .off
             menu.addItem(autoItem)
@@ -3053,7 +3088,10 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
         iconView.imageScaling = .scaleProportionallyUpOrDown
         symlinkBadge.imageScaling = .scaleProportionallyUpOrDown
-        symlinkBadge.image = NSImage(systemSymbolName: "arrow.uturn.forward.circle.fill", accessibilityDescription: "替身")
+        symlinkBadge.image = NSImage(
+            systemSymbolName: "arrow.uturn.forward.circle.fill",
+            accessibilityDescription: GotooL10n.text("list.badge.aliasA11y", defaultValue: "Alias")
+        )
         symlinkBadge.isHidden = true
 
         cloudBadgeView.imageScaling = .scaleProportionallyUpOrDown

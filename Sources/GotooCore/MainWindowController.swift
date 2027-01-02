@@ -8549,10 +8549,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let query = pane.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawPred = pane.activeRawSpotlightPredicate
         guard !query.isEmpty || !(rawPred ?? "").isEmpty else {
-            state.setStatus("请先输入搜索条件或添加筛选标签", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "smartFolder.status.emptyCondition",
+                    defaultValue: "Enter a search query or add a filter tag first"
+                ),
+                severity: .info
+            )
             return
         }
-        let defaultName = pane.activeSmartFolderName ?? (query.isEmpty ? "新建智能文件夹" : query)
+        let defaultName =
+            pane.activeSmartFolderName
+            ?? (query.isEmpty
+                ? GotooL10n.text("smartFolder.defaultName", defaultValue: "Untitled Smart Folder")
+                : query)
         let searchScope = pane.searchScope
         let scopePath: String? = (pane.searchScope == .currentFolder && pane.currentURL.isFileURL) ? pane.currentURL.path : nil
         let matchContent = pane.searchMatchContent
@@ -8562,8 +8572,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             guard
                 let name = await self.promptTextSheet(
-                    title: "保存为智能文件夹",
-                    message: "将当前搜索条件保存至侧边栏「智能文件夹」分区，方便随时一键复用。",
+                    title: GotooL10n.text("smartFolder.save.title", defaultValue: "Save as Smart Folder"),
+                    message: GotooL10n.text(
+                        "smartFolder.save.message",
+                        defaultValue: "Save the current search criteria to the Smart Folders section in the sidebar for quick reuse."
+                    ),
                     initial: defaultName
                 )
             else { return }
@@ -8588,7 +8601,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.syncTabBar()
             self.syncWorkspace()
             self.syncToolbarAndStatus()
-            self.state.setStatus("已保存智能文件夹「\(trimmedName)」", severity: .success)
+            self.state.setStatus(
+                GotooL10n.format(
+                    "smartFolder.status.saved",
+                    defaultValue: "Saved smart folder “%@”",
+                    trimmedName
+                ),
+                severity: .success
+            )
         }
     }
 
@@ -8598,8 +8618,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             guard
                 let name = await self.promptTextSheet(
-                    title: "重命名智能文件夹",
-                    message: "为智能文件夹设置新的显示名称：",
+                    title: GotooL10n.text("smartFolder.rename.title", defaultValue: "Rename Smart Folder"),
+                    message: GotooL10n.text(
+                        "smartFolder.rename.message",
+                        defaultValue: "Enter a new display name for the smart folder:"
+                    ),
                     initial: sf.name
                 )
             else { return }
@@ -9652,9 +9675,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func newFolder() {
         guard let pane = state.activePane else { return }
         if pane.isBrowsingArchive {
-            state.setStatus("压缩包为只读虚拟目录，无法新建文件夹", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.archiveCannotCreateFolder",
+                    defaultValue: "Archives are read-only and cannot create new folders"
+                ),
+                severity: .info
+            )
             return
         }
+        let defaultFolderName = GotooL10n.text("workspace.newFolder.defaultName", defaultValue: "Untitled Folder")
         if let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
@@ -9662,7 +9692,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let paneID = pane.id
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard let name = await self.promptTextSheet(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+                guard
+                    let name = await self.promptTextSheet(
+                        title: GotooL10n.text("workspace.newFolder.title", defaultValue: "New Folder"),
+                        message: GotooL10n.text("workspace.newFolder.message", defaultValue: "Enter folder name"),
+                        initial: defaultFolderName
+                    )
+                else { return }
                 self.createCloudFolder(name: name, account: account, parentFolderID: parentID, paneID: paneID)
             }
             return
@@ -9674,7 +9710,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let paneID = pane.id
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard let name = await self.promptTextSheet(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+                guard
+                    let name = await self.promptTextSheet(
+                        title: GotooL10n.text("workspace.newFolder.title", defaultValue: "New Folder"),
+                        message: GotooL10n.text("workspace.newFolder.message", defaultValue: "Enter folder name"),
+                        initial: defaultFolderName
+                    )
+                else { return }
                 self.createRemoteDirectory(name: name, config: cfg, parentRemotePath: parentRemotePath, paneID: paneID)
             }
             return
@@ -9682,11 +9724,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let dir = activeTargetDirectory(for: pane)
         let paneID = pane.id
         if supportsInlineCreationRename(in: pane) {
-            let uniqueName = FileService.uniqueTarget(dir, "新建文件夹").lastPathComponent
+            let uniqueName = FileService.uniqueTarget(dir, defaultFolderName).lastPathComponent
             switch FileService.createNewFolder(at: dir, name: uniqueName) {
             case .success(let created):
-                state.undoService.record(.createdCopies([created], label: "新建文件夹 \(uniqueName)"))
-                state.setStatus("已创建文件夹：\(uniqueName)", severity: .success)
+                state.undoService.record(
+                    .createdCopies(
+                        [created],
+                        label: GotooL10n.format("workspace.undo.newFolder", defaultValue: "New Folder %@", uniqueName)
+                    )
+                )
+                state.setStatus(
+                    GotooL10n.format("workspace.status.createdFolder", defaultValue: "Created folder: %@", uniqueName),
+                    severity: .success
+                )
                 reloadAndSelect(urls: [created], inPane: paneID, directory: dir, beginInlineRename: true)
             case .failure(let err):
                 state.setStatus(err.message, severity: .error)
@@ -9695,11 +9745,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let name = await self.promptTextSheet(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+            guard
+                let name = await self.promptTextSheet(
+                    title: GotooL10n.text("workspace.newFolder.title", defaultValue: "New Folder"),
+                    message: GotooL10n.text("workspace.newFolder.message", defaultValue: "Enter folder name"),
+                    initial: defaultFolderName
+                )
+            else { return }
             switch FileService.createNewFolder(at: dir, name: name) {
             case .success(let created):
-                self.state.undoService.record(.createdCopies([created], label: "新建文件夹 \(name)"))
-                self.state.setStatus("已创建文件夹：\(name)", severity: .success)
+                self.state.undoService.record(
+                    .createdCopies(
+                        [created],
+                        label: GotooL10n.format("workspace.undo.newFolder", defaultValue: "New Folder %@", name)
+                    )
+                )
+                self.state.setStatus(
+                    GotooL10n.format("workspace.status.createdFolder", defaultValue: "Created folder: %@", name),
+                    severity: .success
+                )
                 self.reloadAndSelect(urls: [created], inPane: paneID, directory: dir)
             case .failure(let err):
                 self.state.setStatus(err.message, severity: .error)
@@ -9710,7 +9774,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func newFile() {
         guard let pane = state.activePane else { return }
         if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
-            state.setStatus("云端/远程目录不支持直接新建空白文件，请上传本地文件", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.remoteCannotCreateFile",
+                    defaultValue: "Cloud and remote directories do not support creating blank files directly; upload a local file instead"
+                ),
+                severity: .info
+            )
             return
         }
         let dir = activeTargetDirectory(for: pane)
@@ -9720,8 +9790,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             switch FileService.createNewFile(at: dir, name: uniqueName) {
             case .success(let created):
                 pendingNewFileFormatSeedURLs.insert(created.standardizedFileURL.path)
-                state.undoService.record(.createdCopies([created], label: "新建文件 \(uniqueName)"))
-                state.setStatus("已创建文件：\(uniqueName)", severity: .success)
+                state.undoService.record(
+                    .createdCopies(
+                        [created],
+                        label: GotooL10n.format("workspace.undo.newFile", defaultValue: "New File %@", uniqueName)
+                    )
+                )
+                state.setStatus(
+                    GotooL10n.format("workspace.status.createdFile", defaultValue: "Created file: %@", uniqueName),
+                    severity: .success
+                )
                 reloadAndSelect(
                     urls: [created],
                     inPane: paneID,
@@ -9736,11 +9814,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let name = await self.promptTextSheet(title: "新建文件", message: "输入文件名（含扩展名）", initial: "untitled.txt") else { return }
+            guard
+                let name = await self.promptTextSheet(
+                    title: GotooL10n.text("workspace.newFile.title", defaultValue: "New File"),
+                    message: GotooL10n.text(
+                        "workspace.newFile.message",
+                        defaultValue: "Enter file name (including extension)"
+                    ),
+                    initial: "untitled.txt"
+                )
+            else { return }
             switch FileService.createNewFile(at: dir, name: name) {
             case .success(let created):
-                self.state.undoService.record(.createdCopies([created], label: "新建文件 \(name)"))
-                self.state.setStatus("已创建文件：\(name)", severity: .success)
+                self.state.undoService.record(
+                    .createdCopies(
+                        [created],
+                        label: GotooL10n.format("workspace.undo.newFile", defaultValue: "New File %@", name)
+                    )
+                )
+                self.state.setStatus(
+                    GotooL10n.format("workspace.status.createdFile", defaultValue: "Created file: %@", name),
+                    severity: .success
+                )
                 self.reloadAndSelect(urls: [created], inPane: paneID, directory: dir)
             case .failure(let err):
                 self.state.setStatus(err.message, severity: .error)
@@ -9751,22 +9846,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func newFolderWithSelection() {
         guard let pane = state.activePane else { return }
         if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
-            state.setStatus("云端/远程目录暂不支持用所选项目新建文件夹", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.remoteCannotCreateFolderWithSelection",
+                    defaultValue: "New Folder with Selection is not supported in cloud or remote directories"
+                ),
+                severity: .info
+            )
             return
         }
         let sel = activeSelection
         guard !sel.isEmpty else { return }
+        let defaultFolderName = GotooL10n.text("workspace.newFolder.defaultName", defaultValue: "Untitled Folder")
         if supportsInlineCreationRename(in: pane) {
-            newFolderWithSelection(named: "新建文件夹", beginInlineRename: true)
+            newFolderWithSelection(named: defaultFolderName, beginInlineRename: true)
             return
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard
                 let name = await self.promptTextSheet(
-                    title: "用所选项目新建文件夹",
-                    message: "将 \(sel.count) 项移入新文件夹：",
-                    initial: "新建文件夹"
+                    title: GotooL10n.text(
+                        "workspace.newFolderWithSelection.title",
+                        defaultValue: "New Folder with Selection"
+                    ),
+                    message: GotooL10n.format(
+                        "workspace.newFolderWithSelection.message",
+                        defaultValue: "Move %lld items into a new folder:",
+                        sel.count
+                    ),
+                    initial: defaultFolderName
                 )
             else { return }
             self.newFolderWithSelection(named: name)
@@ -9780,7 +9889,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func newFolderWithSelection(named folderName: String, beginInlineRename: Bool) {
         guard let pane = state.activePane else { return }
         if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
-            state.setStatus("云端/远程目录暂不支持用所选项目新建文件夹", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.remoteCannotCreateFolderWithSelection",
+                    defaultValue: "New Folder with Selection is not supported in cloud or remote directories"
+                ),
+                severity: .info
+            )
             return
         }
         let sel = activeSelection
@@ -9789,7 +9904,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let paneID = pane.id
         switch FileService.newFolderWithSelectionMoving(sel, in: dir, folderName: folderName) {
         case .success(let result):
-            let label = "用所选项目新建文件夹 \(result.folder.lastPathComponent)"
+            let label = GotooL10n.format(
+                "workspace.undo.newFolderWithSelection",
+                defaultValue: "New Folder with Selection %@",
+                result.folder.lastPathComponent
+            )
             if !result.moved.isEmpty {
                 state.undoService.record(
                     .composite(
@@ -9803,7 +9922,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else {
                 state.undoService.record(.createdCopies([result.folder], label: label))
             }
-            state.setStatus("已移入新文件夹：\(result.folder.lastPathComponent)", severity: .success)
+            state.setStatus(
+                GotooL10n.format(
+                    "workspace.status.movedToNewFolder",
+                    defaultValue: "Moved into new folder: %@",
+                    result.folder.lastPathComponent
+                ),
+                severity: .success
+            )
             reloadAndSelect(urls: [result.folder], inPane: paneID, directory: dir, beginInlineRename: beginInlineRename)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
@@ -9812,7 +9938,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func renameSelected() {
         if let pane = state.activePane, pane.isBrowsingArchive {
-            state.setStatus("压缩包为只读虚拟目录，无法重命名条目", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.archiveCannotRename",
+                    defaultValue: "Archives are read-only and items cannot be renamed"
+                ),
+                severity: .info
+            )
             return
         }
         if let pane = state.activePane,
@@ -9829,7 +9961,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         guard let first = activeSelection.first else {
-            state.setStatus("请先选择要重命名的条目", severity: .error)
+            state.setStatus(
+                GotooL10n.text("workspace.status.selectItemToRename", defaultValue: "Select an item to rename first"),
+                severity: .error
+            )
             return
         }
         if let pane = state.activePane,
@@ -9839,7 +9974,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let paneID = pane.id
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard let newName = await self.promptTextSheet(title: "重命名云端项目", message: "当前名称：\(first.name)", initial: first.name) else {
+                guard
+                    let newName = await self.promptTextSheet(
+                        title: GotooL10n.text("workspace.renameCloud.title", defaultValue: "Rename Cloud Item"),
+                        message: GotooL10n.format(
+                            "workspace.rename.currentName",
+                            defaultValue: "Current name: %@",
+                            first.name
+                        ),
+                        initial: first.name
+                    )
+                else {
                     return
                 }
                 self.renameCloudEntry(first, to: newName, account: account, paneID: paneID)
@@ -9849,14 +9994,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let paneID = state.activePane?.id
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let newName = await self.promptTextSheet(title: "重命名", message: "当前名称：\(first.name)", initial: first.name) else { return }
+            guard
+                let newName = await self.promptTextSheet(
+                    title: GotooL10n.text("common.rename", defaultValue: "Rename"),
+                    message: GotooL10n.format(
+                        "workspace.rename.currentName",
+                        defaultValue: "Current name: %@",
+                        first.name
+                    ),
+                    initial: first.name
+                )
+            else { return }
             self.commitInlineRename(entry: first, to: newName, paneID: paneID)
         }
     }
 
     private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
         if entry.isArchiveMember || (paneID.flatMap { pid in state.activeTab?.panes.first(where: { $0.id == pid })?.isBrowsingArchive } == true) {
-            state.setStatus("压缩包为只读虚拟目录，无法重命名条目", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.archiveCannotRename",
+                    defaultValue: "Archives are read-only and items cannot be renamed"
+                ),
+                severity: .info
+            )
             return
         }
         if let pid = paneID,
@@ -9876,8 +10037,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         switch FileService.rename(entry, to: newName) {
         case .success(let newURL):
             seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
-            state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
-            state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
+            state.undoService.record(
+                .renames(
+                    [(entry.url, newURL)],
+                    label: GotooL10n.format("workspace.undo.rename", defaultValue: "Rename %@", entry.name)
+                )
+            )
+            state.setStatus(
+                GotooL10n.format("workspace.status.renamed", defaultValue: "Renamed: %@", newURL.lastPathComponent),
+                severity: .success
+            )
             if let pid = paneID {
                 reloadAndSelect(urls: [newURL], inPane: pid, directory: newURL.deletingLastPathComponent())
             }
@@ -9904,7 +10073,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func commitInlineRenameInColumn(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) {
         if entry.isArchiveMember {
-            state.setStatus("压缩包为只读虚拟目录，无法重命名条目", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "workspace.status.archiveCannotRename",
+                    defaultValue: "Archives are read-only and items cannot be renamed"
+                ),
+                severity: .info
+            )
             return
         }
         if depth == 0 {
@@ -9914,8 +10089,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         switch FileService.rename(entry, to: newName) {
         case .success(let newURL):
             seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
-            state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
-            state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
+            state.undoService.record(
+                .renames(
+                    [(entry.url, newURL)],
+                    label: GotooL10n.format("workspace.undo.rename", defaultValue: "Rename %@", entry.name)
+                )
+            )
+            state.setStatus(
+                GotooL10n.format("workspace.status.renamed", defaultValue: "Renamed: %@", newURL.lastPathComponent),
+                severity: .success
+            )
             if let pv = workspaceGrid.paneView(for: paneID) {
                 let parentDir = entry.url.deletingLastPathComponent()
                 pv.browserView.columnsView.reloadColumn(at: depth, directory: parentDir, selecting: newURL)

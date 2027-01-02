@@ -123,9 +123,17 @@ struct ArchiveAndRemoteSearchTests {
         }
         bar.triggerAddFilterMenuForTesting()
         let archiveMenu = try #require(capturedMenu)
-        let tagItem = try #require(archiveMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        let tagItem = try #require(
+            archiveMenu.items.first(where: {
+                $0.title == GotooL10n.text("search.filterBar.tagMenu", defaultValue: "Tag")
+            })
+        )
         #expect(tagItem.isEnabled == false)
-        let contentItem = try #require(archiveMenu.items.first(where: { $0.title == "同时匹配文件内容 (Name & Content)" }))
+        let contentItem = try #require(
+            archiveMenu.items.first(where: {
+                $0.title == GotooL10n.text("search.filterBar.matchContentMenu", defaultValue: "Also Match File Contents (Name & Content)")
+            })
+        )
         #expect(contentItem.isEnabled == false)
 
         // CompactSearchPopoverController displays only the Archive scope pill and hides Spotlight & Match Content.
@@ -179,7 +187,7 @@ struct ArchiveAndRemoteSearchTests {
         browser.update(pane: pane)
         #expect(browser.isRemoteErrorBannerVisible == true)
         #expect(browser.displayedRemoteErrorMessage == "Connection timed out")
-        #expect(browser.remoteReconnectButtonTitle == "重新连接")
+        #expect(browser.remoteReconnectButtonTitle == GotooL10n.text("browser.remote.reconnect", defaultValue: "Reconnect"))
 
         pane.remoteErrorMessage = nil
         #expect(pane.loadState == .idle)

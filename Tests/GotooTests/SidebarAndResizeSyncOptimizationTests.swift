@@ -147,7 +147,7 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.iconName == "sparkles")
         #expect(button.isNamedWorkspace == true)
         #expect(button.isModified == false)
-        #expect(button.toolTip == "Design · 已同步")
+        #expect(button.toolTip == "Design · \(GotooL10n.text("workspace.switcher.status.synced", defaultValue: "Synced"))")
 
         // Clear dirty flags and re-apply identical inputs -> must be a no-op.
         button.layoutSubtreeIfNeeded()

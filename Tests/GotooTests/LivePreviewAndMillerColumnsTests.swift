@@ -756,8 +756,9 @@ struct LivePreviewAndMillerColumnsTests {
         // Initial meta uses entry.formattedSize synchronously before async count finishes.
         #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · \(firstEntry.formattedSize) · \(firstEntry.formattedDate)")
 
+        let fmt = GotooL10n.text("gallery.folderItemCountFormat", defaultValue: "%lld items")
         await gallery.waitForPendingFolderCountForTesting()
-        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · 2 项 · \(firstEntry.formattedDate)")
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · \(String(format: fmt, 2)) · \(firstEntry.formattedDate)")
         #expect(gallery.folderCountCacheSizeForTesting == 1)
 
         // Step to second folder and wait for its count (0 items).
@@ -767,27 +768,27 @@ struct LivePreviewAndMillerColumnsTests {
         #expect(gallery.heroTitleTextForTesting == "b-empty")
         await gallery.waitForPendingFolderCountForTesting()
         let secondEntry = entriesA[1]
-        #expect(gallery.heroMetaTextForTesting == "\(secondEntry.localizedKind) · 0 项 · \(secondEntry.formattedDate)")
+        #expect(gallery.heroMetaTextForTesting == "\(secondEntry.localizedKind) · \(String(format: fmt, 0)) · \(secondEntry.formattedDate)")
         #expect(gallery.folderCountCacheSizeForTesting == 2)
 
         // Stepping back to a-docs hits the cache synchronously without awaiting a background scan.
         gallery.forwardKeyDown(leftArrow)
         #expect(gallery.heroTitleTextForTesting == "a-docs")
-        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · 2 项 · \(firstEntry.formattedDate)")
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · \(String(format: fmt, 2)) · \(firstEntry.formattedDate)")
 
         // Changing showHiddenFiles misses the previous cache key and includes hidden files (3 items).
         state.updateSettings { $0.showHiddenFiles = true }
         gallery.forwardKeyDown(rightArrow)
         gallery.forwardKeyDown(leftArrow)
         await gallery.waitForPendingFolderCountForTesting()
-        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · 3 项 · \(firstEntry.formattedDate)")
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · \(String(format: fmt, 3)) · \(firstEntry.formattedDate)")
 
         // Switching currentDirectory clears the folder count cache.
         gallery.currentDirectory = dirB
         #expect(gallery.folderCountCacheSizeForTesting == 0)
         gallery.setEntries(FileService.loadEntries(at: dirB))
         await gallery.waitForPendingFolderCountForTesting()
-        #expect(gallery.heroMetaTextForTesting.contains("1 项"))
+        #expect(gallery.heroMetaTextForTesting.contains(String(format: fmt, 1)))
     }
 
     @MainActor
@@ -832,8 +833,9 @@ struct LivePreviewAndMillerColumnsTests {
         gallery.forwardKeyDown(leftArrow)
         await gallery.waitForPendingFolderCountForTesting()
         let smallEntry = entries[1]
+        let fmt = GotooL10n.text("gallery.folderItemCountFormat", defaultValue: "%lld items")
         #expect(gallery.heroTitleTextForTesting == "b-small")
-        #expect(gallery.heroMetaTextForTesting == "\(smallEntry.localizedKind) · 1 项 · \(smallEntry.formattedDate)")
+        #expect(gallery.heroMetaTextForTesting == "\(smallEntry.localizedKind) · \(String(format: fmt, 1)) · \(smallEntry.formattedDate)")
 
         // Step to a-large and immediately clear entries -> empty state must stay blank and not be overwritten.
         gallery.forwardKeyDown(leftArrow)
@@ -934,6 +936,7 @@ struct LivePreviewAndMillerColumnsTests {
         #expect(gallery.heroMetaTextForTesting == "\(folderEntry.localizedKind) · \(folderEntry.formattedSize) · \(folderEntry.formattedDate)")
 
         await gallery.waitForPendingFolderCountForTesting()
-        #expect(gallery.heroMetaTextForTesting == "\(folderEntry.localizedKind) · \(fileCount) 项 · \(folderEntry.formattedDate)")
+        let expectedCount = String(format: GotooL10n.text("gallery.folderItemCountFormat", defaultValue: "%lld items"), fileCount)
+        #expect(gallery.heroMetaTextForTesting == "\(folderEntry.localizedKind) · \(expectedCount) · \(folderEntry.formattedDate)")
     }
 }
