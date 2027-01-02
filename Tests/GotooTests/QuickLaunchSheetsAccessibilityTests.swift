@@ -253,6 +253,83 @@ struct QuickLaunchSheetsAccessibilityTests {
         defer { launchErrWC.close() }
         let launchErrStatusA11y = try #require(launchErrWC.statusLabel.accessibilityLabel())
         #expect(launchErrStatusA11y != launchErrWC.statusLabel.stringValue)
+
+        let cancelledResult = QuickLaunchShellResult(
+            command: "sleep 30",
+            exitCode: -1,
+            stdout: "",
+            stderr: "",
+            cancelled: true
+        )
+        let cancelledWC = QuickLaunchOutputSheetController(itemName: "Cancelled", result: cancelledResult)
+        defer { cancelledWC.close() }
+        let cancelledStatusA11y = try #require(cancelledWC.statusLabel.accessibilityLabel())
+        #expect(cancelledStatusA11y != cancelledWC.statusLabel.stringValue)
+    }
+
+    @MainActor
+    @Test("QuickLaunchEditorSheetController supports create mode, Application mode prompt/button, and Choose App panel auto-fill")
+    func editorCreateModeAndChooseAppFlow() async throws {
+        _ = NSApplication.shared
+        let wc = QuickLaunchEditorSheetController(existing: nil, allQuickLaunchItems: [])
+        defer { wc.close() }
+
+        // Create mode starts with empty fields, disabled Save, and hidden Choose App button in shell mode
+        #expect(wc.nameField.stringValue.isEmpty)
+        #expect(wc.targetField.stringValue.isEmpty)
+        #expect(!wc.saveButton.isEnabled)
+        #expect(wc.chooseAppButton.isHidden)
+        let shellTargetLabel = wc.targetLabelForTesting.stringValue
+        let shellPlaceholder = wc.targetField.placeholderString ?? ""
+
+        // Switching to Application mode updates target label & placeholder and reveals Choose App button
+        wc.selectKindForTesting(.application)
+        #expect(!wc.chooseAppButton.isHidden)
+        #expect(wc.chooseAppButton.isEnabled)
+        #expect(wc.targetLabelForTesting.stringValue != shellTargetLabel)
+        let appPlaceholder = wc.targetField.placeholderString ?? ""
+        #expect(appPlaceholder != shellPlaceholder)
+        #expect(appPlaceholder.contains(".app"))
+        #expect(!wc.targetField.frame.intersects(wc.chooseAppButton.frame))
+
+        // Choose App button uses NSOpenPanel with .applicationBundle starting in /Applications and auto-fills empty Name
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fakeAppURL = tempDir.appendingPathComponent("Fork.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeAppURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var capturedDirectoryPath: String?
+        var capturedAllowsPackagesAsDirs: Bool?
+        var capturedAllowedTypesCount = 0
+        WindowSheetCoordinator.openPanelHandlerForTesting = { panel, _ in
+            capturedDirectoryPath = panel.directoryURL?.path
+            capturedAllowsPackagesAsDirs = panel.treatsFilePackagesAsDirectories
+            capturedAllowedTypesCount = panel.allowedContentTypes.count
+            return [fakeAppURL]
+        }
+        defer { WindowSheetCoordinator.openPanelHandlerForTesting = nil }
+
+        wc.chooseAppButton.performClick(nil)
+        try await Task.sleep(for: .milliseconds(50))
+        await Task.yield()
+
+        #expect(capturedDirectoryPath == "/Applications")
+        #expect(capturedAllowsPackagesAsDirs == false)
+        #expect(capturedAllowedTypesCount >= 1)
+        #expect(wc.targetField.stringValue == fakeAppURL.path)
+        #expect(wc.nameField.stringValue == "Fork")
+        #expect(wc.saveButton.isEnabled)
+
+        // Saving in create mode produces a new Application QuickLaunchItem
+        wc.argumentsField.stringValue = "--open $file"
+        wc.saveAction()
+        let saved = try #require(wc.resultItem)
+        #expect(saved.name == "Fork")
+        #expect(saved.kind == .application)
+        #expect(saved.target == fakeAppURL.path)
+        #expect(saved.arguments == "--open $file")
+        #expect(saved.symbolName == "app.badge")
+        #expect(saved.isEnabled)
     }
 
     // MARK: - 2. Status Announcements (WCAG 2.2 SC 4.1.3)
@@ -357,6 +434,7 @@ struct QuickLaunchSheetsAccessibilityTests {
 
         let appLoop = walkKeyViewLoop(in: win)
         #expect(appLoop.closed)
+        #expect(appLoop.visited.contains(where: { $0 === wc.chooseAppButton }))
         #expect(!appLoop.visited.contains(where: { $0 === wc.executionModePopUp }))
         #expect(!appLoop.visited.contains(where: { $0 === wc.refreshToggle }))
         #expect(win.firstResponder !== wc.executionModePopUp)

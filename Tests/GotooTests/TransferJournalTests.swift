@@ -382,9 +382,11 @@ struct TransferJournalTests {
         let prevMaxAttempts = q.autoRetryMaxAttempts
         q.autoRetryMaxAttempts = 0
         q.clearFinished()
+        q.clearFailed()
         defer {
             q.autoRetryMaxAttempts = prevMaxAttempts
             q.clearFinished()
+            q.clearFailed()
         }
 
         let ctrl = TaskListWindowController()
@@ -437,9 +439,11 @@ struct TransferJournalTests {
         let prevMaxAttempts = q.autoRetryMaxAttempts
         q.autoRetryMaxAttempts = 0
         q.clearFinished()
+        q.clearFailed()
         defer {
             q.autoRetryMaxAttempts = prevMaxAttempts
             q.clearFinished()
+            q.clearFailed()
         }
 
         let failedTask = q.enqueueCustom(kind: .download, title: "Diagnostic Download", destination: dir) {

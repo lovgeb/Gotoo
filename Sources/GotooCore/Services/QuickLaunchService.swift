@@ -214,6 +214,7 @@ public struct QuickLaunchShellResult: Equatable, Sendable {
     public let stdout: String
     public let stderr: String
     public let timedOut: Bool
+    public let cancelled: Bool
     public let truncated: Bool
     public let launchErrorMessage: String?
 
@@ -223,6 +224,7 @@ public struct QuickLaunchShellResult: Equatable, Sendable {
         stdout: String,
         stderr: String,
         timedOut: Bool = false,
+        cancelled: Bool = false,
         truncated: Bool = false,
         launchErrorMessage: String? = nil
     ) {
@@ -231,11 +233,12 @@ public struct QuickLaunchShellResult: Equatable, Sendable {
         self.stdout = stdout
         self.stderr = stderr
         self.timedOut = timedOut
+        self.cancelled = cancelled
         self.truncated = truncated
         self.launchErrorMessage = launchErrorMessage
     }
 
-    public var isSuccess: Bool { launchErrorMessage == nil && !timedOut && exitCode == 0 }
+    public var isSuccess: Bool { launchErrorMessage == nil && !timedOut && !cancelled && exitCode == 0 }
 
     /// Concise single-line excerpt from stderr (or stdout if stderr is empty) for status bar error reporting.
     public var stderrExcerpt: String {
@@ -556,6 +559,231 @@ public enum QuickLaunchService {
         )
     }
 
+    private enum ApplicationArgSegment {
+        case literal(String)
+        case expandable(String)
+    }
+
+    private struct ApplicationArgToken {
+        var segments: [ApplicationArgSegment] = []
+        var wasQuoted = false
+    }
+
+    /// Splits a raw application argument template respecting quotes and backslash escapes before
+    /// expanding macros in a single lexical pass, keeping spaces inside expanded paths intact and
+    /// expanding standalone multi-path macros (`$files`, `$target_files`, `$stash_items`) into
+    /// separate argument array elements.
+    public static func expandApplicationArguments(
+        _ raw: String,
+        context: QuickLaunchContext
+    ) -> [String] {
+        let localSelection = context.activeSelection.filter { !$0.isRemote && $0.url.isFileURL }
+        let firstURL = localSelection.first?.url ?? context.activeFolder
+        let firstName = localSelection.first?.name ?? context.activeFolder.lastPathComponent
+        let filesPaths = (localSelection.isEmpty ? [context.activeFolder] : localSelection.map(\.url)).map(\.path)
+        let stashPaths = context.stash.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url.path)
+
+        let stemRaw = (firstName as NSString).deletingPathExtension
+        let extRaw = (firstName as NSString).pathExtension
+
+        let targetFolderValue: String
+        let targetFileValue: String
+        let targetFilesPaths: [String]
+        let targetNameValue: String
+        if let targetFolder = context.targetFolder, targetFolder.isFileURL {
+            let localTargetSelection = context.targetSelection.filter { !$0.isRemote && $0.url.isFileURL }
+            let firstTargetURL = localTargetSelection.first?.url ?? targetFolder
+            let firstTargetName = localTargetSelection.first?.name ?? targetFolder.lastPathComponent
+            targetFolderValue = targetFolder.path
+            targetFileValue = firstTargetURL.path
+            targetFilesPaths = (localTargetSelection.isEmpty ? [targetFolder] : localTargetSelection.map(\.url)).map(\.path)
+            targetNameValue = firstTargetName
+        } else {
+            targetFolderValue = ""
+            targetFileValue = ""
+            targetFilesPaths = []
+            targetNameValue = ""
+        }
+
+        let singleReplacements: [(token: String, value: String)] = [
+            ("$target_folder", targetFolderValue),
+            ("$target_files", targetFilesPaths.joined(separator: " ")),
+            ("$target_file", targetFileValue),
+            ("$target_name", targetNameValue),
+            ("$stash_items", stashPaths.joined(separator: " ")),
+            ("$folder", context.activeFolder.path),
+            ("$files", filesPaths.joined(separator: " ")),
+            ("$file", firstURL.path),
+            ("$name", firstName),
+            ("$stem", stemRaw),
+            ("$ext", extRaw),
+        ]
+
+        let multiPathMacros: [String: [String]] = [
+            "$files": filesPaths,
+            "$target_files": targetFilesPaths,
+            "$stash_items": stashPaths,
+        ]
+
+        func expandSinglePass(_ text: String) -> String {
+            var out = ""
+            out.reserveCapacity(text.count)
+            var idx = text.startIndex
+            while idx < text.endIndex {
+                if text[idx] == "$" {
+                    let tail = text[idx...]
+                    if let match = singleReplacements.first(where: { tail.hasPrefix($0.token) }) {
+                        out.append(match.value)
+                        idx = text.index(idx, offsetBy: match.token.count)
+                        continue
+                    }
+                }
+                out.append(text[idx])
+                idx = text.index(after: idx)
+            }
+            return out
+        }
+
+        // Tokenize raw template before expanding macros
+        var tokens: [ApplicationArgToken] = []
+        var current = ApplicationArgToken()
+        var hasCurrentToken = false
+        var currentLiteral = ""
+        var currentExpandable = ""
+
+        func flushLiteral() {
+            if !currentLiteral.isEmpty {
+                current.segments.append(.literal(currentLiteral))
+                currentLiteral = ""
+            }
+        }
+
+        func flushExpandable() {
+            if !currentExpandable.isEmpty {
+                current.segments.append(.expandable(currentExpandable))
+                currentExpandable = ""
+            }
+        }
+
+        func finishToken() {
+            flushLiteral()
+            flushExpandable()
+            if hasCurrentToken {
+                tokens.append(current)
+                current = ApplicationArgToken()
+                hasCurrentToken = false
+            }
+        }
+
+        var inSingleQuote = false
+        var inDoubleQuote = false
+        var index = raw.startIndex
+        while index < raw.endIndex {
+            let ch = raw[index]
+            if inSingleQuote {
+                if ch == "'" {
+                    flushLiteral()
+                    inSingleQuote = false
+                } else {
+                    currentLiteral.append(ch)
+                }
+                index = raw.index(after: index)
+                continue
+            }
+
+            if inDoubleQuote {
+                if ch == "\"" {
+                    flushExpandable()
+                    inDoubleQuote = false
+                    index = raw.index(after: index)
+                    continue
+                }
+                if ch == "\\" {
+                    let nextIdx = raw.index(after: index)
+                    if nextIdx < raw.endIndex {
+                        let escaped = raw[nextIdx]
+                        if escaped == "\"" || escaped == "\\" || escaped == "$" {
+                            flushExpandable()
+                            currentLiteral.append(escaped)
+                            index = raw.index(after: nextIdx)
+                            continue
+                        }
+                    }
+                }
+                flushLiteral()
+                currentExpandable.append(ch)
+                index = raw.index(after: index)
+                continue
+            }
+
+            // Unquoted state
+            if ch.isWhitespace {
+                finishToken()
+                index = raw.index(after: index)
+                continue
+            }
+
+            hasCurrentToken = true
+            if ch == "'" {
+                flushExpandable()
+                current.wasQuoted = true
+                inSingleQuote = true
+                index = raw.index(after: index)
+                continue
+            }
+            if ch == "\"" {
+                flushLiteral()
+                current.wasQuoted = true
+                inDoubleQuote = true
+                index = raw.index(after: index)
+                continue
+            }
+            if ch == "\\" {
+                let nextIdx = raw.index(after: index)
+                flushExpandable()
+                if nextIdx < raw.endIndex {
+                    currentLiteral.append(raw[nextIdx])
+                    index = raw.index(after: nextIdx)
+                } else {
+                    currentLiteral.append("\\")
+                    index = nextIdx
+                }
+                continue
+            }
+
+            flushLiteral()
+            currentExpandable.append(ch)
+            index = raw.index(after: index)
+        }
+        finishToken()
+
+        var expandedArgs: [String] = []
+        expandedArgs.reserveCapacity(tokens.count)
+        for token in tokens {
+            if !token.wasQuoted,
+                token.segments.count == 1,
+                case .expandable(let rawMacro) = token.segments[0],
+                let multiPaths = multiPathMacros[rawMacro]
+            {
+                expandedArgs.append(contentsOf: multiPaths)
+                continue
+            }
+
+            var value = ""
+            for segment in token.segments {
+                switch segment {
+                case .literal(let lit):
+                    value.append(lit)
+                case .expandable(let exp):
+                    value.append(expandSinglePass(exp))
+                }
+            }
+            expandedArgs.append(value)
+        }
+
+        return expandedArgs
+    }
+
     @discardableResult
     public static func openInEditor(urls: [URL], configuredPath: String) -> Bool {
         let fm = FileManager.default
@@ -683,9 +911,9 @@ public enum QuickLaunchService {
         let localTargets = context.activeSelection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
         let openURLs = localTargets.isEmpty ? [context.activeFolder] : localTargets
         let cfg = NSWorkspace.OpenConfiguration()
-        if !item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let expandedArgs = expandVariables(item.arguments, context: context, shellEscape: false)
-            cfg.arguments = expandedArgs.split(separator: " ").map(String.init)
+        let expandedArgs = expandApplicationArguments(item.arguments, context: context)
+        if !expandedArgs.isEmpty {
+            cfg.arguments = expandedArgs
         }
         NSWorkspace.shared.open(openURLs, withApplicationAt: appURL, configuration: cfg)
         return .success(
@@ -711,6 +939,7 @@ public enum QuickLaunchService {
                 stdout: "",
                 stderr: "",
                 timedOut: false,
+                cancelled: false,
                 truncated: false,
                 launchErrorMessage: err.message
             )
@@ -739,6 +968,7 @@ public enum QuickLaunchService {
                 stdout: stdoutText,
                 stderr: stderrText,
                 timedOut: procResult.timedOut,
+                cancelled: procResult.cancelled,
                 truncated: procResult.truncatedStdout || stderrTruncated,
                 launchErrorMessage: launchErrMsg
             )

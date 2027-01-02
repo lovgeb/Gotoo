@@ -83,6 +83,7 @@ internal enum RemoteUploadPipelineExecutor {
         config: ServerConnectionConfig,
         targets: [RemoteUploadTarget],
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute?,
         taskItem: TaskQueue.TaskItem,
         options: RemoteUploadOptions,
@@ -90,7 +91,7 @@ internal enum RemoteUploadPipelineExecutor {
         onProgress: @escaping ProgressCallback
     ) async -> OpResult {
         await Runner(
-            config: config, targets: targets, password: password, tailscaleRoute: tailscaleRoute,
+            config: config, targets: targets, password: password, s3SessionToken: s3SessionToken, tailscaleRoute: tailscaleRoute,
             taskItem: taskItem, options: options, hooks: hooks, onProgress: onProgress
         ).run()
     }
@@ -105,6 +106,7 @@ internal enum RemoteUploadPipelineExecutor {
         let config: ServerConnectionConfig
         let targets: [RemoteUploadTarget]
         let password: String?
+        let s3SessionToken: String?
         let tailscaleRoute: TailscaleDialRoute?
         let taskItem: TaskQueue.TaskItem
         let options: RemoteUploadOptions
@@ -156,6 +158,7 @@ internal enum RemoteUploadPipelineExecutor {
                     config: config,
                     remotePath: dir,
                     password: password,
+                    sessionToken: s3SessionToken,
                     tailscaleRoute: tailscaleRoute
                 )
             }
@@ -170,6 +173,7 @@ internal enum RemoteUploadPipelineExecutor {
                     config: config,
                     remotePath: item.remotePath,
                     password: password,
+                    sessionToken: s3SessionToken,
                     tailscaleRoute: tailscaleRoute
                 )
                 if case .failure(let err) = result {
@@ -180,7 +184,16 @@ internal enum RemoteUploadPipelineExecutor {
             return .success(())
         }
 
+        private func effectiveBatchConcurrency(default defaultLimit: Int) -> Int {
+            let safeDefault = max(1, defaultLimit)
+            if let serverCap = config.effectiveMaxConcurrentTransfers {
+                return max(1, min(safeDefault, serverCap))
+            }
+            return safeDefault
+        }
+
         private func executeWebDAV(skipRules: [TransferSkipRule]) async -> OpResult {
+            let webDAVConcurrency = effectiveBatchConcurrency(default: options.webDAVMaxConcurrency)
             struct WebDAVScanResult: Sendable {
                 let directories: [String]
                 let items: [NetworkService.WebDAVUploadItem]
@@ -226,22 +239,22 @@ internal enum RemoteUploadPipelineExecutor {
             if !scan.directories.isEmpty {
                 let mkRes: OpResult
                 if let hook = hooks?.createWebDAVDirectories {
-                    mkRes = await hook(scan.directories, options.webDAVMaxConcurrency, options.webDAVSessionPool)
+                    mkRes = await hook(scan.directories, webDAVConcurrency, options.webDAVSessionPool)
                 } else {
                     mkRes = await NetworkService.createWebDAVDirectoriesBatch(
                         remotePaths: scan.directories, config: config, password: password, tailscaleRoute: tailscaleRoute,
-                        allowExisting: true, maxConcurrency: options.webDAVMaxConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool
+                        allowExisting: true, maxConcurrency: webDAVConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool
                     )
                 }
                 if case .failure(let err) = mkRes { return .failure(err) }
             }
 
             if let hook = hooks?.uploadWebDAVBatch {
-                return await hook(scan.items, options.webDAVMaxConcurrency, options.webDAVSessionPool, onProgress)
+                return await hook(scan.items, webDAVConcurrency, options.webDAVSessionPool, onProgress)
             }
             return await NetworkService.uploadWebDAVBatch(
                 items: scan.items, config: config, password: password, tailscaleRoute: tailscaleRoute,
-                maxConcurrency: options.webDAVMaxConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool, onProgress: onProgress
+                maxConcurrency: webDAVConcurrency, taskItem: taskItem, sessionPool: options.webDAVSessionPool, onProgress: onProgress
             )
         }
 
@@ -333,13 +346,14 @@ internal enum RemoteUploadPipelineExecutor {
             }
 
             if !scan.items.isEmpty || !allowFallback {
+                let ftpConcurrency = effectiveBatchConcurrency(default: options.ftpMaxConcurrency)
                 let batchResult: FTPService.FTPBatchUploadResult
                 if let hook = hooks?.uploadFTPBatch {
-                    batchResult = await hook(scan.items, options.ftpMaxConcurrency, onProgress)
+                    batchResult = await hook(scan.items, ftpConcurrency, onProgress)
                 } else {
                     batchResult = await NetworkService.uploadFTPBatch(
                         items: scan.items, config: config, password: password, tailscaleRoute: tailscaleRoute,
-                        maxConcurrency: options.ftpMaxConcurrency, taskItem: taskItem, onProgress: onProgress
+                        maxConcurrency: ftpConcurrency, taskItem: taskItem, onProgress: onProgress
                     )
                 }
                 if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
