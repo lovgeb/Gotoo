@@ -385,8 +385,6 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
 
     internal var statusLabelForTesting: NSTextField { statusLabel }
 
-    internal var statusIconForTesting: NSImageView { statusIcon }
-
     internal var footerButtonsForTesting: [NSButton] { [testQuotaBtn, cancelBtn, saveBtn] }
 
     internal func toggleGoogleCustomOAuthForTesting() {

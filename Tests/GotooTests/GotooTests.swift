@@ -3904,6 +3904,165 @@ struct GotooTests {
         }
     }
 
+    @Test("TerminalService resolves external terminal app fallbacks and dispatches folder, command, and SSH arguments")
+    func terminalServiceExternalAppResolutionAndEmulatorDispatch() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetDir = dir.appendingPathComponent("Workspace Folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        let fakeAlacritty = dir.appendingPathComponent("Alacritty.app", isDirectory: true)
+        let fakeKitty = dir.appendingPathComponent("kitty.app", isDirectory: true)
+        let fakeWezTerm = dir.appendingPathComponent("WezTerm.app", isDirectory: true)
+        let fakeWezTermNoCLI = dir.appendingPathComponent("WezTermNoCLI.app", isDirectory: true)
+        let fakeDefaultApp = dir.appendingPathComponent("Warp.app", isDirectory: true)
+
+        for appURL in [fakeAlacritty, fakeKitty, fakeWezTerm, fakeWezTermNoCLI, fakeDefaultApp] {
+            try FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
+        }
+
+        let wezTermMacOSDir = fakeWezTerm.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: wezTermMacOSDir, withIntermediateDirectories: true)
+        let wezTermCLI = wezTermMacOSDir.appendingPathComponent("wezterm")
+        try "#!/bin/sh\nexit 0\n".write(to: wezTermCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wezTermCLI.path)
+
+        // 1. App resolution and fallbacks
+        var settings = UserSettings()
+        settings.terminalLaunchMode = .externalApp
+        settings.customTerminalApp = fakeAlacritty.path
+
+        let resolvedCustom = TerminalService.resolveExternalTerminalApp(settings: settings)
+        #expect(resolvedCustom.path == fakeAlacritty.path)
+        #expect(resolvedCustom.displayName == "Alacritty")
+
+        let resolvedForced = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: "  \(fakeKitty.path) \n")
+        #expect(resolvedForced.path == fakeKitty.path)
+        #expect(resolvedForced.displayName == "kitty")
+
+        let resolvedEmptyForce = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: "   ")
+        #expect(resolvedEmptyForce.path == TerminalService.systemDefaultTerminalPath)
+
+        let resolvedMissingForce = TerminalService.resolveExternalTerminalApp(
+            settings: settings,
+            forceAppPath: dir.appendingPathComponent("Missing.app").path
+        )
+        #expect(resolvedMissingForce.path == TerminalService.systemDefaultTerminalPath)
+
+        settings.customTerminalApp = dir.appendingPathComponent("MissingCustom.app").path
+        let resolvedMissingCustom = TerminalService.resolveExternalTerminalApp(settings: settings)
+        #expect(resolvedMissingCustom.path == TerminalService.systemDefaultTerminalPath)
+
+        // 2. Emulator dispatch across folder, command, and SSH modes
+        let commandPath = "/usr/local/bin/agent-cli"
+        let sshExecutable = "/usr/bin/ssh"
+        let sshArguments = ["-p", "2222", "alice@example.com"]
+
+        let alacrittyApp = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: fakeAlacritty.path)
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: alacrittyApp, workingDirectory: targetDir)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", fakeAlacritty.path, "--args", "--working-directory", targetDir.path]
+                )
+        )
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: alacrittyApp, workingDirectory: targetDir, command: commandPath)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", fakeAlacritty.path, "--args", "--working-directory", targetDir.path, "-e", commandPath]
+                )
+        )
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: alacrittyApp, command: sshExecutable, arguments: sshArguments)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", fakeAlacritty.path, "--args", "-e", sshExecutable, "-p", "2222", "alice@example.com"]
+                )
+        )
+
+        let kittyApp = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: fakeKitty.path)
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: kittyApp, workingDirectory: targetDir)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", fakeKitty.path, "--args", "--directory", targetDir.path]
+                )
+        )
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: kittyApp, workingDirectory: targetDir, command: commandPath)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", fakeKitty.path, "--args", "--directory", targetDir.path, commandPath]
+                )
+        )
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: kittyApp, command: sshExecutable, arguments: sshArguments)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", fakeKitty.path, "--args", sshExecutable, "-p", "2222", "alice@example.com"]
+                )
+        )
+
+        let wezTermApp = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: fakeWezTerm.path)
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: wezTermApp, workingDirectory: targetDir)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: wezTermCLI.path,
+                    arguments: ["start", "--cwd", targetDir.path]
+                )
+        )
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: wezTermApp, workingDirectory: targetDir, command: commandPath)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: wezTermCLI.path,
+                    arguments: ["start", "--cwd", targetDir.path, "--", commandPath]
+                )
+        )
+        #expect(
+            TerminalService.externalTerminalProcessSpec(for: wezTermApp, command: sshExecutable, arguments: sshArguments)
+                == TerminalService.ExternalTerminalProcessSpec(
+                    executable: wezTermCLI.path,
+                    arguments: ["start", "--", sshExecutable, "-p", "2222", "alice@example.com"]
+                )
+        )
+
+        settings.customTerminalApp = fakeWezTerm.path
+        if case .success(let plan) = TerminalService.buildExternalLaunchPlan(for: targetDir, settings: settings) {
+            #expect(
+                plan
+                    == .runProcess(
+                        executable: wezTermCLI.path,
+                        arguments: ["start", "--cwd", targetDir.standardizedFileURL.path],
+                        workingDirectory: targetDir.standardizedFileURL,
+                        displayName: "WezTerm"
+                    )
+            )
+        } else {
+            Issue.record("Expected runProcess plan for WezTerm with executable CLI")
+        }
+
+        // Non-executable WezTerm falls back to nil / .openApp
+        let wezTermNoCLIApp = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: fakeWezTermNoCLI.path)
+        #expect(TerminalService.externalTerminalProcessSpec(for: wezTermNoCLIApp, workingDirectory: targetDir) == nil)
+        #expect(TerminalService.externalTerminalProcessSpec(for: wezTermNoCLIApp, workingDirectory: targetDir, command: commandPath) == nil)
+        #expect(TerminalService.externalTerminalProcessSpec(for: wezTermNoCLIApp, command: sshExecutable, arguments: sshArguments) == nil)
+
+        settings.customTerminalApp = fakeWezTermNoCLI.path
+        if case .success(let plan) = TerminalService.buildExternalLaunchPlan(for: targetDir, settings: settings) {
+            #expect(plan == .openApp(appURL: URL(fileURLWithPath: fakeWezTermNoCLI.path), folder: targetDir.standardizedFileURL))
+        } else {
+            Issue.record("Expected openApp fallback plan for WezTerm without executable CLI")
+        }
+
+        // Default app falls back to nil / .openApp across all modes
+        let defaultApp = TerminalService.resolveExternalTerminalApp(settings: settings, forceAppPath: fakeDefaultApp.path)
+        #expect(TerminalService.externalTerminalProcessSpec(for: defaultApp, workingDirectory: targetDir) == nil)
+        #expect(TerminalService.externalTerminalProcessSpec(for: defaultApp, workingDirectory: targetDir, command: commandPath) == nil)
+        #expect(TerminalService.externalTerminalProcessSpec(for: defaultApp, command: sshExecutable, arguments: sshArguments) == nil)
+    }
+
     @Test("TerminalService rejects ASCII control characters and formats shell-safe PTY paths and cd commands")
     func terminalServicePTYPathSanitizationAndShellQuoting() {
         let shells = ["/bin/zsh", "/bin/bash", "/bin/sh", "/opt/homebrew/bin/fish", "/opt/homebrew/bin/nu"]

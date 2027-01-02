@@ -69,3 +69,10 @@ repos:
         language: system
         files: ^(Sources/.*\.swift|Sources/.*/Resources/Localizable\.xcstrings|Sources/GotooCore/BuiltInPlugins/.*|scripts/check-localization\.py|scripts/localization-migrated-files\.txt|scripts/localization-baseline\.json)$
         pass_filenames: false
+
+      - id: check-ruleset-gate-parity
+        name: Ruleset gate-name parity
+        entry: ./scripts/check-ruleset-gate-parity.sh
+        language: system
+        files: ^(\.github/workflows/(lint|ci|ruleset-audit)\.yml|scripts/(verify-main-ruleset|check-ruleset-gate-parity)\.sh)$
+        pass_filenames: false

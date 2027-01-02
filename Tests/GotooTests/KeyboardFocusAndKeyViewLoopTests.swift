@@ -375,7 +375,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
     }
 
     @MainActor
-    @Test("PathBarView and SegmentButton support keyboard navigation and editing")
+    @Test("PathBarView and BreadcrumbSegmentView support keyboard navigation and editing")
     func pathBarAndSegmentKeyboardNavigation() throws {
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
         defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }

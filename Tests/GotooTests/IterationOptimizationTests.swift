@@ -1205,7 +1205,8 @@ struct IterationOptimizationTests {
         // 1. Non-blocking startup + pendingSelectEntryName (DebugCapture pattern)
         let ctrl = ArchiveInspectorWindowController(archiveURL: zipURL)
         #expect(ctrl.isLoadingForTesting == true)
-        #expect(ctrl.statsTextForTesting.contains("正在读取"))
+        let expectedLoading = GotooL10n.text("archiveInspector.status.loadingEntries", defaultValue: "Reading archive contents…")
+        #expect(ctrl.statsTextForTesting == expectedLoading)
         #expect(ctrl.selectEntry(named: "README.md") == false)
 
         await ctrl.waitForLoadForTesting()
@@ -1237,7 +1238,13 @@ struct IterationOptimizationTests {
         #expect(ctrl.isExtractingForTesting == false)
         #expect(ctrl.isExtractPrimaryEnabledForTesting == true)
         #expect(ctrl.isExtractToEnabledForTesting == true)
-        #expect(extractedMsg?.contains("已按需提取 1 项") == true)
+        let expectedExtracted = GotooL10n.format(
+            "archiveInspector.status.extractedToFormat",
+            defaultValue: "Extracted %lld item(s) to %@",
+            Int64(1),
+            extractDest.lastPathComponent
+        )
+        #expect(extractedMsg == expectedExtracted)
         #expect(try String(contentsOf: extractDest.appendingPathComponent("alpha.txt"), encoding: .utf8) == "alpha-body")
 
         // 4. Error display in statsLabel for missing archive

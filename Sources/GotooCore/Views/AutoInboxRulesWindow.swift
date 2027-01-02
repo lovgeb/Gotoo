@@ -44,6 +44,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private var hasCompiledMessage = false
     private var hasPreviewError = false
     private var inlineStatusIsError = false
+    private var isConfirmingDestructiveAction = false
     private var lastScanErrors: [String] = []
 
     private var announcementElement: Any { window ?? rootView.window ?? rootView }
@@ -1394,8 +1395,44 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func clearAllPending() {
-        let clearedCount = pendingItems.count
+        guard !pendingItems.isEmpty, !isConfirmingDestructiveAction else { return }
+        Task { @MainActor [weak self] in
+            await self?.confirmAndClearAllPending()
+        }
+    }
+
+    private func confirmAndClearAllPending() async {
+        guard !pendingItems.isEmpty, !isConfirmingDestructiveAction else { return }
+        let pendingCount = pendingItems.count
         let shouldRestoreFocus = isFocusInPendingSection()
+
+        isConfirmingDestructiveAction = true
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: rootView.window ?? window,
+            title: GotooL10n.text(
+                "autoInbox.confirmClearPending.title",
+                defaultValue: "Clear all pending suggestions?"
+            ),
+            message: String(
+                format: GotooL10n.text(
+                    "autoInbox.confirmClearPending.message",
+                    defaultValue: "This will dismiss %d pending suggestion(s). Original files on disk will not be deleted."
+                ),
+                pendingCount
+            ),
+            confirmTitle: GotooL10n.text("autoInbox.confirmClearPending.confirm", defaultValue: "Clear All"),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        isConfirmingDestructiveAction = false
+
+        guard confirmed, !pendingItems.isEmpty else { return }
+        performClearAllPending(shouldRestoreFocus: shouldRestoreFocus)
+    }
+
+    private func performClearAllPending(shouldRestoreFocus: Bool) {
+        let clearedCount = pendingItems.count
         do {
             try engine.dismissAllPending()
         } catch {
@@ -1528,8 +1565,44 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func deleteRuleRow(_ sender: NSButton) {
-        guard let rule = rules[safe: sender.tag] else { return }
+        let row = sender.tag
+        guard !isConfirmingDestructiveAction, rules[safe: row] != nil else { return }
+        Task { @MainActor [weak self] in
+            await self?.confirmAndDeleteRuleRow(at: row)
+        }
+    }
+
+    private func confirmAndDeleteRuleRow(at row: Int) async {
+        guard !isConfirmingDestructiveAction, let rule = rules[safe: row] else { return }
         let focusSnapshot = DualHostWindowChrome.captureTableFocus(in: rulesTable, window: window, rootView: rootView)
+
+        isConfirmingDestructiveAction = true
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: rootView.window ?? window,
+            title: String(
+                format: GotooL10n.text("autoInbox.confirmDeleteRule.title", defaultValue: "Delete rule \"%@\"?"),
+                rule.name
+            ),
+            message: String(
+                format: GotooL10n.text(
+                    "autoInbox.confirmDeleteRule.message",
+                    defaultValue:
+                        "Deleting \"%@\" permanently removes this rule and its pending suggestions. Existing files on disk will not be affected."
+                ),
+                rule.name
+            ),
+            confirmTitle: GotooL10n.text("autoInbox.confirmDeleteRule.confirm", defaultValue: "Delete Rule"),
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        isConfirmingDestructiveAction = false
+
+        guard confirmed, rules.contains(where: { $0.id == rule.id }) else { return }
+        performDeleteRule(rule, focusSnapshot: focusSnapshot)
+    }
+
+    private func performDeleteRule(_ rule: WatchRule, focusSnapshot: DualHostWindowChrome.TableFocusSnapshot?) {
         do {
             try engine.deleteRule(id: rule.id)
         } catch {
@@ -1642,9 +1715,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     func deleteRuleRowForTesting(_ row: Int) {
-        let btn = NSButton()
-        btn.tag = row
-        deleteRuleRow(btn)
+        guard let rule = rules[safe: row] else { return }
+        let focusSnapshot = DualHostWindowChrome.captureTableFocus(in: rulesTable, window: window, rootView: rootView)
+        performDeleteRule(rule, focusSnapshot: focusSnapshot)
+    }
+
+    internal func triggerDeleteRuleRowForTesting(_ row: Int) async {
+        await confirmAndDeleteRuleRow(at: row)
     }
 
     internal var inlineStatusTextForTesting: String { inlineStatusLabel.stringValue }
@@ -1685,7 +1762,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     internal var scanErrorDetailsButtonHiddenForTesting: Bool { scanErrorsBtn.isHidden }
 
     internal func clearAllPendingForTesting() {
-        clearAllPending()
+        performClearAllPending(shouldRestoreFocus: isFocusInPendingSection())
+    }
+
+    internal func triggerClearAllPendingForTesting() async {
+        await confirmAndClearAllPending()
     }
 
     internal func applyScanErrorsForTesting(_ errors: [String], pending: Int = 0, succeeded: Int = 0, skipped: Int = 0) {
@@ -1940,7 +2021,7 @@ private final class InboxRuleCell: NSTableCellView {
         let iconBtnSize = minTarget
         let iconBtnY = floor((h - iconBtnSize) / 2)
         deleteBtn.frame = NSRect(x: w - 12 - iconBtnSize, y: iconBtnY, width: iconBtnSize, height: iconBtnSize)
-        editBtn.frame = NSRect(x: deleteBtn.frame.minX - 4 - iconBtnSize, y: iconBtnY, width: iconBtnSize, height: iconBtnSize)
+        editBtn.frame = NSRect(x: deleteBtn.frame.minX - 8 - iconBtnSize, y: iconBtnY, width: iconBtnSize, height: iconBtnSize)
 
         let textX = toggle.frame.maxX + 8
         let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))

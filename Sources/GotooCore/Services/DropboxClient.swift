@@ -1,5 +1,4 @@
 import Foundation
-import UniformTypeIdentifiers
 
 // MARK: - Dropbox API v2 Client
 
@@ -21,6 +20,7 @@ public final class DropboxClient: Sendable {
     public let secretStore: any CloudSecretStore
     public let retryPolicy: CloudRetryPolicy
     public let allowLoopbackForTesting: Bool
+    private let tokenRefreshCoordinator = CloudTokenRefreshCoordinator()
 
     public init(
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
@@ -46,46 +46,28 @@ public final class DropboxClient: Sendable {
 
     @discardableResult
     public func saveToken(_ token: CloudOAuthToken, accountID: UUID) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(token),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            return false
-        }
-        return secretStore.saveSecret(json, key: tokenKey(for: accountID))
+        CloudOAuthHelper.saveToken(token, secretStore: secretStore, key: tokenKey(for: accountID))
     }
 
     public func loadToken(accountID: UUID) -> CloudOAuthToken? {
-        guard let json = secretStore.loadSecret(key: tokenKey(for: accountID)) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(CloudOAuthToken.self, from: Data(json.utf8))
+        CloudOAuthHelper.loadToken(secretStore: secretStore, key: tokenKey(for: accountID))
     }
 
     public func deleteToken(accountID: UUID) {
-        secretStore.deleteSecret(key: tokenKey(for: accountID))
+        CloudOAuthHelper.deleteToken(secretStore: secretStore, key: tokenKey(for: accountID))
     }
 
     @discardableResult
     public func saveClientSecret(_ secret: String?, accountID: UUID) -> Bool {
-        let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
-            secretStore.deleteSecret(key: clientSecretKey(for: accountID))
-            return true
-        }
-        return secretStore.saveSecret(trimmed, key: clientSecretKey(for: accountID))
+        CloudOAuthHelper.saveClientSecret(secret, secretStore: secretStore, key: clientSecretKey(for: accountID))
     }
 
     public func loadClientSecret(accountID: UUID) -> String? {
-        guard let str = secretStore.loadSecret(key: clientSecretKey(for: accountID)), !str.isEmpty else {
-            return nil
-        }
-        return str
+        CloudOAuthHelper.loadClientSecret(secretStore: secretStore, key: clientSecretKey(for: accountID))
     }
 
     public func deleteClientSecret(accountID: UUID) {
-        secretStore.deleteSecret(key: clientSecretKey(for: accountID))
+        CloudOAuthHelper.deleteClientSecret(secretStore: secretStore, key: clientSecretKey(for: accountID))
     }
 
     // MARK: - OAuth2 PKCE
@@ -96,32 +78,22 @@ public final class DropboxClient: Sendable {
         codeChallenge: String,
         state: String
     ) throws -> URL {
-        guard var comps = URLComponents(string: Self.defaultAuthEndpoint) else {
-            throw FileOpError(
-                message: GotooL10n.text(
-                    "cloud.dropbox.error.invalidAuthEndpoint",
-                    defaultValue: "Invalid Dropbox OAuth authorization endpoint"
-                )
+        try CloudOAuthHelper.buildAuthorizationURL(
+            endpoint: Self.defaultAuthEndpoint,
+            queryItems: [
+                URLQueryItem(name: "client_id", value: clientID),
+                URLQueryItem(name: "redirect_uri", value: redirectURI),
+                URLQueryItem(name: "response_type", value: "code"),
+                URLQueryItem(name: "token_access_type", value: "offline"),
+                URLQueryItem(name: "code_challenge", value: codeChallenge),
+                URLQueryItem(name: "code_challenge_method", value: "S256"),
+                URLQueryItem(name: "state", value: state),
+            ],
+            invalidEndpointMessage: GotooL10n.text(
+                "cloud.dropbox.error.invalidAuthEndpoint",
+                defaultValue: "Invalid Dropbox OAuth authorization endpoint"
             )
-        }
-        comps.queryItems = [
-            URLQueryItem(name: "client_id", value: clientID),
-            URLQueryItem(name: "redirect_uri", value: redirectURI),
-            URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "token_access_type", value: "offline"),
-            URLQueryItem(name: "code_challenge", value: codeChallenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256"),
-            URLQueryItem(name: "state", value: state),
-        ]
-        guard let url = comps.url else {
-            throw FileOpError(
-                message: GotooL10n.text(
-                    "cloud.dropbox.error.invalidAuthEndpoint",
-                    defaultValue: "Invalid Dropbox OAuth authorization endpoint"
-                )
-            )
-        }
-        return url
+        )
     }
 
     public func exchangeAuthorizationCode(
@@ -132,10 +104,6 @@ public final class DropboxClient: Sendable {
         codeVerifier: String,
         tokenEndpoint: String = DropboxClient.defaultTokenEndpoint
     ) async throws -> CloudOAuthToken {
-        let url = try validatedURL(tokenEndpoint, purpose: "Dropbox OAuth Token Endpoint")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var params: [(String, String)] = [
             ("code", code),
             ("grant_type", "authorization_code"),
@@ -146,15 +114,29 @@ public final class DropboxClient: Sendable {
         if let secret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines), !secret.isEmpty {
             params.append(("client_secret", secret))
         }
-        req.httpBody = CloudOAuthHelper.formURLEncodedBody(params)
-        let (data, response) = try await transport.send(req)
-        guard (200..<300).contains(response.statusCode) else {
-            throw parseAPIError(data: data, statusCode: response.statusCode)
-        }
-        return try decodeTokenResponse(data: data, fallbackRefreshToken: nil)
+        return try await CloudOAuthHelper.performFormTokenRequest(
+            endpoint: tokenEndpoint,
+            purpose: "Dropbox OAuth Token Endpoint",
+            parameters: params,
+            transport: transport,
+            retryPolicy: retryPolicy,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            parseError: parseAPIError
+        )
     }
 
     public func refreshAccessToken(account: CloudDriveAccount, existingToken: CloudOAuthToken) async throws -> CloudOAuthToken {
+        try await tokenRefreshCoordinator.refresh(
+            accountID: account.id,
+            failedAccessToken: existingToken.accessToken,
+            currentToken: { self.loadToken(accountID: account.id) },
+            isStillValid: { !$0.isExpiringSoon() }
+        ) {
+            try await self.performTokenRefreshRequest(account: account, existingToken: existingToken)
+        }
+    }
+
+    private func performTokenRefreshRequest(account: CloudDriveAccount, existingToken: CloudOAuthToken) async throws -> CloudOAuthToken {
         guard let refreshToken = existingToken.refreshToken, !refreshToken.isEmpty else {
             throw FileOpError(
                 message: GotooL10n.text(
@@ -171,16 +153,11 @@ public final class DropboxClient: Sendable {
                 )
             )
         }
-        let endpoint: String
-        if let customBase = account.customBaseURL?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !customBase.isEmpty {
-            endpoint = "\(customBase)/oauth2/token"
-        } else {
-            endpoint = Self.defaultTokenEndpoint
-        }
-        let url = try validatedURL(endpoint, purpose: "Dropbox OAuth Token Endpoint")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let endpoint = CloudOAuthHelper.resolvedTokenEndpoint(
+            customBaseURL: account.customBaseURL,
+            tokenPath: "/oauth2/token",
+            defaultEndpoint: Self.defaultTokenEndpoint
+        )
         var params: [(String, String)] = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refreshToken),
@@ -189,127 +166,86 @@ public final class DropboxClient: Sendable {
         if let secret = loadClientSecret(accountID: account.id), !secret.isEmpty {
             params.append(("client_secret", secret))
         }
-        req.httpBody = CloudOAuthHelper.formURLEncodedBody(params)
-        let (data, response) = try await transport.send(req)
-        guard (200..<300).contains(response.statusCode) else {
-            throw parseAPIError(data: data, statusCode: response.statusCode)
-        }
-        let updated = try decodeTokenResponse(data: data, fallbackRefreshToken: refreshToken)
+        let updated = try await CloudOAuthHelper.performFormTokenRequest(
+            endpoint: endpoint,
+            purpose: "Dropbox OAuth Token Endpoint",
+            parameters: params,
+            fallbackRefreshToken: refreshToken,
+            transport: transport,
+            retryPolicy: retryPolicy,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            parseError: parseAPIError
+        )
         _ = saveToken(updated, accountID: account.id)
         return updated
     }
 
-    private func decodeTokenResponse(data: Data, fallbackRefreshToken: String?) throws -> CloudOAuthToken {
-        struct TokenPayload: Decodable {
-            let accessToken: String
-            let refreshToken: String?
-            let expiresIn: Double?
-            let scope: String?
-            let tokenType: String?
+    // MARK: - Authorized Request Helpers
 
-            enum CodingKeys: String, CodingKey {
-                case accessToken = "access_token"
-                case refreshToken = "refresh_token"
-                case expiresIn = "expires_in"
-                case scope
-                case tokenType = "token_type"
-            }
-        }
-        let decoded = try JSONDecoder().decode(TokenPayload.self, from: data)
-        let expiresAt = decoded.expiresIn.map { Date().addingTimeInterval($0) }
-        return CloudOAuthToken(
-            accessToken: decoded.accessToken,
-            refreshToken: decoded.refreshToken ?? fallbackRefreshToken,
-            expiresAt: expiresAt,
-            tokenType: decoded.tokenType ?? "Bearer"
+    private var notAuthenticatedMessage: String {
+        GotooL10n.text(
+            "cloud.dropbox.error.notAuthenticated",
+            defaultValue: "Dropbox account is not authenticated. Please sign in or provide an access token."
         )
     }
 
-    // MARK: - Authorized Request Helpers
-
-    private func resolvedAccessToken(account: CloudDriveAccount, forceRefresh: Bool = false) async throws -> String {
-        guard let token = loadToken(accountID: account.id) else {
-            throw FileOpError(
-                message: GotooL10n.text(
-                    "cloud.dropbox.error.notAuthenticated",
-                    defaultValue: "Dropbox account is not authenticated. Please sign in or provide an access token."
-                )
-            )
-        }
-        if forceRefresh || token.isExpiringSoon() {
-            if token.refreshToken != nil {
-                let refreshed = try await refreshAccessToken(account: account, existingToken: token)
-                return refreshed.accessToken
-            }
-        }
-        return token.accessToken
+    private func resolvedAccessToken(account: CloudDriveAccount) async throws -> String {
+        try await CloudOAuthHelper.resolveAccessToken(
+            accountID: account.id,
+            loadToken: { self.loadToken(accountID: account.id) },
+            refreshCoordinator: tokenRefreshCoordinator,
+            notAuthenticatedMessage: notAuthenticatedMessage,
+            refreshOperation: { try await self.performTokenRefreshRequest(account: account, existingToken: $0) }
+        ).accessToken
     }
 
     private func apiBaseURL(for account: CloudDriveAccount) throws -> String {
-        if let custom = account.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            let cleaned = custom.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            _ = try validatedURL(cleaned, purpose: "Dropbox API Base URL")
-            return cleaned
-        }
-        return Self.defaultBaseURL
-    }
-
-    private func contentBaseURL(for account: CloudDriveAccount) throws -> String {
-        if let custom = account.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            let cleaned = custom.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            _ = try validatedURL(cleaned, purpose: "Dropbox Content Base URL")
-            return cleaned
-        }
-        return Self.defaultContentBaseURL
-    }
-
-    private func validatedURL(_ raw: String, purpose: String) throws -> URL {
-        guard let url = URL(string: raw) else {
-            throw FileOpError(
-                message: String(
-                    format: GotooL10n.text("cloud.error.invalidURL", defaultValue: "Invalid URL for %@"),
-                    purpose
-                )
-            )
-        }
-        return try CloudURLValidator.validate(
-            url,
+        try CloudOAuthHelper.resolvedBaseURL(
+            customBaseURL: account.customBaseURL,
+            defaultBaseURL: Self.defaultBaseURL,
             allowLoopbackForTesting: allowLoopbackForTesting,
-            purpose: purpose
+            purpose: "Dropbox API Base URL"
         )
     }
 
-    private func sendRPC(
-        account: CloudDriveAccount,
-        path: String,
-        body: [String: Any]?
-    ) async throws -> Data {
+    private func contentBaseURL(for account: CloudDriveAccount) throws -> String {
+        try CloudOAuthHelper.resolvedBaseURL(
+            customBaseURL: account.customBaseURL,
+            defaultBaseURL: Self.defaultContentBaseURL,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            purpose: "Dropbox Content Base URL"
+        )
+    }
+
+    private func validatedURL(_ raw: String, purpose: String) throws -> URL {
+        try CloudOAuthHelper.validatedURL(raw, allowLoopbackForTesting: allowLoopbackForTesting, purpose: purpose)
+    }
+
+    private func sendRPC(account: CloudDriveAccount, path: String, body: [String: Any]?) async throws -> Data {
         let base = try apiBaseURL(for: account)
         let url = try validatedURL("\(base)\(path)", purpose: "Dropbox API")
-        var didRefresh = false
-
-        while true {
-            let accessToken = try await resolvedAccessToken(account: account, forceRefresh: didRefresh)
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-            if let body {
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = try JSONSerialization.data(withJSONObject: body)
-            }
-            let immutableRequest = req
-            let (data, response) = try await retryPolicy.perform {
-                try await self.transport.send(immutableRequest)
-            }
-            if response.statusCode == 401, !didRefresh, loadToken(accountID: account.id)?.refreshToken != nil {
-                didRefresh = true
-                continue
-            }
-            guard (200..<300).contains(response.statusCode) else {
-                throw parseAPIError(data: data, statusCode: response.statusCode)
-            }
-            return data
-        }
+        let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        let (data, _) = try await CloudOAuthHelper.performAuthorizedRequest(
+            accountID: account.id,
+            transport: transport,
+            retryPolicy: retryPolicy,
+            refreshCoordinator: tokenRefreshCoordinator,
+            loadToken: { self.loadToken(accountID: account.id) },
+            notAuthenticatedMessage: notAuthenticatedMessage,
+            refreshOperation: { try await self.performTokenRefreshRequest(account: account, existingToken: $0) },
+            buildRequest: { accessToken in
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+                if let bodyData {
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.httpBody = bodyData
+                }
+                return req
+            },
+            parseError: parseAPIError
+        )
+        return data
     }
 
     private func parseAPIError(data: Data, statusCode: Int) -> FileOpError {
@@ -390,55 +326,23 @@ public final class DropboxClient: Sendable {
         let pathDisplay = (dict["path_display"] as? String) ?? (dict["path_lower"] as? String) ?? "/\(name)"
         let remoteID = Self.normalizeDropboxPath(pathDisplay)
         let fileSize = (dict["size"] as? NSNumber)?.int64Value
-        let modDate = parseISO8601Date(dict["server_modified"] as? String ?? dict["client_modified"] as? String)
+        let modDate = LockedISO8601DateParser.parse(dict["server_modified"] as? String ?? dict["client_modified"] as? String)
         let virtualURL = CloudLocationURL.make(
             provider: .dropbox,
             accountID: account.id,
             remoteID: remoteID.isEmpty ? "root" : remoteID
         )
-        let syncState: CloudSyncState
-        if isDirectory {
-            syncState = .cloudOnly
-        } else if let cacheManager, cacheManager.isMaterialized(accountID: account.id, remoteID: remoteID, filename: name) {
-            syncState = .materialized
-        } else {
-            syncState = .cloudOnly
-        }
-        let localizedKind: String
-        if isDirectory {
-            localizedKind = GotooL10n.text("common.folder", defaultValue: "Folder")
-        } else {
-            let ext = (name as NSString).pathExtension
-            localizedKind = UTType(filenameExtension: ext)?.localizedDescription ?? GotooL10n.text("common.file", defaultValue: "File")
-        }
-        return FileEntry(
+        return CloudOAuthHelper.makeRemoteFileEntry(
             url: virtualURL,
             name: name,
             isDirectory: isDirectory,
-            isPackage: false,
-            isSymlink: false,
-            isHidden: name.hasPrefix("."),
-            fileSize: isDirectory ? nil : fileSize,
+            fileSize: fileSize,
             modificationDate: modDate,
             creationDate: modDate,
-            localizedKind: localizedKind,
-            tagNames: [],
-            isExecutable: false,
-            isRemote: true,
+            accountID: account.id,
             remoteID: remoteID,
-            mimeType: nil,
-            cloudSyncState: syncState,
-            sizeOnDisk: nil
+            cacheManager: cacheManager
         )
-    }
-
-    private func parseISO8601Date(_ raw: String?) -> Date? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = formatter.date(from: raw) { return d }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: raw)
     }
 
     // MARK: - API Operations
@@ -786,12 +690,13 @@ public final class DropboxClient: Sendable {
         }
     }
 
-    private func uploadChunkedFile(
+    func uploadChunkedFile(
         account: CloudDriveAccount,
         localURL: URL,
         fileSize: Int64,
         targetPath: String,
         targetName: String,
+        chunkSize: Int = DropboxClient.defaultChunkSize,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async throws -> Result<FileEntry, FileOpError> {
@@ -800,7 +705,7 @@ public final class DropboxClient: Sendable {
         let handle = try FileHandle(forReadingFrom: localURL)
         defer { try? handle.close() }
 
-        let firstChunk = handle.readData(ofLength: Self.defaultChunkSize)
+        let firstChunk = try handle.read(upToCount: chunkSize) ?? Data()
         let startURL = try validatedURL("\(contentBase)/2/files/upload_session/start", purpose: "Dropbox Upload Session Start")
         var startReq = URLRequest(url: startURL)
         startReq.httpMethod = "POST"
@@ -832,8 +737,7 @@ public final class DropboxClient: Sendable {
         let appendURL = try validatedURL("\(contentBase)/2/files/upload_session/append_v2", purpose: "Dropbox Upload Session Append")
         while offset < fileSize {
             try Task.checkCancellation()
-            let chunk = handle.readData(ofLength: Self.defaultChunkSize)
-            if chunk.isEmpty { break }
+            guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
             let isLast = (offset + Int64(chunk.count) >= fileSize)
             if isLast {
                 let finishURL = try validatedURL("\(contentBase)/2/files/upload_session/finish", purpose: "Dropbox Upload Session Finish")
