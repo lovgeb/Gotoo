@@ -1890,13 +1890,310 @@ public enum FTPService {
         return friendlyFTPErrorMessage(from: rawError, fallback: fallback)
     }
 
+    public static func buildFTPRecursiveChmodCommands(
+        filePaths: [String],
+        directoryPaths: [String],
+        mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false
+    ) -> Result<[String], FileOpError> {
+        let dirMode = NetworkService.effectiveDirectoryMode(from: mode, addDirectoryExecuteBit: addDirectoryExecuteBit)
+        if case .failure(let err) = NetworkService.validatedPOSIXMode(mode) {
+            return .failure(err)
+        }
+        if case .failure(let err) = NetworkService.validatedPOSIXMode(dirMode) {
+            return .failure(err)
+        }
+
+        var commands: [String] = []
+        if scope == .all || scope == .directoriesOnly {
+            for dirPath in directoryPaths {
+                switch buildChmodQuoteCommand(remotePath: dirPath, mode: dirMode) {
+                case .success(let cmd):
+                    commands.append(cmd)
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+        if scope == .all || scope == .filesOnly {
+            for filePath in filePaths {
+                switch buildChmodQuoteCommand(remotePath: filePath, mode: mode) {
+                case .success(let cmd):
+                    commands.append(cmd)
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+        return .success(commands)
+    }
+
+    public static func buildFTPRecursiveChmodCommands(
+        rootPath: String,
+        mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
+        childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
+        isCancelled: () -> Bool = { false }
+    ) -> Result<[String], FileOpError> {
+        let normalized: String
+        switch validateFTPRemotePath(rootPath) {
+        case .success(let valid):
+            normalized = valid
+        case .failure(let err):
+            return .failure(err)
+        }
+        guard normalized != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "ftp.error.refuseRecursiveRootChmod",
+                        defaultValue: "Refusing to recursively change permissions on remote root '/'"
+                    )
+                )
+            )
+        }
+
+        let cancelledMsg = GotooL10n.text("ftp.error.chmodCancelled", defaultValue: "FTP permission update was cancelled")
+        var discoveredFiles: [String] = []
+        var discoveredDirs: [String] = [normalized]
+        var visitedDirs = Set<String>([normalized])
+        var frontier: [String] = [normalized]
+
+        while !frontier.isEmpty {
+            if isCancelled() {
+                return .failure(FileOpError(message: cancelledMsg))
+            }
+            var nextFrontier: [String] = []
+            for dirPath in frontier {
+                if isCancelled() {
+                    return .failure(FileOpError(message: cancelledMsg))
+                }
+                let children: [FileEntry]
+                switch childrenProvider(dirPath) {
+                case .success(let list):
+                    children = list
+                case .failure(let err):
+                    return .failure(err)
+                }
+                for child in children {
+                    if isCancelled() {
+                        return .failure(FileOpError(message: cancelledMsg))
+                    }
+                    if child.name == "." || child.name == ".." || child.name.isEmpty {
+                        continue
+                    }
+                    if child.isSymlink {
+                        continue
+                    }
+                    let childPath = dirPath == "/" ? "/\(child.name)" : "\(dirPath)/\(child.name)"
+                    guard case .success(let validChild) = validateFTPRemotePath(childPath) else {
+                        let invalidMsg = String(
+                            format: GotooL10n.text("ftp.error.invalidChildPath", defaultValue: "Invalid FTP child path: %@"),
+                            child.name
+                        )
+                        return .failure(FileOpError(message: invalidMsg))
+                    }
+                    if child.isDirectory {
+                        if visitedDirs.insert(validChild).inserted {
+                            discoveredDirs.append(validChild)
+                            nextFrontier.append(validChild)
+                        }
+                    } else {
+                        discoveredFiles.append(validChild)
+                    }
+                }
+            }
+            frontier = nextFrontier
+        }
+
+        return buildFTPRecursiveChmodCommands(
+            filePaths: discoveredFiles,
+            directoryPaths: discoveredDirs,
+            mode: mode,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit
+        )
+    }
+
+    internal static func executeFTPChmodQuoteChunks(
+        commands: [String],
+        chunkSize: Int = defaultQuoteChunkSize,
+        isCancelled: () -> Bool = { false },
+        runChunk: ([String], TimeInterval) -> OpResult
+    ) -> OpResult {
+        guard !commands.isEmpty else {
+            return .success(())
+        }
+        let cancelledMsg = GotooL10n.text("ftp.error.chmodCancelled", defaultValue: "FTP permission update was cancelled")
+        let fallback = GotooL10n.text("ftp.error.siteChmodFailed", defaultValue: "Failed to update FTP permissions")
+        for chunk in chunkItems(commands, chunkSize: max(1, chunkSize)) {
+            if isCancelled() {
+                return .failure(FileOpError(message: cancelledMsg))
+            }
+            let timeout = scaledQuoteTimeout(commandCount: chunk.count)
+            if case .failure(let err) = runChunk(chunk, timeout) {
+                return .failure(FileOpError(message: friendlyFTPChmodErrorMessage(from: err.message, fallback: fallback)))
+            }
+        }
+        return .success(())
+    }
+
+    public static func chmodFTPRecursive(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        chunkSize: Int = defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> OpResult {
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            normalized = valid
+        case .failure(let err):
+            return .failure(err)
+        }
+        guard normalized != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "ftp.error.refuseRecursiveRootChmod",
+                        defaultValue: "Refusing to recursively change permissions on remote root '/'"
+                    )
+                )
+            )
+        }
+        if case .failure(let err) = NetworkService.validatedPOSIXMode(mode) {
+            return .failure(err)
+        }
+
+        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        var discoveredFiles: [String] = []
+        var discoveredDirs: [String] = [normalized]
+        var visitedDirs = Set<String>([normalized])
+        var frontier: [String] = [normalized]
+
+        let chmodCancelledMsg = GotooL10n.text("ftp.error.chmodCancelled", defaultValue: "FTP permission update was cancelled")
+        while !frontier.isEmpty {
+            if isCancelled() {
+                return .failure(FileOpError(message: chmodCancelledMsg))
+            }
+            let chunks = chunkItems(frontier, chunkSize: max(1, defaultListBatchSize))
+            var nextFrontier: [String] = []
+            for chunk in chunks {
+                if isCancelled() {
+                    return .failure(FileOpError(message: chmodCancelledMsg))
+                }
+                let perPathResults = runSingleBatchListChunk(
+                    config: config,
+                    paths: chunk,
+                    authConfigPath: authFile?.configPath,
+                    tailscaleRoute: tailscaleRoute
+                )
+                for (pathOffset, dirPath) in chunk.enumerated() {
+                    let res = perPathResults[pathOffset]
+                    switch res {
+                    case .failure(let err):
+                        return .failure(err)
+                    case .success(let children):
+                        for child in children {
+                            if isCancelled() {
+                                return .failure(FileOpError(message: chmodCancelledMsg))
+                            }
+                            if child.name == "." || child.name == ".." || child.name.isEmpty {
+                                continue
+                            }
+                            if child.isSymlink {
+                                continue
+                            }
+                            let childPath = dirPath == "/" ? "/\(child.name)" : "\(dirPath)/\(child.name)"
+                            guard case .success(let validChild) = validateFTPRemotePath(childPath) else {
+                                let invalidMsg = String(
+                                    format: GotooL10n.text("ftp.error.invalidChildPath", defaultValue: "Invalid FTP child path: %@"),
+                                    child.name
+                                )
+                                return .failure(FileOpError(message: invalidMsg))
+                            }
+                            if child.isDirectory {
+                                if visitedDirs.insert(validChild).inserted {
+                                    discoveredDirs.append(validChild)
+                                    nextFrontier.append(validChild)
+                                }
+                            } else {
+                                discoveredFiles.append(validChild)
+                            }
+                        }
+                    }
+                }
+            }
+            frontier = nextFrontier
+        }
+
+        let commands: [String]
+        switch buildFTPRecursiveChmodCommands(
+            filePaths: discoveredFiles,
+            directoryPaths: discoveredDirs,
+            mode: mode,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit
+        ) {
+        case .success(let built):
+            commands = built
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        return executeFTPChmodQuoteChunks(
+            commands: commands,
+            chunkSize: chunkSize,
+            isCancelled: isCancelled
+        ) { chunk, timeout in
+            runCurlCommand(
+                config: config,
+                remotePath: "/",
+                operation: .quote(chunk),
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: timeout,
+                existingAuthConfigPath: authFile?.configPath
+            ).map { _ in () }
+        }
+    }
+
     public static func chmodFTP(
         config: ServerConnectionConfig,
         remotePath: String,
         mode: Int,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
+        if recursive {
+            return chmodFTPRecursive(
+                config: config,
+                remotePath: remotePath,
+                mode: mode,
+                scope: scope,
+                addDirectoryExecuteBit: addDirectoryExecuteBit,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                isCancelled: isCancelled
+            )
+        }
         let cmd: String
         switch buildChmodQuoteCommand(remotePath: remotePath, mode: mode) {
         case .success(let built): cmd = built

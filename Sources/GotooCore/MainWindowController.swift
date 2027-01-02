@@ -20664,7 +20664,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         for entry in entries {
             guard let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
-                cfg.kind == .sftp || cfg.kind == .ftp
+                cfg.kind == .sftp || cfg.kind == .ssh || cfg.kind == .ftp
             else {
                 return nil
             }
@@ -20686,11 +20686,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let immutableTargets = targets
+        let supportsOwnership = cfg.kind == .sftp || cfg.kind == .ssh
+
+        let ownershipHandler: (@Sendable (_ owner: String?, _ group: String?, _ recursive: Bool, _ scope: RemoteRecursiveScope) async -> OpResult)?
+        if supportsOwnership {
+            ownershipHandler = { owner, group, recursive, scope in
+                let effectiveTargets =
+                    recursive && immutableTargets.count > 1
+                    ? immutableTargets.filter { $0.isEffectiveFolder && !$0.isSymlink }
+                    : immutableTargets
+                var failures: [String] = []
+                for target in effectiveTargets {
+                    let res = await NetworkService.chownSFTP(
+                        config: cfg,
+                        remotePath: target.remotePath,
+                        owner: owner,
+                        group: group,
+                        recursive: recursive,
+                        scope: scope,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    if case .failure(let err) = res {
+                        if effectiveTargets.count == 1 {
+                            return .failure(err)
+                        }
+                        failures.append("\(target.name): \(err.message)")
+                    }
+                }
+                return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+            }
+        } else {
+            ownershipHandler = nil
+        }
 
         return FileInfoWindowController.RemotePermissionContext(
             serverKind: cfg.kind,
-            supportsRecursiveChmod: cfg.kind == .sftp,
-            onApplyPermissions: { mode, recursive in
+            supportsRecursiveChmod: cfg.kind == .sftp || cfg.kind == .ssh || cfg.kind == .ftp,
+            supportsOwnershipChange: supportsOwnership,
+            onApplyPermissions: { mode, recursive, scope, addDirectoryExecuteBit in
                 await BlockingIOExecutor.run(qos: .userInitiated) {
                     let effectiveTargets =
                         recursive && immutableTargets.count > 1
@@ -20699,12 +20733,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     var failures: [String] = []
                     for target in effectiveTargets {
                         let res: OpResult
-                        if cfg.kind == .sftp {
+                        if cfg.kind == .sftp || cfg.kind == .ssh {
                             res = NetworkService.chmodSFTP(
                                 config: cfg,
                                 remotePath: target.remotePath,
                                 mode: mode,
                                 recursive: recursive,
+                                scope: scope,
+                                addDirectoryExecuteBit: addDirectoryExecuteBit,
                                 password: pwd,
                                 tailscaleRoute: tailscaleRoute
                             )
@@ -20713,6 +20749,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 config: cfg,
                                 remotePath: target.remotePath,
                                 mode: mode,
+                                recursive: recursive,
+                                scope: scope,
+                                addDirectoryExecuteBit: addDirectoryExecuteBit,
                                 password: pwd,
                                 tailscaleRoute: tailscaleRoute
                             )
@@ -20726,7 +20765,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                     return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
                 }
-            }
+            },
+            onApplyOwnership: ownershipHandler
         )
     }
 

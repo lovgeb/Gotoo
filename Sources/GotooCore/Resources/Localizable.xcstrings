@@ -100010,6 +100010,550 @@
           }
         }
       }
+    },
+    "ftp.error.refuseRecursiveRootChmod": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refusing to recursively change permissions on remote root '/'"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝在远程根目录 '/' 上递归修改权限"
+          }
+        }
+      }
+    },
+    "ftp.error.chmodCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP permission update was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 权限更新已取消"
+          }
+        }
+      }
+    },
+    "sftp.error.invalidOwnershipSpec": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid owner or group name. Use letters, digits, '_', '.', or '-' without spaces, colons, or leading '-'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有者或群组名称无效。仅支持字母、数字、'_'、'.' 或 '-'，且不能包含空格、冒号或以 '-' 开头。"
+          }
+        }
+      }
+    },
+    "sftp.error.emptyOwnershipSpec": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Specify at least an owner or a group to update."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请至少输入所有者或群组后再应用。"
+          }
+        }
+      }
+    },
+    "sftp.error.refuseRecursiveRootChown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refusing to recursively change ownership on remote root '/'"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝在远程根目录 '/' 上递归修改所有权"
+          }
+        }
+      }
+    },
+    "sftp.error.chownCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP ownership update was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SFTP 所有权更新已取消"
+          }
+        }
+      }
+    },
+    "sftp.error.chownNumericRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH shell access is unavailable on this server. Use numeric UID/GID values to change ownership over SFTP."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该服务器不支持 SSH Shell 执行。通过 SFTP 修改所有权时请使用数字 UID/GID。"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.recursiveScope": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scope"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "范围"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.scopeAll": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.scopeFilesOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅文件"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.scopeDirectoriesOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directories Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅目录"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.addDirExecute": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add X to directories"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为目录添加执行权限 (+X)"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.confirmRecursiveScopedSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply permissions %@ (%@) to \"%@\"? Symbolic links will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要将权限 %@（%@）应用到「%@」吗？符号链接将被自动跳过。"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.confirmRecursiveScopedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply permissions %@ (%@) to %d folders? Symbolic links will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要将权限 %@（%@）应用到 %d 个文件夹吗？符号链接将被自动跳过。"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.confirmRecursiveTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Permissions to Enclosed Items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用权限到包含的项目"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.confirmApply": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.confirmCancel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.applyingRecursive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applying permissions recursively…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在递归应用权限…"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.updatedRecursive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied permissions recursively: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已递归应用权限：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.owner": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Owner"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有者"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.group": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Group"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "群组"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.ownerPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name or UID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称或 UID"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.groupPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name or GID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称或 GID"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.mixedPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mixed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "混合"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.apply": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Owner"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用所有权"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.applyEnclosed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Owner to Enclosed…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有权应用到包含项…"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.applying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating remote ownership…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新远程所有权…"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.applyingRecursive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applying remote ownership recursively…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在递归应用远程所有权…"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.updated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated ownership: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新所有权：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.updatedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated ownership for %d items: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %d 个项目更新所有权：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.updatedRecursive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied ownership recursively: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已递归应用所有权：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.confirmRecursiveTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Ownership to Enclosed Items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用所有权到包含的项目"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.confirmRecursiveSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply ownership %@ (%@) to \"%@\"? Symbolic links will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要将所有权 %@（%@）应用到「%@」吗？符号链接将被自动跳过。"
+          }
+        }
+      }
+    },
+    "fileInfo.ownership.confirmRecursiveBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply ownership %@ (%@) to %d folders? Symbolic links will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要将所有权 %@（%@）应用到 %d 个文件夹吗？符号链接将被自动跳过。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
