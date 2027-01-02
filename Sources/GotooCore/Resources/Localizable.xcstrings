@@ -4248,6 +4248,102 @@
         }
       }
     },
+    "autoInbox.confirmClearPending.confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部清空"
+          }
+        }
+      }
+    },
+    "autoInbox.confirmClearPending.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will dismiss %d pending suggestion(s). Original files on disk will not be deleted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将清除 %d 条待审建议，磁盘上的原始文件不会被删除。"
+          }
+        }
+      }
+    },
+    "autoInbox.confirmClearPending.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear all pending suggestions?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空所有待审建议？"
+          }
+        }
+      }
+    },
+    "autoInbox.confirmDeleteRule.confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除规则"
+          }
+        }
+      }
+    },
+    "autoInbox.confirmDeleteRule.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleting \"%@\" permanently removes this rule and its pending suggestions. Existing files on disk will not be affected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除「%@」将永久移除此规则及其产生的待审建议，磁盘上的现有文件不受影响。"
+          }
+        }
+      }
+    },
+    "autoInbox.confirmDeleteRule.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete rule \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除规则「%@」？"
+          }
+        }
+      }
+    },
     "autoInbox.dismissAllTooltip": {
       "localizations": {
         "en": {
@@ -87663,6 +87759,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "回滚异常（%d 项）"
+          }
+        }
+      }
+    },
+    "timeline.rollback.confirm.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roll Back"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回滚"
+          }
+        }
+      }
+    },
+    "timeline.rollback.confirm.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will reverse %d file operation(s) in \"%@\". Existing changes on disk may be moved back or overwritten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将逆序撤销「%2$@」中的 %1$d 项文件操作。磁盘上的当前改动可能会被移回原位或覆盖。"
+          }
+        }
+      }
+    },
+    "timeline.rollback.confirm.partialMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will reverse %d remaining file operation(s) in \"%@\". Existing changes on disk may be moved back or overwritten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将逆序撤销「%2$@」中剩余的 %1$d 项文件操作。磁盘上的当前改动可能会被移回原位或覆盖。"
+          }
+        }
+      }
+    },
+    "timeline.rollback.confirm.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roll back \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回滚「%@」？"
           }
         }
       }
