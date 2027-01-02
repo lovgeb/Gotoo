@@ -1973,7 +1973,7 @@ struct ExpandableListAndSpringLoadingTests {
     }
 
     @MainActor
-    @Test("PathBarView SegmentButton spring-loading navigates on ancestor segments and skips current segment")
+    @Test("PathBarView BreadcrumbSegmentView spring-loading navigates on ancestor segments and skips current segment")
     func pathBarSegmentButtonSpringLoading() throws {
         _ = NSApplication.shared
         let root = try makeTempDir(prefix: "gotoo-path-spring")
@@ -1984,7 +1984,7 @@ struct ExpandableListAndSpringLoadingTests {
         let file = sub.appendingPathComponent("item.txt")
         try Data("y".utf8).write(to: file)
 
-        let ancestorButton = SegmentButton(title: "Root", url: root, isLast: false)
+        let ancestorButton = BreadcrumbSegmentView(title: "Root", url: root, isLast: false, style: .pathBar)
         var navigatedURL: URL?
         ancestorButton.onClick = { url in
             navigatedURL = url
@@ -1998,7 +1998,7 @@ struct ExpandableListAndSpringLoadingTests {
         #expect(navigatedURL == root)
         ancestorButton.springLoadingExited(dragInfo)
 
-        let currentButton = SegmentButton(title: "Sub", url: sub, isLast: true)
+        let currentButton = BreadcrumbSegmentView(title: "Sub", url: sub, isLast: true, style: .pathBar)
         #expect(currentButton.springLoadingEntered(dragInfo) == [])
     }
 }
