@@ -83372,6 +83372,22 @@
         }
       }
     },
+    "smartFolder.validation.invalidRegex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid regular expression"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的正则表达式"
+          }
+        }
+      }
+    },
     "smartFolder.validation.invalidSize": {
       "localizations": {
         "en": {
