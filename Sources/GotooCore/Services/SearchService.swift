@@ -157,6 +157,16 @@ public struct SearchQuery: Sendable {
         case lessThan
     }
 
+    public struct RegexError: Equatable, Hashable, Sendable {
+        public let pattern: String
+        public let reason: String
+
+        public init(pattern: String, reason: String) {
+            self.pattern = pattern
+            self.reason = reason
+        }
+    }
+
     public struct FilterChip: Identifiable, Equatable, Hashable, Sendable {
         public let id: String
         public let groupIndex: Int
@@ -180,9 +190,14 @@ public struct SearchQuery: Sendable {
     public let rawQuery: String
     /// Minimal `URLResourceKey` set required for directory traversal and matching this query.
     public let requiredResourceKeys: [URLResourceKey]
+    /// Compilation diagnostics for any invalid `/regex/` terms in this query, in declaration order.
+    public let regexErrors: [RegexError]
     private let evaluationRootGroup: SearchRuleGroup
     private let compiledRegexes: [String: NSRegularExpression]
     private let resolvedTagAliases: [String: [String]]
+
+    /// Returns `true` when at least one `/regex/` term failed to compile.
+    public var hasRegexErrors: Bool { !regexErrors.isEmpty }
 
     internal var evaluationRootGroupForTesting: SearchRuleGroup {
         evaluationRootGroup
@@ -309,7 +324,9 @@ public struct SearchQuery: Sendable {
         self.rootGroup = builtRoot
         self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: builtRoot)
-        self.compiledRegexes = Self.compileRegexes(in: evaluationRoot)
+        let regexCompilation = Self.compileRegexes(in: builtRoot)
+        self.compiledRegexes = regexCompilation.compiled
+        self.regexErrors = regexCompilation.errors
         self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
@@ -320,7 +337,9 @@ public struct SearchQuery: Sendable {
         self.orGroups = Self.extractOrGroups(from: ruleGroup)
         self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: ruleGroup)
-        self.compiledRegexes = Self.compileRegexes(in: evaluationRoot)
+        let regexCompilation = Self.compileRegexes(in: ruleGroup)
+        self.compiledRegexes = regexCompilation.compiled
+        self.regexErrors = regexCompilation.errors
         self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
@@ -397,16 +416,22 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private static func compileRegexes(in group: SearchRuleGroup) -> [String: NSRegularExpression] {
+    private static func compileRegexes(
+        in group: SearchRuleGroup
+    ) -> (compiled: [String: NSRegularExpression], errors: [RegexError]) {
         var regexMap: [String: NSRegularExpression] = [:]
+        var errors: [RegexError] = []
+        var seenPatterns: Set<String> = []
         for term in group.allTerms() {
-            if case .regex(let pattern, _) = term, regexMap[pattern] == nil,
-                let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-            {
-                regexMap[pattern] = re
+            if case .regex(let pattern, _) = term, seenPatterns.insert(pattern).inserted {
+                do {
+                    regexMap[pattern] = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+                } catch {
+                    errors.append(RegexError(pattern: pattern, reason: error.localizedDescription))
+                }
             }
         }
-        return regexMap
+        return (regexMap, errors)
     }
 
     private static func resolveTagAliases(in group: SearchRuleGroup) -> [String: [String]] {

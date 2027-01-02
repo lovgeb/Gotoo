@@ -32275,6 +32275,22 @@
         }
       }
     },
+    "fileTools.matchSelect.invalidRegexFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid regular expression /%@/: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的正则表达式 /%@/：%@"
+          }
+        }
+      }
+    },
     "fileTools.matchSelect.kind.any": {
       "localizations": {
         "en": {
@@ -32383,6 +32399,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "视频 (kind:video)"
+          }
+        }
+      }
+    },
+    "fileTools.matchSelect.liveCountAddFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Will add %lld items (%lld selected)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将追加 %lld 项（共选中 %lld 项）"
+          }
+        }
+      }
+    },
+    "fileTools.matchSelect.liveCountDeselectFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Will deselect %lld items (%lld remaining)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将取消选择 %lld 项（剩余 %lld 项）"
           }
         }
       }

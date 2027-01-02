@@ -3029,19 +3029,53 @@ public enum MatchSelectMode: String, CaseIterable, Sendable {
         }
     }
 
+    public struct SelectionDelta: Equatable, Sendable {
+        public let updatedSelection: Set<URL>
+        public let addedCount: Int
+        public let removedCount: Int
+
+        public init(updatedSelection: Set<URL>, addedCount: Int, removedCount: Int) {
+            self.updatedSelection = updatedSelection
+            self.addedCount = addedCount
+            self.removedCount = removedCount
+        }
+    }
+
+    public static func evaluateSelection(
+        mode: MatchSelectMode,
+        currentSelection: Set<URL>,
+        matched: Set<URL>
+    ) -> SelectionDelta {
+        switch mode {
+        case .replace:
+            return SelectionDelta(
+                updatedSelection: matched,
+                addedCount: matched.subtracting(currentSelection).count,
+                removedCount: currentSelection.subtracting(matched).count
+            )
+        case .add:
+            let newlyAdded = matched.subtracting(currentSelection)
+            return SelectionDelta(
+                updatedSelection: currentSelection.union(matched),
+                addedCount: newlyAdded.count,
+                removedCount: 0
+            )
+        case .deselect:
+            let removed = currentSelection.intersection(matched)
+            return SelectionDelta(
+                updatedSelection: currentSelection.subtracting(matched),
+                addedCount: 0,
+                removedCount: removed.count
+            )
+        }
+    }
+
     public static func applySelection(
         mode: MatchSelectMode,
         currentSelection: Set<URL>,
         matched: Set<URL>
     ) -> Set<URL> {
-        switch mode {
-        case .replace:
-            return matched
-        case .add:
-            return currentSelection.union(matched)
-        case .deselect:
-            return currentSelection.subtracting(matched)
-        }
+        evaluateSelection(mode: mode, currentSelection: currentSelection, matched: matched).updatedSelection
     }
 }
 
@@ -3055,8 +3089,10 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var selectedMode: MatchSelectMode
     private let entries: [FileEntry]
+    private let currentSelection: Set<URL>
     private let defaults: UserDefaults
     private var recentPatterns: [String] = []
+    private var isShowingQueryError = false
 
     private let formCard = GotooCardView(frame: .zero)
     private let modeLabel: NSTextField
@@ -3072,6 +3108,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     private let okBtn: GotooPillButton
     private var secondaryLabels: [NSTextField] = []
 
+    internal var modeControlForTesting: GotooSegmentedPill { modeControl }
     internal var queryFieldForTesting: GotooCapsuleTextField { queryField }
     internal var kindPopUpForTesting: GotooPopUpButton { kindPopUp }
     internal var recentPopUpForTesting: GotooPopUpButton { recentPopUp }
@@ -3106,10 +3143,12 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     public init(
         initialMode: MatchSelectMode = .replace,
         entries: [FileEntry] = [],
+        currentSelection: Set<URL> = [],
         defaults: UserDefaults = .standard
     ) {
         self.selectedMode = initialMode
         self.entries = entries
+        self.currentSelection = currentSelection
         self.defaults = defaults
         self.modeLabel = NSTextField.gotooOpticallyCenteredLabel(
             GotooL10n.text("fileTools.matchSelect.modeLabel", defaultValue: "Mode"),
@@ -3215,7 +3254,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         for label in secondaryLabels {
             label.textColor = theme.inkSecondary
         }
-        matchCountLabel.textColor = theme.inkTertiary
+        matchCountLabel.textColor = isShowingQueryError ? theme.danger : theme.inkTertiary
         queryField.applyTheme()
         formCard.needsDisplay = true
         modeControl.needsDisplay = true
@@ -3635,23 +3674,79 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     private func updateLiveMatchCount(announce: Bool = true) {
         let raw = currentRawQuery()
         let query = SearchQuery(rawQuery: raw)
+        let theme = AppState.shared.resolvedTheme
         let statusText: String
+        let hasError: Bool
         if query.isEmpty {
+            hasError = false
             statusText = GotooL10n.text(
                 "fileTools.matchSelect.liveCountEmpty",
                 defaultValue: "Enter a pattern or choose a type to preview matches"
             )
-        } else {
-            let matched = Self.matchedURLs(for: query, in: entries)
+        } else if let regexError = query.regexErrors.first {
+            hasError = true
             statusText = String(
                 format: GotooL10n.text(
-                    "fileTools.matchSelect.liveCountFormat",
-                    defaultValue: "%lld of %lld items match"
+                    "fileTools.matchSelect.invalidRegexFormat",
+                    defaultValue: "Invalid regular expression /%@/: %@"
                 ),
-                Int64(matched.count),
-                Int64(entries.count)
+                regexError.pattern,
+                regexError.reason
             )
+        } else {
+            hasError = false
+            let matched = Self.matchedURLs(for: query, in: entries)
+            let delta = MatchSelectMode.evaluateSelection(
+                mode: selectedMode,
+                currentSelection: currentSelection,
+                matched: matched
+            )
+            switch selectedMode {
+            case .replace:
+                statusText = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.liveCountFormat",
+                        defaultValue: "%lld of %lld items match"
+                    ),
+                    Int64(matched.count),
+                    Int64(entries.count)
+                )
+            case .add:
+                statusText = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.liveCountAddFormat",
+                        defaultValue: "Will add %lld items (%lld selected)"
+                    ),
+                    Int64(delta.addedCount),
+                    Int64(delta.updatedSelection.count)
+                )
+            case .deselect:
+                statusText = String(
+                    format: GotooL10n.text(
+                        "fileTools.matchSelect.liveCountDeselectFormat",
+                        defaultValue: "Will deselect %lld items (%lld remaining)"
+                    ),
+                    Int64(delta.removedCount),
+                    Int64(delta.updatedSelection.count)
+                )
+            }
         }
+        isShowingQueryError = hasError
+        matchCountLabel.textColor = hasError ? theme.danger : theme.inkTertiary
+
+        let canApply = !query.isEmpty && !query.hasRegexErrors
+        if okBtn.isEnabled != canApply {
+            if announce {
+                performFocusPreservingMutation(
+                    fallbackFirstResponders: [queryField.textField, cancelBtn]
+                ) {
+                    self.okBtn.isEnabled = canApply
+                }
+            } else {
+                okBtn.isEnabled = canApply
+            }
+        }
+
         matchCountLabel.setAccessibleStatus(
             statusText,
             priority: .medium,
@@ -3672,11 +3767,16 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
 
+    internal func applyForTesting() {
+        apply()
+    }
+
     @objc private func apply() {
         let raw = currentRawQuery()
         let query = SearchQuery(rawQuery: raw)
-        guard !query.isEmpty else {
-            window?.close()
+        guard !query.isEmpty, !query.hasRegexErrors else {
+            updateLiveMatchCount(announce: true)
+            window?.makeFirstResponder(queryField.textField)
             return
         }
         Self.recordRecentPattern(raw, in: defaults)
