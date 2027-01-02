@@ -3523,9 +3523,64 @@ public final class AppState {
 
     // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
 
-    public func addBookmark(url: URL, collectionID: UUID? = nil) {
+    public static func isLeadingPinnedFavoriteNode(_ node: SidebarNode) -> Bool {
+        node.id == "loc-home-start"
+    }
+
+    public static func isTrailingPinnedFavoriteNode(_ node: SidebarNode) -> Bool {
+        node.id == "loc-trash" || node.id == "loc-smart-clean" || node.kind == .trash || node.kind == .smartClean
+    }
+
+    public static func isReorderableFavoriteNode(_ node: SidebarNode) -> Bool {
+        !isLeadingPinnedFavoriteNode(node)
+            && !isTrailingPinnedFavoriteNode(node)
+            && (node.kind == .location || node.kind == .bookmark)
+    }
+
+    public func reorderFavorite(nodeID: String, toIndex: Int) {
         if let sharedParent {
-            sharedParent.addBookmark(url: url, collectionID: collectionID)
+            sharedParent.reorderFavorite(nodeID: nodeID, toIndex: toIndex)
+            return
+        }
+        guard sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let favSection = sidebarNodes.first(where: { $0.id == "sec-fav" })
+        else {
+            return
+        }
+        let leadingPinnedCount = favSection.children.prefix(while: { Self.isLeadingPinnedFavoriteNode($0) }).count
+        var reorderableIDs = favSection.children.filter { Self.isReorderableFavoriteNode($0) }.map(\.id)
+        guard let fromIndex = reorderableIDs.firstIndex(of: nodeID) else { return }
+        let rawTargetIndex = max(0, min(reorderableIDs.count, toIndex - leadingPinnedCount))
+        let originalOrder = reorderableIDs
+        reorderableIDs.remove(at: fromIndex)
+        let insertIndex = fromIndex < rawTargetIndex ? rawTargetIndex - 1 : rawTargetIndex
+        reorderableIDs.insert(nodeID, at: max(0, min(reorderableIDs.count, insertIndex)))
+        guard reorderableIDs != originalOrder else { return }
+        updateSettings { $0.sidebarFavoriteOrder = reorderableIDs }
+        rebuildSidebarNodes()
+    }
+
+    public func setSidebarSectionCollapsed(id: String, collapsed: Bool) {
+        if let sharedParent {
+            sharedParent.setSidebarSectionCollapsed(id: id, collapsed: collapsed)
+            return
+        }
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var next = settings.collapsedSidebarSectionIDs
+        let currentlyCollapsed = next.contains(trimmed)
+        guard currentlyCollapsed != collapsed else { return }
+        if collapsed {
+            next.append(trimmed)
+        } else {
+            next.removeAll { $0 == trimmed }
+        }
+        updateSettings { $0.collapsedSidebarSectionIDs = next }
+    }
+
+    public func addBookmark(url: URL, collectionID: UUID? = nil, atFavoriteIndex: Int? = nil) {
+        if let sharedParent {
+            sharedParent.addBookmark(url: url, collectionID: collectionID, atFavoriteIndex: atFavoriteIndex)
             return
         }
         if LinkMetadataService.isSupportedWebURL(url) {
@@ -3581,7 +3636,23 @@ public final class AppState {
             kind: isFolder ? .localFolder : .localFile,
             collectionID: collectionID
         )
-        updateSettings { $0.bookmarks.append(bm) }
+        if let atFavoriteIndex,
+            sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let favSection = sidebarNodes.first(where: { $0.id == "sec-fav" })
+        {
+            let leadingPinnedCount = favSection.children.prefix(while: { Self.isLeadingPinnedFavoriteNode($0) }).count
+            var reorderableIDs = favSection.children.filter { Self.isReorderableFavoriteNode($0) }.map(\.id)
+            let newNodeID = "bm-\(bm.id.uuidString)"
+            reorderableIDs.removeAll { $0 == newNodeID }
+            let insertIndex = max(0, min(reorderableIDs.count, atFavoriteIndex - leadingPinnedCount))
+            reorderableIDs.insert(newNodeID, at: insertIndex)
+            updateSettings { s in
+                s.bookmarks.append(bm)
+                s.sidebarFavoriteOrder = reorderableIDs
+            }
+        } else {
+            updateSettings { $0.bookmarks.append(bm) }
+        }
         rebuildSidebarNodes()
         refreshPathAvailabilityAsync(force: true)
         setStatus("已添加书签：\(bm.title)", severity: .success)
@@ -5743,9 +5814,9 @@ public final class AppState {
         let musicURL = home.appendingPathComponent("Music")
         let trashURL = home.appendingPathComponent(".Trash")
 
-        var favChildren: [SidebarNode] = []
+        var leadingFavChildren: [SidebarNode] = []
         if settings.openHomeOnNewWindow || settings.openHomeOnNewTab {
-            favChildren.append(
+            leadingFavChildren.append(
                 SidebarNode(
                     id: "loc-home-start",
                     kind: .location,
@@ -5755,7 +5826,7 @@ public final class AppState {
                 )
             )
         }
-        favChildren.append(contentsOf: [
+        var reorderableFavChildren: [SidebarNode] = [
             SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: home.path),
             SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: desktopURL.path),
             SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: docsURL.path),
@@ -5764,7 +5835,7 @@ public final class AppState {
             SidebarNode(id: "loc-pictures", kind: .location, title: "图片", iconName: "photo.fill", path: picturesURL.path),
             SidebarNode(id: "loc-movies", kind: .location, title: "影片", iconName: "film.fill", path: moviesURL.path),
             SidebarNode(id: "loc-music", kind: .location, title: "音乐", iconName: "music.note", path: musicURL.path),
-        ])
+        ]
 
         var seenFavPaths = Set<String>([
             home.standardizedFileURL.path,
@@ -5792,7 +5863,7 @@ public final class AppState {
             let isHidden = hiddenItemSet.contains(hideKey)
             if isHidden && !showHiddenItems { continue }
             let unavailable = !pathExists(stdPath)
-            favChildren.append(
+            reorderableFavChildren.append(
                 SidebarNode(
                     id: "finder-fav-\(stdPath)",
                     kind: .location,
@@ -5810,7 +5881,7 @@ public final class AppState {
 
         for bm in settings.bookmarks where !bm.isWebLink {
             let unavailable = !pathExists(bm.path)
-            favChildren.append(
+            reorderableFavChildren.append(
                 SidebarNode(
                     id: "bm-\(bm.id.uuidString)",
                     kind: .bookmark,
@@ -5826,14 +5897,37 @@ public final class AppState {
                     statusTooltip: unavailable ? missingFavoriteTooltip : nil
                 ))
         }
-        favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
-        favChildren.append(
+
+        if !settings.sidebarFavoriteOrder.isEmpty {
+            var byID: [String: SidebarNode] = [:]
+            byID.reserveCapacity(reorderableFavChildren.count)
+            for node in reorderableFavChildren {
+                byID[node.id] = node
+            }
+            var ordered: [SidebarNode] = []
+            ordered.reserveCapacity(reorderableFavChildren.count)
+            var seenIDs: Set<String> = []
+            for id in settings.sidebarFavoriteOrder where seenIDs.insert(id).inserted {
+                if let node = byID[id] {
+                    ordered.append(node)
+                }
+            }
+            for node in reorderableFavChildren where seenIDs.insert(node.id).inserted {
+                ordered.append(node)
+            }
+            reorderableFavChildren = ordered
+        }
+
+        let trailingFavChildren: [SidebarNode] = [
+            SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path),
             SidebarNode(
                 id: "loc-smart-clean",
                 kind: .smartClean,
                 title: GotooL10n.text("sidebar.smartClean", defaultValue: "Smart Clean"),
                 iconName: "sparkles.rectangle.stack"
-            ))
+            ),
+        ]
+        var favChildren = leadingFavChildren + reorderableFavChildren + trailingFavChildren
         favChildren = favChildren.filter {
             matches($0.title)
                 || ($0.subtitle.map(matches) ?? false)

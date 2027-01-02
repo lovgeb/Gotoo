@@ -2042,6 +2042,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
         sidebarView.onLocateBookmark = { [weak self] id in self?.promptLocateBookmark(id: id) }
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
+        sidebarView.onAddBookmarkPathAtIndex = { [weak self] url, index in
+            self?.state.addBookmark(url: url, atFavoriteIndex: index)
+        }
+        sidebarView.onReorderFavorite = { [weak self] nodeID, toIndex in
+            self?.state.reorderFavorite(nodeID: nodeID, toIndex: toIndex)
+        }
+        sidebarView.onSetSectionCollapsed = { [weak self] sectionID, collapsed in
+            self?.state.setSidebarSectionCollapsed(id: sectionID, collapsed: collapsed)
+        }
         sidebarView.onToggleBookmarkStar = { [weak self] id in self?.state.toggleBookmarkStar(id: id) }
         sidebarView.onSelectHoverPreviewItem = { [weak self] url, isDirectory in
             guard let self else { return }
