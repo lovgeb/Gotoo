@@ -5748,6 +5748,564 @@ struct CloudAndDrivesTests {
         #expect(summary.succeededCount == 10)
         #expect(summary.lastError?.message == "Failed item-9")
     }
+
+    // MARK: - Pan123 Bounded Concurrent Slice Uploads & Offloaded I/O
+
+    @Test("Pan123Client.uploadFile offloads file hashing and slice reads onto BlockingIOExecutor")
+    func pan123UploadOffloadsFileHashAndSliceReadsToBlockingIOExecutor() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("offload-slices.bin")
+        let payload = Data((0..<3500).map { UInt8($0 & 0xFF) })
+        try payload.write(to: fileURL)
+
+        let hashExecutorChecks = LockedBox<[Bool]>([])
+        let sliceExecutorChecks = LockedBox<[Int: Bool]>([:])
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0),
+            maxConcurrentSlices: 3,
+            onFileHashForTesting: {
+                hashExecutorChecks.withLock { $0.append(BlockingIOExecutor.isRunningOnExecutorForTesting) }
+            },
+            onSliceReadForTesting: { sliceNo in
+                sliceExecutorChecks.withLock { $0[sliceNo] = BlockingIOExecutor.isRunningOnExecutorForTesting }
+            }
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 Offload",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveToken(
+            CloudOAuthToken(accessToken: "offload-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            switch url.path {
+            case "/upload/v2/file/create":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": [
+                            "reuse": false,
+                            "preuploadID": "pre-offload",
+                            "sliceSize": 1000,
+                            "servers": ["https://upload-node.123pan.com"],
+                        ],
+                    ]
+                )
+            case "/upload/v2/file/upload_complete":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["completed": true, "fileID": 4101],
+                    ]
+                )
+            default:
+                return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+            }
+        }
+        transport.uploadHandler = { request, _, _, _, _ in
+            MockCloudTransport.jsonResult(url: request.url!, object: ["code": 0, "message": "ok"])
+        }
+
+        let result = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
+        guard case .success(let entry) = result else {
+            Issue.record("Expected offloaded 123Pan upload to succeed")
+            return
+        }
+        #expect(entry.remoteID == "4101")
+        #expect(hashExecutorChecks.current == [true])
+        let sliceMap = sliceExecutorChecks.current
+        #expect(sliceMap.count == 4)
+        let allSlicesOnExecutor = (1...4).allSatisfy { sliceMap[$0] == true }
+        #expect(allSlicesOnExecutor)
+    }
+
+    @Test("Pan123Client.uploadFile reuses resolved OAuth token across multi-slice uploads with at most 1 Keychain lookup")
+    func pan123UploadReusesResolvedTokenAcrossSlices() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("token-reuse.bin")
+        try Data((0..<6000).map { UInt8($0 & 0xFF) }).write(to: fileURL)
+
+        let transport = MockCloudTransport()
+        let countingSecrets = CountingCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: countingSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0),
+            maxConcurrentSlices: 3
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 Token Reuse",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveToken(
+            CloudOAuthToken(accessToken: "reused-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+        countingSecrets.resetCounts()
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            switch url.path {
+            case "/upload/v2/file/create":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": [
+                            "reuse": false,
+                            "preuploadID": "pre-reuse-tok",
+                            "sliceSize": 1000,
+                            "servers": ["https://upload-node.123pan.com"],
+                        ],
+                    ]
+                )
+            case "/upload/v2/file/upload_complete":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["completed": true, "fileID": 4102],
+                    ]
+                )
+            default:
+                return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+            }
+        }
+        let uploadedCount = LockedBox<Int>(0)
+        transport.uploadHandler = { request, _, _, _, _ in
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer reused-tok")
+            uploadedCount.withLock { $0 += 1 }
+            return MockCloudTransport.jsonResult(url: request.url!, object: ["code": 0, "message": "ok"])
+        }
+
+        let result = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
+        guard case .success(let entry) = result else {
+            Issue.record("Expected token-reusing 123Pan upload to succeed")
+            return
+        }
+        #expect(entry.remoteID == "4102")
+        #expect(uploadedCount.current == 6)
+        let tokenKey = Pan123Client.tokenSecretKey(accountID: account.id)
+        #expect(countingSecrets.loadCount(forKey: tokenKey) == 1)
+    }
+
+    @Test("Benchmark: Pan123Client bounded concurrent slice uploads outperform serial baseline with bounded concurrency")
+    func benchmarkPan123ConcurrentSliceUploadsVsSerialBaseline() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("bench-6-slices.bin")
+        try Data((0..<6000).map { UInt8($0 & 0xFF) }).write(to: fileURL)
+
+        let perSliceDelay: Duration = .milliseconds(50)
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 Bench Slices",
+            customBaseURL: "https://pan123.mock.test"
+        )
+
+        func runBenchmark(maxConcurrentSlices: Int) async throws -> (elapsed: TimeInterval, peakConcurrency: Int, sliceCount: Int) {
+            let transport = MockCloudTransport()
+            let secrets = InMemoryCloudSecretStore()
+            let client = Pan123Client(
+                transport: transport,
+                secretStore: secrets,
+                retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0),
+                maxConcurrentSlices: maxConcurrentSlices
+            )
+            client.saveToken(
+                CloudOAuthToken(accessToken: "bench-tok", expiresAt: Date().addingTimeInterval(3600)),
+                accountID: account.id
+            )
+            transport.sendHandler = { request, _ in
+                let url = request.url!
+                switch url.path {
+                case "/upload/v2/file/create":
+                    return try MockCloudTransport.jsonResponse(
+                        url: url,
+                        object: [
+                            "code": 0,
+                            "message": "ok",
+                            "data": [
+                                "reuse": false,
+                                "preuploadID": "pre-bench-\(maxConcurrentSlices)",
+                                "sliceSize": 1000,
+                                "servers": ["https://upload-node.123pan.com"],
+                            ],
+                        ]
+                    )
+                case "/upload/v2/file/upload_complete":
+                    return try MockCloudTransport.jsonResponse(
+                        url: url,
+                        object: [
+                            "code": 0,
+                            "message": "ok",
+                            "data": ["completed": true, "fileID": 4103],
+                        ]
+                    )
+                default:
+                    return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+                }
+            }
+
+            let inFlight = LockedBox<Int>(0)
+            let peak = LockedBox<Int>(0)
+            let count = LockedBox<Int>(0)
+            transport.uploadHandler = { request, _, _, _, _ in
+                let active = inFlight.withLock { v -> Int in
+                    v += 1
+                    return v
+                }
+                peak.withLock { p in
+                    if active > p { p = active }
+                }
+                defer { inFlight.withLock { $0 -= 1 } }
+                try? await Task.sleep(for: perSliceDelay)
+                count.withLock { $0 += 1 }
+                return MockCloudTransport.jsonResult(url: request.url!, object: ["code": 0, "message": "ok"])
+            }
+
+            let start = Date()
+            let res = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
+            let elapsed = Date().timeIntervalSince(start)
+            guard case .success = res else {
+                Issue.record("Expected benchmark upload with maxConcurrentSlices=\(maxConcurrentSlices) to succeed")
+                return (elapsed, peak.current, count.current)
+            }
+            return (elapsed, peak.current, count.current)
+        }
+
+        let serial = try await runBenchmark(maxConcurrentSlices: 1)
+        let concurrent = try await runBenchmark(maxConcurrentSlices: Pan123Client.defaultMaxConcurrentSlices)
+
+        #expect(serial.sliceCount == 6)
+        #expect(serial.peakConcurrency == 1)
+        #expect(concurrent.sliceCount == 6)
+        #expect(concurrent.peakConcurrency >= 2)
+        #expect(concurrent.peakConcurrency <= Pan123Client.defaultMaxConcurrentSlices)
+        #expect(concurrent.elapsed < serial.elapsed * 0.7)
+    }
+
+    @MainActor
+    @Test("Pan123Client concurrent upload reports monotonic progress and TaskQueue pause/resume/cancel applies to all active slice tasks")
+    func pan123ConcurrentUploadMonotonicProgressAndMultiTaskPauseResumeCancel() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Concurrent slice progress aggregation stays strictly monotonic and <= 0.99 before upload_complete
+        let fileSize: Int64 = 6000
+        let fileURL = dir.appendingPathComponent("monotonic-pan123.bin")
+        try Data((0..<Int(fileSize)).map { UInt8($0 & 0xFF) }).write(to: fileURL)
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0),
+            maxConcurrentSlices: 3
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 Monotonic",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveToken(
+            CloudOAuthToken(accessToken: "mono-p-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let completeReached = LockedBox<Bool>(false)
+        let preCompleteRatios = LockedBox<[Double]>([])
+        let progressSamples = LockedBox<[(Double, Int64, Int64)]>([])
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            switch url.path {
+            case "/upload/v2/file/create":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": [
+                            "reuse": false,
+                            "preuploadID": "pre-mono-p",
+                            "sliceSize": 1000,
+                            "servers": ["https://upload-node.123pan.com"],
+                        ],
+                    ]
+                )
+            case "/upload/v2/file/upload_complete":
+                completeReached.withLock { $0 = true }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["completed": true, "fileID": 4104],
+                    ]
+                )
+            default:
+                return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+            }
+        }
+        transport.uploadHandler = { request, bodyData, _, index, onProgress in
+            let len = Int64(bodyData?.count ?? 1000)
+            for fraction in [0.25, 0.5, 0.75, 1.0] {
+                onProgress(fraction, Int64(Double(len) * fraction), len)
+                try? await Task.sleep(for: .milliseconds(index % 2 == 0 ? 5 : 8))
+            }
+            return MockCloudTransport.jsonResult(url: request.url!, object: ["code": 0, "message": "ok"])
+        }
+
+        let res = await client.uploadFile(
+            account: account,
+            localURL: fileURL,
+            parentFolderID: "0",
+            onProgress: { ratio, completed, total in
+                progressSamples.withLock { $0.append((ratio, completed, total)) }
+                if !completeReached.current {
+                    preCompleteRatios.withLock { $0.append(ratio) }
+                }
+            }
+        )
+        guard case .success = res else {
+            Issue.record("Expected concurrent monotonic 123Pan upload to succeed")
+            return
+        }
+        let samples = progressSamples.current
+        #expect(samples.count >= 6)
+        for idx in 1..<samples.count {
+            #expect(samples[idx].0 >= samples[idx - 1].0)
+            #expect(samples[idx].1 >= samples[idx - 1].1)
+            #expect(samples[idx].2 == fileSize)
+        }
+        let allPreCompleteClamped = preCompleteRatios.current.allSatisfy { $0 <= 0.99 }
+        #expect(allPreCompleteClamped)
+        #expect(samples.last?.0 == 1.0)
+        #expect(samples.last?.1 == fileSize)
+
+        // 2. TaskQueue.TaskItem pause/resume/cancel applies to all concurrent URLSessionTasks via LockedActiveSessionTaskBox
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CancelHookMockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let taskItem = TaskQueue.TaskItem(kind: .upload, title: "Multi-slice Pan123 Upload")
+        let onTaskCreated = CloudDriveService.makeTaskCancelBridge(for: taskItem)
+
+        let t1 = session.dataTask(with: URL(string: "https://upload-node.123pan.com/upload/v2/file/slice?n=1")!)
+        let t2 = session.dataTask(with: URL(string: "https://upload-node.123pan.com/upload/v2/file/slice?n=2")!)
+        let t3 = session.dataTask(with: URL(string: "https://upload-node.123pan.com/upload/v2/file/slice?n=3")!)
+        let activeTasks = [t1, t2, t3]
+        for task in activeTasks {
+            task.resume()
+            onTaskCreated(task)
+        }
+
+        taskItem.pause()
+        let allSuspended = activeTasks.allSatisfy { $0.state == .suspended }
+        #expect(allSuspended)
+
+        taskItem.resume()
+        let allRunning = activeTasks.allSatisfy { $0.state == .running }
+        #expect(allRunning)
+
+        taskItem.cancel()
+        let allCancelled = activeTasks.allSatisfy { $0.state == .canceling || $0.state == .completed }
+        #expect(allCancelled)
+
+        let lateTask = session.dataTask(with: URL(string: "https://upload-node.123pan.com/upload/v2/file/slice?n=4")!)
+        lateTask.resume()
+        onTaskCreated(lateTask)
+        let lateCancelled = lateTask.state == .canceling || lateTask.state == .completed
+        #expect(lateCancelled)
+    }
+
+    @Test("Pan123Client coalesces concurrent slice HTTP 401 responses into a single token refresh and retries cleanly")
+    func pan123ConcurrentSlice401TriggersSingleFlightRefresh() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("slice-401-refresh.bin")
+        try Data((0..<6000).map { UInt8($0 & 0xFF) }).write(to: fileURL)
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 2, baseDelay: 0),
+            maxConcurrentSlices: 3
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 Slice 401",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveCredentials(clientID: "cid-slice", clientSecret: "csec-slice", accountID: account.id)
+        client.saveToken(
+            CloudOAuthToken(accessToken: "stale-slice-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let refreshCalls = LockedBox<Int>(0)
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            switch url.path {
+            case "/upload/v2/file/create":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": [
+                            "reuse": false,
+                            "preuploadID": "pre-401",
+                            "sliceSize": 1000,
+                            "servers": ["https://upload-node.123pan.com"],
+                        ],
+                    ]
+                )
+            case "/api/v1/access_token":
+                try? await Task.sleep(for: .milliseconds(30))
+                let n = refreshCalls.withLock { v -> Int in
+                    v += 1
+                    return v
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["accessToken": "fresh-slice-tok-\(n)", "expiredAt": "2030-01-01T00:00:00Z"],
+                    ]
+                )
+            case "/upload/v2/file/upload_complete":
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fresh-slice-tok-1")
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["completed": true, "fileID": 4105],
+                    ]
+                )
+            default:
+                return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+            }
+        }
+
+        let succeededSlices = LockedBox<Int>(0)
+        transport.uploadHandler = { request, _, _, _, _ in
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if auth == "Bearer stale-slice-tok" {
+                try? await Task.sleep(for: .milliseconds(20))
+                return MockCloudTransport.jsonResult(
+                    url: request.url!,
+                    statusCode: 401,
+                    object: ["code": 401, "message": "token expired"]
+                )
+            }
+            #expect(auth == "Bearer fresh-slice-tok-1")
+            succeededSlices.withLock { $0 += 1 }
+            return MockCloudTransport.jsonResult(url: request.url!, object: ["code": 0, "message": "ok"])
+        }
+
+        let res = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
+        guard case .success(let entry) = res else {
+            Issue.record("Expected 123Pan upload to recover from concurrent slice 401s")
+            return
+        }
+        #expect(entry.remoteID == "4105")
+        #expect(refreshCalls.current == 1)
+        #expect(succeededSlices.current == 6)
+        #expect(client.loadToken(accountID: account.id)?.accessToken == "fresh-slice-tok-1")
+    }
+
+    @Test("Pan123Client.buildSliceMultipartBody produces byte-identical multipart payload with exact length")
+    func pan123BuildSliceMultipartBodyByteIdentityAndExactSize() {
+        let boundary = "Gotoo123Boundary-Test-1234"
+        let preuploadID = "preupload-abc"
+        let sliceNo = 3
+        let sliceMD5 = "d41d8cd98f00b204e9800998ecf8427e"
+        let sliceData = Data([0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF, 0x41, 0x42])
+
+        let actual = Pan123Client.buildSliceMultipartBody(
+            boundary: boundary,
+            preuploadID: preuploadID,
+            sliceNo: sliceNo,
+            sliceMD5: sliceMD5,
+            sliceData: sliceData
+        )
+
+        var expected = Data()
+        expected.append(Data("--\(boundary)\r\n".utf8))
+        expected.append(Data("Content-Disposition: form-data; name=\"preuploadID\"\r\n\r\n".utf8))
+        expected.append(Data("\(preuploadID)\r\n".utf8))
+        expected.append(Data("--\(boundary)\r\n".utf8))
+        expected.append(Data("Content-Disposition: form-data; name=\"sliceNo\"\r\n\r\n".utf8))
+        expected.append(Data("\(sliceNo)\r\n".utf8))
+        expected.append(Data("--\(boundary)\r\n".utf8))
+        expected.append(Data("Content-Disposition: form-data; name=\"sliceMD5\"\r\n\r\n".utf8))
+        expected.append(Data("\(sliceMD5)\r\n".utf8))
+        expected.append(Data("--\(boundary)\r\n".utf8))
+        expected.append(Data("Content-Disposition: form-data; name=\"slice\"; filename=\"slice\"\r\n".utf8))
+        expected.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        expected.append(sliceData)
+        expected.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        #expect(actual == expected)
+        #expect(actual.count == expected.count)
+    }
+}
+
+private final class CountingCloudSecretStore: CloudSecretStore, Sendable {
+    private let backing = InMemoryCloudSecretStore()
+    private let loadCounts = LockedBox<[String: Int]>([:])
+
+    @discardableResult
+    func saveSecret(_ value: String, key: String) -> Bool {
+        backing.saveSecret(value, key: key)
+    }
+
+    func loadSecret(key: String) -> String? {
+        loadCounts.withLock { $0[key, default: 0] += 1 }
+        return backing.loadSecret(key: key)
+    }
+
+    func deleteSecret(key: String) {
+        backing.deleteSecret(key: key)
+    }
+
+    func loadCount(forKey key: String) -> Int {
+        loadCounts.current[key, default: 0]
+    }
+
+    func resetCounts() {
+        loadCounts.withLock { $0.removeAll() }
+    }
 }
 
 private final class SharedTransferMockURLProtocol: URLProtocol, @unchecked Sendable {

@@ -1746,7 +1746,7 @@ public final class CloudDriveService {
         }
     }
 
-    private nonisolated static func makeTaskCancelBridge(for taskItem: TaskQueue.TaskItem) -> @Sendable (URLSessionTask) -> Void {
+    internal nonisolated static func makeTaskCancelBridge(for taskItem: TaskQueue.TaskItem) -> @Sendable (URLSessionTask) -> Void {
         let box = LockedActiveSessionTaskBox()
         let baseCancelHook = taskItem.cancelHook
         taskItem.cancelHook = {
@@ -2062,18 +2062,31 @@ private final class LockedCancelFlag: Sendable {
     }
 }
 
-private final class LockedActiveSessionTaskBox: Sendable {
+internal final class LockedActiveSessionTaskBox: Sendable {
+    private struct WeakTaskBox: @unchecked Sendable {
+        weak var task: URLSessionTask?
+    }
+
     private struct State: Sendable {
-        weak var currentTask: URLSessionTask?
+        var tasks: [ObjectIdentifier: WeakTaskBox] = [:]
         var cancelled = false
         var paused = false
+
+        mutating func pruneReleasedTasks() {
+            tasks = tasks.filter { $0.value.task != nil }
+        }
+
+        func liveTasks() -> [URLSessionTask] {
+            tasks.values.compactMap(\.task)
+        }
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     func set(_ task: URLSessionTask) {
         let (shouldCancel, shouldSuspend) = state.withLock { state -> (Bool, Bool) in
-            state.currentTask = task
+            state.pruneReleasedTasks()
+            state.tasks[ObjectIdentifier(task)] = WeakTaskBox(task: task)
             return (state.cancelled, state.paused)
         }
         if shouldCancel {
@@ -2084,30 +2097,41 @@ private final class LockedActiveSessionTaskBox: Sendable {
     }
 
     func suspend() {
-        let task = state.withLock { state -> URLSessionTask? in
+        let tasks = state.withLock { state -> [URLSessionTask] in
+            state.pruneReleasedTasks()
             if !state.cancelled {
                 state.paused = true
             }
-            return state.currentTask
+            return state.liveTasks()
         }
-        task?.suspend()
+        for task in tasks {
+            task.suspend()
+        }
     }
 
     func resume() {
-        let task = state.withLock { state -> URLSessionTask? in
+        let tasks = state.withLock { state -> [URLSessionTask] in
+            state.pruneReleasedTasks()
             state.paused = false
-            return state.cancelled ? nil : state.currentTask
+            return state.cancelled ? [] : state.liveTasks()
         }
-        task?.resume()
+        for task in tasks {
+            task.resume()
+        }
     }
 
     func cancel() {
-        let task = state.withLock { state -> URLSessionTask? in
+        let tasks = state.withLock { state -> [URLSessionTask] in
+            state.pruneReleasedTasks()
             state.cancelled = true
             state.paused = false
-            return state.currentTask
+            let active = state.liveTasks()
+            state.tasks.removeAll()
+            return active
         }
-        task?.cancel()
+        for task in tasks {
+            task.cancel()
+        }
     }
 }
 
