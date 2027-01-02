@@ -709,12 +709,13 @@ public final class OneDriveClient: Sendable {
         }
     }
 
-    private func uploadResumableSession(
+    func uploadResumableSession(
         account: CloudDriveAccount,
         localURL: URL,
         fileSize: Int64,
         parentFolderID: String,
         targetName: String,
+        chunkSize: Int = OneDriveClient.defaultChunkSize,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async throws -> Result<FileEntry, FileOpError> {
@@ -755,8 +756,7 @@ public final class OneDriveClient: Sendable {
         var lastResponseData = Data()
         while offset < fileSize {
             try Task.checkCancellation()
-            let chunk = handle.readData(ofLength: Self.defaultChunkSize)
-            if chunk.isEmpty { break }
+            guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
             let endByte = offset + Int64(chunk.count) - 1
             var putReq = URLRequest(url: uploadURL)
             putReq.httpMethod = "PUT"
