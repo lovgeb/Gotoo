@@ -1,11 +1,82 @@
 import CryptoKit
+import Darwin
 import Foundation
 import os
 
 public enum FileDiffService {
 
+    public enum LineEnding: String, Equatable, Sendable {
+        case lf = "\n"
+        case crlf = "\r\n"
+        case cr = "\r"
+    }
+
+    public struct TextFileFormat: Equatable, Sendable {
+        public let lineEnding: LineEnding
+        public let hasTrailingNewline: Bool
+
+        public init(
+            lineEnding: LineEnding = .lf,
+            hasTrailingNewline: Bool = true
+        ) {
+            self.lineEnding = lineEnding
+            self.hasTrailingNewline = hasTrailingNewline
+        }
+    }
+
+    public enum MergeDirection: Equatable, Sendable {
+        case leftToRight
+        case rightToLeft
+    }
+
+    public enum SaveError: Error, Equatable, Sendable, LocalizedError {
+        case externalModificationDetected(currentModificationDate: Date?)
+        case readOnlyFile
+        case encodingFailed
+        case writeFailed(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .externalModificationDetected:
+                return GotooL10n.text(
+                    "fileDiff.error.externalModification",
+                    defaultValue: "The file was modified on disk by another application."
+                )
+            case .readOnlyFile:
+                return GotooL10n.text(
+                    "fileDiff.error.readOnly",
+                    defaultValue: "This file is read-only and cannot be saved."
+                )
+            case .encodingFailed:
+                return GotooL10n.text(
+                    "fileDiff.error.encodingFailed",
+                    defaultValue: "Unable to encode text as UTF-8."
+                )
+            case .writeFailed(let detail):
+                return detail
+            }
+        }
+    }
+
+    public struct SavedFileInfo: Equatable, Sendable {
+        public let fileSizeBytes: Int64
+        public let modificationDate: Date?
+        public let posixPermissions: UInt16
+
+        public init(
+            fileSizeBytes: Int64,
+            modificationDate: Date?,
+            posixPermissions: UInt16
+        ) {
+            self.fileSizeBytes = fileSizeBytes
+            self.modificationDate = modificationDate
+            self.posixPermissions = posixPermissions
+        }
+    }
+
     public struct Options: Equatable, Sendable {
         public var ignoreWhitespace: Bool
+        public var ignoreCase: Bool
         public var maxTextFileBytes: Int
         public var maxLineCount: Int
         public var binaryProbeBytes: Int
@@ -15,6 +86,7 @@ public enum FileDiffService {
 
         public init(
             ignoreWhitespace: Bool = false,
+            ignoreCase: Bool = false,
             maxTextFileBytes: Int = 2 * 1024 * 1024,
             maxLineCount: Int = 20_000,
             binaryProbeBytes: Int = 8 * 1024,
@@ -23,6 +95,7 @@ public enum FileDiffService {
             computeTextSHA256: Bool = false
         ) {
             self.ignoreWhitespace = ignoreWhitespace
+            self.ignoreCase = ignoreCase
             self.maxTextFileBytes = maxTextFileBytes
             self.maxLineCount = maxLineCount
             self.binaryProbeBytes = binaryProbeBytes
@@ -38,19 +111,28 @@ public enum FileDiffService {
         public let fileSizeBytes: Int64
         public let modificationDate: Date?
         public let sha256: String
+        public let isReadOnly: Bool
+        public let posixPermissions: UInt16?
+        public let textFormat: TextFileFormat
 
         public init(
             url: URL,
             fileName: String? = nil,
             fileSizeBytes: Int64,
             modificationDate: Date? = nil,
-            sha256: String = ""
+            sha256: String = "",
+            isReadOnly: Bool = false,
+            posixPermissions: UInt16? = nil,
+            textFormat: TextFileFormat = TextFileFormat()
         ) {
             self.url = url
             self.fileName = fileName ?? url.lastPathComponent
             self.fileSizeBytes = fileSizeBytes
             self.modificationDate = modificationDate
             self.sha256 = sha256
+            self.isReadOnly = isReadOnly
+            self.posixPermissions = posixPermissions
+            self.textFormat = textFormat
         }
     }
 
@@ -147,6 +229,8 @@ public enum FileDiffService {
         public let index: Int
         public let sideBySideRowRange: Range<Int>
         public let unifiedRowRange: Range<Int>
+        public let leftLineRange: Range<Int>
+        public let rightLineRange: Range<Int>
         public let addedCount: Int
         public let removedCount: Int
 
@@ -154,12 +238,16 @@ public enum FileDiffService {
             index: Int,
             sideBySideRowRange: Range<Int>,
             unifiedRowRange: Range<Int>,
+            leftLineRange: Range<Int> = 0..<0,
+            rightLineRange: Range<Int> = 0..<0,
             addedCount: Int,
             removedCount: Int
         ) {
             self.index = index
             self.sideBySideRowRange = sideBySideRowRange
             self.unifiedRowRange = unifiedRowRange
+            self.leftLineRange = leftLineRange
+            self.rightLineRange = rightLineRange
             self.addedCount = addedCount
             self.removedCount = removedCount
         }
@@ -191,6 +279,7 @@ public enum FileDiffService {
         public let left: FileMetadata
         public let right: FileMetadata
         public let ignoreWhitespace: Bool
+        public let ignoreCase: Bool
         public let sideBySideRows: [SideBySideRow]
         public let unifiedRows: [UnifiedDiffRow]
         public let hunks: [DiffHunk]
@@ -204,6 +293,7 @@ public enum FileDiffService {
             left: FileMetadata,
             right: FileMetadata,
             ignoreWhitespace: Bool,
+            ignoreCase: Bool = false,
             sideBySideRows: [SideBySideRow],
             unifiedRows: [UnifiedDiffRow],
             hunks: [DiffHunk],
@@ -212,6 +302,7 @@ public enum FileDiffService {
             self.left = left
             self.right = right
             self.ignoreWhitespace = ignoreWhitespace
+            self.ignoreCase = ignoreCase
             self.sideBySideRows = sideBySideRows
             self.unifiedRows = unifiedRows
             self.hunks = hunks
@@ -380,19 +471,27 @@ public enum FileDiffService {
             rightSHA = ""
         }
 
+        let leftFormat = detectTextFormat(leftText)
+        let rightFormat = detectTextFormat(rightText)
         let leftMetadata = FileMetadata(
             url: leftURL,
             fileName: leftURL.lastPathComponent,
             fileSizeBytes: Int64(leftData.count),
             modificationDate: leftInfo.modificationDate,
-            sha256: leftSHA
+            sha256: leftSHA,
+            isReadOnly: leftInfo.isReadOnly,
+            posixPermissions: leftInfo.posixPermissions,
+            textFormat: leftFormat
         )
         let rightMetadata = FileMetadata(
             url: rightURL,
             fileName: rightURL.lastPathComponent,
             fileSizeBytes: Int64(rightData.count),
             modificationDate: rightInfo.modificationDate,
-            sha256: rightSHA
+            sha256: rightSHA,
+            isReadOnly: rightInfo.isReadOnly,
+            posixPermissions: rightInfo.posixPermissions,
+            textFormat: rightFormat
         )
 
         let document = try computeTextDiff(
@@ -440,6 +539,146 @@ public enum FileDiffService {
             rightMetadata: rightMetadata,
             options: options,
             checkCancellation: { try checkCancelled(isCancelled) }
+        )
+    }
+
+    public static func detectTextFormat(_ text: String) -> TextFileFormat {
+        guard !text.isEmpty else {
+            return TextFileFormat(lineEnding: .lf, hasTrailingNewline: false)
+        }
+        var detectedEnding: LineEnding = .lf
+        for ch in text {
+            if ch == "\r\n" {
+                detectedEnding = .crlf
+                break
+            } else if ch == "\n" {
+                detectedEnding = .lf
+                break
+            } else if ch == "\r" {
+                detectedEnding = .cr
+                break
+            }
+        }
+        let lastByte = text.utf8.last
+        let hasTrailing = (lastByte == 0x0A || lastByte == 0x0D)
+        return TextFileFormat(lineEnding: detectedEnding, hasTrailingNewline: hasTrailing)
+    }
+
+    public static func joinLines(_ lines: [String], format: TextFileFormat = TextFileFormat()) -> String {
+        guard !lines.isEmpty else { return "" }
+        let joined = lines.joined(separator: format.lineEnding.rawValue)
+        if format.hasTrailingNewline {
+            return joined + format.lineEnding.rawValue
+        }
+        return joined
+    }
+
+    public static func applyHunk(
+        _ hunk: DiffHunk,
+        direction: MergeDirection,
+        leftLines: [String],
+        rightLines: [String]
+    ) -> (leftLines: [String], rightLines: [String]) {
+        let clampedLeftLower = max(0, min(hunk.leftLineRange.lowerBound, leftLines.count))
+        let clampedLeftUpper = max(clampedLeftLower, min(hunk.leftLineRange.upperBound, leftLines.count))
+        let clampedRightLower = max(0, min(hunk.rightLineRange.lowerBound, rightLines.count))
+        let clampedRightUpper = max(clampedRightLower, min(hunk.rightLineRange.upperBound, rightLines.count))
+
+        let leftRange = clampedLeftLower..<clampedLeftUpper
+        let rightRange = clampedRightLower..<clampedRightUpper
+
+        switch direction {
+        case .leftToRight:
+            var updatedRight = rightLines
+            updatedRight.replaceSubrange(rightRange, with: leftLines[leftRange])
+            return (leftLines, updatedRight)
+        case .rightToLeft:
+            var updatedLeft = leftLines
+            updatedLeft.replaceSubrange(leftRange, with: rightLines[rightRange])
+            return (updatedLeft, rightLines)
+        }
+    }
+
+    public static func replaceLine(
+        at lineIndex: Int,
+        with newText: String,
+        in lines: [String]
+    ) -> [String] {
+        guard lines.indices.contains(lineIndex) else { return lines }
+        let sanitized =
+            newText
+            .replacingOccurrences(of: "\r\n", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        var updated = lines
+        updated[lineIndex] = sanitized
+        return updated
+    }
+
+    public static func extractLines(from document: TextDiffDocument) -> (leftLines: [String], rightLines: [String]) {
+        var leftLines: [String] = []
+        var rightLines: [String] = []
+        leftLines.reserveCapacity(document.sideBySideRows.count)
+        rightLines.reserveCapacity(document.sideBySideRows.count)
+        for row in document.sideBySideRows {
+            if let leftText = row.leftText {
+                leftLines.append(leftText)
+            }
+            if let rightText = row.rightText {
+                rightLines.append(rightText)
+            }
+        }
+        return (leftLines, rightLines)
+    }
+
+    @discardableResult
+    public static func saveLines(
+        _ lines: [String],
+        format: TextFileFormat,
+        to url: URL,
+        expectedModificationDate: Date?,
+        permissions: UInt16? = nil,
+        forceOverwrite: Bool = false
+    ) throws -> SavedFileInfo {
+        let fm = FileManager.default
+        guard fm.isWritableFile(atPath: url.path) else {
+            throw SaveError.readOnlyFile
+        }
+
+        let currentAttrs = try? fm.attributesOfItem(atPath: url.path)
+        if !forceOverwrite,
+            let expectedModificationDate,
+            let currentDate = currentAttrs?[.modificationDate] as? Date,
+            abs(currentDate.timeIntervalSince(expectedModificationDate)) > 0.5
+        {
+            throw SaveError.externalModificationDetected(currentModificationDate: currentDate)
+        }
+
+        let diskPermissions = (currentAttrs?[.posixPermissions] as? NSNumber)?.uint16Value
+        let resolvedPermissions = permissions ?? diskPermissions ?? 0o644
+
+        let serialized = joinLines(lines, format: format)
+        guard let data = serialized.data(using: .utf8) else {
+            throw SaveError.encodingFailed
+        }
+
+        do {
+            try POSIXRegularFileIO.atomicWriteRegularFile(
+                data: data,
+                to: url,
+                permissions: mode_t(resolvedPermissions),
+                tempFilePrefix: ".gotoo-diff-save-"
+            )
+        } catch {
+            throw SaveError.writeFailed(error.localizedDescription)
+        }
+
+        let updatedAttrs = try? fm.attributesOfItem(atPath: url.path)
+        let updatedDate = updatedAttrs?[.modificationDate] as? Date
+        return SavedFileInfo(
+            fileSizeBytes: Int64(data.count),
+            modificationDate: updatedDate,
+            posixPermissions: resolvedPermissions
         )
     }
 
@@ -494,16 +733,28 @@ public enum FileDiffService {
     internal static func computeIntraLineSpans(
         left: String,
         right: String,
-        maxLength: Int = 1_000
+        maxLength: Int = 1_000,
+        ignoreCase: Bool = false
     ) -> (left: [IntraLineSpan], right: [IntraLineSpan]) {
-        guard left != right else { return ([], []) }
+        if ignoreCase {
+            guard left.lowercased() != right.lowercased() else { return ([], []) }
+        } else {
+            guard left != right else { return ([], []) }
+        }
         let leftChars = Array(left)
         let rightChars = Array(right)
         guard leftChars.count <= maxLength && rightChars.count <= maxLength else {
             return ([], [])
         }
 
-        let diff = rightChars.difference(from: leftChars)
+        let diff: CollectionDifference<Character>
+        if ignoreCase {
+            diff = rightChars.difference(from: leftChars) { lhs, rhs in
+                lhs.lowercased() == rhs.lowercased()
+            }
+        } else {
+            diff = rightChars.difference(from: leftChars)
+        }
         var removedCharIndices: [Int] = []
         var insertedCharIndices: [Int] = []
         for change in diff {
@@ -548,6 +799,15 @@ public enum FileDiffService {
         return spans
     }
 
+    private static func comparisonKey(
+        for line: String,
+        ignoreWhitespace: Bool,
+        ignoreCase: Bool
+    ) -> String {
+        let wsNormalized = ignoreWhitespace ? normalizeWhitespaceKey(line) : line
+        return ignoreCase ? wsNormalized.lowercased() : wsNormalized
+    }
+
     private static func computeTextDiffImpl(
         leftLines: [String],
         rightLines: [String],
@@ -560,14 +820,20 @@ public enum FileDiffService {
 
         let leftKeys: [String]
         let rightKeys: [String]
-        if options.ignoreWhitespace {
+        if options.ignoreWhitespace || options.ignoreCase {
             var normalizedLeft: [String] = []
             normalizedLeft.reserveCapacity(leftLines.count)
             for (index, line) in leftLines.enumerated() {
                 if index & 0xFF == 0 {
                     try checkCancellation()
                 }
-                normalizedLeft.append(normalizeWhitespaceKey(line))
+                normalizedLeft.append(
+                    comparisonKey(
+                        for: line,
+                        ignoreWhitespace: options.ignoreWhitespace,
+                        ignoreCase: options.ignoreCase
+                    )
+                )
             }
             leftKeys = normalizedLeft
 
@@ -577,7 +843,13 @@ public enum FileDiffService {
                 if index & 0xFF == 0 {
                     try checkCancellation()
                 }
-                normalizedRight.append(normalizeWhitespaceKey(line))
+                normalizedRight.append(
+                    comparisonKey(
+                        for: line,
+                        ignoreWhitespace: options.ignoreWhitespace,
+                        ignoreCase: options.ignoreCase
+                    )
+                )
             }
             rightKeys = normalizedRight
         } else {
@@ -698,6 +970,8 @@ public enum FileDiffService {
         var unchangedLines = 0
 
         var idx = 0
+        var nextLeftLine = 0
+        var nextRightLine = 0
         while idx < ops.count {
             if idx & 0xFF == 0 {
                 try checkCancellation()
@@ -726,9 +1000,13 @@ public enum FileDiffService {
                     )
                 )
                 unchangedLines += 1
+                nextLeftLine = leftIndex + 1
+                nextRightLine = rightIndex + 1
                 idx += 1
 
             case .removed, .inserted:
+                let hunkLeftStartFallback = nextLeftLine
+                let hunkRightStartFallback = nextRightLine
                 var blockRemoved: [Int] = []
                 var blockInserted: [Int] = []
                 while idx < ops.count {
@@ -738,9 +1016,11 @@ public enum FileDiffService {
                     switch ops[idx] {
                     case .removed(let leftIndex):
                         blockRemoved.append(leftIndex)
+                        nextLeftLine = leftIndex + 1
                         idx += 1
                     case .inserted(let rightIndex):
                         blockInserted.append(rightIndex)
+                        nextRightLine = rightIndex + 1
                         idx += 1
                     case .unchanged:
                         break
@@ -753,6 +1033,10 @@ public enum FileDiffService {
                 let hunkIndex = hunks.count
                 let sbsStart = sideBySideRows.count
                 let uniStart = unifiedRows.count
+                let leftRangeStart = blockRemoved.first ?? hunkLeftStartFallback
+                let leftRangeEnd = blockRemoved.last.map { $0 + 1 } ?? leftRangeStart
+                let rightRangeStart = blockInserted.first ?? hunkRightStartFallback
+                let rightRangeEnd = blockInserted.last.map { $0 + 1 } ?? rightRangeStart
 
                 let pairedCount = min(blockRemoved.count, blockInserted.count)
                 var pairedHighlights: [(left: [IntraLineSpan], right: [IntraLineSpan])] = []
@@ -765,7 +1049,8 @@ public enum FileDiffService {
                         let spans = computeIntraLineSpans(
                             left: leftLines[blockRemoved[pairIdx]],
                             right: rightLines[blockInserted[pairIdx]],
-                            maxLength: options.maxIntraLineLength
+                            maxLength: options.maxIntraLineLength,
+                            ignoreCase: options.ignoreCase
                         )
                         pairedHighlights.append(spans)
                     }
@@ -873,6 +1158,8 @@ public enum FileDiffService {
                         index: hunkIndex,
                         sideBySideRowRange: sbsStart..<sideBySideRows.count,
                         unifiedRowRange: uniStart..<unifiedRows.count,
+                        leftLineRange: leftRangeStart..<leftRangeEnd,
+                        rightLineRange: rightRangeStart..<rightRangeEnd,
                         addedCount: blockInserted.count,
                         removedCount: blockRemoved.count
                     )
@@ -892,6 +1179,7 @@ public enum FileDiffService {
             left: leftMetadata,
             right: rightMetadata,
             ignoreWhitespace: options.ignoreWhitespace,
+            ignoreCase: options.ignoreCase,
             sideBySideRows: sideBySideRows,
             unifiedRows: unifiedRows,
             hunks: hunks,
@@ -902,13 +1190,23 @@ public enum FileDiffService {
     private struct BasicFileInfo {
         let size: Int64
         let modificationDate: Date?
+        let isReadOnly: Bool
+        let posixPermissions: UInt16?
     }
 
     private static func readBasicFileInfo(at url: URL) throws -> BasicFileInfo {
-        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let fm = FileManager.default
+        let attrs = try fm.attributesOfItem(atPath: url.path)
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let modDate = attrs[.modificationDate] as? Date
-        return BasicFileInfo(size: size, modificationDate: modDate)
+        let isWritable = fm.isWritableFile(atPath: url.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.uint16Value
+        return BasicFileInfo(
+            size: size,
+            modificationDate: modDate,
+            isReadOnly: !isWritable,
+            posixPermissions: perms
+        )
     }
 
     private static func buildBinarySummaryFromData(

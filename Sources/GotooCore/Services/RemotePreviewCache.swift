@@ -79,6 +79,12 @@ public final class RemotePreviewCache: @unchecked Sendable {
         storage.cachedFileURL(for: key)
     }
 
+    public func cachedFileURLAsync(key: CacheKey) async -> URL? {
+        await BlockingIOExecutor.run {
+            self.cachedFileURL(key: key)
+        }
+    }
+
     public func allocateDestinationURL(
         for key: CacheKey,
         filename: String,
@@ -90,6 +96,16 @@ public final class RemotePreviewCache: @unchecked Sendable {
             .appendingPathComponent(sessionID.uuidString, isDirectory: true)
             .appendingPathComponent(key.stableDirectoryHash, isDirectory: true)
         return itemDir.appendingPathComponent(safeName, isDirectory: false)
+    }
+
+    public func prepareDestinationDirectoryAsync(for fileURL: URL) async {
+        let parentDir = fileURL.deletingLastPathComponent()
+        await BlockingIOExecutor.run {
+            try? FileManager.default.createDirectory(
+                at: parentDir,
+                withIntermediateDirectories: true
+            )
+        }
     }
 
     @discardableResult
@@ -104,10 +120,27 @@ public final class RemotePreviewCache: @unchecked Sendable {
         return stdURL
     }
 
+    @discardableResult
+    public func commitMaterializedFileAsync(
+        key: CacheKey,
+        fileURL: URL,
+        sessionID: UUID
+    ) async -> URL {
+        await BlockingIOExecutor.run {
+            self.commitMaterializedFile(key: key, fileURL: fileURL, sessionID: sessionID)
+        }
+    }
+
     public func cleanupPartialFile(at url: URL) {
         let stdURL = url.standardizedFileURL
         guard !storage.isPinned(fileURL: stdURL) else { return }
         storage.removeFile(at: stdURL)
+    }
+
+    public func cleanupPartialFileAsync(at url: URL) async {
+        await BlockingIOExecutor.run {
+            self.cleanupPartialFile(at: url)
+        }
     }
 
     public func pinForEditSession(fileURL: URL) {
@@ -128,5 +161,9 @@ public final class RemotePreviewCache: @unchecked Sendable {
 
     public func clearAll() {
         storage.clearAll()
+    }
+
+    internal func waitForPendingCleanups() {
+        storage.waitForPendingCleanups()
     }
 }

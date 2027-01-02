@@ -3046,12 +3046,13 @@ public enum MatchSelectMode: String, CaseIterable, Sendable {
 }
 
 @MainActor
-public final class MatchSelectWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+public final class MatchSelectWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public static let recentPatternsDefaultsKey = "Gotoo.MatchSelect.RecentPatterns"
     public static let maxRecentPatterns = 15
 
     public var onApplySelection: ((SearchQuery, MatchSelectMode) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var selectedMode: MatchSelectMode
     private let entries: [FileEntry]
     private let defaults: UserDefaults
@@ -3070,6 +3071,13 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
     private let cancelBtn: GotooPillButton
     private let okBtn: GotooPillButton
     private var secondaryLabels: [NSTextField] = []
+
+    internal var queryFieldForTesting: GotooCapsuleTextField { queryField }
+    internal var kindPopUpForTesting: GotooPopUpButton { kindPopUp }
+    internal var recentPopUpForTesting: GotooPopUpButton { recentPopUp }
+    internal var matchCountLabelForTesting: NSTextField { matchCountLabel }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
+    internal var okBtnForTesting: GotooPillButton { okBtn }
 
     private var formCardTopConstraint: NSLayoutConstraint?
     private var formCardBottomConstraint: NSLayoutConstraint?
@@ -3127,11 +3135,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             font: DesignTokens.fontSmall(11.5),
             alignment: .left
         )
-        self.matchCountLabel = NSTextField.gotooOpticallyCenteredLabel(
-            "",
-            font: DesignTokens.fontSmall(11),
-            alignment: .left
-        )
+        self.matchCountLabel = NSTextField(wrappingLabelWithString: "")
         self.cancelBtn = GotooPillButton(
             title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
             style: .neutral
@@ -3150,10 +3154,11 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         win.title = initialMode.windowTitle
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
         buildUI()
-        reloadRecentPatterns()
+        reloadRecentPatterns(rebuildLoop: false)
         updateModeUI()
-        updateLiveMatchCount()
+        updateLiveMatchCount(announce: false)
         registerForThemeUpdates()
         applyTheme()
         rebuildKeyViewLoop()
@@ -3244,7 +3249,7 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         let modeH = GotooScaledSheetLayout.controlHeight(26)
         let fieldH = GotooScaledSheetLayout.controlHeight(28)
         let popUpH = GotooScaledSheetLayout.controlHeight(26)
-        let countH = GotooScaledSheetLayout.singleLineHeight(for: countFont, minimum: 16)
+        let countMinH = GotooScaledSheetLayout.singleLineHeight(for: countFont, minimum: 16)
         let btnH = GotooScaledSheetLayout.controlHeight(28)
         let cardTop = GotooScaledSheetLayout.rowSpacing(16)
         let cardPad = GotooScaledSheetLayout.rowSpacing(12)
@@ -3262,8 +3267,8 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         let maxLblW = max(modeLblW, max(kindLblW, recentLblW))
         let modeCtrlW = ceil(modeControl.intrinsicContentSize.width)
         let desiredPopMinW = max(
-            GotooScaledSheetLayout.textHeight(224),
-            max(ceil(kindPopUp.intrinsicContentSize.width), ceil(recentPopUp.intrinsicContentSize.width))
+            GotooScaledSheetLayout.popUpWidth(for: kindPopUp, minimum: 224),
+            GotooScaledSheetLayout.popUpWidth(for: recentPopUp, minimum: 224)
         )
         let desiredW = max(
             GotooScaledSheetLayout.textHeight(492),
@@ -3279,11 +3284,18 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         )
         let innerCardW = max(160, widthBounded.width - 32 - 24)
         hintLabel.preferredMaxLayoutWidth = innerCardW
+        matchCountLabel.preferredMaxLayoutWidth = innerCardW
         let hintH = GotooScaledSheetLayout.wrappingTextHeight(
             for: hintLabel.stringValue,
             font: hintFont,
             width: innerCardW,
             minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+        )
+        let countH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: matchCountLabel.stringValue,
+            font: countFont,
+            width: innerCardW,
+            minimum: countMinH
         )
         let labelH = GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18)
         let modeRowH = max(modeH, labelH)
@@ -3326,7 +3338,9 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         cancelBtnMinWidthConstraint?.constant = cancelMinW
 
         GotooScaledSheetLayout.applyContentSize(bounded, to: win)
-        hintLabel.preferredMaxLayoutWidth = max(160, content.bounds.width - 32 - 24)
+        let finalInnerCardW = max(160, content.bounds.width - 32 - 24)
+        hintLabel.preferredMaxLayoutWidth = finalInnerCardW
+        matchCountLabel.preferredMaxLayoutWidth = finalInnerCardW
         modeLabel.invalidateIntrinsicContentSize()
         hintLabel.invalidateIntrinsicContentSize()
         kindLabel.invalidateIntrinsicContentSize()
@@ -3431,7 +3445,9 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         GotooAccessibilityHelpers.associateLabel(recentLabel, with: recentPopUp)
         content.addSubview(recentPopUp)
 
+        matchCountLabel.font = DesignTokens.fontSmall(11)
         matchCountLabel.textColor = theme.inkTertiary
+        matchCountLabel.alignment = .left
         matchCountLabel.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(matchCountLabel)
 
@@ -3566,18 +3582,32 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         content.layoutSubtreeIfNeeded()
     }
 
-    private func reloadRecentPatterns() {
-        recentPatterns = Self.loadRecentPatterns(from: defaults)
-        if recentPatterns.isEmpty {
-            recentPopUp.setItems(
-                [GotooL10n.text("fileTools.matchSelect.recentEmpty", defaultValue: "No Recent Patterns")],
-                selectedIndex: 0
+    internal func reloadRecentPatternsForTesting() {
+        reloadRecentPatterns(rebuildLoop: true)
+    }
+
+    private func reloadRecentPatterns(rebuildLoop: Bool = true) {
+        let updateRecent = {
+            self.recentPatterns = Self.loadRecentPatterns(from: self.defaults)
+            if self.recentPatterns.isEmpty {
+                self.recentPopUp.setItems(
+                    [GotooL10n.text("fileTools.matchSelect.recentEmpty", defaultValue: "No Recent Patterns")],
+                    selectedIndex: 0
+                )
+                self.recentPopUp.isEnabled = false
+            } else {
+                let placeholder = GotooL10n.text("fileTools.matchSelect.recentPlaceholder", defaultValue: "Choose a recent pattern…")
+                self.recentPopUp.setItems([placeholder] + self.recentPatterns, selectedIndex: 0)
+                self.recentPopUp.isEnabled = true
+            }
+        }
+        if rebuildLoop {
+            performFocusPreservingMutation(
+                fallbackFirstResponders: [queryField.textField, kindPopUp],
+                updateRecent
             )
-            recentPopUp.isEnabled = false
         } else {
-            let placeholder = GotooL10n.text("fileTools.matchSelect.recentPlaceholder", defaultValue: "Choose a recent pattern…")
-            recentPopUp.setItems([placeholder] + recentPatterns, selectedIndex: 0)
-            recentPopUp.isEnabled = true
+            updateRecent()
         }
     }
 
@@ -3602,25 +3632,41 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    private func updateLiveMatchCount() {
+    private func updateLiveMatchCount(announce: Bool = true) {
         let raw = currentRawQuery()
         let query = SearchQuery(rawQuery: raw)
+        let statusText: String
         if query.isEmpty {
-            matchCountLabel.stringValue = GotooL10n.text(
+            statusText = GotooL10n.text(
                 "fileTools.matchSelect.liveCountEmpty",
                 defaultValue: "Enter a pattern or choose a type to preview matches"
             )
-            return
+        } else {
+            let matched = Self.matchedURLs(for: query, in: entries)
+            statusText = String(
+                format: GotooL10n.text(
+                    "fileTools.matchSelect.liveCountFormat",
+                    defaultValue: "%lld of %lld items match"
+                ),
+                Int64(matched.count),
+                Int64(entries.count)
+            )
         }
-        let matched = Self.matchedURLs(for: query, in: entries)
-        matchCountLabel.stringValue = String(
-            format: GotooL10n.text(
-                "fileTools.matchSelect.liveCountFormat",
-                defaultValue: "%lld of %lld items match"
-            ),
-            Int64(matched.count),
-            Int64(entries.count)
+        matchCountLabel.setAccessibleStatus(
+            statusText,
+            priority: .medium,
+            channel: .fileTools,
+            service: announcementService,
+            element: window,
+            announce: announce
         )
+        if announce {
+            applyTextScale()
+        }
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
     }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
@@ -4746,6 +4792,36 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         title: GotooL10n.text("connectServer.s3PathStyleCheck", defaultValue: "Use Path-Style Addressing"),
         isChecked: false
     )
+    private let ftpTLSModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpTLSModeLabel", defaultValue: "Encryption"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpTLSModePopUp = GotooPopUpButton(frame: .zero)
+    private let ftpDataModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpDataModeLabel", defaultValue: "Data Mode"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpDataModePopUp = GotooPopUpButton(frame: .zero)
+    private let ftpTransferTypeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpTransferTypeLabel", defaultValue: "Transfer Type"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpTransferTypePopUp = GotooPopUpButton(frame: .zero)
+    private let ftpASCIIExtensionsLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpASCIIExtensionsLabel", defaultValue: "ASCII Extensions"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpASCIIExtensionsField = GotooCapsuleTextField(frame: .zero)
+    private let ftpCharsetLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.ftpCharsetLabel", defaultValue: "Charset"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let ftpCharsetPopUp = GotooPopUpButton(frame: .zero)
     private let skipModeLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("connectServer.skipRulesLabel", defaultValue: "Skip Rules"),
         font: DesignTokens.fontSmall(11.5),
@@ -4764,6 +4840,36 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let conflictPolicyPopUp = GotooPopUpButton(frame: .zero)
+    private let metadataOverrideModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.metadataPolicyLabel", defaultValue: "Metadata Policy"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let metadataOverrideModePopUp = GotooPopUpButton(frame: .zero)
+    private let preserveTimestampsLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.preserveTimestampsLabel", defaultValue: "Timestamps"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let preserveTimestampsSwitch = GotooToggleSwitch(isOn: true)
+    private let preservePermissionsLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.preservePermissionsLabel", defaultValue: "Permissions"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let preservePermissionsSwitch = GotooToggleSwitch(isOn: true)
+    private let uploadFileModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.uploadFileModeLabel", defaultValue: "Upload File Mode"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let uploadFileModeField = GotooCapsuleTextField(frame: .zero)
+    private let uploadFolderModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.uploadFolderModeLabel", defaultValue: "Upload Folder Mode"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let uploadFolderModeField = GotooCapsuleTextField(frame: .zero)
     internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
@@ -4890,18 +4996,31 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3RegionLabel.textColor = theme.inkSecondary
         s3BucketLabel.textColor = theme.inkSecondary
         s3SessionTokenLabel.textColor = theme.inkSecondary
+        ftpTLSModeLabel.textColor = theme.inkSecondary
+        ftpDataModeLabel.textColor = theme.inkSecondary
+        ftpTransferTypeLabel.textColor = theme.inkSecondary
+        ftpASCIIExtensionsLabel.textColor = theme.inkSecondary
+        ftpCharsetLabel.textColor = theme.inkSecondary
         skipModeLabel.textColor = theme.inkSecondary
         skipCustomLabel.textColor = theme.inkSecondary
         conflictPolicyLabel.textColor = theme.inkSecondary
+        metadataOverrideModeLabel.textColor = theme.inkSecondary
+        preserveTimestampsLabel.textColor = theme.inkSecondary
+        preservePermissionsLabel.textColor = theme.inkSecondary
+        uploadFileModeLabel.textColor = theme.inkSecondary
+        uploadFolderModeLabel.textColor = theme.inkSecondary
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
-            s3RegionField, s3BucketField, s3SessionTokenField, skipCustomField,
+            s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
+            uploadFileModeField, uploadFolderModeField,
         ] {
             field.applyTheme()
         }
+        preserveTimestampsSwitch.applyTheme()
+        preservePermissionsSwitch.applyTheme()
         formCard.needsDisplay = true
         updateSSHPermissionBadge(announce: false)
         if lastValidationError != nil {
@@ -4936,9 +5055,19 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3RegionLabel.font = labelFont
         s3BucketLabel.font = labelFont
         s3SessionTokenLabel.font = labelFont
+        ftpTLSModeLabel.font = labelFont
+        ftpDataModeLabel.font = labelFont
+        ftpTransferTypeLabel.font = labelFont
+        ftpASCIIExtensionsLabel.font = labelFont
+        ftpCharsetLabel.font = labelFont
         skipModeLabel.font = labelFont
         skipCustomLabel.font = labelFont
         conflictPolicyLabel.font = labelFont
+        metadataOverrideModeLabel.font = labelFont
+        preserveTimestampsLabel.font = labelFont
+        preservePermissionsLabel.font = labelFont
+        uploadFileModeLabel.font = labelFont
+        uploadFolderModeLabel.font = labelFont
         sshPermLabel.font = permFont
         statusLabel.font = statusFont
 
@@ -4955,11 +5084,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         for field in [
             nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
-            s3RegionField, s3BucketField, s3SessionTokenField, skipCustomField,
+            s3RegionField, s3BucketField, s3SessionTokenField, ftpASCIIExtensionsField, skipCustomField,
+            uploadFileModeField, uploadFolderModeField,
         ] {
             field.applyTextScale()
         }
-        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp, skipModePopUp, conflictPolicyPopUp] {
+        uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFolderModeField.font = DesignTokens.fontMonoDigits(11.5)
+        for popUp in [
+            savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, s3PresetPopUp,
+            ftpTLSModePopUp, ftpDataModePopUp, ftpTransferTypePopUp, ftpCharsetPopUp,
+            skipModePopUp, conflictPolicyPopUp, metadataOverrideModePopUp,
+        ] {
             popUp.applyTextScale()
         }
         for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, s3PathStyleCheck, saveServerCheck] {
@@ -5006,7 +5142,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             primaryRowLabels
             + [
                 sshKeyLabel, proxyJumpLabel, s3PresetLabel, s3RegionLabel, s3BucketLabel, s3SessionTokenLabel,
-                skipModeLabel, skipCustomLabel, conflictPolicyLabel,
+                ftpTLSModeLabel, ftpDataModeLabel, ftpTransferTypeLabel, ftpASCIIExtensionsLabel, ftpCharsetLabel,
+                skipModeLabel, skipCustomLabel, conflictPolicyLabel, metadataOverrideModeLabel,
+                preserveTimestampsLabel, preservePermissionsLabel, uploadFileModeLabel, uploadFolderModeLabel,
             ]
         let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
         let docPadL: CGFloat = 12
@@ -5065,8 +5203,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let headerBottomPad: CGFloat = 10
         let headerAreaH = headerTopPad + headerTitleH + headerGap + headerSubH + headerBottomPad
 
-        let isS3Selected = (kindPopUp.selectedCase(from: ServerProtocolKind.allCases) == .s3)
+        let selectedKind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        let isS3Selected = (selectedKind == .s3)
+        let isFTPSelected = (selectedKind == .ftp)
+        let showFTPASCIIExtensions = isFTPSelected && (selectedFTPTransferType == .auto)
         let s3ExtraH: CGFloat = isS3Selected ? ((fieldH + rowGap) * 4 + checkH + smallGap) : 0
+        let ftpExtraH: CGFloat = isFTPSelected ? ((fieldH + rowGap) * (showFTPASCIIExtensions ? 5 : 4)) : 0
+        let isCustomMetadataSelected =
+            (metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) == .custom)
+        let toggleRowH = max(fieldH, GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize))
+        let metadataExtraH: CGFloat = isCustomMetadataSelected ? ((toggleRowH + smallGap) * 2 + (fieldH + rowGap) * 2) : 0
         let docH =
             docPadV
             + fieldH + rowGap  // saved
@@ -5081,12 +5227,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // webURL
             + fieldH + rowGap  // webRootPath
             + s3ExtraH
+            + ftpExtraH
             + sshRowH + smallGap  // sshKey / allowInsecureTLS
             + permRowH + rowGap  // sshPerm + fixBtn
             + fieldH + rowGap  // proxyJump
             + fieldH + rowGap  // skipMode
             + fieldH + rowGap  // skipCustom
-            + fieldH + smallGap  // conflictPolicy
+            + fieldH + rowGap  // conflictPolicy
+            + fieldH + smallGap  // metadataOverrideMode
+            + metadataExtraH
             + checkH + smallGap  // saveServer
             + statusRowH  // status + transcriptBtn
             + docPadV
@@ -5314,6 +5463,30 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             y += checkH + smallGap
         }
 
+        if isFTPSelected {
+            ftpTLSModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpTLSModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            ftpDataModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpDataModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            ftpTransferTypeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpTransferTypePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            if showFTPASCIIExtensions {
+                ftpASCIIExtensionsLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+                ftpASCIIExtensionsField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+                y += fieldH + rowGap
+            }
+
+            ftpCharsetLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            ftpCharsetPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+        }
+
         // 11. SSH key / Allow insecure TLS
         let sshControlY = y + floor((sshRowH - fieldH) / 2)
         sshKeyLabel.frame = NSRect(x: docPadL, y: sshControlY, width: labelW, height: fieldH)
@@ -5346,7 +5519,32 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         // 14. Conflict policy override
         conflictPolicyLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
         conflictPolicyPopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 15. Transfer metadata policy override
+        metadataOverrideModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        metadataOverrideModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
+
+        if isCustomMetadataSelected {
+            let switchSize = preserveTimestampsSwitch.intrinsicContentSize
+            let switchOffsetY = floor((toggleRowH - switchSize.height) / 2)
+            preserveTimestampsLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: toggleRowH)
+            preserveTimestampsSwitch.frame = NSRect(x: fieldX, y: y + switchOffsetY, width: switchSize.width, height: switchSize.height)
+            y += toggleRowH + smallGap
+
+            preservePermissionsLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: toggleRowH)
+            preservePermissionsSwitch.frame = NSRect(x: fieldX, y: y + switchOffsetY, width: switchSize.width, height: switchSize.height)
+            y += toggleRowH + smallGap
+
+            uploadFileModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            uploadFileModeField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+
+            uploadFolderModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+            uploadFolderModeField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+            y += fieldH + rowGap
+        }
 
         // 14. Save to Saved Servers
         saveServerCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(saveServerW, 180)), height: checkH)
@@ -5467,6 +5665,37 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             "connectServer.s3SessionTokenPlaceholder",
             defaultValue: "Optional STS temporary session token"
         )
+        ftpTLSModePopUp.setCases(FTPTLSMode.allCases, selected: .plain, title: \.localizedTitle)
+        ftpTLSModePopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpTLSModeTip",
+            defaultValue: "Choose Plain FTP, Explicit FTPS (AUTH TLS), or Implicit FTPS independently of the port number"
+        )
+        ftpTLSModePopUp.onSelect = { [weak self] _, _ in self?.updateProtocolControls() }
+        ftpDataModePopUp.setCases(FTPDataMode.allCases, selected: .passive, title: \.localizedTitle)
+        ftpDataModePopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpDataModeTip",
+            defaultValue: "Choose Passive (EPSV/PASV), IPv4 PASV fallback (--disable-epsv), or Active (PORT) mode"
+        )
+        ftpTransferTypePopUp.setCases(FTPTransferType.allCases, selected: .binary, title: \.localizedTitle)
+        ftpTransferTypePopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpTransferTypeTip",
+            defaultValue: "Choose Binary, ASCII text conversion, or Auto by file extension"
+        )
+        ftpTransferTypePopUp.onSelect = { [weak self] _, _ in self?.updateProtocolControls() }
+        ftpASCIIExtensionsField.stringValue = ServerConnectionConfig.defaultFTPASCIIExtensions.joined(separator: ", ")
+        ftpASCIIExtensionsField.placeholderString = GotooL10n.text(
+            "connectServer.ftpASCIIExtensionsPlaceholder",
+            defaultValue: "e.g. txt, csv, html, sh, py"
+        )
+        ftpASCIIExtensionsField.toolTip = GotooL10n.text(
+            "connectServer.ftpASCIIExtensionsTip",
+            defaultValue: "Comma-separated file extensions transferred in ASCII mode when Transfer Type is Auto"
+        )
+        ftpCharsetPopUp.setCases(FTPCharacterEncoding.allCases, selected: .utf8, title: \.localizedTitle)
+        ftpCharsetPopUp.toolTip = GotooL10n.text(
+            "connectServer.ftpCharsetTip",
+            defaultValue: "Character encoding used by the FTP server for filenames and path commands"
+        )
         skipModePopUp.setCases(ServerSkipRuleOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
         skipModePopUp.onSelect = { [weak self] _, _ in self?.updateSkipOverrideControls() }
         skipCustomField.placeholderString = GotooL10n.text(
@@ -5477,6 +5706,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             [GotooL10n.text("connectServer.conflictPolicy.useGlobalDefault", defaultValue: "Use Global Default")]
             + ConflictPolicyOption.allCases.map(\.localizedTitle)
         conflictPolicyPopUp.setItems(conflictTitles, selectedIndex: 0)
+        metadataOverrideModePopUp.setCases(ServerTransferMetadataOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
+        metadataOverrideModePopUp.onSelect = { [weak self] _, _ in self?.updateMetadataOverrideControls() }
+        uploadFileModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFileModeField.placeholderString = GotooL10n.text(
+            "connectServer.uploadFileModePlaceholder",
+            defaultValue: "Optional octal mode, e.g. 0644"
+        )
+        uploadFolderModeField.font = DesignTokens.fontMonoDigits(11.5)
+        uploadFolderModeField.placeholderString = GotooL10n.text(
+            "connectServer.uploadFolderModePlaceholder",
+            defaultValue: "Optional octal mode, e.g. 0755"
+        )
 
         hostField.onTextChanged = { [weak self] text in
             guard let self else { return }
@@ -5565,6 +5806,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3PathStyleCheck.isHidden = true
         formDocumentView.addSubview(s3PathStyleCheck)
 
+        for (lbl, ctrl) in [
+            (ftpTLSModeLabel, ftpTLSModePopUp as NSView),
+            (ftpDataModeLabel, ftpDataModePopUp as NSView),
+            (ftpTransferTypeLabel, ftpTransferTypePopUp as NSView),
+            (ftpASCIIExtensionsLabel, ftpASCIIExtensionsField as NSView),
+            (ftpCharsetLabel, ftpCharsetPopUp as NSView),
+        ] {
+            lbl.textColor = theme.inkSecondary
+            lbl.isHidden = true
+            ctrl.isHidden = true
+            formDocumentView.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: ctrl)
+            formDocumentView.addSubview(ctrl)
+        }
+
         skipModeLabel.textColor = theme.inkSecondary
         formDocumentView.addSubview(skipModeLabel)
         GotooAccessibilityHelpers.associateLabel(skipModeLabel, with: skipModePopUp)
@@ -5579,6 +5835,25 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         formDocumentView.addSubview(conflictPolicyLabel)
         GotooAccessibilityHelpers.associateLabel(conflictPolicyLabel, with: conflictPolicyPopUp)
         formDocumentView.addSubview(conflictPolicyPopUp)
+
+        metadataOverrideModeLabel.textColor = theme.inkSecondary
+        formDocumentView.addSubview(metadataOverrideModeLabel)
+        GotooAccessibilityHelpers.associateLabel(metadataOverrideModeLabel, with: metadataOverrideModePopUp)
+        formDocumentView.addSubview(metadataOverrideModePopUp)
+
+        for (lbl, ctrl) in [
+            (preserveTimestampsLabel, preserveTimestampsSwitch as NSView),
+            (preservePermissionsLabel, preservePermissionsSwitch as NSView),
+            (uploadFileModeLabel, uploadFileModeField as NSView),
+            (uploadFolderModeLabel, uploadFolderModeField as NSView),
+        ] {
+            lbl.textColor = theme.inkSecondary
+            lbl.isHidden = true
+            ctrl.isHidden = true
+            formDocumentView.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: ctrl)
+            formDocumentView.addSubview(ctrl)
+        }
 
         formDocumentView.addSubview(saveServerCheck)
 
@@ -5672,6 +5947,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         deleteServerBtn.isEnabled = false
         kindPopUp.selectCase(parsed.kind, in: ServerProtocolKind.allCases)
         tlsCheck.isChecked = parsed.useTLS
+        let parsedFTPTLSMode =
+            parsed.kind == .ftp
+            ? ServerConnectionConfig.legacyFTPTLSMode(useTLS: parsed.useTLS, port: parsed.port)
+            : .plain
+        ftpTLSModePopUp.selectCase(parsedFTPTLSMode, in: FTPTLSMode.allCases)
+        ftpDataModePopUp.selectCase(.passive, in: FTPDataMode.allCases)
+        ftpTransferTypePopUp.selectCase(.binary, in: FTPTransferType.allCases)
+        ftpASCIIExtensionsField.stringValue = ServerConnectionConfig.defaultFTPASCIIExtensions.joined(separator: ", ")
+        ftpCharsetPopUp.selectCase(.utf8, in: FTPCharacterEncoding.allCases)
         hostField.stringValue = parsed.host
         portField.stringValue = "\(parsed.port)"
         userField.stringValue = parsed.username ?? ""
@@ -5728,6 +6012,54 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     internal var currentConflictPolicyOverrideForTesting: ConflictPolicyOption? { selectedConflictPolicyOverride }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
+    internal var isFTPTLSModeVisibleForTesting: Bool { !ftpTLSModePopUp.isHidden && !ftpTLSModeLabel.isHidden }
+    internal var isFTPDataModeVisibleForTesting: Bool { !ftpDataModePopUp.isHidden && !ftpDataModeLabel.isHidden }
+    internal var isFTPTransferTypeVisibleForTesting: Bool { !ftpTransferTypePopUp.isHidden && !ftpTransferTypeLabel.isHidden }
+    internal var isFTPASCIIExtensionsVisibleForTesting: Bool { !ftpASCIIExtensionsField.isHidden && !ftpASCIIExtensionsLabel.isHidden }
+    internal var isFTPCharsetVisibleForTesting: Bool { !ftpCharsetPopUp.isHidden && !ftpCharsetLabel.isHidden }
+    internal var currentFTPTLSModeForTesting: FTPTLSMode { selectedFTPTLSMode }
+    internal var currentFTPDataModeForTesting: FTPDataMode { selectedFTPDataMode }
+    internal var currentFTPTransferTypeForTesting: FTPTransferType { selectedFTPTransferType }
+    internal var currentFTPASCIIExtensionsInputForTesting: String { ftpASCIIExtensionsField.stringValue }
+    internal var currentFTPCharacterEncodingForTesting: FTPCharacterEncoding { selectedFTPCharacterEncoding }
+
+    private var selectedFTPTLSMode: FTPTLSMode {
+        ftpTLSModePopUp.selectedCase(from: FTPTLSMode.allCases) ?? .plain
+    }
+
+    private var selectedFTPDataMode: FTPDataMode {
+        ftpDataModePopUp.selectedCase(from: FTPDataMode.allCases) ?? .passive
+    }
+
+    private var selectedFTPTransferType: FTPTransferType {
+        ftpTransferTypePopUp.selectedCase(from: FTPTransferType.allCases) ?? .binary
+    }
+
+    private var selectedFTPCharacterEncoding: FTPCharacterEncoding {
+        ftpCharsetPopUp.selectedCase(from: FTPCharacterEncoding.allCases) ?? .utf8
+    }
+
+    internal func setFTPTLSModeForTesting(_ mode: FTPTLSMode) {
+        ftpTLSModePopUp.selectCase(mode, in: FTPTLSMode.allCases)
+        updateProtocolControls(announce: false)
+    }
+
+    internal func setFTPDataModeForTesting(_ mode: FTPDataMode) {
+        ftpDataModePopUp.selectCase(mode, in: FTPDataMode.allCases)
+    }
+
+    internal func setFTPTransferTypeForTesting(_ type: FTPTransferType) {
+        ftpTransferTypePopUp.selectCase(type, in: FTPTransferType.allCases)
+        updateProtocolControls(announce: false)
+    }
+
+    internal func setFTPASCIIExtensionsInputForTesting(_ extensions: String) {
+        ftpASCIIExtensionsField.stringValue = extensions
+    }
+
+    internal func setFTPCharacterEncodingForTesting(_ encoding: FTPCharacterEncoding) {
+        ftpCharsetPopUp.selectCase(encoding, in: FTPCharacterEncoding.allCases)
+    }
 
     internal func setNameInputForTesting(_ name: String) {
         nameField.stringValue = name
@@ -5761,6 +6093,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     internal func setConflictPolicyOverrideForTesting(_ override: ConflictPolicyOption?) {
         selectConflictPolicyOverride(override)
+    }
+
+    internal func setTransferMetadataOverrideForTesting(
+        mode: ServerTransferMetadataOverrideMode,
+        preserveTimestamps: Bool = true,
+        preservePermissions: Bool = true,
+        uploadFileMode: String = "",
+        uploadFolderMode: String = ""
+    ) {
+        metadataOverrideModePopUp.selectCase(mode, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = preserveTimestamps
+        preservePermissionsSwitch.isOn = preservePermissions
+        uploadFileModeField.stringValue = uploadFileMode
+        uploadFolderModeField.stringValue = uploadFolderMode
+        updateMetadataOverrideControls()
     }
 
     private var selectedConflictPolicyOverride: ConflictPolicyOption? {
@@ -5832,6 +6179,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = ""
         webRootPathField.stringValue = ""
         selectConflictPolicyOverride(nil)
+        metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
+        preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
+        uploadFileModeField.stringValue = ""
+        uploadFolderModeField.stringValue = ""
+        updateMetadataOverrideControls(relayout: false)
         tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
         updateProtocolControls()
         refreshLocalityStatusHint()
@@ -6036,9 +6389,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private func updateProtocolControls(announce: Bool = true) {
         let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         let isS3 = (k == .s3)
-        let supportsTLS = (k == .webdav || k == .ftp || isS3)
-        tlsCheck.isHidden = !supportsTLS
-        allowInsecureTLSCheck.isHidden = !((k == .webdav || k == .ftp) && tlsCheck.isChecked)
+        let isFTP = (k == .ftp)
+        let supportsSimpleTLS = (k == .webdav || isS3)
+        tlsCheck.isHidden = !supportsSimpleTLS
+        allowInsecureTLSCheck.isHidden = !((k == .webdav && tlsCheck.isChecked) || (isFTP && selectedFTPTLSMode.usesTLS))
         tsSSHCheck.isHidden = (k != .ssh)
         let usesSSH = (k == .sftp || k == .ssh)
         sshKeyLabel.isHidden = !usesSSH
@@ -6057,6 +6411,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3SessionTokenLabel.isHidden = !isS3
         s3SessionTokenField.isHidden = !isS3
         s3PathStyleCheck.isHidden = !isS3
+        let showFTPASCIIExtensions = isFTP && (selectedFTPTransferType == .auto)
+        ftpTLSModeLabel.isHidden = !isFTP
+        ftpTLSModePopUp.isHidden = !isFTP
+        ftpDataModeLabel.isHidden = !isFTP
+        ftpDataModePopUp.isHidden = !isFTP
+        ftpTransferTypeLabel.isHidden = !isFTP
+        ftpTransferTypePopUp.isHidden = !isFTP
+        ftpASCIIExtensionsLabel.isHidden = !showFTPASCIIExtensions
+        ftpASCIIExtensionsField.isHidden = !showFTPASCIIExtensions
+        ftpCharsetLabel.isHidden = !isFTP
+        ftpCharsetPopUp.isHidden = !isFTP
         if isS3 {
             userField.placeholderString = GotooL10n.text("connectServer.s3AccessKeyPlaceholder", defaultValue: "Access Key ID")
             passField.placeholderString = GotooL10n.text("connectServer.s3SecretKeyPlaceholder", defaultValue: "Secret Access Key")
@@ -6237,6 +6602,42 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let rawS3Region = s3RegionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawS3Bucket = s3BucketField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawS3Token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ftpTLSMode = selectedFTPTLSMode
+        let effectiveUseTLS = (kind == .ftp) ? ftpTLSMode.usesTLS : tlsCheck.isChecked
+        let effectiveAllowInsecureTLS =
+            ((kind == .webdav && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
+            && allowInsecureTLSCheck.isChecked
+        let metadataMode =
+            metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) ?? .inherit
+        let resolvedPreserveTimestampsOverride: Bool?
+        let resolvedPreservePermissionsOverride: Bool?
+        let resolvedUploadFileModeOverride: String?
+        let resolvedUploadFolderModeOverride: String?
+        if metadataMode == .custom {
+            let rawFileMode = uploadFileModeField.stringValue
+            let rawFolderMode = uploadFolderModeField.stringValue
+            guard TransferMetadataPolicy.isValidOptionalOctalInput(rawFileMode),
+                TransferMetadataPolicy.isValidOptionalOctalInput(rawFolderMode)
+            else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.invalidOctalMode",
+                            defaultValue: "Upload permission mode must be a valid 3- or 4-digit octal number (0000–07777), e.g. 0644 or 0755."
+                        )
+                    )
+                )
+            }
+            resolvedPreserveTimestampsOverride = preserveTimestampsSwitch.isOn
+            resolvedPreservePermissionsOverride = preservePermissionsSwitch.isOn
+            resolvedUploadFileModeOverride = TransferMetadataPolicy.normalizeOctalMode(rawFileMode)
+            resolvedUploadFolderModeOverride = TransferMetadataPolicy.normalizeOctalMode(rawFolderMode)
+        } else {
+            resolvedPreserveTimestampsOverride = nil
+            resolvedPreservePermissionsOverride = nil
+            resolvedUploadFileModeOverride = nil
+            resolvedUploadFolderModeOverride = nil
+        }
         let cfg = ServerConnectionConfig(
             id: serverID,
             name: name.isEmpty ? host : name,
@@ -6245,8 +6646,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             port: port,
             username: userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
             basePath: basePath,
-            useTLS: tlsCheck.isChecked,
-            allowInsecureTLS: ((kind == .webdav || kind == .ftp) && tlsCheck.isChecked) && allowInsecureTLSCheck.isChecked,
+            useTLS: effectiveUseTLS,
+            allowInsecureTLS: effectiveAllowInsecureTLS,
             sshIdentityFile: usesSSH ? selectedSSHKeyPath : nil,
             proxyJump: (usesSSH && !cleanJump.isEmpty) ? cleanJump : nil,
             useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked,
@@ -6257,10 +6658,22 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             webURL: validatedWebURL,
             webRootPath: normalizedWebRootPath,
             conflictPolicyOverride: selectedConflictPolicyOverride,
+            transferMetadataOverrideMode: metadataMode,
+            preserveTimestampsOverride: resolvedPreserveTimestampsOverride,
+            preservePermissionsOverride: resolvedPreservePermissionsOverride,
+            uploadFileModeOverride: resolvedUploadFileModeOverride,
+            uploadFolderModeOverride: resolvedUploadFolderModeOverride,
             s3Region: kind == .s3 ? (rawS3Region.isEmpty ? "us-east-1" : rawS3Region) : nil,
             s3Bucket: kind == .s3 && !rawS3Bucket.isEmpty ? rawS3Bucket : nil,
             s3UsePathStyle: kind == .s3 && s3PathStyleCheck.isChecked,
-            s3SessionTokenKeychainKey: (kind == .s3 && !rawS3Token.isEmpty) ? "\(serverID.uuidString).s3-session-token" : nil
+            s3SessionTokenKeychainKey: (kind == .s3 && !rawS3Token.isEmpty) ? "\(serverID.uuidString).s3-session-token" : nil,
+            ftpTLSMode: kind == .ftp ? ftpTLSMode : nil,
+            ftpDataMode: kind == .ftp ? selectedFTPDataMode : .passive,
+            ftpTransferType: kind == .ftp ? selectedFTPTransferType : .binary,
+            ftpASCIIExtensions: kind == .ftp
+                ? ServerConnectionConfig.parseFTPASCIIExtensions(ftpASCIIExtensionsField.stringValue)
+                : ServerConnectionConfig.defaultFTPASCIIExtensions,
+            ftpCharacterEncoding: kind == .ftp ? selectedFTPCharacterEncoding : .utf8
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -6300,6 +6713,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3BucketField.stringValue = ""
         s3SessionTokenField.stringValue = ""
         s3PathStyleCheck.isChecked = false
+        ftpTLSModePopUp.selectCase(.plain, in: FTPTLSMode.allCases)
+        ftpDataModePopUp.selectCase(.passive, in: FTPDataMode.allCases)
+        ftpTransferTypePopUp.selectCase(.binary, in: FTPTransferType.allCases)
+        ftpASCIIExtensionsField.stringValue = ServerConnectionConfig.defaultFTPASCIIExtensions.joined(separator: ", ")
+        ftpCharsetPopUp.selectCase(.utf8, in: FTPCharacterEncoding.allCases)
         selectedSSHKeyPath = nil
         reloadSSHKeys(selecting: nil, announce: false)
         tlsCheck.isChecked = true
@@ -6310,6 +6728,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.stringValue = ""
         updateSkipOverrideControls()
         selectConflictPolicyOverride(nil)
+        metadataOverrideModePopUp.selectCase(.inherit, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = AppState.shared.settings.preserveTransferTimestamps
+        preservePermissionsSwitch.isOn = AppState.shared.settings.preserveTransferPermissions
+        uploadFileModeField.stringValue = ""
+        uploadFolderModeField.stringValue = ""
+        updateMetadataOverrideControls(relayout: false)
         lastValidationError = nil
         statusLabel.stringValue = ""
         statusLabel.toolTip = nil
@@ -6400,6 +6824,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.alphaValue = enabled ? 1.0 : 0.5
     }
 
+    private func updateMetadataOverrideControls(relayout: Bool = true) {
+        let isCustom =
+            (metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) == .custom)
+        let metadataViews: [NSView] = [
+            preserveTimestampsLabel, preserveTimestampsSwitch,
+            preservePermissionsLabel, preservePermissionsSwitch,
+            uploadFileModeLabel, uploadFileModeField,
+            uploadFolderModeLabel, uploadFolderModeField,
+        ]
+        for view in metadataViews {
+            view.isHidden = !isCustom
+        }
+        if relayout {
+            applyTextScale()
+        }
+    }
+
     @objc private func pickSaved() {
         cancelActiveTestTask()
         let idx = savedPopUp.indexOfSelectedItem
@@ -6427,10 +6868,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         s3BucketField.stringValue = cfg.s3Bucket ?? ""
         s3SessionTokenField.stringValue = (cfg.kind == .s3 ? S3Client.loadSessionToken(for: cfg) : nil) ?? ""
         s3PathStyleCheck.isChecked = cfg.s3UsePathStyle
+        ftpTLSModePopUp.selectCase(cfg.ftpTLSMode, in: FTPTLSMode.allCases)
+        ftpDataModePopUp.selectCase(cfg.ftpDataMode, in: FTPDataMode.allCases)
+        ftpTransferTypePopUp.selectCase(cfg.ftpTransferType, in: FTPTransferType.allCases)
+        ftpASCIIExtensionsField.stringValue = cfg.ftpASCIIExtensionsDisplayString
+        ftpCharsetPopUp.selectCase(cfg.ftpCharacterEncoding, in: FTPCharacterEncoding.allCases)
         skipModePopUp.selectCase(cfg.skipRuleOverrideMode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
         updateSkipOverrideControls()
         selectConflictPolicyOverride(cfg.conflictPolicyOverride)
+        metadataOverrideModePopUp.selectCase(cfg.transferMetadataOverrideMode, in: ServerTransferMetadataOverrideMode.allCases)
+        preserveTimestampsSwitch.isOn = cfg.preserveTimestampsOverride ?? AppState.shared.settings.preserveTransferTimestamps
+        preservePermissionsSwitch.isOn = cfg.preservePermissionsOverride ?? AppState.shared.settings.preserveTransferPermissions
+        uploadFileModeField.stringValue = cfg.uploadFileModeOverride ?? ""
+        uploadFolderModeField.stringValue = cfg.uploadFolderModeOverride ?? ""
+        updateMetadataOverrideControls(relayout: false)
         tlsCheck.isChecked = cfg.useTLS
         allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
         tsSSHCheck.isChecked = cfg.useTailscaleSSH
@@ -6515,6 +6967,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             tlsCheck.isChecked = true
         } else if k == .ftp {
             tlsCheck.isChecked = false
+            ftpTLSModePopUp.selectCase(.plain, in: FTPTLSMode.allCases)
         }
         if k == .ssh && pathField.stringValue == "/" {
             pathField.stringValue = ""
@@ -7804,6 +8257,11 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
 
     internal var visibleScreenFrameOverrideForTesting: NSRect?
     internal var formCardForTesting: GotooCardView { formCard }
+    internal var formScrollViewForTesting: NSScrollView { formScrollView }
+    internal var formDocumentViewForTesting: NSView { formDocumentView }
+    internal var sourceLabelForTesting: NSTextField { sourceLabel }
+    internal var sourceValueLabelForTesting: NSTextField { sourceValueLabel }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
 
     private var formLabels: [NSTextField] {
         [sourceLabel, modeLabel, sizeLabel, destinationLabel]
@@ -7916,8 +8374,14 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         validationErrorLabel.alignment = .left
         validationErrorLabel.isHidden = true
 
+        GotooAccessibilityHelpers.associateLabel(sourceLabel, with: sourceValueLabel)
         GotooAccessibilityHelpers.associateLabel(modeLabel, with: modePopUp)
         GotooAccessibilityHelpers.associateLabel(sizeLabel, with: presetPopUp)
+        GotooAccessibilityHelpers.associateLabel(
+            sizeLabel,
+            with: unitPopUp,
+            fallbackLabel: GotooL10n.text("fileTools.split.unitA11yLabel", defaultValue: "Part Size Unit")
+        )
         GotooAccessibilityHelpers.associateLabel(destinationLabel, with: destinationField)
 
         for v: NSView in [
@@ -8017,27 +8481,50 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
 
     private func updateDynamicControls(rebuildLoop: Bool = true) {
         let mode = selectedMode
-        presetPopUp.isHidden = mode != .preset
-        customSizeField.isHidden = mode != .customSize
-        unitPopUp.isHidden = mode != .customSize
-        partCountField.isHidden = mode != .partCount
-
+        let activeControl: NSView
         switch mode {
         case .preset:
-            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.preset", defaultValue: "Preset")
-            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: presetPopUp)
+            activeControl = presetPopUp
         case .customSize:
-            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.customSize", defaultValue: "Part Size")
-            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: customSizeField)
+            activeControl = customSizeField.textField
         case .partCount:
-            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.partCount", defaultValue: "Parts")
-            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: partCountField)
+            activeControl = partCountField.textField
         }
 
-        refreshPlanSummary()
-        applyTextScale()
+        let applyModeMutation = {
+            self.presetPopUp.isHidden = mode != .preset
+            self.customSizeField.isHidden = mode != .customSize
+            self.unitPopUp.isHidden = mode != .customSize
+            self.partCountField.isHidden = mode != .partCount
+
+            switch mode {
+            case .preset:
+                self.sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.preset", defaultValue: "Preset")
+                GotooAccessibilityHelpers.associateLabel(self.sizeLabel, with: self.presetPopUp)
+            case .customSize:
+                self.sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.customSize", defaultValue: "Part Size")
+                GotooAccessibilityHelpers.associateLabel(self.sizeLabel, with: self.customSizeField)
+                GotooAccessibilityHelpers.associateLabel(
+                    self.sizeLabel,
+                    with: self.unitPopUp,
+                    fallbackLabel: GotooL10n.text("fileTools.split.unitA11yLabel", defaultValue: "Part Size Unit")
+                )
+            case .partCount:
+                self.sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.partCount", defaultValue: "Parts")
+                GotooAccessibilityHelpers.associateLabel(self.sizeLabel, with: self.partCountField)
+            }
+
+            self.refreshPlanSummary()
+            self.applyTextScale()
+        }
+
         if rebuildLoop {
-            rebuildKeyViewLoop()
+            performFocusPreservingMutation(
+                fallbackFirstResponders: [activeControl, modePopUp],
+                applyModeMutation
+            )
+        } else {
+            applyModeMutation()
         }
     }
 
@@ -8214,7 +8701,23 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         let showSummary = !summaryLabel.stringValue.isEmpty
         let showError = !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty
 
-        let desiredW = max(GotooScaledSheetLayout.textHeight(492), fieldX + 260 + docPadR + 36)
+        let desiredModePopW = GotooScaledSheetLayout.popUpWidth(for: modePopUp, minimum: 220)
+        let desiredPresetPopW = GotooScaledSheetLayout.popUpWidth(for: presetPopUp, minimum: 220)
+        let desiredUnitPopW = GotooScaledSheetLayout.popUpWidth(for: unitPopUp, minimum: 78)
+        let desiredCustomRowW =
+            GotooScaledSheetLayout.numericFieldWidth(
+                base: 140,
+                sampleText: customSizeField.stringValue.isEmpty ? "10000" : customSizeField.stringValue
+            ) + 8 + desiredUnitPopW
+        let desiredPartCountW = GotooScaledSheetLayout.numericFieldWidth(
+            base: 120,
+            sampleText: partCountField.stringValue.isEmpty ? "1000" : partCountField.stringValue
+        )
+        let minFieldRowW = max(260, max(desiredModePopW, max(desiredPresetPopW, max(desiredCustomRowW, desiredPartCountW))))
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(492),
+            max(fieldX + minFieldRowW + docPadR + 36, 32 + cancelW + 8 + okW)
+        )
         let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
 
         let previewFieldW = max(180, desiredW - 34 - fieldX - docPadR)
@@ -8263,16 +8766,32 @@ public final class SplitFileWindowController: GotooAccessibleWindowController, N
         y += fieldH + rowGap
 
         modeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
-        modePopUp.frame = NSRect(x: fieldX, y: y, width: min(fieldW, 220), height: fieldH)
+        let modePopW = GotooScaledSheetLayout.popUpWidth(for: modePopUp, minimum: 220, availableWidth: fieldW)
+        modePopUp.frame = NSRect(x: fieldX, y: y, width: modePopW, height: fieldH)
         y += fieldH + rowGap
 
         sizeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
-        presetPopUp.frame = NSRect(x: fieldX, y: y, width: min(fieldW, 220), height: fieldH)
-        let unitW: CGFloat = 78
-        let customW = max(90, min(140, fieldW - unitW - 8))
+        let presetPopW = GotooScaledSheetLayout.popUpWidth(for: presetPopUp, minimum: 220, availableWidth: fieldW)
+        presetPopUp.frame = NSRect(x: fieldX, y: y, width: presetPopW, height: fieldH)
+        let minCustomFieldW = GotooScaledSheetLayout.numericFieldWidth(base: 90, availableWidth: max(DesignTokens.minPointerTargetSize, fieldW * 0.5))
+        let unitW = GotooScaledSheetLayout.popUpWidth(
+            for: unitPopUp,
+            minimum: 78,
+            availableWidth: max(DesignTokens.minPointerTargetSize, fieldW - minCustomFieldW - 8)
+        )
+        let customW = GotooScaledSheetLayout.numericFieldWidth(
+            base: 140,
+            availableWidth: max(DesignTokens.minPointerTargetSize, fieldW - unitW - 8),
+            sampleText: customSizeField.stringValue.isEmpty ? "10000" : customSizeField.stringValue
+        )
         customSizeField.frame = NSRect(x: fieldX, y: y, width: customW, height: fieldH)
         unitPopUp.frame = NSRect(x: customSizeField.frame.maxX + 8, y: y, width: unitW, height: fieldH)
-        partCountField.frame = NSRect(x: fieldX, y: y, width: min(120, fieldW), height: fieldH)
+        let partCountW = GotooScaledSheetLayout.numericFieldWidth(
+            base: 120,
+            availableWidth: fieldW,
+            sampleText: partCountField.stringValue.isEmpty ? "1000" : partCountField.stringValue
+        )
+        partCountField.frame = NSRect(x: fieldX, y: y, width: partCountW, height: fieldH)
         y += fieldH + rowGap
 
         destinationLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
@@ -8398,6 +8917,8 @@ public final class CombineFilesWindowController:
     )
 
     private let formCard = GotooCardView(frame: .zero)
+    private let formScrollView = NSScrollView(frame: .zero)
+    private let formDocumentView = FlippedView(frame: .zero)
     private let outputNameLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("fileTools.combine.label.outputName", defaultValue: "Output Name"),
         font: DesignTokens.fontSmall(11.5),
@@ -8451,6 +8972,15 @@ public final class CombineFilesWindowController:
 
     internal var visibleScreenFrameOverrideForTesting: NSRect?
     internal var formCardForTesting: GotooCardView { formCard }
+    internal var formScrollViewForTesting: NSScrollView { formScrollView }
+    internal var formDocumentViewForTesting: NSView { formDocumentView }
+    internal var crcLabelForTesting: NSTextField { crcLabel }
+    internal var crcStatusLabelForTesting: NSTextField { crcStatusLabel }
+    internal var moveUpBtnForTesting: GotooPillButton { moveUpBtn }
+    internal var moveDownBtnForTesting: GotooPillButton { moveDownBtn }
+    internal var addPartsBtnForTesting: GotooPillButton { addPartsBtn }
+    internal var removePartBtnForTesting: GotooPillButton { removePartBtn }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
 
     private var formLabels: [NSTextField] {
         [outputNameLabel, destinationLabel, crcLabel]
@@ -8510,6 +9040,11 @@ public final class CombineFilesWindowController:
         tableView.backgroundColor = .clear
         tableView.dataSource = self
         tableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(
+            tableView,
+            label: GotooL10n.text("fileTools.combine.tableA11yLabel", defaultValue: "Part Files"),
+            help: GotooL10n.text("fileTools.combine.tableA11yHelp", defaultValue: "Ordered list of part files to combine")
+        )
 
         tableScrollView.drawsBackground = false
         tableScrollView.borderType = .noBorder
@@ -8533,9 +9068,17 @@ public final class CombineFilesWindowController:
         formCard.showsShadow = false
         content.addSubview(formCard)
 
+        formScrollView.drawsBackground = false
+        formScrollView.borderType = .noBorder
+        formScrollView.hasVerticalScroller = true
+        formScrollView.hasHorizontalScroller = false
+        formScrollView.autohidesScrollers = true
+        formScrollView.documentView = formDocumentView
+        content.addSubview(formScrollView)
+
         for label in formLabels {
             label.textColor = theme.inkSecondary
-            content.addSubview(label)
+            formDocumentView.addSubview(label)
         }
 
         outputNameField.stringValue = discovery.suggestedOutputName
@@ -8575,6 +9118,7 @@ public final class CombineFilesWindowController:
 
         GotooAccessibilityHelpers.associateLabel(outputNameLabel, with: outputNameField)
         GotooAccessibilityHelpers.associateLabel(destinationLabel, with: destinationField)
+        GotooAccessibilityHelpers.associateLabel(crcLabel, with: crcStatusLabel)
 
         for v: NSView in [
             outputNameField,
@@ -8587,7 +9131,7 @@ public final class CombineFilesWindowController:
             summaryLabel,
             validationErrorLabel,
         ] {
-            content.addSubview(v)
+            formDocumentView.addSubview(v)
         }
 
         cancelBtn.target = self
@@ -8627,25 +9171,85 @@ public final class CombineFilesWindowController:
 
     internal func movePartUpForTesting(at index: Int) {
         guard index > 0, index < partURLs.count else { return }
-        partURLs.swapAt(index, index - 1)
-        tableView.reloadData()
-        tableView.selectRowIndexes(IndexSet(integer: index - 1), byExtendingSelection: false)
-        refreshState()
+        let fileName = partURLs[index].lastPathComponent
+        let total = partURLs.count
+        let announcement = String(
+            format: GotooL10n.text(
+                "fileTools.combine.a11y.movedPartFormat",
+                defaultValue: "Moved %@ to position %lld of %lld"
+            ),
+            fileName,
+            Int64(index),
+            Int64(total)
+        )
+        performFocusPreservingMutation(
+            fallbackFirstResponders: [tableView, addPartsBtn],
+            announcement: announcement,
+            announcementPriority: .medium,
+            announcementChannel: .fileTools,
+            announcementService: announcementService,
+            announcementDebounceInterval: 0
+        ) {
+            partURLs.swapAt(index, index - 1)
+            tableView.reloadData()
+            tableView.selectRowIndexes(IndexSet(integer: index - 1), byExtendingSelection: false)
+            refreshState()
+        }
     }
 
     internal func movePartDownForTesting(at index: Int) {
         guard index >= 0, index + 1 < partURLs.count else { return }
-        partURLs.swapAt(index, index + 1)
-        tableView.reloadData()
-        tableView.selectRowIndexes(IndexSet(integer: index + 1), byExtendingSelection: false)
-        refreshState()
+        let fileName = partURLs[index].lastPathComponent
+        let total = partURLs.count
+        let announcement = String(
+            format: GotooL10n.text(
+                "fileTools.combine.a11y.movedPartFormat",
+                defaultValue: "Moved %@ to position %lld of %lld"
+            ),
+            fileName,
+            Int64(index + 2),
+            Int64(total)
+        )
+        performFocusPreservingMutation(
+            fallbackFirstResponders: [tableView, addPartsBtn],
+            announcement: announcement,
+            announcementPriority: .medium,
+            announcementChannel: .fileTools,
+            announcementService: announcementService,
+            announcementDebounceInterval: 0
+        ) {
+            partURLs.swapAt(index, index + 1)
+            tableView.reloadData()
+            tableView.selectRowIndexes(IndexSet(integer: index + 1), byExtendingSelection: false)
+            refreshState()
+        }
     }
 
     internal func removePartForTesting(at index: Int) {
         guard partURLs.indices.contains(index) else { return }
-        partURLs.remove(at: index)
-        tableView.reloadData()
-        refreshState()
+        let fileName = partURLs[index].lastPathComponent
+        let remaining = partURLs.count - 1
+        let announcement = String(
+            format: GotooL10n.text(
+                "fileTools.combine.a11y.removedPartFormat",
+                defaultValue: "Removed %@. %lld parts remaining"
+            ),
+            fileName,
+            Int64(remaining)
+        )
+        let fallbacks: [NSView] = remaining == 0 ? [addPartsBtn, tableView] : [tableView, addPartsBtn]
+        performFocusPreservingMutation(
+            fallbackFirstResponders: fallbacks,
+            announcement: announcement,
+            announcementPriority: .medium,
+            announcementChannel: .fileTools,
+            announcementService: announcementService,
+            announcementDebounceInterval: 0
+        ) {
+            partURLs.remove(at: index)
+            tableView.reloadData()
+            refreshState()
+        }
     }
 
     internal func triggerConfirmForTesting() {
@@ -8700,6 +9304,7 @@ public final class CombineFilesWindowController:
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
         updatePartButtons()
+        rebuildKeyViewLoopPreservingFirstResponder(fallbackFirstResponders: [tableView, addPartsBtn])
     }
 
     private func updatePartButtons() {
@@ -8711,7 +9316,12 @@ public final class CombineFilesWindowController:
     }
 
     private func refreshState() {
-        defer { applyTextScale() }
+        defer {
+            applyTextScale()
+            if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+                formDocumentView.scrollToVisible(validationErrorLabel.frame.insetBy(dx: 0, dy: -6))
+            }
+        }
 
         updatePartButtons()
 
@@ -8884,33 +9494,55 @@ public final class CombineFilesWindowController:
         )
         let btnH = GotooScaledSheetLayout.controlHeight(28)
         let listBtnH = GotooScaledSheetLayout.controlHeight(24)
+        let rowH = GotooScaledSheetLayout.tableRowHeight(base: 24, font: labelFont)
+        if abs(tableView.rowHeight - rowH) > 0.5 {
+            let selectedRows = tableView.selectedRowIndexes
+            tableView.rowHeight = rowH
+            tableView.reloadData()
+            if !selectedRows.isEmpty {
+                tableView.selectRowIndexes(selectedRows, byExtendingSelection: false)
+            }
+        }
         let rowGap = GotooScaledSheetLayout.rowSpacing(8)
+        let docPadV = GotooScaledSheetLayout.rowSpacing(12)
+        let docPadL: CGFloat = 12
+        let docPadR: CGFloat = 14
+        let labelGap: CGFloat = 10
         let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
         let footerGap = GotooScaledSheetLayout.rowSpacing(10)
         let footerHeight = footerBottom + btnH + footerGap
         let topMargin = GotooScaledSheetLayout.rowSpacing(16)
-        let listHeight: CGFloat = 148
-        let formPadTop: CGFloat = 12
-        let formPadBottom: CGFloat = 12
+        let listHeight = max(148, min(220, rowH * 4 + 28))
 
         let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 88, padding: 6)
-        let labelX: CGFloat = 28
-        let fieldX = labelX + labelW + 10
+        let fieldX = docPadL + labelW + labelGap
         let browseW = GotooScaledSheetLayout.buttonWidth(for: browseBtn, minimum: 74, extraPadding: 8)
         let crcBtnW = GotooScaledSheetLayout.buttonWidth(for: chooseCRCBtn, minimum: 96, extraPadding: 8)
+        let upW = GotooScaledSheetLayout.buttonWidth(for: moveUpBtn, minimum: 76, extraPadding: 6)
+        let downW = GotooScaledSheetLayout.buttonWidth(for: moveDownBtn, minimum: 86, extraPadding: 6)
+        let addW = GotooScaledSheetLayout.buttonWidth(for: addPartsBtn, minimum: 66, extraPadding: 6)
+        let remW = GotooScaledSheetLayout.buttonWidth(for: removePartBtn, minimum: 72, extraPadding: 6)
+        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 86, extraPadding: 8)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
 
         let showSummary = !summaryLabel.stringValue.isEmpty
         let showError = !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty
         let minLineH = GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
 
-        let desiredW = max(GotooScaledSheetLayout.textHeight(540), fieldX + 260 + 28)
+        let listButtonsW = 16 + upW + 6 + downW + 12 + addW + 6 + remW + 16
+        let footerButtonsW = 16 + cancelW + 8 + okW + 16
+        let minFormW = fieldX + max(260, max(browseW + 140, crcBtnW + 120)) + docPadR + 34
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(540),
+            max(minFormW, max(listButtonsW, footerButtonsW))
+        )
         let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
         let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: 470),
             minSize: NSSize(width: 500, height: 450),
             screenVisibleFrame: visibleFrame
         )
-        let previewFieldW = max(180, widthBounded.width - 28 - fieldX)
+        let previewFieldW = max(160, widthBounded.width - 34 - fieldX - docPadR)
         let previewSummaryH =
             showSummary
             ? GotooScaledSheetLayout.wrappingTextHeight(
@@ -8928,11 +9560,11 @@ public final class CombineFilesWindowController:
                 minimum: minLineH
             ) : 0
 
-        var requiredFormCardH = formPadTop + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + formPadBottom
-        if showSummary { requiredFormCardH += 6 + previewSummaryH }
-        if showError { requiredFormCardH += 6 + previewErrorH }
+        var previewDocH = docPadV + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + docPadV
+        if showSummary { previewDocH += 6 + previewSummaryH }
+        if showError { previewDocH += 6 + previewErrorH }
 
-        let desiredH = max(470, footerHeight + requiredFormCardH + rowGap * 2 + listBtnH + listHeight + topMargin)
+        let desiredH = max(470, footerHeight + previewDocH + 2 + rowGap * 2 + listBtnH + listHeight + topMargin)
         let bounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: desiredH),
             minSize: NSSize(width: 500, height: 450),
@@ -8948,43 +9580,18 @@ public final class CombineFilesWindowController:
         tableScrollView.frame = listCard.frame.insetBy(dx: 1, dy: 1)
 
         let listBtnY = listCard.frame.minY - rowGap - listBtnH
-        let upW = GotooScaledSheetLayout.buttonWidth(for: moveUpBtn, minimum: 76, extraPadding: 6)
-        let downW = GotooScaledSheetLayout.buttonWidth(for: moveDownBtn, minimum: 86, extraPadding: 6)
-        let addW = GotooScaledSheetLayout.buttonWidth(for: addPartsBtn, minimum: 66, extraPadding: 6)
-        let remW = GotooScaledSheetLayout.buttonWidth(for: removePartBtn, minimum: 72, extraPadding: 6)
-
         moveUpBtn.frame = NSRect(x: 16, y: listBtnY, width: upW, height: listBtnH)
         moveDownBtn.frame = NSRect(x: moveUpBtn.frame.maxX + 6, y: listBtnY, width: downW, height: listBtnH)
         removePartBtn.frame = NSRect(x: width - 16 - remW, y: listBtnY, width: remW, height: listBtnH)
         addPartsBtn.frame = NSRect(x: removePartBtn.frame.minX - 6 - addW, y: listBtnY, width: addW, height: listBtnH)
 
         let formCardTop = listBtnY - rowGap
-        let formCardH = max(140, formCardTop - footerHeight)
+        let formCardH = max(120, formCardTop - footerHeight)
         formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: formCardH)
+        formScrollView.frame = formCard.frame.insetBy(dx: 1, dy: 1)
 
-        let fieldW = max(180, width - 28 - fieldX)
-
-        var y = formCard.frame.maxY - formPadTop - fieldH
-        outputNameLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
-        outputNameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
-
-        y -= fieldH + rowGap
-        destinationLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
-        let destW = max(100, fieldW - browseW - 8)
-        destinationField.frame = NSRect(x: fieldX, y: y, width: destW, height: fieldH)
-        browseBtn.frame = NSRect(x: destinationField.frame.maxX + 8, y: y, width: browseW, height: fieldH)
-
-        y -= fieldH + rowGap
-        crcLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
-        let crcTextW = max(80, fieldW - crcBtnW - 8)
-        crcStatusLabel.frame = NSRect(x: fieldX, y: y, width: crcTextW, height: fieldH)
-        chooseCRCBtn.frame = NSRect(x: crcStatusLabel.frame.maxX + 8, y: y, width: crcBtnW, height: fieldH)
-
-        y -= checkH + rowGap
-        verifyCRCCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
-
-        y -= checkH + 4
-        overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        let docW = max(240, formScrollView.contentSize.width)
+        let fieldW = max(160, docW - fieldX - docPadR)
 
         let summaryH =
             showSummary
@@ -8994,13 +9601,6 @@ public final class CombineFilesWindowController:
                 width: fieldW,
                 minimum: minLineH
             ) : 0
-        if showSummary {
-            y -= summaryH + 6
-            summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: summaryH)
-        } else {
-            summaryLabel.frame = .zero
-        }
-
         let errorH =
             showError
             ? GotooScaledSheetLayout.wrappingTextHeight(
@@ -9009,15 +9609,50 @@ public final class CombineFilesWindowController:
                 width: fieldW,
                 minimum: minLineH
             ) : 0
+
+        var docH = docPadV + fieldH * 3 + rowGap * 3 + checkH * 2 + 4 + docPadV
+        if showSummary { docH += 6 + summaryH }
+        if showError { docH += 6 + errorH }
+        formDocumentView.frame = NSRect(x: 0, y: 0, width: docW, height: max(docH, formScrollView.contentSize.height))
+
+        var y = docPadV
+        outputNameLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        outputNameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        destinationLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        let destW = max(100, fieldW - browseW - 8)
+        destinationField.frame = NSRect(x: fieldX, y: y, width: destW, height: fieldH)
+        browseBtn.frame = NSRect(x: destinationField.frame.maxX + 8, y: y, width: browseW, height: fieldH)
+        y += fieldH + rowGap
+
+        crcLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        let crcTextW = max(80, fieldW - crcBtnW - 8)
+        crcStatusLabel.frame = NSRect(x: fieldX, y: y, width: crcTextW, height: fieldH)
+        chooseCRCBtn.frame = NSRect(x: crcStatusLabel.frame.maxX + 8, y: y, width: crcBtnW, height: fieldH)
+        y += fieldH + rowGap
+
+        verifyCRCCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        y += checkH + 4
+
+        overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        y += checkH
+
+        if showSummary {
+            y += 6
+            summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: summaryH)
+            y += summaryH
+        } else {
+            summaryLabel.frame = .zero
+        }
+
         if showError {
-            y -= errorH + 6
+            y += 6
             validationErrorLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: errorH)
         } else {
             validationErrorLabel.frame = .zero
         }
 
-        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 86, extraPadding: 8)
-        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
         okBtn.frame = NSRect(x: width - 16 - okW, y: footerBottom, width: okW, height: btnH)
         cancelBtn.frame = NSRect(x: okBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
     }
@@ -9048,9 +9683,27 @@ public final class CombineFilesWindowController:
             let existing = Set(self.partURLs.map { $0.standardizedFileURL.path })
             let added = urls.filter { FileSplitCombineService.isLocalRegularFile($0) && !existing.contains($0.standardizedFileURL.path) }
             if !added.isEmpty {
-                self.partURLs.append(contentsOf: added)
-                self.tableView.reloadData()
-                self.refreshState()
+                let total = self.partURLs.count + added.count
+                let announcement = String(
+                    format: GotooL10n.text(
+                        "fileTools.combine.a11y.addedPartsFormat",
+                        defaultValue: "Added %lld parts. %lld parts total"
+                    ),
+                    Int64(added.count),
+                    Int64(total)
+                )
+                self.performFocusPreservingMutation(
+                    fallbackFirstResponders: [self.tableView, self.addPartsBtn],
+                    announcement: announcement,
+                    announcementPriority: .medium,
+                    announcementChannel: .fileTools,
+                    announcementService: self.announcementService,
+                    announcementDebounceInterval: 0
+                ) {
+                    self.partURLs.append(contentsOf: added)
+                    self.tableView.reloadData()
+                    self.refreshState()
+                }
             }
         }
     }
@@ -9113,6 +9766,9 @@ public final class CombineFilesWindowController:
                 showValidationError(err, announce: true)
             }
             applyTextScale()
+            if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+                formDocumentView.scrollToVisible(validationErrorLabel.frame.insetBy(dx: 0, dy: -6))
+            }
             return
         }
         onConfirm?(options)

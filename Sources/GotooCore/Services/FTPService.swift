@@ -336,11 +336,13 @@ public enum FTPService {
         createRemoteDirs: Bool,
         transferFlag: String,
         markerPrefix: String,
-        sizeVariable: String
+        sizeVariable: String,
+        metadataPolicy: TransferMetadataPolicy? = nil
     ) -> Result<[String], FileOpError> {
         guard !entries.isEmpty else {
             return .success([])
         }
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
         var args: [String] = []
         for (offset, entry) in entries.enumerated() {
             let normalizedPath: String
@@ -363,8 +365,29 @@ public enum FTPService {
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume || entry.resumeExisting {
+            let useASCII = shouldUseASCIITransfer(config: config, remotePath: normalizedPath)
+            if useASCII {
+                args.append("--use-ascii")
+            }
+            if (resume || entry.resumeExisting) && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
+            }
+            if transferFlag == "-o", effectivePolicy.preserveTimestamps {
+                args.append("-R")
+            }
+            if transferFlag == "-T" {
+                switch buildPostUploadMetadataQuoteCommands(
+                    localURL: URL(fileURLWithPath: entry.localPath),
+                    remotePath: normalizedPath,
+                    metadataPolicy: effectivePolicy
+                ) {
+                case .success(let quoteCommands):
+                    for quoteCommand in quoteCommands {
+                        args.append(contentsOf: ["-Q", quoteCommand])
+                    }
+                case .failure(let err):
+                    return .failure(err)
+                }
             }
             args.append(contentsOf: [
                 transferFlag,
@@ -412,7 +435,8 @@ public enum FTPService {
         resume: Bool = true,
         authConfigPath: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil
     ) -> Result<[String], FileOpError> {
         let entries = items.map {
             BatchTransferArgumentEntry(
@@ -432,7 +456,8 @@ public enum FTPService {
             createRemoteDirs: true,
             transferFlag: "-T",
             markerPrefix: batchUploadMarkerPrefix,
-            sizeVariable: "size_upload"
+            sizeVariable: "size_upload",
+            metadataPolicy: metadataPolicy
         )
     }
 
@@ -454,7 +479,8 @@ public enum FTPService {
         resume: Bool = false,
         authConfigPath: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil
     ) -> Result<[String], FileOpError> {
         let entries = items.map {
             BatchTransferArgumentEntry(
@@ -474,7 +500,8 @@ public enum FTPService {
             createRemoteDirs: false,
             transferFlag: "-o",
             markerPrefix: batchDownloadMarkerPrefix,
-            sizeVariable: "size_download"
+            sizeVariable: "size_download",
+            metadataPolicy: metadataPolicy
         )
     }
 
@@ -619,13 +646,26 @@ public enum FTPService {
             "--connect-timeout",
             "15",
         ]
-        if config.useTLS {
-            if config.port != 990 {
-                args.append("--ssl-reqd")
-            }
+        switch config.ftpTLSMode {
+        case .plain:
+            break
+        case .explicit:
+            args.append("--ssl-reqd")
             if config.allowInsecureTLS {
                 args.append("--insecure")
             }
+        case .implicit:
+            if config.allowInsecureTLS {
+                args.append("--insecure")
+            }
+        }
+        switch config.ftpDataMode {
+        case .passive:
+            break
+        case .passiveIPv4:
+            args.append("--disable-epsv")
+        case .active:
+            args.append(contentsOf: ["--ftp-port", "-"])
         }
         if let route = tailscaleRoute,
             let socksHost = route.socksProxyHost,
@@ -637,6 +677,63 @@ public enum FTPService {
             args.append(contentsOf: ["-K", authConfigPath])
         }
         return args
+    }
+
+    // MARK: - 字符集编解码与 ASCII 模式判断
+
+    private static let percentEncodingHexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    public static func decodeServerData(_ data: Data, encoding: FTPCharacterEncoding) -> String {
+        guard !data.isEmpty else { return "" }
+        if encoding != .utf8, let decoded = String(data: data, encoding: encoding.stringEncoding) {
+            return decoded
+        }
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public static func shouldUseASCIITransfer(config: ServerConnectionConfig, remotePath: String) -> Bool {
+        switch config.ftpTransferType {
+        case .binary:
+            return false
+        case .ascii:
+            return true
+        case .auto:
+            let ext = URL(fileURLWithPath: remotePath).pathExtension.lowercased()
+            guard !ext.isEmpty else { return false }
+            return config.ftpASCIIExtensions.contains { $0.lowercased() == ext }
+        }
+    }
+
+    private static func isAllowedFTPPathSegmentByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0x30...0x39,  // 0-9
+            0x41...0x5A,  // A-Z
+            0x61...0x7A,  // a-z
+            0x2D, 0x2E, 0x5F, 0x7E,  // - . _ ~
+            0x21, 0x24, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x3B, 0x3D, 0x3A, 0x40:  // sub-delims : @
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func percentEncodePathSegment(_ segment: String, encoding: FTPCharacterEncoding) -> String {
+        let rawBytes = segment.data(using: encoding.stringEncoding) ?? Data(segment.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(rawBytes.count)
+        for byte in rawBytes {
+            if isAllowedFTPPathSegmentByte(byte) {
+                out.append(byte)
+            } else {
+                out.append(0x25)  // '%'
+                out.append(percentEncodingHexDigits[Int(byte >> 4)])
+                out.append(percentEncodingHexDigits[Int(byte & 0x0F)])
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     // MARK: - URL 与参数构造
@@ -656,20 +753,29 @@ public enum FTPService {
             return nil
         }
 
-        let isImplicitFTPS = config.useTLS && config.port == 990
+        let validatedPath: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            validatedPath = valid
+        case .failure:
+            return nil
+        }
+
+        let isImplicitFTPS = (config.ftpTLSMode == .implicit)
         let scheme = isImplicitFTPS ? "ftps" : "ftp"
-        var normalized = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        while normalized.contains("//") {
-            normalized = normalized.replacingOccurrences(of: "//", with: "/")
-        }
-        if normalized.isEmpty {
-            normalized = "/"
-        }
-        if !normalized.hasPrefix("/") {
-            normalized = "/\(normalized)"
-        }
-        if ensureTrailingSlash && !normalized.hasSuffix("/") {
-            normalized += "/"
+        let hasTrailingSlash = ensureTrailingSlash || (validatedPath.count > 1 && validatedPath.hasSuffix("/"))
+        let segments = validatedPath.split(separator: "/", omittingEmptySubsequences: true)
+        var encodedPath: String
+        if segments.isEmpty {
+            encodedPath = "/"
+        } else {
+            let encodedSegments = segments.map {
+                percentEncodePathSegment(String($0), encoding: config.ftpCharacterEncoding)
+            }
+            encodedPath = "/" + encodedSegments.joined(separator: "/")
+            if hasTrailingSlash {
+                encodedPath += "/"
+            }
         }
 
         var comps = URLComponents()
@@ -677,7 +783,7 @@ public enum FTPService {
         comps.host = host
         let isDefaultPort = (isImplicitFTPS && config.port == 990) || (!isImplicitFTPS && config.port == 21)
         comps.port = isDefaultPort ? nil : config.port
-        comps.path = normalized
+        comps.percentEncodedPath = encodedPath
         return comps.url
     }
 
@@ -715,7 +821,10 @@ public enum FTPService {
         operation: CurlOperation,
         authConfigPath: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil,
+        modificationDateOverride: Date? = nil,
+        localPOSIXModeOverride: Int? = nil
     ) -> Result<[String], FileOpError> {
         let normalizedPath: String
         switch validateFTPRemotePath(remotePath) {
@@ -739,6 +848,7 @@ public enum FTPService {
             authConfigPath: authConfigPath,
             tailscaleRoute: tailscaleRoute
         )
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
 
         switch operation {
         case .list:
@@ -748,8 +858,15 @@ public enum FTPService {
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume {
+            let useASCII = shouldUseASCIITransfer(config: config, remotePath: normalizedPath)
+            if useASCII {
+                args.append("--use-ascii")
+            }
+            if resume && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
+            }
+            if effectivePolicy.preserveTimestamps {
+                args.append("-R")
             }
             args.append(contentsOf: ["-o", localPath, "--", targetURL.absoluteString])
         case .upload(let localPath, let resume):
@@ -757,8 +874,26 @@ public enum FTPService {
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume {
+            let useASCII = shouldUseASCIITransfer(config: config, remotePath: normalizedPath)
+            if useASCII {
+                args.append("--use-ascii")
+            }
+            if resume && !useASCII {
                 args.append(contentsOf: ["-C", "-"])
+            }
+            switch buildPostUploadMetadataQuoteCommands(
+                localURL: URL(fileURLWithPath: localPath),
+                remotePath: normalizedPath,
+                metadataPolicy: effectivePolicy,
+                modificationDateOverride: modificationDateOverride,
+                localPOSIXModeOverride: localPOSIXModeOverride
+            ) {
+            case .success(let quoteCommands):
+                for quoteCommand in quoteCommands {
+                    args.append(contentsOf: ["-Q", quoteCommand])
+                }
+            case .failure(let err):
+                return .failure(err)
             }
             args.append(contentsOf: ["-T", localPath, "--", targetURL.absoluteString])
         case .quote(let commands):
@@ -1085,7 +1220,7 @@ public enum FTPService {
             return .failure(FileOpError(message: "FTP prefix read timed out"))
         }
         if result.terminationStatus != 0 {
-            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+            let errText = decodeServerData(result.stderr, encoding: config.ftpCharacterEncoding)
             return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP prefix read failed")))
         }
         let bounded = result.stdout.count > maxBytes ? Data(result.stdout.prefix(maxBytes)) : result.stdout
@@ -1851,6 +1986,111 @@ public enum FTPService {
         )
     }
 
+    public static func buildMFMTQuoteCommand(remotePath: String, modificationDate: Date) -> Result<String, FileOpError> {
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid): normalized = valid
+        case .failure(let err): return .failure(err)
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: modificationDate)
+        let timestamp = String(
+            format: "%04d%02d%02d%02d%02d%02d",
+            comps.year ?? 1970,
+            comps.month ?? 1,
+            comps.day ?? 1,
+            comps.hour ?? 0,
+            comps.minute ?? 0,
+            comps.second ?? 0
+        )
+        return .success("MFMT \(timestamp) \(normalized)")
+    }
+
+    public static func buildPostUploadMetadataQuoteCommands(
+        localURL: URL,
+        remotePath: String,
+        metadataPolicy: TransferMetadataPolicy,
+        modificationDateOverride: Date? = nil,
+        localPOSIXModeOverride: Int? = nil
+    ) -> Result<[String], FileOpError> {
+        var commands: [String] = []
+
+        if metadataPolicy.preserveTimestamps {
+            let mtime =
+                modificationDateOverride
+                ?? (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.modificationDate] as? Date)
+            if let mtime {
+                switch buildMFMTQuoteCommand(remotePath: remotePath, modificationDate: mtime) {
+                case .success(let mfmtCommand):
+                    commands.append("-*\(mfmtCommand)")
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+
+        let targetMode: Int?
+        if let customFileMode = metadataPolicy.parsedUploadFileMode {
+            targetMode = customFileMode
+        } else if metadataPolicy.preservePermissions {
+            let rawMode = localPOSIXModeOverride ?? FileService.readPOSIXPermissions(for: localURL)
+            targetMode = rawMode.map { $0 & 0o7777 }
+        } else {
+            targetMode = nil
+        }
+
+        if let targetMode {
+            switch buildChmodQuoteCommand(remotePath: remotePath, mode: targetMode) {
+            case .success(let chmodCommand):
+                commands.append("-*\(chmodCommand)")
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        return .success(commands)
+    }
+
+    internal static func shouldLogOptionalMetadataWarning(in stderrText: String) -> Bool {
+        let lower = stderrText.lowercased()
+        guard !lower.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let mentionsMetadataCommand = lower.contains("mfmt") || lower.contains("chmod") || lower.contains("quote")
+        let mentionsServerRejection =
+            lower.contains("500")
+            || lower.contains("502")
+            || lower.contains("504")
+            || lower.contains("550")
+            || lower.contains("not understood")
+            || lower.contains("not implemented")
+            || lower.contains("not supported")
+            || lower.contains("unknown command")
+            || lower.contains("permission denied")
+        return mentionsMetadataCommand && mentionsServerRejection
+    }
+
+    internal static func recordOptionalMetadataWarningIfNeeded(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        stderrText: String
+    ) {
+        guard shouldLogOptionalMetadataWarning(in: stderrText) else { return }
+        let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
+        let warning = String(
+            format: GotooL10n.text(
+                "ftp.transcript.optionalMetadataIgnored",
+                defaultValue: "Server ignored optional metadata command (MFMT / SITE CHMOD) after uploading %@; transfer succeeded."
+            ),
+            remotePath
+        )
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ftp,
+            direction: .response,
+            host: hostLabel,
+            message: warning
+        )
+    }
+
     public static func buildChmodQuoteCommand(remotePath: String, mode: Int) -> Result<String, FileOpError> {
         guard (0...0o7777).contains(mode) else {
             return .failure(
@@ -1890,13 +2130,310 @@ public enum FTPService {
         return friendlyFTPErrorMessage(from: rawError, fallback: fallback)
     }
 
+    public static func buildFTPRecursiveChmodCommands(
+        filePaths: [String],
+        directoryPaths: [String],
+        mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false
+    ) -> Result<[String], FileOpError> {
+        let dirMode = NetworkService.effectiveDirectoryMode(from: mode, addDirectoryExecuteBit: addDirectoryExecuteBit)
+        if case .failure(let err) = NetworkService.validatedPOSIXMode(mode) {
+            return .failure(err)
+        }
+        if case .failure(let err) = NetworkService.validatedPOSIXMode(dirMode) {
+            return .failure(err)
+        }
+
+        var commands: [String] = []
+        if scope == .all || scope == .directoriesOnly {
+            for dirPath in directoryPaths {
+                switch buildChmodQuoteCommand(remotePath: dirPath, mode: dirMode) {
+                case .success(let cmd):
+                    commands.append(cmd)
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+        if scope == .all || scope == .filesOnly {
+            for filePath in filePaths {
+                switch buildChmodQuoteCommand(remotePath: filePath, mode: mode) {
+                case .success(let cmd):
+                    commands.append(cmd)
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+        return .success(commands)
+    }
+
+    public static func buildFTPRecursiveChmodCommands(
+        rootPath: String,
+        mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
+        childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
+        isCancelled: () -> Bool = { false }
+    ) -> Result<[String], FileOpError> {
+        let normalized: String
+        switch validateFTPRemotePath(rootPath) {
+        case .success(let valid):
+            normalized = valid
+        case .failure(let err):
+            return .failure(err)
+        }
+        guard normalized != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "ftp.error.refuseRecursiveRootChmod",
+                        defaultValue: "Refusing to recursively change permissions on remote root '/'"
+                    )
+                )
+            )
+        }
+
+        let cancelledMsg = GotooL10n.text("ftp.error.chmodCancelled", defaultValue: "FTP permission update was cancelled")
+        var discoveredFiles: [String] = []
+        var discoveredDirs: [String] = [normalized]
+        var visitedDirs = Set<String>([normalized])
+        var frontier: [String] = [normalized]
+
+        while !frontier.isEmpty {
+            if isCancelled() {
+                return .failure(FileOpError(message: cancelledMsg))
+            }
+            var nextFrontier: [String] = []
+            for dirPath in frontier {
+                if isCancelled() {
+                    return .failure(FileOpError(message: cancelledMsg))
+                }
+                let children: [FileEntry]
+                switch childrenProvider(dirPath) {
+                case .success(let list):
+                    children = list
+                case .failure(let err):
+                    return .failure(err)
+                }
+                for child in children {
+                    if isCancelled() {
+                        return .failure(FileOpError(message: cancelledMsg))
+                    }
+                    if child.name == "." || child.name == ".." || child.name.isEmpty {
+                        continue
+                    }
+                    if child.isSymlink {
+                        continue
+                    }
+                    let childPath = dirPath == "/" ? "/\(child.name)" : "\(dirPath)/\(child.name)"
+                    guard case .success(let validChild) = validateFTPRemotePath(childPath) else {
+                        let invalidMsg = String(
+                            format: GotooL10n.text("ftp.error.invalidChildPath", defaultValue: "Invalid FTP child path: %@"),
+                            child.name
+                        )
+                        return .failure(FileOpError(message: invalidMsg))
+                    }
+                    if child.isDirectory {
+                        if visitedDirs.insert(validChild).inserted {
+                            discoveredDirs.append(validChild)
+                            nextFrontier.append(validChild)
+                        }
+                    } else {
+                        discoveredFiles.append(validChild)
+                    }
+                }
+            }
+            frontier = nextFrontier
+        }
+
+        return buildFTPRecursiveChmodCommands(
+            filePaths: discoveredFiles,
+            directoryPaths: discoveredDirs,
+            mode: mode,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit
+        )
+    }
+
+    internal static func executeFTPChmodQuoteChunks(
+        commands: [String],
+        chunkSize: Int = defaultQuoteChunkSize,
+        isCancelled: () -> Bool = { false },
+        runChunk: ([String], TimeInterval) -> OpResult
+    ) -> OpResult {
+        guard !commands.isEmpty else {
+            return .success(())
+        }
+        let cancelledMsg = GotooL10n.text("ftp.error.chmodCancelled", defaultValue: "FTP permission update was cancelled")
+        let fallback = GotooL10n.text("ftp.error.siteChmodFailed", defaultValue: "Failed to update FTP permissions")
+        for chunk in chunkItems(commands, chunkSize: max(1, chunkSize)) {
+            if isCancelled() {
+                return .failure(FileOpError(message: cancelledMsg))
+            }
+            let timeout = scaledQuoteTimeout(commandCount: chunk.count)
+            if case .failure(let err) = runChunk(chunk, timeout) {
+                return .failure(FileOpError(message: friendlyFTPChmodErrorMessage(from: err.message, fallback: fallback)))
+            }
+        }
+        return .success(())
+    }
+
+    public static func chmodFTPRecursive(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        chunkSize: Int = defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> OpResult {
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            normalized = valid
+        case .failure(let err):
+            return .failure(err)
+        }
+        guard normalized != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "ftp.error.refuseRecursiveRootChmod",
+                        defaultValue: "Refusing to recursively change permissions on remote root '/'"
+                    )
+                )
+            )
+        }
+        if case .failure(let err) = NetworkService.validatedPOSIXMode(mode) {
+            return .failure(err)
+        }
+
+        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        var discoveredFiles: [String] = []
+        var discoveredDirs: [String] = [normalized]
+        var visitedDirs = Set<String>([normalized])
+        var frontier: [String] = [normalized]
+
+        let chmodCancelledMsg = GotooL10n.text("ftp.error.chmodCancelled", defaultValue: "FTP permission update was cancelled")
+        while !frontier.isEmpty {
+            if isCancelled() {
+                return .failure(FileOpError(message: chmodCancelledMsg))
+            }
+            let chunks = chunkItems(frontier, chunkSize: max(1, defaultListBatchSize))
+            var nextFrontier: [String] = []
+            for chunk in chunks {
+                if isCancelled() {
+                    return .failure(FileOpError(message: chmodCancelledMsg))
+                }
+                let perPathResults = runSingleBatchListChunk(
+                    config: config,
+                    paths: chunk,
+                    authConfigPath: authFile?.configPath,
+                    tailscaleRoute: tailscaleRoute
+                )
+                for (pathOffset, dirPath) in chunk.enumerated() {
+                    let res = perPathResults[pathOffset]
+                    switch res {
+                    case .failure(let err):
+                        return .failure(err)
+                    case .success(let children):
+                        for child in children {
+                            if isCancelled() {
+                                return .failure(FileOpError(message: chmodCancelledMsg))
+                            }
+                            if child.name == "." || child.name == ".." || child.name.isEmpty {
+                                continue
+                            }
+                            if child.isSymlink {
+                                continue
+                            }
+                            let childPath = dirPath == "/" ? "/\(child.name)" : "\(dirPath)/\(child.name)"
+                            guard case .success(let validChild) = validateFTPRemotePath(childPath) else {
+                                let invalidMsg = String(
+                                    format: GotooL10n.text("ftp.error.invalidChildPath", defaultValue: "Invalid FTP child path: %@"),
+                                    child.name
+                                )
+                                return .failure(FileOpError(message: invalidMsg))
+                            }
+                            if child.isDirectory {
+                                if visitedDirs.insert(validChild).inserted {
+                                    discoveredDirs.append(validChild)
+                                    nextFrontier.append(validChild)
+                                }
+                            } else {
+                                discoveredFiles.append(validChild)
+                            }
+                        }
+                    }
+                }
+            }
+            frontier = nextFrontier
+        }
+
+        let commands: [String]
+        switch buildFTPRecursiveChmodCommands(
+            filePaths: discoveredFiles,
+            directoryPaths: discoveredDirs,
+            mode: mode,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit
+        ) {
+        case .success(let built):
+            commands = built
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        return executeFTPChmodQuoteChunks(
+            commands: commands,
+            chunkSize: chunkSize,
+            isCancelled: isCancelled
+        ) { chunk, timeout in
+            runCurlCommand(
+                config: config,
+                remotePath: "/",
+                operation: .quote(chunk),
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: timeout,
+                existingAuthConfigPath: authFile?.configPath
+            ).map { _ in () }
+        }
+    }
+
     public static func chmodFTP(
         config: ServerConnectionConfig,
         remotePath: String,
         mode: Int,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
+        if recursive {
+            return chmodFTPRecursive(
+                config: config,
+                remotePath: remotePath,
+                mode: mode,
+                scope: scope,
+                addDirectoryExecuteBit: addDirectoryExecuteBit,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                isCancelled: isCancelled
+            )
+        }
         let cmd: String
         switch buildChmodQuoteCommand(remotePath: remotePath, mode: mode) {
         case .success(let built): cmd = built
@@ -2729,6 +3266,7 @@ public enum FTPService {
         let res = runRawCurlProcess(
             arguments: prepared.arguments,
             timeoutSeconds: timeoutSeconds,
+            encoding: config.ftpCharacterEncoding,
             onProcessCreated: onProcessCreated
         )
         recordCurlCommandResult(res, prepared: prepared)
@@ -2739,6 +3277,7 @@ public enum FTPService {
         arguments: [String],
         timeoutSeconds: TimeInterval,
         allowNonZeroExit: Bool = false,
+        encoding: FTPCharacterEncoding = .utf8,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> Result<String, FileOpError> {
         let process = Process()
@@ -2763,7 +3302,8 @@ public enum FTPService {
                 stdout: result.stdout,
                 stderr: result.stderr,
                 terminationStatus: result.terminationStatus,
-                allowNonZeroExit: allowNonZeroExit
+                allowNonZeroExit: allowNonZeroExit,
+                encoding: encoding
             )
         } catch {
             return .failure(mapRawCurlLaunchError(error))
@@ -2775,14 +3315,15 @@ public enum FTPService {
         stdout: Data,
         stderr: Data,
         terminationStatus: Int32,
-        allowNonZeroExit: Bool
+        allowNonZeroExit: Bool,
+        encoding: FTPCharacterEncoding = .utf8
     ) -> Result<String, FileOpError> {
         if timedOut {
             return .failure(FileOpError(message: "FTP 操作超时，请检查网络连接或服务器响应"))
         }
 
-        let output = String(data: stdout, encoding: .utf8) ?? ""
-        let errText = String(data: stderr, encoding: .utf8) ?? ""
+        let output = decodeServerData(stdout, encoding: encoding)
+        let errText = decodeServerData(stderr, encoding: encoding)
         if terminationStatus != 0 && !allowNonZeroExit {
             return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 操作失败")))
         }
@@ -2820,6 +3361,7 @@ public enum FTPService {
         let res = await runRawCurlProcessAsync(
             arguments: prepared.arguments,
             timeoutSeconds: timeoutSeconds,
+            encoding: config.ftpCharacterEncoding,
             cancellationMessage: cancellationMessage
         )
         recordCurlCommandResult(res, prepared: prepared)
@@ -2885,8 +3427,8 @@ public enum FTPService {
         if let launchError = result.launchError {
             return .failure(mapRawCurlLaunchError(launchError))
         }
-        let stdout = String(data: result.stdout, encoding: .utf8) ?? ""
-        let stderr = String(data: result.stderr, encoding: .utf8) ?? ""
+        let stdout = decodeServerData(result.stdout, encoding: config.ftpCharacterEncoding)
+        let stderr = decodeServerData(result.stderr, encoding: config.ftpCharacterEncoding)
         ProtocolTranscriptStore.shared.record(
             protocolKind: .ftp,
             direction: result.timedOut ? .error : .response,
@@ -2908,6 +3450,7 @@ public enum FTPService {
         arguments: [String],
         timeoutSeconds: TimeInterval,
         allowNonZeroExit: Bool = false,
+        encoding: FTPCharacterEncoding = .utf8,
         cancellationMessage: String? = nil
     ) async -> Result<String, FileOpError> {
         let result = await AsyncProcessRunner.run(
@@ -2932,7 +3475,8 @@ public enum FTPService {
             stdout: result.stdout,
             stderr: result.stderr,
             terminationStatus: result.terminationStatus,
-            allowNonZeroExit: allowNonZeroExit
+            allowNonZeroExit: allowNonZeroExit,
+            encoding: encoding
         )
     }
 
@@ -3031,6 +3575,7 @@ public enum FTPService {
             arguments: args,
             timeoutSeconds: timeout,
             allowNonZeroExit: true,
+            encoding: config.ftpCharacterEncoding,
             cancellationMessage: cancellationMessage
         )
         switch rawRes {
@@ -3058,7 +3603,12 @@ public enum FTPService {
         case .failure(let err): return Array(repeating: .failure(err), count: paths.count)
         }
         let timeout = TimeInterval(min(180, max(30, paths.count * 15 + 15)))
-        let rawRes = runRawCurlProcess(arguments: args, timeoutSeconds: timeout, allowNonZeroExit: true)
+        let rawRes = runRawCurlProcess(
+            arguments: args,
+            timeoutSeconds: timeout,
+            allowNonZeroExit: true,
+            encoding: config.ftpCharacterEncoding
+        )
         switch rawRes {
         case .success(let output):
             return parseBatchListOutput(output, paths: paths, config: config)
@@ -3092,6 +3642,7 @@ public enum FTPService {
         isUpload: Bool,
         items: [BatchCurlItemDescriptor],
         inactivityTimeout: TimeInterval,
+        encoding: FTPCharacterEncoding = .utf8,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
         registry: ActiveTransferRegistry<ObjectIdentifier, Process>,
@@ -3155,12 +3706,12 @@ public enum FTPService {
                 while let nl = pending.firstIndex(of: 0x0A) {
                     let lineData = pending[..<nl]
                     pending.removeSubrange(...nl)
-                    if let line = String(data: lineData, encoding: .utf8) {
-                        handleMarkerLine(line)
-                    }
+                    let line = decodeServerData(Data(lineData), encoding: encoding)
+                    handleMarkerLine(line)
                 }
             }
-            if !pending.isEmpty, let tail = String(data: pending, encoding: .utf8) {
+            if !pending.isEmpty {
+                let tail = decodeServerData(pending, encoding: encoding)
                 handleMarkerLine(tail)
             }
             readOutSem.signal()
@@ -3177,9 +3728,8 @@ public enum FTPService {
                 let chunk = Data(bytes: buffer, count: n)
                 errBox.append(chunk)
                 let curPos = cursorBox.value
-                if curPos >= 0 && curPos < items.count,
-                    let text = String(data: chunk, encoding: .utf8)
-                {
+                if curPos >= 0 && curPos < items.count {
+                    let text = decodeServerData(chunk, encoding: encoding)
                     let currentEntry = items[curPos]
                     if let sample = parseCurlProgress(from: text, isUpload: isUpload, knownTotalBytes: currentEntry.byteSize) {
                         watchdog.recordBytes(chunkBytesBox.value + sample.transferredBytes)
@@ -3271,7 +3821,7 @@ public enum FTPService {
         let wasCancelled = isCancelled()
         let wasPaused = !wasCancelled && (sawPaused || (pausedProcessIDs?.contains(processKey) == true) || isPaused())
         let terminationStatus: Int32 = process.isRunning ? -1 : process.terminationStatus
-        let stderrText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+        let stderrText = decodeServerData(errBox.snapshot(), encoding: encoding)
         return BatchCurlChunkResult(
             wasCancelled: wasCancelled,
             wasPaused: wasPaused,
@@ -3348,6 +3898,7 @@ public enum FTPService {
             isUpload: true,
             items: descriptors,
             inactivityTimeout: inactivityTimeout,
+            encoding: config.ftpCharacterEncoding,
             isCancelled: isCancelled,
             isPaused: isPaused,
             registry: registry,
@@ -3400,6 +3951,11 @@ public enum FTPService {
                 if status.exitCode == 0 {
                     completedIndices.insert(entry.index)
                     aggregator.markCompleted(index: entry.index)
+                    recordOptionalMetadataWarningIfNeeded(
+                        config: config,
+                        remotePath: entry.item.remotePath,
+                        stderrText: stderrText
+                    )
                 } else if isFTPConnectionLimitError(status.errorMessage, exitCode: status.exitCode)
                     || isFTPConnectionLimitError(stderrText, exitCode: status.exitCode)
                 {
@@ -3505,6 +4061,7 @@ public enum FTPService {
             isUpload: false,
             items: descriptors,
             inactivityTimeout: inactivityTimeout,
+            encoding: config.ftpCharacterEncoding,
             isCancelled: isCancelled,
             isPaused: isPaused,
             registry: registry,
@@ -3676,6 +4233,15 @@ public enum FTPService {
                     executableURL: URL(fileURLWithPath: curlExecutablePath),
                     arguments: args,
                     streamConfiguration: .standardErrorPTY,
+                    onSuccessOutput: isUpload
+                        ? { @Sendable output in
+                            recordOptionalMetadataWarningIfNeeded(
+                                config: config,
+                                remotePath: remotePath,
+                                stderrText: output
+                            )
+                        }
+                        : nil,
                     evaluateFailure: { _, errText in
                         .fail(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 传输失败")))
                     }

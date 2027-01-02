@@ -3414,4 +3414,267 @@ struct GotooAIPerformanceAndReliabilityTests {
         let statsAfterPass2 = await probe.snapshot()
         #expect(statsAfterPass2.total == fileCount)
     }
+
+    // MARK: - 18. MCPServerBridge Request-Scoped BatchEvaluationContext & Early-Exit Filtering
+
+    @Test("MCPServerBridge gotoo_search_semantic exits early at limit without canonicalizing excess hits")
+    func mcpServerBridgeSearchEarlyExitRegression() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rootDir = dir.appendingPathComponent("Workspace", isDirectory: true)
+        let docsDir = rootDir.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let totalFiles = 100
+        for i in 0..<totalFiles {
+            let fileURL = docsDir.appendingPathComponent(String(format: "early_exit_doc_%03d.txt", i))
+            try Data("zephyr quarterly launch architecture report \(i)".utf8).write(to: fileURL)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-early-exit.sqlite"))
+        let store = SemanticIndexStore(database: db)
+
+        var settings = AISettings()
+        settings.indexedRoots = [rootDir.path]
+        settings.setPathPermission(.allowCloud, forPath: rootDir.path)
+
+        _ = await store.indexDirectory(rootDir, settings: settings, recursive: true, maxFiles: 200, respectAllowedRoots: false)
+
+        let bridge = MCPServerBridge(
+            indexStore: store,
+            contextURL: dir.appendingPathComponent("workspace-context.json"),
+            pendingPlansDir: dir.appendingPathComponent("PendingPlans", isDirectory: true),
+            settings: settings
+        )
+
+        let limit = 10
+        let run = await bridge.handleSemanticSearchWithMetrics(
+            id: 101,
+            args: [
+                "query": "zephyr",
+                "directory": rootDir.path,
+                "limit": limit,
+            ]
+        )
+        let resp = try #require(run.response)
+        #expect(resp.contains(#""isError":false"#))
+        #expect(resp.contains(#"\"count\":10"#))
+        #expect(run.metrics.allowedRootCanonicalizations == 1)
+        #expect(run.metrics.protectedSupportCanonicalizations <= 2)
+        #expect(run.metrics.ruleCanonicalizations == 0)
+        // Must stop after collecting `limit` valid hits (+1 for scopeURL) instead of eagerly filtering all 100 hits.
+        #expect(run.metrics.fileCanonicalizations <= limit + 1)
+    }
+
+    @Test("MCPServerBridge reuses BatchEvaluationContext across deep search hits and multi-op file plans")
+    func mcpServerBridgeBatchCachingSearchAndPlanRegression() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var allowedRootURLs: [URL] = []
+        for r in 0..<5 {
+            let root = dir.appendingPathComponent("AllowedRoot_\(r)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            allowedRootURLs.append(root)
+        }
+        let primaryRoot = allowedRootURLs[0]
+        let outsideDir = dir.appendingPathComponent("OutsideRoot", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        try "ignored_secret_*.txt\n".write(
+            to: primaryRoot.appendingPathComponent(".gotooignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let subdirCount = 5
+        let filesPerSubdir = 22
+        var nestedSubdirs: [URL] = []
+        var validFiles: [URL] = []
+        for s in 0..<subdirCount {
+            let deepDir =
+                primaryRoot
+                .appendingPathComponent("l1/l2/l3/l4/l5/l6/l7/bucket_\(s)", isDirectory: true)
+            try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true)
+            nestedSubdirs.append(deepDir)
+            for f in 0..<filesPerSubdir {
+                let fileURL = deepDir.appendingPathComponent(String(format: "deep_doc_%02d_%02d.txt", s, f))
+                try Data("nebula finance roadmap summary bucket \(s) item \(f)".utf8).write(to: fileURL)
+                validFiles.append(fileURL)
+            }
+        }
+
+        let ignoredFile = nestedSubdirs[0].appendingPathComponent("ignored_secret_file.txt")
+        try Data("ignored".utf8).write(to: ignoredFile)
+        let outsideFile = outsideDir.appendingPathComponent("outside.txt")
+        try Data("outside".utf8).write(to: outsideFile)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-batch-cache.sqlite"))
+        let store = SemanticIndexStore(database: db)
+
+        var settings = AISettings()
+        settings.indexedRoots = allowedRootURLs.map(\.path)
+        for root in allowedRootURLs {
+            settings.setPathPermission(.allowCloud, forPath: root.path)
+        }
+
+        _ = await store.indexDirectory(primaryRoot, settings: settings, recursive: true, maxFiles: 200, respectAllowedRoots: false)
+
+        let bridge = MCPServerBridge(
+            indexStore: store,
+            contextURL: dir.appendingPathComponent("workspace-context.json"),
+            pendingPlansDir: dir.appendingPathComponent("PendingPlans", isDirectory: true),
+            settings: settings
+        )
+
+        // 1. Semantic search across 100+ hits in 5 deep subdirectories with 5 allowed roots
+        let searchRun = await bridge.handleSemanticSearchWithMetrics(
+            id: 201,
+            args: [
+                "query": "nebula",
+                "limit": 100,
+            ]
+        )
+        let searchResp = try #require(searchRun.response)
+        #expect(searchResp.contains(#""isError":false"#))
+        #expect(searchResp.contains(#"\"count\":100"#))
+        #expect(searchRun.metrics.allowedRootCanonicalizations == 5)
+        #expect(searchRun.metrics.protectedSupportCanonicalizations <= 2)
+        #expect(searchRun.metrics.gotooIgnoreDirectoryReads <= 2 * (subdirCount + 32))
+        #expect(searchRun.metrics.fileCanonicalizations <= 100)
+        #expect(searchRun.metrics.ruleCanonicalizations == 0)
+
+        // 2. Multi-operation file plan sharing one BatchEvaluationContext with PrivacyGuard.validatePlan
+        var rawOps: [[String: Any]] = []
+        var uniqueCheckedPaths = Set<String>()
+        for i in 0..<25 {
+            let src = validFiles[i]
+            let dst = src.deletingLastPathComponent().appendingPathComponent("renamed_\(i).txt")
+            rawOps.append([
+                "kind": "rename",
+                "source_path": src.path,
+                "destination_path": dst.path,
+                "rationale": "batch rename \(i)",
+            ])
+            uniqueCheckedPaths.insert(src.path)
+            uniqueCheckedPaths.insert(dst.path)
+        }
+        rawOps.append([
+            "kind": "moveToTrash",
+            "source_path": ignoredFile.path,
+            "rationale": "should be rejected as sensitive",
+        ])
+        uniqueCheckedPaths.insert(ignoredFile.path)
+        rawOps.append([
+            "kind": "moveToTrash",
+            "source_path": outsideFile.path,
+            "rationale": "should be rejected as out of scope",
+        ])
+        uniqueCheckedPaths.insert(outsideFile.path)
+
+        let planRun = bridge.handleProposeFilePlanWithMetrics(
+            id: 202,
+            args: [
+                "title": "Deep batch plan",
+                "summary": "Verify shared BatchEvaluationContext",
+                "operations": rawOps,
+            ]
+        )
+        let planResp = try #require(planRun.response)
+        #expect(planResp.contains(#""isError":false"#))
+        #expect(planResp.contains(#"\"accepted_operations\":25"#))
+        #expect(planResp.contains(#"\"rejected_sensitive\":1"#))
+        #expect(planResp.contains(#"\"rejected_out_of_scope\":1"#))
+        #expect(planRun.metrics.allowedRootCanonicalizations == 5)
+        #expect(planRun.metrics.protectedSupportCanonicalizations <= 2)
+        #expect(planRun.metrics.gotooIgnoreDirectoryReads <= 2 * (subdirCount + 32))
+        #expect(planRun.metrics.fileCanonicalizations <= uniqueCheckedPaths.count)
+        #expect(planRun.metrics.ruleCanonicalizations == 0)
+    }
+
+    @Test("Benchmark: request-scoped BatchEvaluationContext with early exit outperforms uncached eager MCP filtering")
+    func benchmarkMCPBatchContextWithEarlyExitVsUncachedBaseline() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var allowedRootURLs: [URL] = []
+        for r in 0..<5 {
+            let root = dir.appendingPathComponent("BenchRoot_\(r)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            allowedRootURLs.append(root)
+        }
+        let primaryRoot = allowedRootURLs[0]
+        try "ignored_*.tmp\n".write(
+            to: primaryRoot.appendingPathComponent(".gotooignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let subdirCount = 5
+        let filesPerSubdir = 40
+        var hitURLs: [URL] = []
+        for s in 0..<subdirCount {
+            let deepDir =
+                primaryRoot
+                .appendingPathComponent("d1/d2/d3/d4/d5/d6/d7/d8/shard_\(s)", isDirectory: true)
+            try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true)
+            for f in 0..<filesPerSubdir {
+                let fileURL = deepDir.appendingPathComponent(String(format: "bench_hit_%02d_%02d.txt", s, f))
+                try Data("aurora benchmark corpus document \(s) \(f)".utf8).write(to: fileURL)
+                hitURLs.append(fileURL)
+            }
+        }
+        #expect(hitURLs.count == 200)
+
+        var settings = AISettings()
+        settings.indexedRoots = allowedRootURLs.map(\.path)
+        let limit = 20
+
+        let clock = ContinuousClock()
+        var baselineHits: [URL] = []
+        let baselineElapsed = clock.measure {
+            baselineHits = Array(
+                hitURLs.filter { url in
+                    PrivacyGuard.isWithinAllowedRoots(url, allowedRoots: allowedRootURLs)
+                        && !MCPServerBridge.isProtectedByPrivacyOrIgnore(url, settings: settings)
+                }.prefix(limit)
+            )
+        }
+
+        var batchHits: [URL] = []
+        var batchMetrics = PrivacyGuard.BatchEvaluationContext.Metrics()
+        let batchElapsed = clock.measure {
+            var context = PrivacyGuard.BatchEvaluationContext(
+                settings: settings,
+                allowedRoots: allowedRootURLs
+            )
+            var collected: [URL] = []
+            collected.reserveCapacity(limit)
+            for url in hitURLs {
+                if context.isWithinAllowedRoots(url),
+                    !context.isSensitive(url: url)
+                {
+                    collected.append(url)
+                    if collected.count == limit {
+                        break
+                    }
+                }
+            }
+            batchHits = collected
+            batchMetrics = context.metrics
+        }
+
+        #expect(baselineHits == batchHits)
+        #expect(batchHits.count == limit)
+        #expect(batchMetrics.allowedRootCanonicalizations == 5)
+        #expect(batchMetrics.protectedSupportCanonicalizations <= 2)
+        #expect(batchMetrics.fileCanonicalizations == limit)
+        #expect(batchMetrics.gotooIgnoreDirectoryReads <= 2 * (subdirCount + 32))
+        #expect(batchMetrics.ruleCanonicalizations == 0)
+        #expect(
+            batchElapsed < baselineElapsed,
+            "Expected batch+early-exit (\(batchElapsed)) to be faster than uncached eager baseline (\(baselineElapsed))"
+        )
+    }
 }

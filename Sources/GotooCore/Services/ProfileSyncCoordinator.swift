@@ -269,6 +269,7 @@ public enum ProfileSyncMergeEngine {
         clean.tags = clean.tags
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        clean.collectionIDs = SavedBookmark.deduplicatedCollectionIDs(clean.collectionIDs)
         if clean.isWebLink {
             let candidate = (clean.webURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? clean.webURL : clean.path) ?? ""
             if let url = URL(string: candidate),

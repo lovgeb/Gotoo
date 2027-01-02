@@ -466,6 +466,7 @@ public final class PaneView: GotooFocusableView {
     public var onDeleteRequested: ((UUID) -> Void)?
     public var onDropURLs: ((UUID, [URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: ((UUID, [FileEntry]) -> NSMenu)?
+    public var onInspectEntry: ((UUID, FileEntry) -> Void)?
     public var onQuickActionsBarRequested: ((UUID, NSRect) -> Void)?
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
@@ -537,7 +538,9 @@ public final class PaneView: GotooFocusableView {
     public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
     public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
     public var onRevealHubActivityItem: ((UUID, ProjectHubActivityItem) -> Void)?
+    public var onAddItemsToHub: ((UUID) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onPerformHubItemAction: ((UUID, ProjectHubItem, ProjectHubItemAction) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
     public let header = PaneHeaderBar(frame: .zero)
@@ -718,6 +721,9 @@ public final class PaneView: GotooFocusableView {
         browserView.onContextMenuRequested = { [weak self] t in
             guard let self else { return NSMenu() }; return self.onContextMenuRequested?(self.paneID, t) ?? NSMenu()
         }
+        browserView.onInspectEntry = { [weak self] entry in
+            guard let self else { return }; self.onInspectEntry?(self.paneID, entry)
+        }
         browserView.onQuickActionsBarRequested = { [weak self] rect in
             guard let self else { return }; self.onQuickActionsBarRequested?(self.paneID, rect)
         }
@@ -836,8 +842,15 @@ public final class PaneView: GotooFocusableView {
             guard let self else { return }
             self.onRevealHubActivityItem?(self.paneID, item)
         }
+        browserView.onAddItemsToHub = { [weak self] hubID in
+            self?.onAddItemsToHub?(hubID)
+        }
         browserView.onPasteLinkToHub = { [weak self] hubID in
             self?.onPasteLinkToHub?(hubID)
+        }
+        browserView.onPerformHubItemAction = { [weak self] item, action in
+            guard let self else { return }
+            self.onPerformHubItemAction?(self.paneID, item, action)
         }
         browserView.onEmptyStateAction = { [weak self] action in
             guard let self else { return }
@@ -1739,7 +1752,7 @@ public final class PaneHeaderBar: GotooFocusableView {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive && !isWritableArchive
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
         refreshStatsDisplay()
         needsLayout = true
         needsDisplay = true
@@ -1827,16 +1840,11 @@ public final class PaneHeaderBar: GotooFocusableView {
                 : GotooL10n.text("paneHeader.tooltip.copyToOtherPane", defaultValue: "Copy to Other Pane"),
             action: .copyToOtherPane
         )
-        moveOtherBtn.isEnabled = hasSelection && !isArchive
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
         if isReadOnlyArchive {
             moveOtherBtn.toolTip = GotooL10n.text(
                 "paneHeader.tooltip.archiveReadOnlyMove",
                 defaultValue: "Archive is read-only and cannot be moved"
-            )
-        } else if isWritableArchive {
-            moveOtherBtn.toolTip = GotooL10n.text(
-                "archive.header.moveDisabledWritableTooltip",
-                defaultValue: "Direct move from a ZIP archive is not supported; extract or delete entries instead"
             )
         } else {
             moveOtherBtn.toolTip = GotooTooltipController.tooltipText(
@@ -3677,6 +3685,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onDeleteRequested = { [weak self] pid in self?.paneActionProxy?.onDeleteRequested?(pid) }
         pv.onDropURLs = { [weak self] pid, u, d, c in self?.paneActionProxy?.onDropURLs?(pid, u, d, c) }
         pv.onContextMenuRequested = { [weak self] pid, t in self?.paneActionProxy?.onContextMenuRequested?(pid, t) ?? NSMenu() }
+        pv.onInspectEntry = { [weak self] pid, entry in self?.paneActionProxy?.onInspectEntry?(pid, entry) }
         pv.onQuickActionsBarRequested = { [weak self] pid, rect in self?.paneActionProxy?.onQuickActionsBarRequested?(pid, rect) }
         pv.onCopyToOtherPane = { [weak self] pid in self?.paneActionProxy?.onCopyToOtherPane?(pid) }
         pv.onMoveToOtherPane = { [weak self] pid in self?.paneActionProxy?.onMoveToOtherPane?(pid) }
@@ -3729,7 +3738,11 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onSetHubItemPinnedSlot = { [weak self] hubID, itemID, slot in self?.paneActionProxy?.onSetHubItemPinnedSlot?(hubID, itemID, slot) }
         pv.onPinHubItemToNextSlot = { [weak self] hubID, itemID in self?.paneActionProxy?.onPinHubItemToNextSlot?(hubID, itemID) }
         pv.onRevealHubActivityItem = { [weak self] pid, item in self?.paneActionProxy?.onRevealHubActivityItem?(pid, item) }
+        pv.onAddItemsToHub = { [weak self] hubID in self?.paneActionProxy?.onAddItemsToHub?(hubID) }
         pv.onPasteLinkToHub = { [weak self] hubID in self?.paneActionProxy?.onPasteLinkToHub?(hubID) }
+        pv.onPerformHubItemAction = { [weak self] pid, item, action in
+            self?.paneActionProxy?.onPerformHubItemAction?(pid, item, action)
+        }
         pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
         pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
         pv.onHomePerformSearch = { [weak self] pid, query in self?.paneActionProxy?.onHomePerformSearch?(pid, query) }
@@ -3823,6 +3836,7 @@ public final class PaneViewActionProxy {
     public var onDeleteRequested: ((UUID) -> Void)?
     public var onDropURLs: ((UUID, [URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: ((UUID, [FileEntry]) -> NSMenu)?
+    public var onInspectEntry: ((UUID, FileEntry) -> Void)?
     public var onQuickActionsBarRequested: ((UUID, NSRect) -> Void)?
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
@@ -3896,7 +3910,9 @@ public final class PaneViewActionProxy {
     public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
     public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
     public var onRevealHubActivityItem: ((UUID, ProjectHubActivityItem) -> Void)?
+    public var onAddItemsToHub: ((UUID) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
+    public var onPerformHubItemAction: ((UUID, ProjectHubItem, ProjectHubItemAction) -> Void)?
 
     public init() {}
 }

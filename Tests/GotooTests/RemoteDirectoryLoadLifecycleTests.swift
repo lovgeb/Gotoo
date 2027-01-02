@@ -304,6 +304,7 @@ struct RemoteDirectoryLoadLifecycleTests {
         #expect(pane.archiveInternalPath.isEmpty)
         #expect(pane.archiveAllEntries.isEmpty)
         #expect(pane.loadState == .idle)
+        ArchivePreviewCache.shared.waitForPendingCleanups()
         #expect(pane.localLoadError == nil)
         #expect(!FileManager.default.fileExists(atPath: sessionCacheDir.path))
         #expect(ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: paneID) == nil)

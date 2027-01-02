@@ -871,7 +871,389 @@ struct BookmarksWorkspaceTests {
         }
     }
 
-    // MARK: - 10. Virtualization, Snapshot Guards, Async Previews & Debouncing
+    // MARK: - 10. Multi-Collection Decoding, Custom Title Precedence & Partial Deletion
+
+    @Test("SavedBookmark decodes legacy collectionID into collectionIDs, deduplicates arrays, and preserves custom titles")
+    func savedBookmarkMultiCollectionCodableAndCustomTitlePrecedence() throws {
+        let legacyColID = UUID()
+        let secondColID = UUID()
+
+        let legacyJSON = """
+            {
+                "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "title": "Legacy Link",
+                "path": "https://swift.org",
+                "kind": "webLink",
+                "webURL": "https://swift.org",
+                "collectionID": "\(legacyColID.uuidString)"
+            }
+            """
+        let decodedLegacy = try JSONDecoder().decode(SavedBookmark.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.collectionIDs == [legacyColID])
+        #expect(decodedLegacy.collectionID == legacyColID)
+        #expect(!decodedLegacy.hasCustomTitle)
+
+        let duplicateArrayJSON = """
+            {
+                "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef",
+                "title": "My Custom Name",
+                "path": "https://apple.com",
+                "kind": "webLink",
+                "webURL": "https://apple.com",
+                "collectionIDs": ["\(legacyColID.uuidString)", "\(secondColID.uuidString)", "\(legacyColID.uuidString)"],
+                "hasCustomTitle": true,
+                "linkMetadata": {
+                    "urlString": "https://apple.com",
+                    "title": "Noisy Remote Title",
+                    "host": "apple.com",
+                    "fetchedAt": 0
+                }
+            }
+            """
+        let decodedMulti = try JSONDecoder().decode(SavedBookmark.self, from: Data(duplicateArrayJSON.utf8))
+        #expect(decodedMulti.collectionIDs == [legacyColID, secondColID])
+        #expect(decodedMulti.collectionID == legacyColID)
+        #expect(decodedMulti.hasCustomTitle)
+        #expect(decodedMulti.displayTitle == "My Custom Name")
+
+        // Round-trip encode & decode preserves both collectionIDs and compatibility collectionID
+        let reencoded = try JSONEncoder().encode(decodedMulti)
+        let roundTripped = try JSONDecoder().decode(SavedBookmark.self, from: reencoded)
+        #expect(roundTripped.collectionIDs == [legacyColID, secondColID])
+        #expect(roundTripped.collectionID == legacyColID)
+        #expect(roundTripped.hasCustomTitle)
+        #expect(roundTripped.displayTitle == "My Custom Name")
+    }
+
+    @MainActor
+    @Test("Multi-collection bookmark appears in both collection views, increments both sidebar counts, and survives deleting one collection")
+    func multiCollectionMembershipSidebarCountsAndDeletionPreservation() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let colA = state.createBookmarkCollection(name: "Design")
+        let colB = state.createBookmarkCollection(name: "Reference")
+        let captured = state.captureWebBookmark(
+            url: URL(string: "https://developer.apple.com/design/")!,
+            title: "HIG",
+            collectionID: colA.id,
+            enrichMetadata: false
+        )
+        guard let bookmarkID = captured?.bookmark.id else {
+            Issue.record("Expected captured bookmark")
+            return
+        }
+
+        let addedToB = state.toggleBookmarkCollection(id: bookmarkID, collectionID: colB.id)
+        #expect(addedToB)
+
+        let stored = state.settings.bookmarks.first(where: { $0.id == bookmarkID })
+        #expect(stored?.collectionIDs == [colA.id, colB.id])
+
+        // Both collection views include the bookmark
+        let inA = BookmarksView.filterAndSort(
+            bookmarks: state.settings.bookmarks,
+            target: .collection(colA.id),
+            filter: .all,
+            tagFilter: nil,
+            query: "",
+            sortOrder: .dateAdded
+        )
+        let inB = BookmarksView.filterAndSort(
+            bookmarks: state.settings.bookmarks,
+            target: .collection(colB.id),
+            filter: .all,
+            tagFilter: nil,
+            query: "",
+            sortOrder: .dateAdded
+        )
+        #expect(inA.map(\.id) == [bookmarkID])
+        #expect(inB.map(\.id) == [bookmarkID])
+
+        // Sidebar counts increment for both collections
+        state.rebuildSidebarNodes()
+        let bmSection = state.sidebarNodes.first(where: { $0.id == "sec-bookmarks" })
+        let nodeA = bmSection?.children.first(where: { $0.bookmarkCollectionID == colA.id })
+        let nodeB = bmSection?.children.first(where: { $0.bookmarkCollectionID == colB.id })
+        #expect(nodeA?.subtitle == "1")
+        #expect(nodeB?.subtitle == "1")
+
+        // Deleting colA preserves the bookmark and its membership in colB
+        state.deleteBookmarkCollection(id: colA.id)
+        let remaining = state.settings.bookmarks.first(where: { $0.id == bookmarkID })
+        #expect(remaining != nil)
+        #expect(remaining?.collectionIDs == [colB.id])
+    }
+
+    @MainActor
+    @Test("AppState.renameBookmark updates displayTitle immediately and survives updateLinkMetadata enrichment")
+    func customTitleSurvivesMetadataEnrichment() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let urlString = "https://example.com/noisy-article"
+        let captured = state.captureWebBookmark(
+            url: URL(string: urlString)!,
+            title: "Original Noisy Title",
+            enrichMetadata: false
+        )
+        guard let bookmarkID = captured?.bookmark.id else {
+            Issue.record("Expected captured bookmark")
+            return
+        }
+
+        state.renameBookmark(id: bookmarkID, title: "Clean Custom Title")
+        #expect(state.settings.bookmarks.first(where: { $0.id == bookmarkID })?.displayTitle == "Clean Custom Title")
+        #expect(state.settings.bookmarks.first(where: { $0.id == bookmarkID })?.hasCustomTitle == true)
+
+        // Simulate asynchronous metadata enrichment arriving later
+        let fetchedMeta = WebLinkMetadata(
+            urlString: urlString,
+            title: "Remote Fetched SEO Title - Buy Now",
+            host: "example.com",
+            descriptionText: "Fetched description"
+        )
+        state.updateLinkMetadata(fetchedMeta, forWebURL: urlString)
+
+        let afterEnrich = state.settings.bookmarks.first(where: { $0.id == bookmarkID })
+        #expect(afterEnrich?.displayTitle == "Clean Custom Title")
+        #expect(afterEnrich?.title == "Clean Custom Title")
+        #expect(afterEnrich?.linkMetadata?.descriptionText == "Fetched description")
+    }
+
+    // MARK: - 11. Interactive Capture Panel Anchoring, Hover Pause & Triage
+
+    @MainActor
+    @Test("GlobalBookmarkCaptureService anchors panel under menu bar icon when enabled and top-center otherwise")
+    func capturePanelAnchoringCalculation() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 875)
+        let size = NSSize(width: 336, height: 120)
+
+        let topCenter = GlobalBookmarkCaptureService.computePanelFrame(
+            size: size,
+            anchorRect: nil,
+            screenFrame: screen
+        )
+        #expect(topCenter.origin.x == round(screen.midX - size.width * 0.5))
+        #expect(topCenter.origin.y == round(screen.maxY - size.height - 28))
+
+        let menuBarButton = NSRect(x: 1120, y: 875, width: 28, height: 25)
+        let anchored = GlobalBookmarkCaptureService.computePanelFrame(
+            size: size,
+            anchorRect: menuBarButton,
+            screenFrame: screen
+        )
+        #expect(abs(anchored.midX - menuBarButton.midX) <= 1.0)
+        #expect(anchored.maxY <= menuBarButton.minY)
+    }
+
+    @MainActor
+    @Test("GlobalBookmarkCaptureService opens interactive panel, pauses dismiss on hover, and supports collection triage")
+    func capturePanelHoverPauseAndInteractiveTriage() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let colA = state.createBookmarkCollection(name: "Reading")
+        let colB = state.createBookmarkCollection(name: "Research")
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("https://swift.org/blog/swift-6/", forType: .string)
+
+        let service = GlobalBookmarkCaptureService()
+        defer { service.dismissCapturePanel() }
+        service.frontmostBundleIDProvider = { "com.apple.Safari" }
+        service.safariTabProvider = { nil }
+        service.isAppActiveProvider = { false }
+        service.autoDismissDurationForTesting = .seconds(30)
+
+        let outcome = service.captureCurrentContext(
+            into: state,
+            pasteboard: pasteboard,
+            enrichMetadata: false,
+            showHUD: true
+        )
+        guard case .saved(let saved, _) = outcome else {
+            Issue.record("Expected .saved outcome, got \(outcome)")
+            return
+        }
+
+        // Panel is non-activating and accepts mouse clicks
+        let panel = service.activeCapturePanelForTesting
+        #expect(panel != nil)
+        #expect(panel?.ignoresMouseEvents == false)
+        #expect(panel?.styleMask.contains(.nonactivatingPanel) == true)
+        #expect(service.isDismissTimerScheduledForTesting == true)
+
+        // Hover cancels dismiss timer; pointer exit reschedules it
+        service.setPanelHoveredForTesting(true)
+        #expect(service.isPanelHoveredForTesting == true)
+        #expect(service.isDismissTimerScheduledForTesting == false)
+
+        service.setPanelHoveredForTesting(false)
+        #expect(service.isPanelHoveredForTesting == false)
+        #expect(service.isDismissTimerScheduledForTesting == true)
+
+        // Clicking collection pills assigns multiple collections
+        service.simulateToggleCollectionInPanelForTesting(colA.id)
+        service.simulateToggleCollectionInPanelForTesting(colB.id)
+        let afterToggles = state.settings.bookmarks.first(where: { $0.id == saved.id })
+        #expect(afterToggles?.collectionIDs == [colA.id, colB.id])
+
+        // Creating a new collection from the capture panel creates and assigns it
+        let created = service.simulateCreateCollectionInPanelForTesting(name: "Deep Dives")
+        #expect(created != nil)
+        if let created {
+            let afterCreate = state.settings.bookmarks.first(where: { $0.id == saved.id })
+            #expect(afterCreate?.belongsToCollection(created.id) == true)
+            #expect(afterCreate?.collectionIDs.count == 3)
+        }
+    }
+
+    // MARK: - 12. BookmarksView Inline Add Link & Context Menu Triage
+
+    @MainActor
+    @Test("BookmarksView Shift+Cmd+L opens inline Add Link bar, validates URLs, prefills clipboard, and saves to chosen collection")
+    func bookmarksViewInlineAddLinkComposer() {
+        let colID = UUID()
+        let col = BookmarkCollection(id: colID, name: "Engineering")
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
+        view.update(
+            target: .all,
+            bookmarks: [],
+            collections: [col],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+
+        var addedLinks: [(URL, UUID?)] = []
+        view.onAddLink = { url, selectedColID in
+            addedLinks.append((url, selectedColID))
+        }
+        view.clipboardURLProvider = { URL(string: "https://swift.org/documentation/") }
+
+        #expect(!view.isAddLinkBarVisibleForTesting)
+
+        // Shift+Cmd+L opens inline Add Link bar
+        let handled = view.performKeyEquivalent(
+            with: makeKeyEvent(keyCode: 37, characters: "l", modifiers: [.command, .shift])
+        )
+        #expect(handled)
+        #expect(view.isAddLinkBarVisibleForTesting)
+
+        // Invalid URL is rejected with error message
+        view.addLinkFieldForTesting.stringValue = "not-a-valid-url"
+        #expect(!view.submitAddLinkForTesting())
+        #expect(!view.addLinkErrorTextForTesting.isEmpty)
+        #expect(addedLinks.isEmpty)
+
+        // Clipboard prefill populates valid URL and saves to chosen collection
+        #expect(view.prefillAddLinkFromClipboardForTesting())
+        #expect(view.addLinkFieldForTesting.stringValue == "https://swift.org/documentation/")
+        view.setAddLinkSelectedCollectionForTesting(colID)
+        #expect(view.submitAddLinkForTesting())
+        #expect(addedLinks.count == 1)
+        #expect(addedLinks.first?.0.absoluteString == "https://swift.org/documentation/")
+        #expect(addedLinks.first?.1 == colID)
+        #expect(!view.isAddLinkBarVisibleForTesting)
+    }
+
+    @MainActor
+    @Test("BookmarkItemCardView context menu exposes Edit Title, multi-collection checkmarks, and Add to Project Hub with pinned state")
+    func bookmarkCardContextMenuEditTitleCollectionsAndProjectHub() {
+        let (state, dir) = makeIsolatedAppState()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let colA = state.createBookmarkCollection(name: "Alpha")
+        let colB = state.createBookmarkCollection(name: "Beta")
+        let hubPinned = state.createProjectHub(name: "Pinned Hub")
+        let hubUnpinned = state.createProjectHub(name: "Empty Hub")
+
+        let url = URL(string: "https://developer.apple.com/documentation/appkit")!
+        let captured = state.captureWebBookmark(url: url, title: "AppKit Docs", collectionID: colA.id, enrichMetadata: false)
+        guard let bookmarkID = captured?.bookmark.id else {
+            Issue.record("Expected captured bookmark")
+            return
+        }
+        _ = state.toggleBookmarkCollection(id: bookmarkID, collectionID: colB.id)
+        _ = state.pinURLs([url], toHub: hubPinned.id)
+
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 760, height: 500))
+        var toggledCollections: [(UUID, UUID)] = []
+        var pinnedHubRequests: [(URL, UUID)] = []
+        view.onToggleCollection = { bmID, colID in
+            toggledCollections.append((bmID, colID))
+        }
+        view.onPinToProjectHub = { targetURL, hubID in
+            pinnedHubRequests.append((targetURL, hubID))
+        }
+        view.update(
+            target: .all,
+            bookmarks: state.settings.bookmarks,
+            collections: state.settings.bookmarkCollections,
+            projectHubs: state.settings.projectHubs,
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        guard let card = view.cardViewsForTesting.first else {
+            Issue.record("Expected rendered bookmark card")
+            return
+        }
+        let dummyEvent = NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        )!
+        guard let menu = card.menu(for: dummyEvent) else {
+            Issue.record("Expected context menu on bookmark card")
+            return
+        }
+
+        // Edit Title menu item is present
+        let editTitleTitle = GotooL10n.text("bookmarks.menu.editTitle", defaultValue: "Edit Title…")
+        #expect(menu.items.contains(where: { $0.title == editTitleTitle }))
+
+        // Collections submenu shows checkmarks for both assigned collections
+        let collectionsTitle = GotooL10n.text("bookmarks.menu.collections", defaultValue: "Collections")
+        let collectionsSubmenu = menu.items.first(where: { $0.title == collectionsTitle })?.submenu
+        #expect(collectionsSubmenu != nil)
+        let colAItem = collectionsSubmenu?.items.first(where: { ($0.representedObject as? UUID) == colA.id })
+        let colBItem = collectionsSubmenu?.items.first(where: { ($0.representedObject as? UUID) == colB.id })
+        #expect(colAItem?.state == .on)
+        #expect(colBItem?.state == .on)
+        if let colBItem, let action = colBItem.action {
+            _ = colBItem.target?.perform(action, with: colBItem)
+            #expect(toggledCollections.count == 1)
+            #expect(toggledCollections.first?.0 == bookmarkID)
+            #expect(toggledCollections.first?.1 == colB.id)
+        }
+
+        // Add to Project Hub submenu reflects pinned state and triggers onPinToProjectHub
+        let hubMenuTitle = GotooL10n.text("bookmarks.menu.addToProjectHub", defaultValue: "Add to Project Hub")
+        let hubSubmenu = menu.items.first(where: { $0.title == hubMenuTitle })?.submenu
+        #expect(hubSubmenu != nil)
+        let pinnedItem = hubSubmenu?.items.first(where: { ($0.representedObject as? UUID) == hubPinned.id })
+        let unpinnedItem = hubSubmenu?.items.first(where: { ($0.representedObject as? UUID) == hubUnpinned.id })
+        #expect(pinnedItem?.state == .on)
+        #expect(unpinnedItem?.state == .off)
+        if let unpinnedItem, let action = unpinnedItem.action {
+            _ = unpinnedItem.target?.perform(action, with: unpinnedItem)
+            #expect(pinnedHubRequests.count == 1)
+            #expect(pinnedHubRequests.first?.0 == url)
+            #expect(pinnedHubRequests.first?.1 == hubUnpinned.id)
+        }
+    }
+
+    // MARK: - 13. Virtualization, Snapshot Guards, Async Previews & Debouncing
 
     private func writeTinyTestPNG(to url: URL, width: Int = 64, height: Int = 64) throws {
         guard
