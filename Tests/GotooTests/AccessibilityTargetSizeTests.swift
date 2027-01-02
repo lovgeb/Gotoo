@@ -1112,4 +1112,178 @@ struct AccessibilityTargetSizeTests {
             #expect(btn.frame.maxY <= formBounds.height)
         }
     }
+
+    @Test("PluginBridgeHandler theme payload chip and accessible border tokens meet WCAG 2.2 AA/AAA across all themes")
+    func pluginBridgeChipAndControlBorderContrast() throws {
+        let settings = UserSettings()
+        let chipPairs: [(fgKey: String, bgKey: String)] = [
+            ("chipAccentFg", "chipAccentBg"),
+            ("chipDangerFg", "chipDangerBg"),
+            ("chipWarningFg", "chipWarningBg"),
+            ("chipSuccessFg", "chipSuccessBg"),
+        ]
+
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                for increasedContrast in [false, true] {
+                    let theme = ResolvedTheme.resolve(
+                        preset: preset,
+                        isDark: isDark,
+                        increasedContrast: increasedContrast
+                    )
+                    let payload = PluginBridgeHandler.makeThemePayload(
+                        theme: theme,
+                        settings: settings,
+                        reduceMotion: false
+                    )
+                    let colors = try #require(payload["colors"] as? [String: String])
+
+                    // Backward compatibility for existing tokens
+                    #expect(colors["hairline"]?.isEmpty == false)
+                    #expect(colors["controlBorder"]?.isEmpty == false)
+                    #expect(colors["accent"]?.isEmpty == false)
+                    #expect(colors["danger"]?.isEmpty == false)
+                    #expect(colors["warning"]?.isEmpty == false)
+                    #expect(colors["success"]?.isEmpty == false)
+
+                    let surfaces = [
+                        SRGBColor(theme.surfaceRaised),
+                        SRGBColor(theme.surfaceBackground),
+                        SRGBColor(theme.canvasBackground),
+                    ]
+                    let minimumTextRatio: Double = increasedContrast ? 7.0 : 4.5
+
+                    for pair in chipPairs {
+                        let fg = try parseCSSColor(try #require(colors[pair.fgKey]))
+                        let bg = try parseCSSColor(try #require(colors[pair.bgKey]))
+                        for surface in surfaces {
+                            let effectiveSurface = bg.blended(over: surface)
+                            #expect(fg.contrastRatio(over: effectiveSurface) >= minimumTextRatio)
+                        }
+                    }
+
+                    if increasedContrast {
+                        let accessibleBorder = try parseCSSColor(try #require(colors["controlBorderAccessible"]))
+                        for surface in surfaces {
+                            #expect(accessibleBorder.contrastRatio(over: surface) >= 3.0)
+                        }
+                    } else {
+                        #expect(colors["controlBorderAccessible"]?.isEmpty == false)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("Built-in ai-agents and dev-packages CSS fallbacks and prefers-contrast rules meet WCAG 2.2 AA/AAA")
+    func builtInDevPluginsCSSContrastFallbacksAndPrefersContrast() throws {
+        let specs: [(dir: String, prefix: String, interactiveSelectors: [String])] = [
+            ("ai-agents", "agent", [".tool-btn", ".mini-btn", ".group-tab", ".share-select"]),
+            ("dev-packages", "pkg", [".search-input", ".tool-btn", ".chip-btn"]),
+        ]
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let lightSurfaces = [
+            try parseCSSColor("#FFFFFF"),
+            try parseCSSColor("#F7F7F8"),
+        ]
+        let darkSurfaces = [
+            try parseCSSColor("#20242A"),
+            try parseCSSColor("#282D35"),
+            try parseCSSColor("#383431"),
+        ]
+        let tones = ["accent", "danger", "warning", "success"]
+
+        for spec in specs {
+            let cssURL = repoRoot.appendingPathComponent("Sources/GotooCore/BuiltInPlugins/\(spec.dir)/ui/style.css")
+            let css = try String(contentsOf: cssURL, encoding: .utf8)
+
+            let lightVars = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: ":root {"))
+            let mediaDarkOuter = try extractCSSBlock(from: css, after: "@media (prefers-color-scheme: dark) {")
+            let mediaDarkVars = parseCSSDeclarations(
+                in: try extractCSSBlock(from: mediaDarkOuter, after: ":root:not([data-gotoo-theme=\"light\"]) {")
+            )
+            let attrDarkVars = parseCSSDeclarations(
+                in: try extractCSSBlock(from: css, after: ":root[data-gotoo-theme=\"dark\"] {")
+            )
+            let hcLightVars = parseCSSDeclarations(
+                in: try extractCSSBlock(from: css, after: ":root[data-gotoo-contrast=\"high\"] {")
+            )
+            let hcDarkVars = parseCSSDeclarations(
+                in: try extractCSSBlock(from: css, after: ":root[data-gotoo-theme=\"dark\"][data-gotoo-contrast=\"high\"] {")
+            )
+            let prefersContrastOuter = try extractCSSBlock(from: css, after: "@media (prefers-contrast: more) {")
+            let prefersContrastLightVars = parseCSSDeclarations(
+                in: try extractCSSBlock(from: prefersContrastOuter, after: ":root:not([data-gotoo-contrast=\"normal\"]) {")
+            )
+            let prefersContrastDarkVars = parseCSSDeclarations(
+                in: try extractCSSBlock(
+                    from: prefersContrastOuter,
+                    after: ":root[data-gotoo-theme=\"dark\"]:not([data-gotoo-contrast=\"normal\"]) {"
+                )
+            )
+
+            #expect(mediaDarkVars == attrDarkVars)
+            #expect(prefersContrastLightVars == hcLightVars)
+            #expect(prefersContrastDarkVars == hcDarkVars)
+            #expect(lightVars["--\(spec.prefix)-border-width"] == "0.5px")
+            #expect(lightVars["--\(spec.prefix)-control-border-width"] == "0.5px")
+            #expect(lightVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-hairline") == true)
+            #expect(attrDarkVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-hairline") == true)
+            #expect(hcLightVars["--\(spec.prefix)-control-border-width"] == "1px")
+            #expect(hcLightVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-control-border-accessible") == true)
+            #expect(hcDarkVars["--\(spec.prefix)-control-border"]?.contains("--gotoo-control-border-accessible") == true)
+
+            let lightTertiary = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-ink-tertiary"]))
+            let darkTertiary = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-ink-tertiary"]))
+            for surface in lightSurfaces {
+                #expect(lightTertiary.contrastRatio(over: surface) >= 4.5)
+            }
+            for surface in darkSurfaces {
+                #expect(darkTertiary.contrastRatio(over: surface) >= 4.5)
+            }
+
+            let defaultLightBorder = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-control-border"]))
+            let defaultDarkBorder = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-control-border"]))
+            let hcLightBorder = try parseCSSColor(try #require(hcLightVars["--\(spec.prefix)-control-border"]))
+            let hcDarkBorder = try parseCSSColor(try #require(hcDarkVars["--\(spec.prefix)-control-border"]))
+            for surface in lightSurfaces {
+                #expect(defaultLightBorder.contrastRatio(over: surface) < 3.0)
+                #expect(hcLightBorder.contrastRatio(over: surface) >= 3.0)
+            }
+            for surface in darkSurfaces {
+                #expect(defaultDarkBorder.contrastRatio(over: surface) < 3.0)
+                #expect(hcDarkBorder.contrastRatio(over: surface) >= 3.0)
+            }
+
+            for tone in tones {
+                let lightFg = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-chip-\(tone)-fg"]))
+                let lightBg = try parseCSSColor(try #require(lightVars["--\(spec.prefix)-chip-\(tone)-bg"]))
+                let hcLightFg = try parseCSSColor(try #require(hcLightVars["--\(spec.prefix)-chip-\(tone)-fg"]))
+                for surface in lightSurfaces {
+                    let effective = lightBg.blended(over: surface)
+                    #expect(lightFg.contrastRatio(over: effective) >= 4.5)
+                    #expect(hcLightFg.contrastRatio(over: effective) >= 7.0)
+                }
+
+                let darkFg = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-chip-\(tone)-fg"]))
+                let darkBg = try parseCSSColor(try #require(attrDarkVars["--\(spec.prefix)-chip-\(tone)-bg"]))
+                let hcDarkFg = try parseCSSColor(try #require(hcDarkVars["--\(spec.prefix)-chip-\(tone)-fg"]))
+                for surface in darkSurfaces {
+                    let effective = darkBg.blended(over: surface)
+                    #expect(darkFg.contrastRatio(over: effective) >= 4.5)
+                    #expect(hcDarkFg.contrastRatio(over: effective) >= 7.0)
+                }
+            }
+
+            for selector in spec.interactiveSelectors {
+                let decls = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n\(selector) {"))
+                let border = try #require(decls["border"])
+                #expect(border.contains("var(--\(spec.prefix)-control-border)"))
+            }
+        }
+    }
 }

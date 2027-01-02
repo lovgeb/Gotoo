@@ -14,17 +14,27 @@
   --agent-control-bg: var(--gotoo-control-bg, rgba(0, 0, 0, 0.04));
   --agent-control-hover: var(--gotoo-control-hover, rgba(0, 0, 0, 0.08));
   --agent-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
+  --agent-control-border: var(--gotoo-hairline, rgba(0, 0, 0, 0.09));
   --agent-stroke-strong: var(--gotoo-stroke-strong, rgba(0, 0, 0, 0.42));
   --agent-ink-primary: var(--gotoo-ink-primary, #1f242c);
   --agent-ink-secondary: var(--gotoo-ink-secondary, #646d7a);
-  --agent-ink-tertiary: var(--gotoo-ink-tertiary, #7b8494);
+  --agent-ink-tertiary: var(--gotoo-ink-tertiary, #596373);
   --agent-accent: var(--gotoo-accent, #0062cc);
   --agent-accent-fg: var(--gotoo-accent-foreground, #ffffff);
-  --agent-accent-soft: color-mix(in srgb, var(--agent-accent) 12%, transparent);
+  --agent-accent-soft: var(--gotoo-chip-accent-bg, rgba(0, 98, 204, 0.12));
+  --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #004ea8);
+  --agent-chip-accent-bg: var(--gotoo-chip-accent-bg, rgba(0, 98, 204, 0.12));
   --agent-danger: var(--gotoo-danger, #c93b3b);
-  --agent-danger-soft: color-mix(in srgb, var(--agent-danger) 12%, transparent);
+  --agent-danger-soft: var(--gotoo-chip-danger-bg, rgba(201, 59, 59, 0.1));
+  --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #a81c24);
+  --agent-chip-danger-bg: var(--gotoo-chip-danger-bg, rgba(201, 59, 59, 0.1));
+  --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #7c4d00);
+  --agent-chip-warning-bg: var(--gotoo-chip-warning-bg, rgba(181, 101, 29, 0.12));
   --agent-success: var(--gotoo-success, #168455);
+  --agent-chip-success-fg: var(--gotoo-chip-success-fg, #0f6b43);
+  --agent-chip-success-bg: var(--gotoo-chip-success-bg, rgba(22, 132, 85, 0.12));
   --agent-border-width: 0.5px;
+  --agent-control-border-width: 0.5px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,16 +45,25 @@
     --agent-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
     --agent-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
     --agent-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
+    --agent-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
     --agent-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
     --agent-ink-primary: var(--gotoo-ink-primary, #eef3fa);
     --agent-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
-    --agent-ink-tertiary: var(--gotoo-ink-tertiary, #8490a3);
+    --agent-ink-tertiary: var(--gotoo-ink-tertiary, #9aa6b8);
     --agent-accent: var(--gotoo-accent, #4caeff);
     --agent-accent-fg: var(--gotoo-accent-foreground, #081321);
-    --agent-accent-soft: color-mix(in srgb, var(--agent-accent) 18%, transparent);
+    --agent-accent-soft: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
+    --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #8ecaff);
+    --agent-chip-accent-bg: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
     --agent-danger: var(--gotoo-danger, #ff7b7b);
-    --agent-danger-soft: color-mix(in srgb, var(--agent-danger) 18%, transparent);
+    --agent-danger-soft: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
+    --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #ff9e9e);
+    --agent-chip-danger-bg: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
+    --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #f7cb82);
+    --agent-chip-warning-bg: var(--gotoo-chip-warning-bg, rgba(240, 177, 90, 0.18));
     --agent-success: var(--gotoo-success, #3fd1a5);
+    --agent-chip-success-fg: var(--gotoo-chip-success-fg, #6ae3bc);
+    --agent-chip-success-bg: var(--gotoo-chip-success-bg, rgba(63, 209, 165, 0.18));
   }
 }
 
@@ -55,21 +74,91 @@
   --agent-control-bg: var(--gotoo-control-bg, rgba(255, 255, 255, 0.06));
   --agent-control-hover: var(--gotoo-control-hover, rgba(255, 255, 255, 0.11));
   --agent-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
+  --agent-control-border: var(--gotoo-hairline, rgba(255, 255, 255, 0.1));
   --agent-stroke-strong: var(--gotoo-stroke-strong, rgba(255, 255, 255, 0.48));
   --agent-ink-primary: var(--gotoo-ink-primary, #eef3fa);
   --agent-ink-secondary: var(--gotoo-ink-secondary, #9ea8b7);
-  --agent-ink-tertiary: var(--gotoo-ink-tertiary, #8490a3);
+  --agent-ink-tertiary: var(--gotoo-ink-tertiary, #9aa6b8);
   --agent-accent: var(--gotoo-accent, #4caeff);
   --agent-accent-fg: var(--gotoo-accent-foreground, #081321);
-  --agent-accent-soft: color-mix(in srgb, var(--agent-accent) 18%, transparent);
+  --agent-accent-soft: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
+  --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #8ecaff);
+  --agent-chip-accent-bg: var(--gotoo-chip-accent-bg, rgba(76, 174, 255, 0.18));
   --agent-danger: var(--gotoo-danger, #ff7b7b);
-  --agent-danger-soft: color-mix(in srgb, var(--agent-danger) 18%, transparent);
+  --agent-danger-soft: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
+  --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #ff9e9e);
+  --agent-chip-danger-bg: var(--gotoo-chip-danger-bg, rgba(255, 123, 123, 0.16));
+  --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #f7cb82);
+  --agent-chip-warning-bg: var(--gotoo-chip-warning-bg, rgba(240, 177, 90, 0.18));
   --agent-success: var(--gotoo-success, #3fd1a5);
+  --agent-chip-success-fg: var(--gotoo-chip-success-fg, #6ae3bc);
+  --agent-chip-success-bg: var(--gotoo-chip-success-bg, rgba(63, 209, 165, 0.18));
 }
 
 :root[data-gotoo-contrast="high"] {
   --agent-border-width: 1px;
   --agent-border: var(--agent-stroke-strong);
+  --agent-control-border-width: 1px;
+  --agent-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
+  --agent-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
+  --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
+  --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #7a0f16);
+  --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #573400);
+  --agent-chip-success-fg: var(--gotoo-chip-success-fg, #074a2c);
+}
+
+:root[data-gotoo-theme="dark"][data-gotoo-contrast="high"] {
+  --agent-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+  --agent-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+  --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+  --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+  --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+  --agent-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-gotoo-theme="light"])[data-gotoo-contrast="high"] {
+    --agent-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+    --agent-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+    --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+    --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+    --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+    --agent-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-gotoo-contrast="normal"]) {
+    --agent-border-width: 1px;
+    --agent-border: var(--agent-stroke-strong);
+    --agent-control-border-width: 1px;
+    --agent-control-border: var(--gotoo-control-border-accessible, rgba(0, 0, 0, 0.48));
+    --agent-ink-tertiary: var(--gotoo-ink-tertiary, #3b424d);
+    --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #003575);
+    --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #7a0f16);
+    --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #573400);
+    --agent-chip-success-fg: var(--gotoo-chip-success-fg, #074a2c);
+  }
+
+  :root[data-gotoo-theme="dark"]:not([data-gotoo-contrast="normal"]) {
+    --agent-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+    --agent-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+    --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+    --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+    --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+    --agent-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+  }
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+  :root:not([data-gotoo-theme="light"]):not([data-gotoo-contrast="normal"]) {
+    --agent-control-border: var(--gotoo-control-border-accessible, rgba(255, 255, 255, 0.56));
+    --agent-ink-tertiary: var(--gotoo-ink-tertiary, #c2ccd9);
+    --agent-chip-accent-fg: var(--gotoo-chip-accent-fg, #d4ecff);
+    --agent-chip-danger-fg: var(--gotoo-chip-danger-fg, #ffdede);
+    --agent-chip-warning-fg: var(--gotoo-chip-warning-fg, #ffebd1);
+    --agent-chip-success-fg: var(--gotoo-chip-success-fg, #c9f7e8);
+  }
 }
 
 * {
@@ -166,7 +255,7 @@ body {
   min-height: var(--gotoo-control-min-height, max(24px, calc(26px * var(--agent-text-scale))));
   padding: 3px 7px;
   border-radius: 6px;
-  border: var(--agent-border-width) solid var(--agent-border);
+  border: var(--agent-control-border-width) solid var(--agent-control-border);
   background: var(--agent-control-bg);
   color: var(--agent-ink-primary);
   font-family: var(--agent-font-ui);
@@ -290,9 +379,9 @@ body {
 }
 
 .count-pill.is-error {
-  color: var(--agent-danger);
-  background: var(--agent-danger-soft);
-  border-color: color-mix(in srgb, var(--agent-danger) 40%, transparent);
+  color: var(--agent-chip-danger-fg);
+  background: var(--agent-chip-danger-bg);
+  border-color: color-mix(in srgb, var(--agent-chip-danger-fg) 40%, transparent);
   font-weight: 700;
 }
 
@@ -355,8 +444,8 @@ body {
   font-family: var(--agent-font-mono);
   font-size: calc(10.5px * var(--agent-text-scale));
   font-weight: 600;
-  color: var(--agent-accent);
-  background: var(--agent-accent-soft);
+  color: var(--agent-chip-accent-fg);
+  background: var(--agent-chip-accent-bg);
   padding: 1px 5px;
   border-radius: 4px;
   flex-shrink: 0;
@@ -378,7 +467,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 2px 7px;
   border-radius: 5px;
-  border: var(--agent-border-width) solid var(--agent-border);
+  border: var(--agent-control-border-width) solid var(--agent-control-border);
   background: var(--agent-control-bg);
   color: var(--agent-ink-primary);
   font-family: var(--agent-font-ui);
@@ -399,12 +488,12 @@ body {
 }
 
 .mini-btn.is-danger {
-  color: var(--agent-danger);
-  background: var(--agent-danger-soft);
+  color: var(--agent-chip-danger-fg);
+  background: var(--agent-chip-danger-bg);
 }
 
 .mini-btn.is-danger:hover {
-  background: color-mix(in srgb, var(--agent-danger) 20%, transparent);
+  background: var(--agent-chip-danger-bg);
 }
 
 .mini-btn.is-active {
@@ -446,8 +535,8 @@ body {
 }
 
 .meta-badge.is-scope-workspace {
-  color: var(--agent-accent);
-  background: var(--agent-accent-soft);
+  color: var(--agent-chip-accent-fg);
+  background: var(--agent-chip-accent-bg);
 }
 
 .meta-badge.is-warning {
@@ -503,14 +592,14 @@ body {
   gap: 6px;
   padding: 5px 6px;
   border-radius: 6px;
-  background: var(--agent-danger-soft);
-  border: var(--agent-border-width) solid color-mix(in srgb, var(--agent-danger) 35%, transparent);
+  background: var(--agent-chip-danger-bg);
+  border: var(--agent-border-width) solid color-mix(in srgb, var(--agent-chip-danger-fg) 40%, transparent);
   min-width: 0;
 }
 
 .confirm-text {
   font-size: calc(10px * var(--agent-text-scale));
-  color: var(--agent-danger);
+  color: var(--agent-chip-danger-fg);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -535,9 +624,9 @@ body {
   gap: 8px;
   padding: 8px 9px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--agent-danger) 40%, transparent);
-  background: var(--agent-danger-soft);
-  color: var(--agent-danger);
+  border: 1px solid color-mix(in srgb, var(--agent-chip-danger-fg) 45%, transparent);
+  background: var(--agent-chip-danger-bg);
+  color: var(--agent-chip-danger-fg);
   font-size: calc(10.5px * var(--agent-text-scale));
   line-height: 1.4;
   min-width: 0;
@@ -560,7 +649,6 @@ body {
 .error-note-detail {
   font-family: var(--agent-font-mono);
   font-size: calc(9.5px * var(--agent-text-scale));
-  opacity: 0.9;
 }
 
 .toast {
@@ -603,8 +691,8 @@ body {
 }
 
 .toast-action-btn {
-  color: var(--agent-accent);
-  background: var(--agent-accent-soft);
+  color: var(--agent-chip-accent-fg);
+  background: var(--agent-chip-accent-bg);
   font-weight: 600;
 }
 
@@ -614,8 +702,8 @@ body {
 }
 
 .toast.is-error {
-  border: 1px solid color-mix(in srgb, var(--agent-danger) 45%, transparent);
-  color: var(--agent-danger);
+  border: 1px solid color-mix(in srgb, var(--agent-chip-danger-fg) 45%, transparent);
+  color: var(--agent-chip-danger-fg);
 }
 
 /* Launcher Popover */
@@ -673,7 +761,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 4px 7px;
   border-radius: 6px;
-  border: var(--agent-border-width) solid var(--agent-border);
+  border: var(--agent-control-border-width) solid var(--agent-control-border);
   background: var(--agent-control-bg);
   color: var(--agent-ink-primary);
   font-family: var(--agent-font-ui);
@@ -756,7 +844,7 @@ body {
   padding: 2px;
   border-radius: 6px;
   background: var(--agent-control-bg);
-  border: var(--agent-border-width) solid var(--agent-border);
+  border: var(--agent-control-border-width) solid var(--agent-control-border);
   flex-shrink: 0;
 }
 
@@ -848,7 +936,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 1px 6px;
   border-radius: 5px;
-  border: var(--agent-border-width) solid var(--agent-border);
+  border: var(--agent-control-border-width) solid var(--agent-control-border);
   background: var(--agent-control-bg);
   color: var(--agent-ink-secondary);
   font-family: var(--agent-font-ui);
@@ -858,8 +946,8 @@ body {
 }
 
 .group-tab.is-active {
-  color: var(--agent-accent);
-  background: var(--agent-accent-soft);
+  color: var(--agent-chip-accent-fg);
+  background: var(--agent-chip-accent-bg);
   font-weight: 600;
 }
 
@@ -934,7 +1022,7 @@ body {
   min-height: var(--gotoo-target-min, 24px);
   padding: 2px 6px;
   border-radius: 5px;
-  border: var(--agent-border-width) solid var(--agent-border);
+  border: var(--agent-control-border-width) solid var(--agent-control-border);
   background: var(--agent-surface-raised);
   color: var(--agent-ink-primary);
   font-family: var(--agent-font-ui);
