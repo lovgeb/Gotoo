@@ -1924,7 +1924,7 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         clientID: String,
         clientSecret: String?,
-        openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+        openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
         let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanID.isEmpty else {
@@ -1982,7 +1982,7 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         clientID: String,
         clientSecret: String?,
-        openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+        openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
         let cleanID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanID.isEmpty else {

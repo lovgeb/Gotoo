@@ -295,8 +295,9 @@ public final class OneDriveClient: Sendable {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
             }
+            let immutableRequest = req
             let (data, response) = try await retryPolicy.perform {
-                try await self.transport.send(req)
+                try await self.transport.send(immutableRequest)
             }
             if response.statusCode == 401, !didRefresh, loadToken(accountID: account.id)?.refreshToken != nil {
                 didRefresh = true
