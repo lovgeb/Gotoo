@@ -567,6 +567,7 @@ public enum CloudOAuthHelper {
     }
 }
 
+@MainActor
 private final class WebAuthPresentationProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
     private weak var window: NSWindow?
 
