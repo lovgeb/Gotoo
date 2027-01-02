@@ -1600,34 +1600,20 @@ public enum SmartCleanService {
     }
 
     internal static func normalizeAppIdentifier(_ raw: String) -> String {
-        let lowered = raw.lowercased()
-        let suffixPattern =
-            #"(?:[-_.\s]+(?:v?\d+(?:\.\d+)*|arm64|x86_64|x64|universal|apple[\s_-]?silicon"#
-            + #"|intel|mac(?:os)?|darwin|installer|setup|release|beta|alpha|rc\d*))+$"#
-        let strippedVersion = lowered.replacingOccurrences(
-            of: suffixPattern,
-            with: "",
-            options: .regularExpression
-        )
-        let scalars = strippedVersion.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
-        return String(String.UnicodeScalarView(scalars))
+        InstalledInstallerMatcher.normalizeAppIdentifier(raw)
     }
 
     internal static func matchInstalledAppName(
         forInstallerStem stem: String,
         installedApps: [(normalized: String, displayName: String)]
     ) -> String? {
-        let normalizedStem = normalizeAppIdentifier(stem)
-        guard normalizedStem.count >= 2 else { return nil }
-        if let exact = installedApps.first(where: { $0.normalized == normalizedStem }) {
-            return exact.displayName
+        let descriptors = installedApps.map {
+            InstalledAppDescriptor(normalized: $0.normalized, displayName: $0.displayName)
         }
-        // Fallback: installer stem starts with a known app name of length >= 4 (e.g., "Firefox128esr" -> "Firefox").
-        let prefixMatch =
-            installedApps
-            .filter { $0.normalized.count >= 4 && normalizedStem.hasPrefix($0.normalized) }
-            .max(by: { $0.normalized.count < $1.normalized.count })
-        return prefixMatch?.displayName
+        return InstalledInstallerMatcher.matchInstalledAppName(
+            forInstallerStem: stem,
+            installedApps: descriptors
+        )
     }
 
     private static func scanDuplicateFiles(
