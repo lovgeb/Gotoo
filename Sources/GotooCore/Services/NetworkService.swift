@@ -75,6 +75,13 @@ public enum KeychainHelper {
     }
 }
 
+/// Target scope for recursive remote permission and ownership operations.
+public enum RemoteRecursiveScope: String, CaseIterable, Sendable, Equatable, Hashable {
+    case all
+    case filesOnly
+    case directoriesOnly
+}
+
 /// 远程存储与网络盘服务：纯 Swift WebDAV PROPFIND + OpenSSH ControlMaster SFTP + curl FTP/FTPS + SMB 系统挂载。
 public enum NetworkService {
 
@@ -377,6 +384,7 @@ public enum NetworkService {
             return .failure(FileOpError(message: "Invalid WebDAV URL"))
         }
         let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        let preserveModificationDate = config.effectiveTransferMetadataPolicy().preserveTimestamps
         let taskBox = LockedURLSessionTaskBox()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -384,6 +392,7 @@ public enum NetworkService {
                 lease.delegate.registerDownloadTask(
                     task.taskIdentifier,
                     destinationURL: localURL,
+                    preserveModificationDate: preserveModificationDate,
                     onProgress: onProgress,
                     onComplete: { res in
                         sessionPool.release(lease)
@@ -2574,6 +2583,107 @@ public enum NetworkService {
         return parsed
     }
 
+    internal static func buildSFTPTransferCommand(
+        verb: String,
+        isDirectory: Bool,
+        preserveMetadata: Bool,
+        escapedSource: String,
+        escapedDestination: String
+    ) -> String {
+        var parts: [String] = [verb]
+        if isDirectory {
+            parts.append("-r")
+        }
+        if preserveMetadata {
+            parts.append("-p")
+        }
+        parts.append(escapedSource)
+        parts.append(escapedDestination)
+        return parts.joined(separator: " ")
+    }
+
+    internal static func buildSFTPPostUploadChmodCommands(
+        localURL: URL,
+        remotePath: String,
+        isDirectory: Bool,
+        metadataPolicy: TransferMetadataPolicy
+    ) -> Result<[String], FileOpError> {
+        let fileOctal: String?
+        if let fileMode = metadataPolicy.parsedUploadFileMode {
+            switch validatedPOSIXMode(fileMode) {
+            case .success(let octal): fileOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            fileOctal = nil
+        }
+
+        let folderOctal: String?
+        if let folderMode = metadataPolicy.parsedUploadFolderMode {
+            switch validatedPOSIXMode(folderMode) {
+            case .success(let octal): folderOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            folderOctal = nil
+        }
+
+        guard fileOctal != nil || folderOctal != nil else {
+            return .success([])
+        }
+
+        if !isDirectory {
+            guard let fileOctal else { return .success([]) }
+            switch validatedSFTPPath(remotePath) {
+            case .success(let escRemote):
+                return .success(["-chmod \(fileOctal) \(escRemote)"])
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        var commands: [String] = []
+        if let folderOctal {
+            switch validatedSFTPPath(remotePath) {
+            case .success(let escRoot):
+                commands.append("-chmod \(folderOctal) \(escRoot)")
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        let fm = FileManager.default
+        let normalizedBase = remotePath.hasSuffix("/") ? String(remotePath.dropLast()) : remotePath
+        let rootComponents = localURL.standardizedFileURL.pathComponents
+        if let enumerator = fm.enumerator(
+            at: localURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: []
+        ) {
+            while let itemURL = enumerator.nextObject() as? URL {
+                let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if values?.isSymbolicLink == true {
+                    continue
+                }
+                let childComponents = itemURL.standardizedFileURL.pathComponents
+                guard childComponents.count > rootComponents.count else { continue }
+                let relative = childComponents.dropFirst(rootComponents.count).joined(separator: "/")
+                guard !relative.isEmpty else { continue }
+                let childRemotePath = normalizedBase.isEmpty ? "/\(relative)" : "\(normalizedBase)/\(relative)"
+                let isChildDir = values?.isDirectory == true
+                guard let modeOctal = isChildDir ? folderOctal : fileOctal else { continue }
+                switch validatedSFTPPath(childRemotePath) {
+                case .success(let escChild):
+                    commands.append("-chmod \(modeOctal) \(escChild)")
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+
+        return .success(commands)
+    }
+
     public static func downloadSFTP(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -2584,6 +2694,7 @@ public enum NetworkService {
         resumeExisting: Bool = false,
         bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
+        metadataPolicy: TransferMetadataPolicy? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
         waitIfPaused: @Sendable () -> Bool = { true },
@@ -2600,9 +2711,23 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
+        let preserveMetadata = effectivePolicy.shouldPassSFTPPreserveFlag
         let initialVerb = resumeExisting ? "reget" : "get"
-        let initialCommand = isDirectory ? "\(initialVerb) -r \(escRemote) \(escLocal)" : "\(initialVerb) \(escRemote) \(escLocal)"
-        let resumeCommand = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
+        let initialCommand = buildSFTPTransferCommand(
+            verb: initialVerb,
+            isDirectory: isDirectory,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escRemote,
+            escapedDestination: escLocal
+        )
+        let resumeCommand = buildSFTPTransferCommand(
+            verb: "reget",
+            isDirectory: isDirectory,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escRemote,
+            escapedDestination: escLocal
+        )
         let res = runSFTPTransferWithPTY(
             config: config,
             initialCommand: initialCommand,
@@ -2649,7 +2774,10 @@ public enum NetworkService {
         let timeoutSeconds: TimeInterval
     }
 
-    internal static func buildSFTPBatchDownloadPlan(items: [SFTPDownloadItem]) -> Result<SFTPBatchDownloadPlan, FileOpError> {
+    internal static func buildSFTPBatchDownloadPlan(
+        items: [SFTPDownloadItem],
+        preserveMetadata: Bool = true
+    ) -> Result<SFTPBatchDownloadPlan, FileOpError> {
         var commands: [String] = []
         commands.reserveCapacity(items.count)
         var totalBytes: Int64 = 0
@@ -2665,7 +2793,15 @@ public enum NetworkService {
             case .success(let escaped): escLocal = escaped
             case .failure(let err): return .failure(err)
             }
-            commands.append("get \(escRemote) \(escLocal)")
+            commands.append(
+                buildSFTPTransferCommand(
+                    verb: "get",
+                    isDirectory: false,
+                    preserveMetadata: preserveMetadata,
+                    escapedSource: escRemote,
+                    escapedDestination: escLocal
+                )
+            )
             totalBytes += max(0, item.byteSize)
         }
 
@@ -2701,8 +2837,9 @@ public enum NetworkService {
             return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
         }
 
+        let preserveMetadata = config.effectiveTransferMetadataPolicy().shouldPassSFTPPreserveFlag
         let plan: SFTPBatchDownloadPlan
-        switch buildSFTPBatchDownloadPlan(items: items) {
+        switch buildSFTPBatchDownloadPlan(items: items, preserveMetadata: preserveMetadata) {
         case .success(let built): plan = built
         case .failure(let err):
             var failed: [Int: FileOpError] = [:]
@@ -2906,6 +3043,7 @@ public enum NetworkService {
         items: [SFTPUploadItem],
         skipRules: [TransferSkipRule] = [],
         precomputedPlan: LocalDirectoryUploadPlanner.UploadPlan? = nil,
+        metadataPolicy: TransferMetadataPolicy = .default,
         onItemSkipped: (() -> Void)? = nil
     ) -> Result<SFTPBatchUploadPlan, FileOpError> {
         var commands: [String] = []
@@ -2915,6 +3053,27 @@ public enum NetworkService {
         var totalBytes: Int64 = 0
         var skippedCount = 0
         let unsafePathError = FileOpError(message: "SFTP 路径不安全或包含非法字符")
+        let preserveMetadata = metadataPolicy.shouldPassSFTPPreserveFlag
+
+        let fileOctal: String?
+        if let fileMode = metadataPolicy.parsedUploadFileMode {
+            switch validatedPOSIXMode(fileMode) {
+            case .success(let octal): fileOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            fileOctal = nil
+        }
+
+        let folderOctal: String?
+        if let folderMode = metadataPolicy.parsedUploadFolderMode {
+            switch validatedPOSIXMode(folderMode) {
+            case .success(let octal): folderOctal = octal
+            case .failure(let err): return .failure(err)
+            }
+        } else {
+            folderOctal = nil
+        }
 
         func appendDirectoryPlan(_ dirPlan: LocalDirectoryUploadPlanner.UploadPlan, for item: SFTPUploadItem) -> FileOpError? {
             if dirPlan.skippedCount == 0 {
@@ -2924,7 +3083,32 @@ public enum NetworkService {
                     return unsafePathError
                 }
                 let plannedSize = max(0, dirPlan.totalBytes)
-                commands.append("put -r \(escLocal) \(escRemote)")
+                commands.append(
+                    buildSFTPTransferCommand(
+                        verb: "put",
+                        isDirectory: true,
+                        preserveMetadata: preserveMetadata,
+                        escapedSource: escLocal,
+                        escapedDestination: escRemote
+                    )
+                )
+                if let folderOctal {
+                    let targetDirs = dirPlan.directories.isEmpty ? [item.remotePath] : dirPlan.directories
+                    for dir in targetDirs {
+                        guard case .success(let escDir) = validatedSFTPPath(dir) else {
+                            return unsafePathError
+                        }
+                        commands.append("-chmod \(folderOctal) \(escDir)")
+                    }
+                }
+                if let fileOctal {
+                    for file in dirPlan.files {
+                        guard case .success(let escFileRemote) = validatedSFTPPath(file.remotePath) else {
+                            return unsafePathError
+                        }
+                        commands.append("-chmod \(fileOctal) \(escFileRemote)")
+                    }
+                }
                 plannedItems.append(SFTPUploadItem(localURL: item.localURL, remotePath: item.remotePath, byteSize: plannedSize))
                 totalBytes += plannedSize
                 return nil
@@ -2935,6 +3119,9 @@ public enum NetworkService {
                     return unsafePathError
                 }
                 commands.append("-mkdir \(escDir)")
+                if let folderOctal {
+                    commands.append("-chmod \(folderOctal) \(escDir)")
+                }
             }
             for file in dirPlan.files {
                 guard case .success(let escLocal) = validatedSFTPPath(file.localURL.path),
@@ -2942,7 +3129,18 @@ public enum NetworkService {
                 else {
                     return unsafePathError
                 }
-                commands.append("put \(escLocal) \(escRemote)")
+                commands.append(
+                    buildSFTPTransferCommand(
+                        verb: "put",
+                        isDirectory: false,
+                        preserveMetadata: preserveMetadata,
+                        escapedSource: escLocal,
+                        escapedDestination: escRemote
+                    )
+                )
+                if let fileOctal {
+                    commands.append("-chmod \(fileOctal) \(escRemote)")
+                }
                 plannedItems.append(SFTPUploadItem(localURL: file.localURL, remotePath: file.remotePath, byteSize: file.size))
                 totalBytes += max(0, file.size)
             }
@@ -2990,7 +3188,29 @@ public enum NetworkService {
             else {
                 return .failure(unsafePathError)
             }
-            commands.append("put -r \(escLocal) \(escRemote)")
+            commands.append(
+                buildSFTPTransferCommand(
+                    verb: "put",
+                    isDirectory: true,
+                    preserveMetadata: preserveMetadata,
+                    escapedSource: escLocal,
+                    escapedDestination: escRemote
+                )
+            )
+            if metadataPolicy.hasCustomUploadModes {
+                let isDir = FileService.isRealDirectory(item.localURL)
+                switch buildSFTPPostUploadChmodCommands(
+                    localURL: item.localURL,
+                    remotePath: item.remotePath,
+                    isDirectory: isDir,
+                    metadataPolicy: metadataPolicy
+                ) {
+                case .success(let chmodCommands):
+                    commands.append(contentsOf: chmodCommands)
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
             plannedItems.append(item)
             totalBytes += max(0, item.byteSize)
         }
@@ -3018,6 +3238,7 @@ public enum NetworkService {
         bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         knownTotalBytes: Int64? = nil,
+        metadataPolicy: TransferMetadataPolicy? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
         waitIfPaused: @Sendable () -> Bool = { true },
@@ -3041,9 +3262,23 @@ public enum NetworkService {
         } else {
             total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
         }
+        let effectivePolicy = metadataPolicy ?? config.effectiveTransferMetadataPolicy()
+        let preserveMetadata = effectivePolicy.shouldPassSFTPPreserveFlag
         let initialVerb = resumeExisting ? "reput" : "put"
-        let initialCommand = isLocalDir.boolValue ? "\(initialVerb) -r \(escLocal) \(escRemote)" : "\(initialVerb) \(escLocal) \(escRemote)"
-        let resumeCommand = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
+        let initialCommand = buildSFTPTransferCommand(
+            verb: initialVerb,
+            isDirectory: isLocalDir.boolValue,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escLocal,
+            escapedDestination: escRemote
+        )
+        let resumeCommand = buildSFTPTransferCommand(
+            verb: "reput",
+            isDirectory: isLocalDir.boolValue,
+            preserveMetadata: preserveMetadata,
+            escapedSource: escLocal,
+            escapedDestination: escRemote
+        )
         let res = runSFTPTransferWithPTY(
             config: config,
             initialCommand: initialCommand,
@@ -3062,6 +3297,39 @@ public enum NetworkService {
             onProcessCreated: onProcessCreated
         )
         if case .success = res {
+            if effectivePolicy.hasCustomUploadModes,
+                case .success(let chmodCommands) = buildSFTPPostUploadChmodCommands(
+                    localURL: localURL,
+                    remotePath: remotePath,
+                    isDirectory: isLocalDir.boolValue,
+                    metadataPolicy: effectivePolicy
+                ),
+                !chmodCommands.isEmpty
+            {
+                let chmodResult = runSFTPBatch(
+                    config: config,
+                    commands: chmodCommands,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                if case .failure(let chmodErr) = chmodResult {
+                    let hostLabel = config.port == 22 ? config.host : "\(config.host):\(config.port)"
+                    let warning = String(
+                        format: GotooL10n.text(
+                            "sftp.transcript.postUploadChmodIgnored",
+                            defaultValue: "Post-upload chmod was ignored by server for %@: %@"
+                        ),
+                        remotePath,
+                        chmodErr.message
+                    )
+                    ProtocolTranscriptStore.shared.record(
+                        protocolKind: .sftp,
+                        direction: .response,
+                        host: hostLabel,
+                        message: warning
+                    )
+                }
+            }
             onProgress?(1.0, total, total)
         }
         return res
@@ -3119,8 +3387,14 @@ public enum NetworkService {
             return .success(())
         }
         let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
+        let effectiveMetadataPolicy = config.effectiveTransferMetadataPolicy()
         let plan: SFTPBatchUploadPlan
-        switch buildSFTPBatchUploadPlan(items: items, skipRules: effectiveSkipRules, precomputedPlan: precomputedPlan) {
+        switch buildSFTPBatchUploadPlan(
+            items: items,
+            skipRules: effectiveSkipRules,
+            precomputedPlan: precomputedPlan,
+            metadataPolicy: effectiveMetadataPolicy
+        ) {
         case .success(let built): plan = built
         case .failure(let err): return .failure(err)
         }
@@ -3183,8 +3457,9 @@ public enum NetworkService {
         if isCancelled?() == true {
             return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
         }
+        let effectiveMetadataPolicy = config.effectiveTransferMetadataPolicy()
         let plan: SFTPBatchUploadPlan
-        switch buildSFTPBatchUploadPlan(items: items) {
+        switch buildSFTPBatchUploadPlan(items: items, metadataPolicy: effectiveMetadataPolicy) {
         case .success(let built): plan = built
         case .failure(let err):
             var failed: [Int: FileOpError] = [:]
@@ -3766,15 +4041,40 @@ public enum NetworkService {
         ).map { _ in () }
     }
 
+    public static func effectiveDirectoryMode(from mode: Int, addDirectoryExecuteBit: Bool) -> Int {
+        guard addDirectoryExecuteBit else {
+            return mode
+        }
+        var dirMode = mode
+        if (dirMode & 0o400) != 0 {
+            dirMode |= 0o100
+        }
+        if (dirMode & 0o040) != 0 {
+            dirMode |= 0o010
+        }
+        if (dirMode & 0o004) != 0 {
+            dirMode |= 0o001
+        }
+        return dirMode
+    }
+
     public static func buildSFTPRecursiveChmodCommands(
         rootPath: String,
         mode: Int,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
         isCancelled: () -> Bool = { false }
     ) -> Result<[String], FileOpError> {
-        let octalMode: String
+        let fileOctalMode: String
         switch validatedPOSIXMode(mode) {
-        case .success(let octal): octalMode = octal
+        case .success(let octal): fileOctalMode = octal
+        case .failure(let err): return .failure(err)
+        }
+        let dirMode = effectiveDirectoryMode(from: mode, addDirectoryExecuteBit: addDirectoryExecuteBit)
+        let dirOctalMode: String
+        switch validatedPOSIXMode(dirMode) {
+        case .success(let octal): dirOctalMode = octal
         case .failure(let err): return .failure(err)
         }
 
@@ -3805,7 +4105,9 @@ public enum NetworkService {
             case .success(let escaped): escDir = escaped
             case .failure(let err): return err
             }
-            commands.append("chmod \(octalMode) \(escDir)")
+            if scope == .all || scope == .directoriesOnly {
+                commands.append("chmod \(dirOctalMode) \(escDir)")
+            }
 
             let children: [FileEntry]
             switch childrenProvider(normalized) {
@@ -3846,10 +4148,10 @@ public enum NetworkService {
                     if let err = walk(directoryPath: childPath) {
                         return err
                     }
-                } else {
+                } else if scope == .all || scope == .filesOnly {
                     switch validatedSFTPPath(childPath) {
                     case .success(let escChild):
-                        commands.append("chmod \(octalMode) \(escChild)")
+                        commands.append("chmod \(fileOctalMode) \(escChild)")
                     case .failure(let err):
                         return err
                     }
@@ -3879,6 +4181,8 @@ public enum NetworkService {
         remotePath: String,
         mode: Int,
         recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         isCancelled: @Sendable () -> Bool = { false }
@@ -3904,6 +4208,8 @@ public enum NetworkService {
         let commandsResult = buildSFTPRecursiveChmodCommands(
             rootPath: remotePath,
             mode: mode,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit,
             childrenProvider: { dirPath in
                 listSFTP(
                     config: config,
@@ -3934,6 +4240,478 @@ public enum NetworkService {
                 timeoutSeconds: 120
             ).map { _ in () }
         }
+    }
+
+    public struct RemoteOwnershipSpec: Sendable, Equatable {
+        public let owner: String?
+        public let group: String?
+
+        public var numericUID: UInt32? {
+            guard let owner, !owner.isEmpty, owner.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                return nil
+            }
+            return UInt32(owner)
+        }
+
+        public var numericGID: UInt32? {
+            guard let group, !group.isEmpty, group.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                return nil
+            }
+            return UInt32(group)
+        }
+
+        public var isNumericOnly: Bool {
+            (owner == nil || numericUID != nil) && (group == nil || numericGID != nil)
+        }
+
+        public var sshOwnershipArgument: String {
+            switch (owner, group) {
+            case (let owner?, let group?):
+                return "\(owner):\(group)"
+            case (let owner?, nil):
+                return owner
+            case (nil, let group?):
+                return ":\(group)"
+            case (nil, nil):
+                return ""
+            }
+        }
+    }
+
+    private static func isValidOwnershipToken(_ token: String) -> Bool {
+        guard !token.isEmpty, token.count <= 64 else {
+            return false
+        }
+        guard let first = token.unicodeScalars.first else {
+            return false
+        }
+        let isFirstValid =
+            (first.value >= 0x41 && first.value <= 0x5A)
+            || (first.value >= 0x61 && first.value <= 0x7A)
+            || (first.value >= 0x30 && first.value <= 0x39)
+            || first.value == 0x5F
+        guard isFirstValid else {
+            return false
+        }
+        return token.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || scalar.value == 0x5F
+                || scalar.value == 0x2D
+                || scalar.value == 0x2E
+        }
+    }
+
+    public static func validatedRemoteOwnershipSpec(
+        owner rawOwner: String?,
+        group rawGroup: String?
+    ) -> Result<RemoteOwnershipSpec, FileOpError> {
+        let owner: String?
+        if let rawOwner, !rawOwner.isEmpty {
+            guard isValidOwnershipToken(rawOwner) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "sftp.error.invalidOwnershipSpec",
+                            defaultValue: "Invalid owner or group name. Use letters, digits, '_', '.', or '-' without spaces, colons, or leading '-'."
+                        )
+                    )
+                )
+            }
+            owner = rawOwner
+        } else {
+            owner = nil
+        }
+
+        let group: String?
+        if let rawGroup, !rawGroup.isEmpty {
+            guard isValidOwnershipToken(rawGroup) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "sftp.error.invalidOwnershipSpec",
+                            defaultValue: "Invalid owner or group name. Use letters, digits, '_', '.', or '-' without spaces, colons, or leading '-'."
+                        )
+                    )
+                )
+            }
+            group = rawGroup
+        } else {
+            group = nil
+        }
+
+        guard owner != nil || group != nil else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.emptyOwnershipSpec",
+                        defaultValue: "Specify at least an owner or a group to update."
+                    )
+                )
+            )
+        }
+
+        return .success(RemoteOwnershipSpec(owner: owner, group: group))
+    }
+
+    private static func normalizedRemoteChownPath(_ rawPath: String) -> Result<String, FileOpError> {
+        if case .failure(let err) = validatedSFTPPath(rawPath) {
+            return .failure(err)
+        }
+        var p = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while p.contains("//") {
+            p = p.replacingOccurrences(of: "//", with: "/")
+        }
+        if p.count > 1 && p.hasSuffix("/") {
+            p.removeLast()
+        }
+        return .success(p.isEmpty ? "/" : p)
+    }
+
+    public static func buildSSHChownCommand(
+        remotePath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool,
+        scope: RemoteRecursiveScope = .all
+    ) -> Result<String, FileOpError> {
+        let spec: RemoteOwnershipSpec
+        switch validatedRemoteOwnershipSpec(owner: owner, group: group) {
+        case .success(let valid): spec = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        let normalizedPath: String
+        switch normalizedRemoteChownPath(remotePath) {
+        case .success(let valid): normalizedPath = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        if recursive && normalizedPath == "/" {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.refuseRecursiveRootChown",
+                        defaultValue: "Refusing to recursively change ownership on remote root '/'"
+                    )
+                )
+            )
+        }
+
+        let quotedSpec = QuickLaunchService.shellQuote(spec.sshOwnershipArgument)
+        let quotedPath = QuickLaunchService.shellQuote(normalizedPath)
+        if !recursive {
+            return .success("chown -h -- \(quotedSpec) \(quotedPath)")
+        }
+
+        switch scope {
+        case .all:
+            return .success("find \(quotedPath) ! -type l -exec chown -- \(quotedSpec) {} +")
+        case .filesOnly:
+            return .success("find \(quotedPath) -type f -exec chown -- \(quotedSpec) {} +")
+        case .directoriesOnly:
+            return .success("find \(quotedPath) -type d -exec chown -- \(quotedSpec) {} +")
+        }
+    }
+
+    public static func buildSFTPRecursiveChownCommands(
+        rootPath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool,
+        scope: RemoteRecursiveScope = .all,
+        childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
+        isCancelled: () -> Bool = { false }
+    ) -> Result<[String], FileOpError> {
+        let spec: RemoteOwnershipSpec
+        switch validatedRemoteOwnershipSpec(owner: owner, group: group) {
+        case .success(let valid): spec = valid
+        case .failure(let err): return .failure(err)
+        }
+        guard spec.isNumericOnly else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.chownNumericRequired",
+                        defaultValue: "SSH shell access is unavailable on this server. Use numeric UID/GID values to change ownership over SFTP."
+                    )
+                )
+            )
+        }
+
+        let normalizedRoot: String
+        switch normalizedRemoteChownPath(rootPath) {
+        case .success(let valid): normalizedRoot = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        var commands: [String] = []
+
+        func appendOwnershipCommands(forEscapedPath escPath: String) {
+            if let uid = spec.numericUID {
+                commands.append("chown \(uid) \(escPath)")
+            }
+            if let gid = spec.numericGID {
+                commands.append("chgrp \(gid) \(escPath)")
+            }
+        }
+
+        if !recursive {
+            switch validatedSFTPPath(normalizedRoot) {
+            case .success(let escRoot):
+                appendOwnershipCommands(forEscapedPath: escRoot)
+                return .success(commands)
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        guard normalizedRoot != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.refuseRecursiveRootChown",
+                        defaultValue: "Refusing to recursively change ownership on remote root '/'"
+                    )
+                )
+            )
+        }
+
+        var visited: Set<String> = []
+
+        func normalizePath(_ raw: String) -> String {
+            var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while p.contains("//") {
+                p = p.replacingOccurrences(of: "//", with: "/")
+            }
+            if p.count > 1 && p.hasSuffix("/") {
+                p.removeLast()
+            }
+            return p.isEmpty ? "/" : p
+        }
+
+        func walk(directoryPath: String) -> FileOpError? {
+            if isCancelled() {
+                return FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+            }
+            let normalized = normalizePath(directoryPath)
+            guard visited.insert(normalized).inserted else {
+                return nil
+            }
+            let escDir: String
+            switch validatedSFTPPath(normalized) {
+            case .success(let escaped): escDir = escaped
+            case .failure(let err): return err
+            }
+            if scope == .all || scope == .directoriesOnly {
+                appendOwnershipCommands(forEscapedPath: escDir)
+            }
+
+            let children: [FileEntry]
+            switch childrenProvider(normalized) {
+            case .success(let list):
+                children = list
+            case .failure(let err):
+                return err
+            }
+            for child in children {
+                if isCancelled() {
+                    return FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+                }
+                if child.name == "." || child.name == ".." || child.name.isEmpty {
+                    continue
+                }
+                if child.isSymlink {
+                    continue
+                }
+                let childPath: String
+                if let parsed = RemoteLocationURL.parse(child.url) {
+                    childPath = normalizePath(parsed.remotePath)
+                } else if !child.url.path.isEmpty && child.url.path != "/" {
+                    childPath = normalizePath(child.url.path)
+                } else {
+                    let prefix = normalized == "/" ? "" : normalized
+                    childPath = normalizePath("\(prefix)/\(child.name)")
+                }
+                let expectedPrefix = normalized == "/" ? "/" : "\(normalized)/"
+                guard childPath != "/", childPath != normalized, childPath.hasPrefix(expectedPrefix) else {
+                    return FileOpError(
+                        message: String(
+                            format: GotooL10n.text("sftp.error.outOfBoundsChild", defaultValue: "Detected out-of-bounds or invalid SFTP child path: %@"),
+                            child.name
+                        )
+                    )
+                }
+                if child.isDirectory {
+                    if let err = walk(directoryPath: childPath) {
+                        return err
+                    }
+                } else if scope == .all || scope == .filesOnly {
+                    switch validatedSFTPPath(childPath) {
+                    case .success(let escChild):
+                        appendOwnershipCommands(forEscapedPath: escChild)
+                    case .failure(let err):
+                        return err
+                    }
+                }
+            }
+            return nil
+        }
+
+        if let err = walk(directoryPath: normalizedRoot) {
+            return .failure(err)
+        }
+        return .success(commands)
+    }
+
+    internal static func shouldFallbackToSFTPChown(sshErrorMessage: String) -> Bool {
+        if isSSHShellUnavailableError(stderr: sshErrorMessage) {
+            return true
+        }
+        let localizedUnavailable = GotooL10n.text(
+            "remoteArchive.error.sshShellUnavailable",
+            defaultValue: "SSH shell access is unavailable on this server. Remote archive commands require SSH command execution."
+        )
+        if sshErrorMessage == localizedUnavailable {
+            return true
+        }
+        return sshErrorMessage.lowercased().contains("ssh shell access is unavailable")
+    }
+
+    internal static func chownSFTPWithExecutors(
+        remotePath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        runSSH: @escaping @Sendable (String) async -> Result<String, FileOpError>,
+        listDirectory: @escaping @Sendable (String) -> Result<[FileEntry], FileOpError>,
+        runSFTPBatchCommands: @escaping @Sendable ([String]) async -> OpResult,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> OpResult {
+        if isCancelled() || Task.isCancelled {
+            return .failure(
+                FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+            )
+        }
+        let spec: RemoteOwnershipSpec
+        switch validatedRemoteOwnershipSpec(owner: owner, group: group) {
+        case .success(let valid): spec = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        let sshCommand: String
+        switch buildSSHChownCommand(
+            remotePath: remotePath,
+            owner: spec.owner,
+            group: spec.group,
+            recursive: recursive,
+            scope: scope
+        ) {
+        case .success(let cmd): sshCommand = cmd
+        case .failure(let err): return .failure(err)
+        }
+
+        let sshResult = await runSSH(sshCommand)
+        if isCancelled() || Task.isCancelled {
+            return .failure(
+                FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+            )
+        }
+        switch sshResult {
+        case .success:
+            return .success(())
+        case .failure(let sshErr):
+            guard shouldFallbackToSFTPChown(sshErrorMessage: sshErr.message) else {
+                return .failure(sshErr)
+            }
+            guard spec.isNumericOnly else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "sftp.error.chownNumericRequired",
+                            defaultValue: "SSH shell access is unavailable on this server. Use numeric UID/GID values to change ownership over SFTP."
+                        )
+                    )
+                )
+            }
+            let batchResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+                buildSFTPRecursiveChownCommands(
+                    rootPath: remotePath,
+                    owner: spec.owner,
+                    group: spec.group,
+                    recursive: recursive,
+                    scope: scope,
+                    childrenProvider: listDirectory,
+                    isCancelled: isCancelled
+                )
+            }
+            switch batchResult {
+            case .failure(let err):
+                return .failure(err)
+            case .success(let commands):
+                guard !commands.isEmpty else {
+                    return .success(())
+                }
+                if isCancelled() || Task.isCancelled {
+                    return .failure(
+                        FileOpError(message: GotooL10n.text("sftp.error.chownCancelled", defaultValue: "SFTP ownership update was cancelled"))
+                    )
+                }
+                return await runSFTPBatchCommands(commands)
+            }
+        }
+    }
+
+    public static func chownSFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        owner: String?,
+        group: String?,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> OpResult {
+        await chownSFTPWithExecutors(
+            remotePath: remotePath,
+            owner: owner,
+            group: group,
+            recursive: recursive,
+            scope: scope,
+            runSSH: { command in
+                await runSSHCommand(
+                    config: config,
+                    remoteCommand: command,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: recursive ? 120 : 30
+                )
+            },
+            listDirectory: { dirPath in
+                listSFTP(
+                    config: config,
+                    remotePath: dirPath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            },
+            runSFTPBatchCommands: { commands in
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    runSFTPBatch(
+                        config: config,
+                        commands: commands,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        timeoutSeconds: recursive ? 120 : 25,
+                        isCancelled: isCancelled
+                    ).map { _ in () }
+                }
+            },
+            isCancelled: isCancelled
+        )
     }
 
     public static func buildSFTPSymlinkCommand(targetPath: String, linkPath: String) -> Result<String, FileOpError> {
@@ -4613,6 +5391,750 @@ public enum NetworkService {
         return .success(bounded)
     }
 
+    // MARK: - POSIX SSH Remote Search (find / grep)
+
+    public static let remoteSearchMaxStdoutBytes: Int = 2 * 1024 * 1024
+
+    public enum RemoteSSHSearchError: Error, Sendable, Equatable {
+        case shellUnavailable(String)
+        case cancelled
+        case failed(String)
+
+        public var message: String {
+            switch self {
+            case .shellUnavailable(let msg), .failed(let msg):
+                return msg
+            case .cancelled:
+                return GotooL10n.text("remoteSearch.error.cancelled", defaultValue: "Remote search was cancelled")
+            }
+        }
+    }
+
+    public struct RemoteSSHSearchCommandOutput: Sendable, Equatable {
+        public let stdout: Data
+        public let truncatedStdout: Bool
+        public let exitCode: Int32
+
+        public init(stdout: Data, truncatedStdout: Bool = false, exitCode: Int32 = 0) {
+            self.stdout = stdout
+            self.truncatedStdout = truncatedStdout
+            self.exitCode = exitCode
+        }
+    }
+
+    public struct RemoteGrepMatch: Sendable, Equatable {
+        public let remotePath: String
+        public let lineNumber: Int
+        public let lineText: String
+
+        public init(remotePath: String, lineNumber: Int, lineText: String) {
+            self.remotePath = remotePath
+            self.lineNumber = lineNumber
+            self.lineText = lineText
+        }
+    }
+
+    public static func isRemoteSearchSSHUnsupportedError(
+        stderr rawStderr: String,
+        stdout: String = "",
+        exitCode: Int32 = 1
+    ) -> Bool {
+        if isSSHShellUnavailableError(stderr: rawStderr, stdout: stdout) {
+            return true
+        }
+        if exitCode == 127 {
+            return true
+        }
+        let combined = [rawStderr, stdout]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let lower = combined.lowercased()
+        return lower.contains("command not found")
+            || lower.contains("find: not found")
+            || lower.contains("grep: not found")
+            || lower.contains("xargs: not found")
+            || lower.contains("sh: not found")
+            || lower.contains("find: illegal option")
+            || lower.contains("find: unrecognized option")
+            || lower.contains("grep: invalid option")
+            || lower.contains("grep: illegal option")
+    }
+
+    private static func validateRemoteSearchTerm(_ term: String) -> Result<String, FileOpError> {
+        if term.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidTerm",
+                        defaultValue: "Remote search term contains illegal control characters or newlines"
+                    )
+                )
+            )
+        }
+        guard !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.emptyTerms",
+                        defaultValue: "Remote search requires at least one non-empty search term"
+                    )
+                )
+            )
+        }
+        return .success(term)
+    }
+
+    public static func buildRemoteFindSearchCommand(
+        rootPath: String,
+        maxDepth: Int,
+        limit: Int,
+        namePatterns: [String] = [],
+        directoriesOnly: Bool = false
+    ) -> Result<String, FileOpError> {
+        guard limit > 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidLimit",
+                        defaultValue: "Remote search limit must be positive"
+                    )
+                )
+            )
+        }
+        guard maxDepth >= 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidDepth",
+                        defaultValue: "Remote search depth cannot be negative"
+                    )
+                )
+            )
+        }
+        let validRoot: String
+        switch validateRemoteShellPath(rootPath) {
+        case .success(let path): validRoot = path
+        case .failure(let err): return .failure(err)
+        }
+
+        var validatedPatterns: [String] = []
+        validatedPatterns.reserveCapacity(namePatterns.count)
+        for pattern in namePatterns {
+            if pattern.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "remoteSearch.error.invalidTerm",
+                            defaultValue: "Remote search term contains illegal control characters or newlines"
+                        )
+                    )
+                )
+            }
+            if !pattern.isEmpty {
+                validatedPatterns.append(pattern)
+            }
+        }
+
+        let quotedRoot = QuickLaunchService.shellQuote(validRoot)
+        let findMaxDepth = maxDepth + 1
+        let recordLimit = limit + 1
+
+        var predicateParts: [String] = []
+        if directoriesOnly {
+            predicateParts.append("-type d")
+        }
+        if validatedPatterns.count == 1 {
+            predicateParts.append("-iname \(QuickLaunchService.shellQuote(validatedPatterns[0]))")
+        } else if validatedPatterns.count > 1 {
+            let clauses = validatedPatterns.map { "-iname \(QuickLaunchService.shellQuote($0))" }.joined(separator: " -o ")
+            predicateParts.append("\\( \(clauses) \\)")
+        }
+        let predicateSegment = predicateParts.isEmpty ? "" : " " + predicateParts.joined(separator: " ")
+
+        let prefixCheck =
+            "command -v find >/dev/null 2>&1 || { printf 'find: command not found\\n' >&2; exit 127; }; "
+            + "[ -d \(quotedRoot) ] || { printf 'find: %s: No such file or directory\\n' \(quotedRoot) >&2; exit 1; }; "
+        let gnuFind =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth)\(predicateSegment) -printf '%y\\t%s\\t%T@\\t%p\\n'"
+        let posixFind =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth)\(predicateSegment) -exec ls -ld -- {} +"
+        let command =
+            "\(prefixCheck)(if LC_ALL=C find /dev/null -maxdepth 0 -printf '' >/dev/null 2>&1; then \(gnuFind); else \(posixFind); fi) | head -n \(recordLimit)"
+        return .success(command)
+    }
+
+    public static func buildRemoteGrepSearchCommand(
+        rootPath: String,
+        terms: [String],
+        maxDepth: Int,
+        maxFileSizeBytes: Int64 = SearchService.remoteContentSearchMaxFileSizeBytes,
+        limit: Int
+    ) -> Result<String, FileOpError> {
+        guard limit > 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidLimit",
+                        defaultValue: "Remote search limit must be positive"
+                    )
+                )
+            )
+        }
+        guard maxDepth >= 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidDepth",
+                        defaultValue: "Remote search depth cannot be negative"
+                    )
+                )
+            )
+        }
+        guard maxFileSizeBytes > 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidLimit",
+                        defaultValue: "Remote search limit must be positive"
+                    )
+                )
+            )
+        }
+        guard !terms.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.emptyTerms",
+                        defaultValue: "Remote search requires at least one non-empty search term"
+                    )
+                )
+            )
+        }
+        let validRoot: String
+        switch validateRemoteShellPath(rootPath) {
+        case .success(let path): validRoot = path
+        case .failure(let err): return .failure(err)
+        }
+
+        var validatedTerms: [String] = []
+        validatedTerms.reserveCapacity(terms.count)
+        for term in terms {
+            switch validateRemoteSearchTerm(term) {
+            case .success(let valid):
+                validatedTerms.append(valid)
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        let quotedRoot = QuickLaunchService.shellQuote(validRoot)
+        let findMaxDepth = maxDepth + 1
+        let sizeCeiling = maxFileSizeBytes + 1
+        let maxMatchesPerFile = validatedTerms.count == 1 ? 1 : min(validatedTerms.count + 2, 10)
+        let lineLimit = (limit + 1) * maxMatchesPerFile
+        let patternArgs = validatedTerms.map { "-e \(QuickLaunchService.shellQuote($0))" }.joined(separator: " ")
+
+        let prefixCheck =
+            "command -v find >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 || { printf 'grep: command not found\\n' >&2; exit 127; }; "
+            + "[ -d \(quotedRoot) ] || { printf 'find: %s: No such file or directory\\n' \(quotedRoot) >&2; exit 1; }; "
+        let grepWithMaxCount =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth) -type f -size -\(sizeCeiling)c"
+            + " -exec grep -F -i -n -I -m \(maxMatchesPerFile) \(patternArgs) -- /dev/null {} +"
+        let grepPortable =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth) -type f -size -\(sizeCeiling)c"
+            + " -exec grep -F -i -n -I \(patternArgs) -- /dev/null {} +"
+        let command =
+            "\(prefixCheck)(if printf 'x\\n' | LC_ALL=C grep -m 1 -F -e 'x' >/dev/null 2>&1; then \(grepWithMaxCount); else \(grepPortable); fi)"
+            + " | head -n \(lineLimit)"
+        return .success(command)
+    }
+
+    public static func runSSHRemoteSearch(
+        config: ServerConnectionConfig,
+        remoteCommand: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxStdoutBytes: Int = remoteSearchMaxStdoutBytes,
+        timeoutSeconds: TimeInterval = 30,
+        retryOnStaleSocket: Bool = true,
+        allowGrepNoMatchExitCode: Bool = false,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<RemoteSSHSearchCommandOutput, RemoteSSHSearchError> {
+        await runSSHRemoteSearchUsingExecutable(
+            config: config,
+            remoteCommand: remoteCommand,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxStdoutBytes: maxStdoutBytes,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            allowGrepNoMatchExitCode: allowGrepNoMatchExitCode,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func runSSHRemoteSearchUsingExecutable(
+        config: ServerConnectionConfig,
+        remoteCommand: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxStdoutBytes: Int = remoteSearchMaxStdoutBytes,
+        timeoutSeconds: TimeInterval = 30,
+        retryOnStaleSocket: Bool = true,
+        allowGrepNoMatchExitCode: Bool = false,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<RemoteSSHSearchCommandOutput, RemoteSSHSearchError> {
+        guard maxStdoutBytes > 0 else {
+            return .success(RemoteSSHSearchCommandOutput(stdout: Data(), truncatedStdout: false, exitCode: 0))
+        }
+        guard !isCancelled(), !Task.isCancelled else {
+            return .failure(.cancelled)
+        }
+
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            maxStdoutBytes: maxStdoutBytes,
+            timeoutSeconds: max(0.05, timeoutSeconds),
+            terminationGraceSeconds: 0.5,
+            isCancelled: isCancelled
+        )
+
+        if let error = result.launchError {
+            let opErr = FileOpError.from(
+                error,
+                action: GotooL10n.text("remoteArchive.action.sshCommand", defaultValue: "Run remote SSH command")
+            )
+            return .failure(.failed(opErr.message))
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if result.truncatedStdout {
+            let bounded = result.stdout.count > maxStdoutBytes ? Data(result.stdout.prefix(maxStdoutBytes)) : result.stdout
+            return .success(
+                RemoteSSHSearchCommandOutput(
+                    stdout: bounded,
+                    truncatedStdout: true,
+                    exitCode: result.terminationStatus
+                )
+            )
+        }
+        if result.timedOut {
+            return .failure(
+                .failed(GotooL10n.text("remoteSearch.error.timeout", defaultValue: "Remote search command timed out"))
+            )
+        }
+
+        let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+
+        if result.terminationStatus != 0 {
+            if let controlSocketPath,
+                retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText),
+                !isCancelled(),
+                !Task.isCancelled
+            {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await runSSHRemoteSearchUsingExecutable(
+                    config: config,
+                    remoteCommand: remoteCommand,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    maxStdoutBytes: maxStdoutBytes,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false,
+                    allowGrepNoMatchExitCode: allowGrepNoMatchExitCode,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled
+                )
+            }
+            if isRemoteSearchSSHUnsupportedError(
+                stderr: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            ) {
+                let message = friendlySSHRemoteCommandError(
+                    from: errText,
+                    stdout: outText,
+                    exitCode: result.terminationStatus
+                )
+                return .failure(.shellUnavailable(message))
+            }
+            if allowGrepNoMatchExitCode
+                && (result.terminationStatus == 1 || result.terminationStatus == 123)
+                && result.stdout.isEmpty
+                && errText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                return .success(
+                    RemoteSSHSearchCommandOutput(
+                        stdout: Data(),
+                        truncatedStdout: false,
+                        exitCode: result.terminationStatus
+                    )
+                )
+            }
+            if !result.stdout.isEmpty
+                && (result.terminationStatus == 1 || result.terminationStatus == 123 || result.terminationStatus == 141)
+            {
+                let bounded = result.stdout.count > maxStdoutBytes ? Data(result.stdout.prefix(maxStdoutBytes)) : result.stdout
+                return .success(
+                    RemoteSSHSearchCommandOutput(
+                        stdout: bounded,
+                        truncatedStdout: false,
+                        exitCode: result.terminationStatus
+                    )
+                )
+            }
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .failure(.failed(message))
+        }
+
+        if result.stdout.isEmpty && isRemoteSearchSSHUnsupportedError(stderr: errText, stdout: outText, exitCode: 0) {
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .failure(.shellUnavailable(message))
+        }
+
+        let bounded = result.stdout.count > maxStdoutBytes ? Data(result.stdout.prefix(maxStdoutBytes)) : result.stdout
+        return .success(
+            RemoteSSHSearchCommandOutput(
+                stdout: bounded,
+                truncatedStdout: false,
+                exitCode: result.terminationStatus
+            )
+        )
+    }
+
+    private static let isoDateSecondsFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
+
+    private static let isoDateMinutesFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static func normalizeRemoteSearchResultPath(_ rawPath: String, rootPath: String) -> String {
+        var path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while path.contains("//") {
+            path = path.replacingOccurrences(of: "//", with: "/")
+        }
+        if path.hasPrefix("./") {
+            let base = rootPath == "/" ? "" : (rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath)
+            path = "\(base)/\(path.dropFirst(2))"
+        }
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        if !path.isEmpty && !path.hasPrefix("/") && !path.hasPrefix("~") {
+            let base = rootPath == "/" ? "" : (rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath)
+            path = "\(base)/\(path)"
+        }
+        return path
+    }
+
+    private static func splitSymlinkTarget(from rawPath: String, isSymlink: Bool) -> (path: String, target: String?) {
+        guard isSymlink, let arrowRange = rawPath.range(of: " -> ") else {
+            return (rawPath, nil)
+        }
+        let pathPart = String(rawPath[..<arrowRange.lowerBound])
+        let targetPart = String(rawPath[arrowRange.upperBound...])
+        return (pathPart, targetPart.isEmpty ? nil : targetPart)
+    }
+
+    private static func parseRemoteFindLongListingLine(
+        _ line: String,
+        config: ServerConnectionConfig,
+        normalizedRoot: String
+    ) -> FileEntry? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Handle GNU/BSD `find -ls` (leading inode and block count columns before permissions).
+        let tokensForPrefixCheck = trimmed.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        let listingBody: String
+        if tokensForPrefixCheck.count >= 3,
+            tokensForPrefixCheck[0].allSatisfy(\.isNumber),
+            tokensForPrefixCheck[1].allSatisfy(\.isNumber),
+            let firstPermChar = tokensForPrefixCheck[2].first,
+            firstPermChar == "d" || firstPermChar == "-" || firstPermChar == "l"
+        {
+            let permStart = tokensForPrefixCheck[2].startIndex
+            listingBody = String(trimmed[permStart...])
+        } else {
+            listingBody = trimmed
+        }
+
+        guard listingBody.hasPrefix("d") || listingBody.hasPrefix("-") || listingBody.hasPrefix("l") else {
+            return nil
+        }
+
+        // Check ISO date format (`ls -ld --full-time` / BusyBox ISO):
+        // perms links owner group size YYYY-MM-DD HH:MM:SS[.frac] [±ZZZZ] path
+        let isoParts = listingBody.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        if isoParts.count >= 8, isoParts[5].count == 10, isoParts[5].contains("-") {
+            let permStr = String(isoParts[0])
+            let ownerName = String(isoParts[2])
+            let groupName = String(isoParts[3])
+            let sizeVal = Int64(isoParts[4])
+            let datePart = String(isoParts[5])
+            let rawTimePart = String(isoParts[6])
+            let timeCore = rawTimePart.split(separator: ".").first.map(String.init) ?? rawTimePart
+            let modDate =
+                isoDateSecondsFormatter.date(from: "\(datePart) \(timeCore)")
+                ?? isoDateMinutesFormatter.date(from: "\(datePart) \(timeCore)")
+
+            let rawPath: String
+            if isoParts.count >= 9,
+                (isoParts[7].hasPrefix("+") || isoParts[7].hasPrefix("-") || isoParts[7] == "UTC" || isoParts[7] == "GMT")
+            {
+                rawPath = String(isoParts[8])
+            } else {
+                rawPath = String(listingBody[isoParts[7].startIndex...])
+            }
+            return makeRemoteSearchFileEntry(
+                rawPath: rawPath,
+                isDirectory: permStr.hasPrefix("d"),
+                isSymlink: permStr.hasPrefix("l"),
+                fileSize: permStr.hasPrefix("d") ? nil : sizeVal,
+                modificationDate: modDate,
+                posixPermissions: FileService.parsePOSIXPermissionString(permStr),
+                ownerName: ownerName.isEmpty ? nil : ownerName,
+                groupName: groupName.isEmpty ? nil : groupName,
+                config: config,
+                normalizedRoot: normalizedRoot
+            )
+        }
+
+        // Standard POSIX / BSD / GNU / BusyBox `ls -ld`:
+        // perms links owner group size Month Day TimeOrYear path...
+        let parts = listingBody.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        guard parts.count >= 9 else { return nil }
+        let permStr = String(parts[0])
+        let ownerName = String(parts[2])
+        let groupName = String(parts[3])
+        let sizeVal = Int64(parts[4])
+        let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
+        let rawPath = String(parts[8])
+
+        return makeRemoteSearchFileEntry(
+            rawPath: rawPath,
+            isDirectory: permStr.hasPrefix("d"),
+            isSymlink: permStr.hasPrefix("l"),
+            fileSize: permStr.hasPrefix("d") ? nil : sizeVal,
+            modificationDate: modDate,
+            posixPermissions: FileService.parsePOSIXPermissionString(permStr),
+            ownerName: ownerName.isEmpty ? nil : ownerName,
+            groupName: groupName.isEmpty ? nil : groupName,
+            config: config,
+            normalizedRoot: normalizedRoot
+        )
+    }
+
+    private static func makeRemoteSearchFileEntry(
+        rawPath: String,
+        isDirectory: Bool,
+        isSymlink: Bool,
+        fileSize: Int64?,
+        modificationDate: Date?,
+        posixPermissions: Int?,
+        ownerName: String?,
+        groupName: String?,
+        config: ServerConnectionConfig,
+        normalizedRoot: String
+    ) -> FileEntry? {
+        let (cleanRawPath, symlinkTarget) = splitSymlinkTarget(from: rawPath, isSymlink: isSymlink)
+        let fullPath = normalizeRemoteSearchResultPath(cleanRawPath, rootPath: normalizedRoot)
+        guard !fullPath.isEmpty, fullPath != normalizedRoot else { return nil }
+        let name = (fullPath as NSString).lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", name != "/" else { return nil }
+        let url = RemoteLocationURL.make(serverID: config.id, remotePath: fullPath)
+        return FileEntry(
+            url: url,
+            name: name,
+            isDirectory: isDirectory,
+            isSymlink: isSymlink,
+            isHidden: name.hasPrefix("."),
+            fileSize: isDirectory ? nil : fileSize,
+            modificationDate: modificationDate,
+            isRemote: true,
+            posixPermissions: posixPermissions,
+            ownerName: ownerName,
+            groupName: groupName,
+            symlinkTarget: symlinkTarget
+        )
+    }
+
+    /// Parses GNU (`-printf`), BSD (`-ls` / `ls -ld`), and BusyBox (`ls -ld` / plain path) `find` output
+    /// into `FileEntry` values anchored to `RemoteLocationURL`.
+    public static func parseRemoteFindSearchOutput(
+        _ output: String,
+        config: ServerConnectionConfig,
+        rootPath: String
+    ) -> [FileEntry] {
+        let normalizedRoot = normalizeRemoteSearchResultPath(rootPath, rootPath: rootPath)
+        var entries: [FileEntry] = []
+        var seenPaths = Set<String>()
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+
+            let parsedEntry: FileEntry?
+            let tabParts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
+            if tabParts.count == 4, tabParts[0].count == 1 {
+                let typeFlag = tabParts[0]
+                let isDir = typeFlag == "d"
+                let isSymlink = typeFlag == "l"
+                let sizeVal = Int64(tabParts[1])
+                let modDate = Double(tabParts[2]).map { Date(timeIntervalSince1970: $0) }
+                let rawPath = String(tabParts[3])
+                parsedEntry = makeRemoteSearchFileEntry(
+                    rawPath: rawPath,
+                    isDirectory: isDir,
+                    isSymlink: isSymlink,
+                    fileSize: isDir ? nil : sizeVal,
+                    modificationDate: modDate,
+                    posixPermissions: nil,
+                    ownerName: nil,
+                    groupName: nil,
+                    config: config,
+                    normalizedRoot: normalizedRoot
+                )
+            } else if let longEntry = parseRemoteFindLongListingLine(line, config: config, normalizedRoot: normalizedRoot) {
+                parsedEntry = longEntry
+            } else if line.hasPrefix("/") || line.hasPrefix("./") || line.hasPrefix("~/") {
+                parsedEntry = makeRemoteSearchFileEntry(
+                    rawPath: line,
+                    isDirectory: false,
+                    isSymlink: false,
+                    fileSize: nil,
+                    modificationDate: nil,
+                    posixPermissions: nil,
+                    ownerName: nil,
+                    groupName: nil,
+                    config: config,
+                    normalizedRoot: normalizedRoot
+                )
+            } else {
+                parsedEntry = nil
+            }
+
+            if let entry = parsedEntry {
+                let dedupeKey = RemoteLocationURL.parse(entry.url)?.remotePath ?? entry.url.absoluteString
+                if seenPaths.insert(dedupeKey).inserted {
+                    entries.append(entry)
+                }
+            }
+        }
+        return entries
+    }
+
+    /// Parses GNU, BSD, and BusyBox `grep -F -i -n -I` output (`path:lineNumber:lineText`),
+    /// preserving colons and spaces in both file paths and matched line content.
+    public static func parseRemoteGrepSearchOutput(
+        _ output: String,
+        rootPath: String
+    ) -> [RemoteGrepMatch] {
+        let normalizedRoot = normalizeRemoteSearchResultPath(rootPath, rootPath: rootPath)
+        var matches: [RemoteGrepMatch] = []
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard !line.isEmpty else { continue }
+            guard let parsed = parseSingleRemoteGrepLine(line, normalizedRoot: normalizedRoot) else {
+                continue
+            }
+            matches.append(parsed)
+        }
+        return matches
+    }
+
+    private static func parseSingleRemoteGrepLine(
+        _ line: String,
+        normalizedRoot: String
+    ) -> RemoteGrepMatch? {
+        var searchStart = line.startIndex
+        while let firstColon = line[searchStart...].firstIndex(of: ":") {
+            let afterFirst = line.index(after: firstColon)
+            guard afterFirst < line.endIndex else { break }
+            guard let secondColon = line[afterFirst...].firstIndex(of: ":") else { break }
+            let numberSlice = line[afterFirst..<secondColon]
+            if !numberSlice.isEmpty,
+                numberSlice.count <= 9,
+                numberSlice.allSatisfy(\.isASCII),
+                numberSlice.allSatisfy(\.isNumber),
+                let lineNumber = Int(numberSlice),
+                lineNumber > 0
+            {
+                let rawPath = String(line[..<firstColon])
+                let normalizedPath = normalizeRemoteSearchResultPath(rawPath, rootPath: normalizedRoot)
+                if !normalizedPath.isEmpty && normalizedPath != "/dev/null" {
+                    let afterSecond = line.index(after: secondColon)
+                    let lineText = afterSecond <= line.endIndex ? String(line[afterSecond...]) : ""
+                    return RemoteGrepMatch(
+                        remotePath: normalizedPath,
+                        lineNumber: lineNumber,
+                        lineText: lineText
+                    )
+                }
+            }
+            searchStart = afterFirst
+        }
+        return nil
+    }
+
     public static func compressRemoteSFTP(
         config: ServerConnectionConfig,
         directoryPath: String,
@@ -4819,6 +6341,610 @@ public enum NetworkService {
             return .failure(.failed(FileOpError(message: message)))
         }
         return .success(())
+    }
+
+    public struct SFTPCopyTarget: Sendable, Equatable {
+        public let fromPath: String
+        public let toPath: String
+        public let overwrite: Bool
+
+        public init(fromPath: String, toPath: String, overwrite: Bool = false) {
+            self.fromPath = fromPath
+            self.toPath = toPath
+            self.overwrite = overwrite
+        }
+    }
+
+    public struct SFTPCopyBatchFailure: Sendable, Equatable {
+        public let index: Int
+        public let error: FileOpError
+
+        public init(index: Int, error: FileOpError) {
+            self.index = index
+            self.error = error
+        }
+
+        public static func == (lhs: SFTPCopyBatchFailure, rhs: SFTPCopyBatchFailure) -> Bool {
+            lhs.index == rhs.index
+                && lhs.error.message == rhs.error.message
+                && lhs.error.recoverySuggestion == rhs.error.recoverySuggestion
+                && lhs.error.technicalDetail == rhs.error.technicalDetail
+                && lhs.error.archiveErrorKind == rhs.error.archiveErrorKind
+        }
+    }
+
+    public struct SFTPCopyBatchResult: Sendable, Equatable {
+        public let succeededIndices: [Int]
+        public let failures: [SFTPCopyBatchFailure]
+        public let unsupportedIndices: [Int]
+        public let unsupportedMessage: String?
+        public let wasCancelled: Bool
+
+        public init(
+            succeededIndices: [Int],
+            failures: [SFTPCopyBatchFailure],
+            unsupportedIndices: [Int],
+            unsupportedMessage: String? = nil,
+            wasCancelled: Bool
+        ) {
+            self.succeededIndices = succeededIndices
+            self.failures = failures
+            self.unsupportedIndices = unsupportedIndices
+            self.unsupportedMessage = unsupportedMessage
+            self.wasCancelled = wasCancelled
+        }
+    }
+
+    public static let defaultRemoteCopyBatchMaxItemsPerChunk = 25
+    public static let defaultRemoteCopyBatchMaxCommandBytes = 32_768
+    public static let remoteCopyBatchMarkerPrefix = "__GOTOO_REMOTE_COPY_ITEM__"
+
+    private enum RemoteCopyBatchMarkerStatus: Equatable {
+        case ok
+        case failed(exitCode: Int32)
+    }
+
+    private struct ValidatedSFTPCopyItem {
+        let index: Int
+        let target: SFTPCopyTarget
+        let command: String
+    }
+
+    private static func remoteCopyBatchItemSnippet(
+        index: Int,
+        command: String,
+        quotedMarker: String
+    ) -> String {
+        "if ( \(command) ); then printf '%s:%d:OK\\n' \(quotedMarker) \(index); "
+            + "else __rc=$?; printf '%s:%d:ERR:%d\\n' \(quotedMarker) \(index) \"$__rc\"; fi"
+    }
+
+    public static func buildRemoteCopyBatchCommand(
+        items: [(index: Int, target: SFTPCopyTarget)],
+        markerPrefix: String = remoteCopyBatchMarkerPrefix
+    ) -> Result<String, FileOpError> {
+        guard !items.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteCopy.error.invalidCopyTarget",
+                        defaultValue: "Invalid remote copy source or destination path"
+                    )
+                )
+            )
+        }
+        let quotedMarker = QuickLaunchService.shellQuote(markerPrefix)
+        var statements: [String] = []
+        statements.reserveCapacity(items.count)
+        for item in items {
+            let singleCmd: String
+            switch buildRemoteCopyCommand(
+                fromPath: item.target.fromPath,
+                toPath: item.target.toPath,
+                overwrite: item.target.overwrite
+            ) {
+            case .success(let cmd):
+                singleCmd = cmd
+            case .failure(let err):
+                return .failure(err)
+            }
+            statements.append(
+                remoteCopyBatchItemSnippet(
+                    index: item.index,
+                    command: singleCmd,
+                    quotedMarker: quotedMarker
+                )
+            )
+        }
+        return .success(statements.joined(separator: "; "))
+    }
+
+    private static func chunkValidatedRemoteCopyItems(
+        _ items: [ValidatedSFTPCopyItem],
+        markerPrefix: String,
+        maxItemsPerChunk: Int,
+        maxCommandBytes: Int
+    ) -> [[ValidatedSFTPCopyItem]] {
+        let effectiveMaxItems = max(1, maxItemsPerChunk)
+        let effectiveMaxBytes = max(1, maxCommandBytes)
+        let quotedMarker = QuickLaunchService.shellQuote(markerPrefix)
+        var chunks: [[ValidatedSFTPCopyItem]] = []
+        var current: [ValidatedSFTPCopyItem] = []
+        var currentBytes = 0
+
+        for item in items {
+            let snippet = remoteCopyBatchItemSnippet(
+                index: item.index,
+                command: item.command,
+                quotedMarker: quotedMarker
+            )
+            let itemBytes = snippet.utf8.count + (current.isEmpty ? 0 : 2)
+            if !current.isEmpty && (current.count >= effectiveMaxItems || currentBytes + itemBytes > effectiveMaxBytes) {
+                chunks.append(current)
+                current = [item]
+                currentBytes = snippet.utf8.count
+            } else {
+                current.append(item)
+                currentBytes += itemBytes
+            }
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
+    }
+
+    private static func parseRemoteCopyBatchMarkers(
+        from stdout: String,
+        markerPrefix: String
+    ) -> [Int: RemoteCopyBatchMarkerStatus] {
+        var statuses: [Int: RemoteCopyBatchMarkerStatus] = [:]
+        let prefixWithColon = "\(markerPrefix):"
+        for rawLine in stdout.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix(prefixWithColon) else { continue }
+            let remainder = line.dropFirst(prefixWithColon.count)
+            let parts = remainder.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count >= 2, let idx = Int(parts[0]) else { continue }
+            if parts[1] == "OK" {
+                statuses[idx] = .ok
+            } else if parts[1] == "ERR" {
+                let code = parts.count >= 3 ? (Int32(parts[2]) ?? 1) : 1
+                statuses[idx] = .failed(exitCode: code)
+            }
+        }
+        return statuses
+    }
+
+    public static func copyRemoteSFTPBatch(
+        config: ServerConnectionConfig,
+        targets: [SFTPCopyTarget],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        maxItemsPerChunk: Int = defaultRemoteCopyBatchMaxItemsPerChunk,
+        maxCommandBytes: Int = defaultRemoteCopyBatchMaxCommandBytes,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        waitIfPaused: (@Sendable () async -> Bool)? = nil,
+        onChunkSucceeded: (@Sendable (Int) -> Void)? = nil
+    ) async -> SFTPCopyBatchResult {
+        await copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: targets,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            maxItemsPerChunk: maxItemsPerChunk,
+            maxCommandBytes: maxCommandBytes,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled,
+            waitIfPaused: waitIfPaused,
+            onChunkSucceeded: onChunkSucceeded
+        )
+    }
+
+    internal static func copyRemoteSFTPBatchUsingExecutable(
+        config: ServerConnectionConfig,
+        targets: [SFTPCopyTarget],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        maxItemsPerChunk: Int = defaultRemoteCopyBatchMaxItemsPerChunk,
+        maxCommandBytes: Int = defaultRemoteCopyBatchMaxCommandBytes,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        waitIfPaused: (@Sendable () async -> Bool)? = nil,
+        onChunkSucceeded: (@Sendable (Int) -> Void)? = nil
+    ) async -> SFTPCopyBatchResult {
+        guard !targets.isEmpty else {
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: [],
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: false
+            )
+        }
+        guard !isCancelled(), !Task.isCancelled else {
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: [],
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: true
+            )
+        }
+
+        var validItems: [ValidatedSFTPCopyItem] = []
+        validItems.reserveCapacity(targets.count)
+        var failures: [SFTPCopyBatchFailure] = []
+        for (idx, target) in targets.enumerated() {
+            switch buildRemoteCopyCommand(
+                fromPath: target.fromPath,
+                toPath: target.toPath,
+                overwrite: target.overwrite
+            ) {
+            case .success(let cmd):
+                validItems.append(ValidatedSFTPCopyItem(index: idx, target: target, command: cmd))
+            case .failure(let err):
+                failures.append(SFTPCopyBatchFailure(index: idx, error: err))
+            }
+        }
+
+        guard !validItems.isEmpty else {
+            failures.sort { $0.index < $1.index }
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: failures,
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: false
+            )
+        }
+
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec):
+            targetSpec = spec
+        case .failure(let err):
+            for item in validItems {
+                failures.append(SFTPCopyBatchFailure(index: item.index, error: err))
+            }
+            failures.sort { $0.index < $1.index }
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: failures,
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: false
+            )
+        }
+
+        let markerPrefix = remoteCopyBatchMarkerPrefix
+        let chunks = chunkValidatedRemoteCopyItems(
+            validItems,
+            markerPrefix: markerPrefix,
+            maxItemsPerChunk: maxItemsPerChunk,
+            maxCommandBytes: maxCommandBytes
+        )
+        let hasPassword = (password?.isEmpty == false)
+        var succeededIndices: [Int] = []
+        succeededIndices.reserveCapacity(validItems.count)
+        var unsupportedIndices: [Int] = []
+        var unsupportedMessage: String?
+
+        for (chunkOffset, chunk) in chunks.enumerated() {
+            if let waitIfPaused {
+                let canContinue = await waitIfPaused()
+                if !canContinue {
+                    succeededIndices.sort()
+                    return SFTPCopyBatchResult(
+                        succeededIndices: succeededIndices,
+                        failures: [],
+                        unsupportedIndices: [],
+                        unsupportedMessage: nil,
+                        wasCancelled: true
+                    )
+                }
+            }
+            if isCancelled() || Task.isCancelled {
+                succeededIndices.sort()
+                return SFTPCopyBatchResult(
+                    succeededIndices: succeededIndices,
+                    failures: [],
+                    unsupportedIndices: [],
+                    unsupportedMessage: nil,
+                    wasCancelled: true
+                )
+            }
+
+            let quotedMarker = QuickLaunchService.shellQuote(markerPrefix)
+            let remoteCommand = chunk.map {
+                remoteCopyBatchItemSnippet(index: $0.index, command: $0.command, quotedMarker: quotedMarker)
+            }.joined(separator: "; ")
+
+            let chunkOutcome = await runRemoteCopySFTPChunk(
+                config: config,
+                targetSpec: targetSpec,
+                remoteCommand: remoteCommand,
+                hasPassword: hasPassword,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: timeoutSeconds,
+                retryOnStaleSocket: retryOnStaleSocket,
+                executableURL: executableURL,
+                markerPrefix: markerPrefix,
+                isCancelled: isCancelled
+            )
+
+            switch chunkOutcome {
+            case .cancelled:
+                succeededIndices.sort()
+                return SFTPCopyBatchResult(
+                    succeededIndices: succeededIndices,
+                    failures: [],
+                    unsupportedIndices: [],
+                    unsupportedMessage: nil,
+                    wasCancelled: true
+                )
+            case .chunkFailure(let err):
+                for item in chunk {
+                    failures.append(SFTPCopyBatchFailure(index: item.index, error: err))
+                }
+            case .unsupported(let message):
+                unsupportedMessage = message
+                for remainingChunk in chunks[chunkOffset...] {
+                    for item in remainingChunk {
+                        unsupportedIndices.append(item.index)
+                    }
+                }
+                succeededIndices.sort()
+                failures.sort { $0.index < $1.index }
+                unsupportedIndices.sort()
+                return SFTPCopyBatchResult(
+                    succeededIndices: succeededIndices,
+                    failures: failures,
+                    unsupportedIndices: unsupportedIndices,
+                    unsupportedMessage: unsupportedMessage,
+                    wasCancelled: false
+                )
+            case .completed(let markers, let stderrText, let stdoutText, let exitCode):
+                var chunkSucceededCount = 0
+                var triggeredUnsupported = false
+                for (itemPos, item) in chunk.enumerated() {
+                    if let status = markers[item.index] {
+                        switch status {
+                        case .ok:
+                            succeededIndices.append(item.index)
+                            chunkSucceededCount += 1
+                        case .failed(let itemExitCode):
+                            if isRemoteCopySSHUnsupportedError(
+                                stderr: stderrText,
+                                stdout: "",
+                                exitCode: itemExitCode
+                            ) {
+                                unsupportedMessage = GotooL10n.text(
+                                    "remoteCopy.error.sshShellUnavailable",
+                                    defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                                )
+                                for remainingItem in chunk[itemPos...] {
+                                    if markers[remainingItem.index] != .ok {
+                                        unsupportedIndices.append(remainingItem.index)
+                                    }
+                                }
+                                for remainingChunk in chunks[(chunkOffset + 1)...] {
+                                    for remainingItem in remainingChunk {
+                                        unsupportedIndices.append(remainingItem.index)
+                                    }
+                                }
+                                triggeredUnsupported = true
+                            } else {
+                                let msg = friendlySSHRemoteCommandError(
+                                    from: stderrText,
+                                    stdout: "",
+                                    exitCode: itemExitCode
+                                )
+                                failures.append(SFTPCopyBatchFailure(index: item.index, error: FileOpError(message: msg)))
+                            }
+                        }
+                    } else if isRemoteCopySSHUnsupportedError(
+                        stderr: stderrText,
+                        stdout: stdoutText,
+                        exitCode: exitCode
+                    ) {
+                        unsupportedMessage = GotooL10n.text(
+                            "remoteCopy.error.sshShellUnavailable",
+                            defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                        )
+                        for remainingItem in chunk[itemPos...] {
+                            if markers[remainingItem.index] != .ok {
+                                unsupportedIndices.append(remainingItem.index)
+                            }
+                        }
+                        for remainingChunk in chunks[(chunkOffset + 1)...] {
+                            for remainingItem in remainingChunk {
+                                unsupportedIndices.append(remainingItem.index)
+                            }
+                        }
+                        triggeredUnsupported = true
+                    } else {
+                        let msg = friendlySSHRemoteCommandError(
+                            from: stderrText,
+                            stdout: "",
+                            exitCode: exitCode == 0 ? 1 : exitCode
+                        )
+                        failures.append(SFTPCopyBatchFailure(index: item.index, error: FileOpError(message: msg)))
+                    }
+                    if triggeredUnsupported {
+                        break
+                    }
+                }
+                if chunkSucceededCount > 0 {
+                    onChunkSucceeded?(chunkSucceededCount)
+                }
+                if triggeredUnsupported {
+                    succeededIndices.sort()
+                    failures.sort { $0.index < $1.index }
+                    unsupportedIndices.sort()
+                    return SFTPCopyBatchResult(
+                        succeededIndices: succeededIndices,
+                        failures: failures,
+                        unsupportedIndices: unsupportedIndices,
+                        unsupportedMessage: unsupportedMessage,
+                        wasCancelled: false
+                    )
+                }
+            }
+        }
+
+        succeededIndices.sort()
+        failures.sort { $0.index < $1.index }
+        unsupportedIndices.sort()
+        return SFTPCopyBatchResult(
+            succeededIndices: succeededIndices,
+            failures: failures,
+            unsupportedIndices: unsupportedIndices,
+            unsupportedMessage: unsupportedMessage,
+            wasCancelled: false
+        )
+    }
+
+    private enum SFTPCopyChunkRunOutcome {
+        case cancelled
+        case chunkFailure(FileOpError)
+        case unsupported(String)
+        case completed(
+            markers: [Int: RemoteCopyBatchMarkerStatus],
+            stderrText: String,
+            stdoutText: String,
+            exitCode: Int32
+        )
+    }
+
+    private static func runRemoteCopySFTPChunk(
+        config: ServerConnectionConfig,
+        targetSpec: String,
+        remoteCommand: String,
+        hasPassword: Bool,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval,
+        retryOnStaleSocket: Bool,
+        executableURL: URL,
+        markerPrefix: String,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> SFTPCopyChunkRunOutcome {
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built):
+            args = built
+        case .failure(let err):
+            return .chunkFailure(err)
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            timeoutSeconds: max(5.0, timeoutSeconds),
+            terminationGraceSeconds: 0.8,
+            isCancelled: isCancelled
+        )
+
+        if let error = result.launchError {
+            return .chunkFailure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("remoteCopy.action.sshCopy", defaultValue: "Run remote SSH copy")
+                )
+            )
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .cancelled
+        }
+        if result.timedOut {
+            return .chunkFailure(
+                FileOpError(
+                    message: GotooL10n.text("remoteCopy.error.sshTimeout", defaultValue: "Remote SSH copy timed out")
+                )
+            )
+        }
+
+        let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+        let markers = parseRemoteCopyBatchMarkers(from: outText, markerPrefix: markerPrefix)
+
+        if markers.isEmpty && result.terminationStatus != 0 {
+            if let controlSocketPath,
+                retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText),
+                !isCancelled(),
+                !Task.isCancelled
+            {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await runRemoteCopySFTPChunk(
+                    config: config,
+                    targetSpec: targetSpec,
+                    remoteCommand: remoteCommand,
+                    hasPassword: hasPassword,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false,
+                    executableURL: executableURL,
+                    markerPrefix: markerPrefix,
+                    isCancelled: isCancelled
+                )
+            }
+            if isRemoteCopySSHUnsupportedError(
+                stderr: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            ) {
+                return .unsupported(
+                    GotooL10n.text(
+                        "remoteCopy.error.sshShellUnavailable",
+                        defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                    )
+                )
+            }
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .chunkFailure(FileOpError(message: message))
+        }
+
+        return .completed(
+            markers: markers,
+            stderrText: errText,
+            stdoutText: outText,
+            exitCode: result.terminationStatus
+        )
     }
 
     // MARK: - On-Demand Remote Directory Size Calculation
@@ -5468,15 +7594,23 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         mode: Int,
+        recursive: Bool = false,
+        scope: RemoteRecursiveScope = .all,
+        addDirectoryExecuteBit: Bool = false,
         password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
         FTPService.chmodFTP(
             config: config,
             remotePath: remotePath,
             mode: mode,
+            recursive: recursive,
+            scope: scope,
+            addDirectoryExecuteBit: addDirectoryExecuteBit,
             password: password,
-            tailscaleRoute: tailscaleRoute
+            tailscaleRoute: tailscaleRoute,
+            isCancelled: isCancelled
         )
     }
 
@@ -6173,6 +8307,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
 {
     private final class TaskHandler: @unchecked Sendable {
         let destinationURL: URL?
+        let preserveModificationDate: Bool
         let expectedUploadBytes: Int64
         let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
         let onComplete: @Sendable (OpResult) -> Void
@@ -6190,6 +8325,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
 
         init(
             destinationURL: URL?,
+            preserveModificationDate: Bool = false,
             expectedUploadBytes: Int64 = 0,
             uploadStream: ThrottledUploadStream? = nil,
             makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = nil,
@@ -6197,6 +8333,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             onComplete: @escaping @Sendable (OpResult) -> Void
         ) {
             self.destinationURL = destinationURL
+            self.preserveModificationDate = preserveModificationDate
             self.expectedUploadBytes = max(0, expectedUploadBytes)
             self.activeUploadStream = uploadStream
             self.makeUploadStream = makeUploadStream
@@ -6322,12 +8459,14 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     func registerDownloadTask(
         _ taskIdentifier: Int,
         destinationURL: URL?,
+        preserveModificationDate: Bool = false,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
         onComplete: @escaping @Sendable (OpResult) -> Void
     ) {
         handlersByTaskID.withLock {
             $0[taskIdentifier] = TaskHandler(
                 destinationURL: destinationURL,
+                preserveModificationDate: preserveModificationDate,
                 onProgress: onProgress,
                 onComplete: onComplete
             )
@@ -6449,7 +8588,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         }
         switch TransferDelegateHelpers.finalizeDownload(
             from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
-            originalRequest: downloadTask.originalRequest)
+            originalRequest: downloadTask.originalRequest, preserveModificationDate: handler.preserveModificationDate)
         {
         case .success(let size):
             handler.onProgress?(1.0, size, size)
@@ -6493,7 +8632,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             }
             switch TransferDelegateHelpers.finalizeDownload(
                 from: tempURL, to: dest, response: task.response, currentRequest: task.currentRequest,
-                originalRequest: task.originalRequest)
+                originalRequest: task.originalRequest, preserveModificationDate: handler.preserveModificationDate)
             {
             case .success(let size):
                 handler.onProgress?(1.0, size, size)

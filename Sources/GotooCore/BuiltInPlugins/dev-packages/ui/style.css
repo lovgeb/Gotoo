@@ -96,6 +96,18 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .app-shell {
   width: 100%;
   height: 100vh;
@@ -196,7 +208,8 @@ body {
 .row-action-btn:focus-visible,
 .retry-btn:focus-visible,
 .path-btn:focus-visible,
-.toast-reveal-btn:focus-visible {
+.toast-reveal-btn:focus-visible,
+.toast-dismiss-btn:focus-visible {
   outline: 1.5px solid var(--pkg-accent);
   outline-offset: 1px;
 }
@@ -363,6 +376,7 @@ body {
 }
 
 .section-heading {
+  margin: 0;
   padding: 2px 8px 2px;
   font-size: calc(10px * var(--pkg-text-scale));
   font-weight: 600;
@@ -379,6 +393,19 @@ body {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+.package-list-status,
+.package-list-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.package-list-status[hidden],
+.package-list-items[hidden] {
+  display: none;
 }
 
 .pkg-card {
@@ -657,6 +684,13 @@ body {
   flex: 1 1 auto;
 }
 
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .toast-reveal-btn {
   display: inline-flex;
   align-items: center;
@@ -678,6 +712,29 @@ body {
 
 .toast-reveal-btn:hover {
   background: color-mix(in srgb, var(--pkg-accent) 20%, transparent);
+}
+
+.toast-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: var(--pkg-border-width) solid var(--pkg-border);
+  background: var(--pkg-control-bg);
+  color: var(--pkg-ink-primary);
+  font-family: var(--pkg-font-ui);
+  font-size: calc(10px * var(--pkg-text-scale));
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.toast-dismiss-btn:hover {
+  background: var(--pkg-control-hover);
 }
 
 .toast.is-error {

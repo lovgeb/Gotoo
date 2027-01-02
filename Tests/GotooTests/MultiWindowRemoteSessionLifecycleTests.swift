@@ -165,6 +165,7 @@ struct MultiWindowRemoteSessionLifecycleTests {
         // 2. Closing Window 2 must clean only Window 2's pane while keeping Window 1's session intact.
         closeController(win2)
         controller2 = nil
+        RemotePreviewCache.shared.waitForPendingCleanups()
 
         #expect(!RemoteEditSessionWatcher.shared.isWatching(url: file2URL))
         #expect(!RemoteEditSessionWatcher.shared.trackedPaneIDs.contains(pane2ID))
@@ -205,6 +206,7 @@ struct MultiWindowRemoteSessionLifecycleTests {
 
         // 4. Closing the final open window leaves zero tracked pane IDs in watcher and preview cache.
         closeController(controller1)
+        RemotePreviewCache.shared.waitForPendingCleanups()
         #expect(RemoteEditSessionWatcher.shared.trackedPaneIDs.isEmpty)
         #expect(RemotePreviewCache.shared.trackedSessionIDs.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: file1URL.path))

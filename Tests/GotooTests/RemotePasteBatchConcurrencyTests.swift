@@ -82,19 +82,23 @@ private final class RemotePasteLoopbackWebDAVServer: @unchecked Sendable {
     private var listener: NWListener?
     private let responseDelayMs: UInt64
     private let failPathSubstring: String?
+    private let unsupportedCopyPathSubstring: String?
     private let propfindResponses: [String: [PropEntry]]
     let concurrencyTracker = ConcurrencyTracker()
     let getPaths = LockedEventLog<String>()
+    let copyPaths = LockedEventLog<String>()
     let movePaths = LockedEventLog<String>()
     let deletePaths = LockedEventLog<String>()
 
     init(
         responseDelayMs: UInt64 = 0,
         failPathSubstring: String? = nil,
+        unsupportedCopyPathSubstring: String? = nil,
         propfindResponses: [String: [PropEntry]] = [:]
     ) {
         self.responseDelayMs = responseDelayMs
         self.failPathSubstring = failPathSubstring
+        self.unsupportedCopyPathSubstring = unsupportedCopyPathSubstring
         self.propfindResponses = propfindResponses
     }
 
@@ -258,6 +262,17 @@ private final class RemotePasteLoopbackWebDAVServer: @unchecked Sendable {
                 var full = Data(header.utf8)
                 full.append(xmlData)
                 responseBytes = full
+            } else if method == "COPY" {
+                if let unsupportedSub = self.unsupportedCopyPathSubstring, path.contains(unsupportedSub) {
+                    let msg = "Method Not Allowed"
+                    let raw =
+                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: \(msg.utf8.count)\r\nConnection: keep-alive\r\n\r\n\(msg)"
+                    responseBytes = Data(raw.utf8)
+                } else {
+                    self.copyPaths.append(path)
+                    let raw = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                    responseBytes = Data(raw.utf8)
+                }
             } else if method == "MOVE" {
                 self.movePaths.append(path)
                 let raw = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
@@ -800,5 +815,152 @@ struct RemotePasteBatchConcurrencyTests {
             Issue.record("Expected cancelled WebDAV download batch to fail")
         }
         #expect(elapsed < 2.5)
+    }
+
+    @Test("copyRemoteItemsBatch runs bounded concurrent WebDAV COPY, beats sequential, reports monotonic progress, and falls back on HTTP 405")
+    func webDAVCopyBatchConcurrencySpeedupAnd405Fallback() async throws {
+        let server = RemotePasteLoopbackWebDAVServer(responseDelayMs: 60)
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 120)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Local DAV Copy",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "tester",
+            basePath: "/",
+            useTLS: false
+        )
+
+        func makeTargets(prefix: String, count: Int) -> [PasteRoutingService.RemoteCopyTarget] {
+            (0..<count).map { idx in
+                let name = "\(prefix)-\(idx).txt"
+                return PasteRoutingService.RemoteCopyTarget(
+                    fromPath: "/src/\(name)",
+                    toPath: "/dst/\(name)",
+                    overwrite: false,
+                    name: name
+                )
+            }
+        }
+
+        // Baseline: sequential (maxConcurrency: 1)
+        let seqTargets = makeTargets(prefix: "seq", count: 8)
+        let seqStart = ContinuousClock.now
+        let seqResult = await PasteRoutingService.copyRemoteItemsBatch(
+            config: config,
+            targets: seqTargets,
+            password: "secret",
+            tailscaleRoute: nil,
+            maxConcurrency: 1,
+            taskItem: nil,
+            webdavSessionPool: pool
+        )
+        let seqDuration = ContinuousClock.now - seqStart
+        #expect(!seqResult.wasCancelled)
+        #expect(seqResult.succeededCount == 8)
+        #expect(seqResult.failures.isEmpty)
+        #expect(seqResult.unsupportedIndices.isEmpty)
+
+        // Parallel: maxConcurrency: 4
+        let parServer = RemotePasteLoopbackWebDAVServer(responseDelayMs: 60)
+        let parPort = try await parServer.start()
+        defer { parServer.stop() }
+
+        let parConfig = ServerConnectionConfig(
+            name: "Local DAV Copy Parallel",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(parPort),
+            username: "tester",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let parTargets = makeTargets(prefix: "par", count: 8)
+        let progressEvents = LockedEventLog<(Double, Int64, Int64)>()
+        let parStart = ContinuousClock.now
+        let parResult = await PasteRoutingService.copyRemoteItemsBatch(
+            config: parConfig,
+            targets: parTargets,
+            password: "secret",
+            tailscaleRoute: nil,
+            maxConcurrency: 4,
+            taskItem: nil,
+            webdavSessionPool: pool,
+            onProgress: { ratio, done, total in
+                progressEvents.append((ratio, done, total))
+            }
+        )
+        let parDuration = ContinuousClock.now - parStart
+        #expect(!parResult.wasCancelled)
+        #expect(parResult.succeededCount == 8)
+        #expect(parResult.failures.isEmpty)
+        #expect(parResult.unsupportedIndices.isEmpty)
+        #expect(parServer.concurrencyTracker.peakValue >= 2)
+        #expect(parServer.concurrencyTracker.peakValue <= 4)
+        #expect(parDuration < seqDuration)
+
+        let events = progressEvents.snapshot()
+        #expect(!events.isEmpty)
+        var lastDone: Int64 = -1
+        var lastRatio = -1.0
+        for (ratio, done, _) in events {
+            #expect(done >= lastDone)
+            #expect(ratio >= lastRatio)
+            lastDone = done
+            lastRatio = ratio
+        }
+        #expect(events.last?.0 == 1.0)
+
+        // HTTP 405 fallback: stops enqueueing new items and never duplicates already-succeeded items
+        let fallbackServer = RemotePasteLoopbackWebDAVServer(
+            responseDelayMs: 30,
+            unsupportedCopyPathSubstring: "unsupported-2"
+        )
+        let fallbackPort = try await fallbackServer.start()
+        defer { fallbackServer.stop() }
+
+        let fallbackConfig = ServerConnectionConfig(
+            name: "Local DAV 405",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(fallbackPort),
+            username: "tester",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let fallbackTargets = (0..<8).map { idx -> PasteRoutingService.RemoteCopyTarget in
+            let name = idx == 2 ? "unsupported-2.txt" : "item-\(idx).txt"
+            return PasteRoutingService.RemoteCopyTarget(
+                fromPath: "/src/\(name)",
+                toPath: "/dst/\(name)",
+                overwrite: false,
+                name: name
+            )
+        }
+        let fallbackResult = await PasteRoutingService.copyRemoteItemsBatch(
+            config: fallbackConfig,
+            targets: fallbackTargets,
+            password: "secret",
+            tailscaleRoute: nil,
+            maxConcurrency: 4,
+            taskItem: nil,
+            webdavSessionPool: pool
+        )
+        #expect(!fallbackResult.wasCancelled)
+        #expect(fallbackResult.failures.isEmpty)
+        #expect(fallbackResult.unsupportedIndices.contains(2))
+        #expect(fallbackResult.unsupportedIndices == fallbackResult.unsupportedIndices.sorted())
+        #expect(Set(fallbackResult.unsupportedIndices).count == fallbackResult.unsupportedIndices.count)
+        #expect(fallbackResult.succeededCount + fallbackResult.unsupportedIndices.count == fallbackTargets.count)
+        let copiedCount = fallbackServer.copyPaths.snapshot().count
+        #expect(copiedCount == fallbackResult.succeededCount)
+        #expect(fallbackResult.unsupportedIndices.contains(7))
     }
 }

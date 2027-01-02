@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Testing
+import os
 @testable import GotooCore
 
 @Suite("Server-Side WebDAV COPY and SSH cp Tests")
@@ -523,6 +524,217 @@ struct ServerSideRemoteCopyTests {
         } else {
             Issue.record("Expected FTP copyRemoteItem to return .unsupported, got: \(res)")
         }
+
+        let batchTargets = [
+            PasteRoutingService.RemoteCopyTarget(fromPath: "/pub/a.txt", toPath: "/pub/a copy.txt", name: "a.txt"),
+            PasteRoutingService.RemoteCopyTarget(fromPath: "/pub/b.txt", toPath: "/pub/b copy.txt", name: "b.txt"),
+        ]
+        let batchRes = await PasteRoutingService.copyRemoteItemsBatch(
+            config: ftpConfig,
+            targets: batchTargets,
+            password: nil,
+            tailscaleRoute: nil
+        )
+        #expect(!batchRes.wasCancelled)
+        #expect(batchRes.succeededCount == 0)
+        #expect(batchRes.failures.isEmpty)
+        #expect(batchRes.unsupportedIndices == [0, 1])
+    }
+
+    @Test("copyRemoteSFTPBatchUsingExecutable launches one SSH per chunk, isolates per-item failures, falls back on unsupported, and honors cancellation")
+    func copyRemoteSFTPBatchExecution() async throws {
+        let workDir = try Self.makeTempDir(prefix: "gotoo-ssh-copy-batch-test")
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let config = ServerConnectionConfig(
+            name: "Test SFTP Batch",
+            kind: .sftp,
+            host: "sftp.example.com",
+            port: 22,
+            username: "deploy"
+        )
+
+        // 1. Verify single SSH launch for one chunk and real per-item error isolation
+        let srcDir = workDir.appendingPathComponent("src", isDirectory: true)
+        let dstDir = workDir.appendingPathComponent("dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+        try "alpha".write(to: srcDir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "beta".write(to: srcDir.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        try "delta".write(to: srcDir.appendingPathComponent("d.txt"), atomically: true, encoding: .utf8)
+
+        let launchLogURL = workDir.appendingPathComponent("launches.log")
+        let execScript = try Self.makeExecutableScript(
+            in: workDir,
+            name: "ssh-exec-local.sh",
+            body: """
+                #!/bin/sh
+                echo "launch" >> '\(launchLogURL.path)'
+                eval "last=\\${$#}"
+                /bin/sh -c "$last"
+                """
+        )
+
+        let isolationTargets = [
+            NetworkService.SFTPCopyTarget(
+                fromPath: srcDir.appendingPathComponent("a.txt").path,
+                toPath: dstDir.appendingPathComponent("a.txt").path
+            ),
+            NetworkService.SFTPCopyTarget(
+                fromPath: srcDir.appendingPathComponent("b.txt").path,
+                toPath: dstDir.appendingPathComponent("b.txt").path
+            ),
+            NetworkService.SFTPCopyTarget(
+                fromPath: srcDir.appendingPathComponent("missing.txt").path,
+                toPath: dstDir.appendingPathComponent("missing.txt").path
+            ),
+            NetworkService.SFTPCopyTarget(
+                fromPath: srcDir.appendingPathComponent("d.txt").path,
+                toPath: dstDir.appendingPathComponent("d.txt").path
+            ),
+        ]
+
+        let isolationRes = await NetworkService.copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: isolationTargets,
+            maxItemsPerChunk: 10,
+            executableURL: execScript
+        )
+        #expect(!isolationRes.wasCancelled)
+        #expect(isolationRes.succeededIndices == [0, 1, 3])
+        #expect(isolationRes.failures.count == 1)
+        #expect(isolationRes.failures.first?.index == 2)
+        #expect(isolationRes.unsupportedIndices.isEmpty)
+        let launchesSingleChunk = try String(contentsOf: launchLogURL, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+            .count
+        #expect(launchesSingleChunk == 1)
+        #expect(try String(contentsOf: dstDir.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+        #expect(try String(contentsOf: dstDir.appendingPathComponent("b.txt"), encoding: .utf8) == "beta")
+        #expect(try String(contentsOf: dstDir.appendingPathComponent("d.txt"), encoding: .utf8) == "delta")
+
+        // 2. Verify chunking launches one SSH process per chunk
+        let chunkLaunchLogURL = workDir.appendingPathComponent("chunk-launches.log")
+        let chunkScript = try Self.makeExecutableScript(
+            in: workDir,
+            name: "ssh-chunk-local.sh",
+            body: """
+                #!/bin/sh
+                echo "launch" >> '\(chunkLaunchLogURL.path)'
+                eval "last=\\${$#}"
+                /bin/sh -c "$last"
+                """
+        )
+        let chunkDstDir = workDir.appendingPathComponent("dst-chunks", isDirectory: true)
+        try FileManager.default.createDirectory(at: chunkDstDir, withIntermediateDirectories: true)
+        let chunkTargets = (0..<5).map { idx in
+            NetworkService.SFTPCopyTarget(
+                fromPath: srcDir.appendingPathComponent("a.txt").path,
+                toPath: chunkDstDir.appendingPathComponent("copy-\(idx).txt").path
+            )
+        }
+        let chunkRes = await NetworkService.copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: chunkTargets,
+            maxItemsPerChunk: 2,
+            executableURL: chunkScript
+        )
+        #expect(!chunkRes.wasCancelled)
+        #expect(chunkRes.succeededIndices == [0, 1, 2, 3, 4])
+        #expect(chunkRes.failures.isEmpty)
+        #expect(chunkRes.unsupportedIndices.isEmpty)
+        let chunkLaunches = try String(contentsOf: chunkLaunchLogURL, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+            .count
+        #expect(chunkLaunches == 3)
+
+        // 3. Verify .unsupported fallback marks all remaining items and stops further chunks
+        let unsupportedLogURL = workDir.appendingPathComponent("unsupported-launches.log")
+        let sftpOnlyScript = try Self.makeExecutableScript(
+            in: workDir,
+            name: "ssh-batch-sftp-only.sh",
+            body: """
+                #!/bin/sh
+                echo "launch" >> '\(unsupportedLogURL.path)'
+                echo "This service allows sftp connections only." >&2
+                exit 1
+                """
+        )
+        let unsupportedRes = await NetworkService.copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: chunkTargets,
+            maxItemsPerChunk: 2,
+            executableURL: sftpOnlyScript
+        )
+        #expect(!unsupportedRes.wasCancelled)
+        #expect(unsupportedRes.succeededIndices.isEmpty)
+        #expect(unsupportedRes.failures.isEmpty)
+        #expect(unsupportedRes.unsupportedIndices == [0, 1, 2, 3, 4])
+        let unsupportedLaunches = try String(contentsOf: unsupportedLogURL, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+            .count
+        #expect(unsupportedLaunches == 1)
+
+        // 4. Verify cancellation before launch and between chunks
+        let preCancelLogURL = workDir.appendingPathComponent("precancel-launches.log")
+        let preCancelScript = try Self.makeExecutableScript(
+            in: workDir,
+            name: "ssh-precancel.sh",
+            body: """
+                #!/bin/sh
+                echo "launch" >> '\(preCancelLogURL.path)'
+                exit 0
+                """
+        )
+        let preCancelledRes = await NetworkService.copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: chunkTargets,
+            maxItemsPerChunk: 2,
+            executableURL: preCancelScript,
+            isCancelled: { true }
+        )
+        #expect(preCancelledRes.wasCancelled)
+        #expect(!FileManager.default.fileExists(atPath: preCancelLogURL.path))
+
+        let midCancelLogURL = workDir.appendingPathComponent("midcancel-launches.log")
+        let midCancelScript = try Self.makeExecutableScript(
+            in: workDir,
+            name: "ssh-midcancel.sh",
+            body: """
+                #!/bin/sh
+                echo "launch" >> '\(midCancelLogURL.path)'
+                eval "last=\\${$#}"
+                /bin/sh -c "$last"
+                """
+        )
+        let midDstDir = workDir.appendingPathComponent("dst-midcancel", isDirectory: true)
+        try FileManager.default.createDirectory(at: midDstDir, withIntermediateDirectories: true)
+        let midTargets = (0..<4).map { idx in
+            NetworkService.SFTPCopyTarget(
+                fromPath: srcDir.appendingPathComponent("a.txt").path,
+                toPath: midDstDir.appendingPathComponent("mid-\(idx).txt").path
+            )
+        }
+        let chunkCounter = OSAllocatedUnfairLock(initialState: 0)
+        let midCancelRes = await NetworkService.copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: midTargets,
+            maxItemsPerChunk: 2,
+            executableURL: midCancelScript,
+            waitIfPaused: {
+                let seen = chunkCounter.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                return seen == 1
+            }
+        )
+        #expect(midCancelRes.wasCancelled)
+        #expect(midCancelRes.succeededIndices == [0, 1])
+        let midLaunches = try String(contentsOf: midCancelLogURL, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+            .count
+        #expect(midLaunches == 1)
     }
 
     // MARK: - 5. Remote Unique Copy Naming

@@ -904,4 +904,132 @@ struct AboutThisMacAndSidebarMacRowTests {
         let allClassicVisible = aboutView.sectionCardsForTesting.allSatisfy { !$0.isHidden }
         #expect(allClassicVisible == true)
     }
+
+    @MainActor
+    @Test("AboutMacPassCanvasView exposes image role, localized Mac Pass label, loading value, full summary, and Hide Names redaction")
+    func aboutMacPassCanvasVoiceOverSemanticsAndRedaction() throws {
+        _ = NSApplication.shared
+        let aboutView = AboutThisMacView(frame: NSRect(x: 0, y: 0, width: 920, height: 680))
+        let canvas = aboutView.macPassCanvasViewForTesting
+
+        #expect(canvas.isAccessibilityElement() == true)
+        #expect(canvas.accessibilityRole() == .image)
+        #expect(canvas.accessibilityLabel() == GotooL10n.text("aboutMac.layout.macPass", defaultValue: "Mac Pass"))
+        #expect(canvas.accessibilityValue() as? String == GotooL10n.text("aboutMac.loading", defaultValue: "Loading diagnostics…"))
+
+        let snapshot = makeSampleSnapshot(diskAvailableBytes: 250_000_000_000)
+        aboutView.applySnapshot(snapshot)
+
+        let expectedFull = MacPassCardRenderer.accessibilitySummary(snapshot: snapshot, hideNames: false)
+        let fullValue = try #require(canvas.accessibilityValue() as? String)
+        #expect(fullValue == expectedFull)
+        #expect(fullValue.contains("Alices-MacBook-Pro"))
+        #expect(fullValue.contains("alice@Alices-MacBook-Pro"))
+        #expect(fullValue.contains("Mac15,9"))
+        #expect(fullValue.contains("Apple M3 Max"))
+        #expect(fullValue.contains("3456 × 2234 @2x"))
+        #expect(fullValue.contains("Version 15.3"))
+        #expect(fullValue.contains(GotooL10n.text("aboutMac.checkup.allHealthy", defaultValue: "All Checks Healthy")))
+        #expect(!fullValue.lowercased().contains("serial"))
+
+        aboutView.toggleHideNamesForTesting()
+        let expectedRedacted = MacPassCardRenderer.accessibilitySummary(snapshot: snapshot, hideNames: true)
+        let redactedValue = try #require(canvas.accessibilityValue() as? String)
+        #expect(redactedValue == expectedRedacted)
+        #expect(redactedValue.contains("this-mac"))
+        #expect(redactedValue.contains("you@this-mac"))
+        #expect(!redactedValue.contains("alice"))
+        #expect(!redactedValue.contains("Alices-MacBook-Pro"))
+        #expect(!redactedValue.lowercased().contains("serial"))
+    }
+
+    @MainActor
+    @Test("AboutMacCheckupRowView exposes severity icon VoiceOver labels and achieves WCAG AA/AAA contrast across light and dark themes")
+    func aboutMacCheckupSeverityAccessibilityAndContrast() throws {
+        _ = NSApplication.shared
+
+        // Decorative GotooCenteredSymbolView stays silent; labeled view exposes .image role and label
+        let decorative = GotooCenteredSymbolView(symbol: "cpu", pointSize: 13)
+        #expect(decorative.isAccessibilityElement() == false)
+        decorative.accessibilityLabel = "Processor"
+        #expect(decorative.isAccessibilityElement() == true)
+        #expect(decorative.accessibilityRole() == .image)
+        #expect((decorative as NSView).accessibilityLabel() == "Processor")
+        decorative.accessibilityLabel = nil
+        #expect(decorative.isAccessibilityElement() == false)
+
+        let healthySnapshot = makeSampleSnapshot(diskAvailableBytes: 250_000_000_000)
+        let warningSnapshot = makeSampleSnapshot(diskAvailableBytes: 50_000_000_000)
+        let criticalSnapshot = SystemDiagnosticsSnapshot(
+            hostName: "Alices-MacBook-Pro",
+            userName: "alice",
+            disk: DiskUsageSnapshot(volumeName: "Macintosh HD", totalBytes: 1_000_000_000_000, availableBytes: 70_000_000_000),
+            battery: BatterySnapshot(hasBattery: true, chargePercent: 84, isCharging: true, isPluggedIn: true, conditionDescription: "Good"),
+            memory: MemorySnapshot(
+                physicalBytes: 32 * 1024 * 1024 * 1024,
+                usedBytes: 30 * 1024 * 1024 * 1024,
+                activeBytes: 18 * 1024 * 1024 * 1024,
+                wiredBytes: 6 * 1024 * 1024 * 1024,
+                compressedBytes: 6 * 1024 * 1024 * 1024,
+                freeBytes: 2 * 1024 * 1024 * 1024,
+                swapUsedBytes: 4 * 1024 * 1024 * 1024,
+                swapTotalBytes: 4 * 1024 * 1024 * 1024,
+                pressureLevel: .critical
+            ),
+            chipThermal: ChipThermalSnapshot(
+                chipName: "Apple M3 Max",
+                modelIdentifier: "Mac15,9",
+                totalCores: 14,
+                performanceCores: 10,
+                efficiencyCores: 4,
+                thermalState: .serious
+            ),
+            displays: [],
+            security: SecuritySnapshot(fileVault: .disabled, firewall: .enabled, sip: .enabled, gatekeeper: .enabled),
+            software: SoftwareSnapshot(osVersionString: "Version 15.3", kernelVersion: "24.3.0")
+        )
+
+        let aboutView = AboutThisMacView(frame: NSRect(x: 0, y: 0, width: 920, height: 680))
+        aboutView.applySnapshot(criticalSnapshot)
+
+        let rows = aboutView.checkupRowAccessibilityInfoForTesting
+        let severities = Set(rows.map(\.severity))
+        #expect(severities.contains(.critical))
+        #expect(severities.contains(.warning))
+        #expect(severities.contains(.healthy))
+
+        for row in rows {
+            #expect(row.iconView.isAccessibilityElement() == true)
+            #expect(row.iconView.accessibilityRole() == .image)
+            #expect(row.iconView.accessibilityLabel() == row.severity.localizedTitle)
+        }
+
+        let themes: [(theme: ResolvedTheme, minimumRatio: Double)] = [
+            (ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: false), 4.5),
+            (ResolvedTheme.resolve(preset: .classic, isDark: true, increasedContrast: false), 4.5),
+            (ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: true), 7.0),
+            (ResolvedTheme.resolve(preset: .classic, isDark: true, increasedContrast: true), 7.0),
+        ]
+
+        for entry in themes {
+            let expectedBorderWidth = entry.theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+
+            for badgeSnapshot in [healthySnapshot, warningSnapshot, criticalSnapshot] {
+                aboutView.applySnapshot(badgeSnapshot)
+                aboutView.applyCheckupThemeForTesting(entry.theme)
+                let chip = aboutView.checkupBadgeChipColorsForTesting
+                let badgeSurface = chip.background.composited(over: entry.theme.surfaceBackground)
+                #expect(chip.foreground.wcagContrastRatio(over: badgeSurface) >= entry.minimumRatio)
+                #expect(chip.borderWidth == expectedBorderWidth)
+            }
+
+            aboutView.applySnapshot(criticalSnapshot)
+            aboutView.applyCheckupThemeForTesting(entry.theme)
+            for row in aboutView.checkupRowAccessibilityInfoForTesting {
+                let detailColor = try #require(row.detailLabel.textColor)
+                #expect(detailColor.wcagContrastRatio(over: row.effectiveSurface) >= entry.minimumRatio)
+                #expect(row.iconTintColor.wcagContrastRatio(over: row.effectiveSurface) >= entry.minimumRatio)
+            }
+        }
+    }
 }

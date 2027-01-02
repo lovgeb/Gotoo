@@ -145,6 +145,128 @@ public enum DownloadsTidyCategory: String, CaseIterable, Sendable, Equatable {
     }
 }
 
+/// Normalized descriptor for an installed `.app` bundle used to match redundant `.dmg` installers.
+public struct InstalledAppDescriptor: Sendable, Equatable {
+    public let normalized: String
+    public let displayName: String
+
+    public init(normalized: String, displayName: String) {
+        self.normalized = normalized
+        self.displayName = displayName
+    }
+}
+
+/// Deterministic matcher pairing `.dmg` installer filenames against installed macOS applications.
+public enum InstalledInstallerMatcher: Sendable {
+
+    public static func defaultApplicationsDirectories(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        [
+            URL(fileURLWithPath: "/Applications", isDirectory: true),
+            homeDirectory.appendingPathComponent("Applications", isDirectory: true),
+        ]
+    }
+
+    public static func normalizeAppIdentifier(_ raw: String) -> String {
+        let lowered = raw.lowercased()
+        let suffixPattern =
+            #"(?:[-_.\s]+(?:v?\d+(?:\.\d+)*|arm64|x86_64|x64|universal|apple[\s_-]?silicon"#
+            + #"|intel|mac(?:os)?|darwin|installer|setup|release|beta|alpha|rc\d*))+$"#
+        let strippedVersion = lowered.replacingOccurrences(
+            of: suffixPattern,
+            with: "",
+            options: .regularExpression
+        )
+        let scalars = strippedVersion.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    public static func matchInstalledAppName(
+        forInstallerStem stem: String,
+        installedApps: [InstalledAppDescriptor]
+    ) -> String? {
+        let normalizedStem = normalizeAppIdentifier(stem)
+        guard normalizedStem.count >= 2 else { return nil }
+        if let exact = installedApps.first(where: { $0.normalized == normalizedStem }) {
+            return exact.displayName
+        }
+        // Fallback: installer stem starts with a known app name of length >= 4 (e.g., "Firefox128esr" -> "Firefox").
+        let prefixMatch =
+            installedApps
+            .filter { $0.normalized.count >= 4 && normalizedStem.hasPrefix($0.normalized) }
+            .max(by: { $0.normalized.count < $1.normalized.count })
+        return prefixMatch?.displayName
+    }
+
+    public static func discoverInstalledAppNames(
+        in applicationsDirectories: [URL]? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> [InstalledAppDescriptor] {
+        let fm = FileManager.default
+        let dirs = applicationsDirectories ?? defaultApplicationsDirectories()
+        var seen: Set<String> = []
+        var apps: [InstalledAppDescriptor] = []
+
+        for dir in dirs {
+            if isCancelled() { return [] }
+            let entries =
+                (try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+            for entry in entries {
+                if isCancelled() { return [] }
+                guard entry.pathExtension.lowercased() == "app" else { continue }
+                let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey])
+                guard values?.isDirectory == true,
+                    values?.isSymbolicLink != true,
+                    values?.isAliasFile != true
+                else {
+                    continue
+                }
+                let displayName = entry.deletingPathExtension().lastPathComponent
+                let normalized = normalizeAppIdentifier(displayName)
+                guard normalized.count >= 2, seen.insert(normalized).inserted else { continue }
+                apps.append(InstalledAppDescriptor(normalized: normalized, displayName: displayName))
+            }
+        }
+        return apps
+    }
+}
+
+/// Opt-in behaviors for local folder tidying.
+public struct DownloadsTidyOptions: Sendable, Equatable {
+    public var routeScreenshotsToPictures: Bool
+    public var moveInstalledInstallersToTrash: Bool
+    public var screenshotsDestinationDirectory: URL?
+    public var installedApplicationsDirectories: [URL]?
+    public var installedAppsOverride: [InstalledAppDescriptor]?
+
+    public init(
+        routeScreenshotsToPictures: Bool = false,
+        moveInstalledInstallersToTrash: Bool = false,
+        screenshotsDestinationDirectory: URL? = nil,
+        installedApplicationsDirectories: [URL]? = nil,
+        installedAppsOverride: [InstalledAppDescriptor]? = nil
+    ) {
+        self.routeScreenshotsToPictures = routeScreenshotsToPictures
+        self.moveInstalledInstallersToTrash = moveInstalledInstallersToTrash
+        self.screenshotsDestinationDirectory = screenshotsDestinationDirectory
+        self.installedApplicationsDirectories = installedApplicationsDirectories
+        self.installedAppsOverride = installedAppsOverride
+    }
+
+    public var resolvedScreenshotsDirectory: URL {
+        if let screenshotsDestinationDirectory {
+            return screenshotsDestinationDirectory.standardizedFileURL
+        }
+        let picturesURL =
+            FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures", isDirectory: true)
+        return picturesURL.appendingPathComponent("Screenshots", isDirectory: true).standardizedFileURL
+    }
+}
+
 /// Summary statistics from scanning a directory for Downloads Tidy.
 public struct DownloadsTidyScanSummary: Sendable, Equatable {
     public let looseFileCount: Int
@@ -153,6 +275,8 @@ public struct DownloadsTidyScanSummary: Sendable, Equatable {
     public let skippedSensitiveCount: Int
     public let skippedBundleCount: Int
     public let skippedDirectoryCount: Int
+    public let routedScreenshotCount: Int
+    public let trashedInstalledInstallerCount: Int
 
     public var totalSkippedProtectedCount: Int {
         skippedRecentCount + skippedActiveDownloadCount
@@ -164,7 +288,9 @@ public struct DownloadsTidyScanSummary: Sendable, Equatable {
         skippedActiveDownloadCount: Int = 0,
         skippedSensitiveCount: Int = 0,
         skippedBundleCount: Int = 0,
-        skippedDirectoryCount: Int = 0
+        skippedDirectoryCount: Int = 0,
+        routedScreenshotCount: Int = 0,
+        trashedInstalledInstallerCount: Int = 0
     ) {
         self.looseFileCount = looseFileCount
         self.skippedRecentCount = skippedRecentCount
@@ -172,6 +298,8 @@ public struct DownloadsTidyScanSummary: Sendable, Equatable {
         self.skippedSensitiveCount = skippedSensitiveCount
         self.skippedBundleCount = skippedBundleCount
         self.skippedDirectoryCount = skippedDirectoryCount
+        self.routedScreenshotCount = routedScreenshotCount
+        self.trashedInstalledInstallerCount = trashedInstalledInstallerCount
     }
 }
 
@@ -235,17 +363,69 @@ public enum DownloadsTidyPlanner: Sendable {
         return false
     }
 
+    private static let screenshotNamePrefixes: [String] = [
+        "screenshot ",
+        "screen shot ",
+        "screen_shot",
+        "screenshot_",
+        "\u{622A}\u{5C4F}",
+        "\u{5C4F}\u{5E55}\u{5FEB}\u{7167}",
+        "\u{87A2}\u{5E55}\u{5FEB}\u{7167}",
+        "\u{87A2}\u{5E55}\u{622A}\u{5716}",
+    ]
+
+    /// Returns true if the URL looks like a macOS screenshot image.
+    public static func isScreenshot(url: URL, contentType: UTType? = nil) -> Bool {
+        guard DownloadsTidyCategory.classify(url: url, contentType: contentType) == .images else {
+            return false
+        }
+        let lowerName = url.lastPathComponent.lowercased()
+        return screenshotNamePrefixes.contains { lowerName.hasPrefix($0) }
+    }
+
+    private static func isUserDownloadsDirectory(_ url: URL) -> Bool {
+        let downloadsURL =
+            FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+        let candidateStd = url.standardizedFileURL.path.lowercased()
+        let candidateRes = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let downloadsStd = downloadsURL.standardizedFileURL.path.lowercased()
+        let downloadsRes = downloadsURL.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        return candidateStd == downloadsStd || candidateRes == downloadsRes
+    }
+
+    private static func makePlanTitle(for directory: URL) -> String {
+        if isUserDownloadsDirectory(directory) {
+            return GotooAIL10n.text("downloadsTidy.plan.title", defaultValue: "Tidy Downloads")
+        }
+        let folderName = directory.lastPathComponent
+        guard !folderName.isEmpty, folderName != "/" else {
+            return GotooAIL10n.text("downloadsTidy.plan.titleGeneric", defaultValue: "Tidy Folder")
+        }
+        return String(
+            format: GotooAIL10n.text("downloadsTidy.plan.titleFolderFormat", defaultValue: "Tidy %@"),
+            folderName
+        )
+    }
+
+    private enum PlannedFileAction {
+        case moveToCategory(DownloadsTidyCategory)
+        case routeScreenshot(destinationDirectory: URL)
+        case trashInstalledInstaller(matchedAppName: String)
+    }
+
     /// Builds a deterministic `AIActionPlan` for organizing top-level loose files in `directory`.
     public static func buildPlan(
         in directory: URL,
         now: Date = Date(),
         recencyGuardInterval: TimeInterval = defaultRecencyGuardInterval,
-        settings: AISettings = AISettings()
+        settings: AISettings = AISettings(),
+        options: DownloadsTidyOptions = DownloadsTidyOptions()
     ) -> DownloadsTidyPlanResult {
         let fm = FileManager.default
         let rootURL = directory.resolvingSymlinksInPath().standardizedFileURL
         let providerName = GotooAIL10n.text("downloadsTidy.providerName", defaultValue: "Gotoo Local Tidy Planner")
-        let planTitle = GotooAIL10n.text("downloadsTidy.plan.title", defaultValue: "Tidy Downloads")
+        let planTitle = makePlanTitle(for: rootURL)
 
         guard
             let rawChildren = try? fm.contentsOfDirectory(
@@ -274,14 +454,30 @@ public enum DownloadsTidyPlanner: Sendable {
             return lhs.path < rhs.path
         }
 
+        let installedApps: [InstalledAppDescriptor]
+        if options.moveInstalledInstallersToTrash {
+            installedApps =
+                options.installedAppsOverride
+                ?? InstalledInstallerMatcher.discoverInstalledAppNames(in: options.installedApplicationsDirectories)
+        } else {
+            installedApps = []
+        }
+
+        let screenshotsRoot = options.resolvedScreenshotsDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let canRouteScreenshots =
+            options.routeScreenshotsToPictures
+            && screenshotsRoot.path.lowercased() != rootURL.path.lowercased()
+
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: rootURL)
         var skippedRecentCount = 0
         var skippedActiveDownloadCount = 0
         var skippedSensitiveCount = 0
         var skippedBundleCount = 0
         var skippedDirectoryCount = 0
+        var routedScreenshotCount = 0
+        var trashedInstalledInstallerCount = 0
 
-        var classifiedFiles: [(sourceURL: URL, category: DownloadsTidyCategory)] = []
+        var plannedItems: [(sourceURL: URL, action: PlannedFileAction)] = []
 
         for fileURL in sortedChildren {
             let std = fileURL.standardizedFileURL
@@ -332,23 +528,48 @@ public enum DownloadsTidyPlanner: Sendable {
             }
 
             let contentType = resolvedValues?.contentType ?? entryValues?.contentType
+
+            if options.moveInstalledInstallersToTrash,
+                std.pathExtension.lowercased() == "dmg",
+                !installedApps.isEmpty
+            {
+                let stem = std.deletingPathExtension().lastPathComponent
+                if let matchedApp = InstalledInstallerMatcher.matchInstalledAppName(
+                    forInstallerStem: stem,
+                    installedApps: installedApps
+                ) {
+                    trashedInstalledInstallerCount += 1
+                    plannedItems.append((sourceURL: std, action: .trashInstalledInstaller(matchedAppName: matchedApp)))
+                    continue
+                }
+            }
+
             let category = DownloadsTidyCategory.classify(url: std, contentType: contentType)
-            classifiedFiles.append((sourceURL: std, category: category))
+            if canRouteScreenshots, category == .images, isScreenshot(url: std, contentType: contentType) {
+                routedScreenshotCount += 1
+                plannedItems.append((sourceURL: std, action: .routeScreenshot(destinationDirectory: screenshotsRoot)))
+                continue
+            }
+
+            plannedItems.append((sourceURL: std, action: .moveToCategory(category)))
         }
 
         let scanSummary = DownloadsTidyScanSummary(
-            looseFileCount: classifiedFiles.count,
+            looseFileCount: plannedItems.count,
             skippedRecentCount: skippedRecentCount,
             skippedActiveDownloadCount: skippedActiveDownloadCount,
             skippedSensitiveCount: skippedSensitiveCount,
             skippedBundleCount: skippedBundleCount,
-            skippedDirectoryCount: skippedDirectoryCount
+            skippedDirectoryCount: skippedDirectoryCount,
+            routedScreenshotCount: routedScreenshotCount,
+            trashedInstalledInstallerCount: trashedInstalledInstallerCount
         )
 
-        guard !classifiedFiles.isEmpty else {
+        guard !plannedItems.isEmpty else {
             let summaryText = makeSummaryText(
                 movedCount: 0,
                 folderCount: 0,
+                trashedCount: 0,
                 skippedProtectedCount: scanSummary.totalSkippedProtectedCount
             )
             let emptyPlan = AIActionPlan(
@@ -367,67 +588,143 @@ public enum DownloadsTidyPlanner: Sendable {
         var createdFolders: Set<String> = []
         var usedDestinationFolders: Set<String> = []
         var reservedPathsLower: [String: Set<String>] = [:]
+        var movedFileCount = 0
 
-        for item in classifiedFiles {
-            let folderName = item.category.localizedFolderName
-            let folderURL = rootURL.appendingPathComponent(folderName, isDirectory: true).standardizedFileURL
-            let folderKey = folderURL.path.lowercased()
-            usedDestinationFolders.insert(folderKey)
-
-            var isDir: ObjCBool = false
-            let folderExists = fm.fileExists(atPath: folderURL.path, isDirectory: &isDir)
-            if !folderExists && !createdFolders.contains(folderKey) {
-                createdFolders.insert(folderKey)
-                let createRationale = String(
+        for item in plannedItems {
+            switch item.action {
+            case .trashInstalledInstaller(let matchedAppName):
+                let trashRationale = String(
                     format: GotooAIL10n.text(
-                        "downloadsTidy.rationale.createFolder",
-                        defaultValue: "Create %@ folder for Downloads Tidy"
+                        "downloadsTidy.rationale.trashInstalledInstaller",
+                        defaultValue: "Already installed as %@ — move installer to Trash"
                     ),
-                    folderName
+                    matchedAppName
                 )
                 operations.append(
                     AIFileOperation(
-                        kind: .createDirectory,
-                        sourceURL: nil,
-                        destinationURL: folderURL,
-                        rationale: createRationale,
+                        kind: .moveToTrash,
+                        sourceURL: item.sourceURL,
+                        destinationURL: nil,
+                        rationale: trashRationale,
                         confidence: 1.0,
                         hasConflict: false,
                         isApproved: true
                     )
                 )
-            }
 
-            let destinationURL = resolveDeterministicDestination(
-                for: item.sourceURL,
-                in: folderURL,
-                folderKey: folderKey,
-                reservedPathsLower: &reservedPathsLower,
-                fileManager: fm
-            )
-            let moveRationale = String(
-                format: GotooAIL10n.text(
-                    "downloadsTidy.rationale.moveFile",
-                    defaultValue: "Move into %@"
-                ),
-                folderName
-            )
-            operations.append(
-                AIFileOperation(
-                    kind: .move,
-                    sourceURL: item.sourceURL,
-                    destinationURL: destinationURL,
-                    rationale: moveRationale,
-                    confidence: 1.0,
-                    hasConflict: false,
-                    isApproved: true
+            case .routeScreenshot(let destinationDirectory):
+                let folderURL = destinationDirectory.standardizedFileURL
+                let folderKey = folderURL.path.lowercased()
+                usedDestinationFolders.insert(folderKey)
+
+                var isDir: ObjCBool = false
+                let folderExists = fm.fileExists(atPath: folderURL.path, isDirectory: &isDir)
+                if !folderExists && !createdFolders.contains(folderKey) {
+                    createdFolders.insert(folderKey)
+                    let createRationale = GotooAIL10n.text(
+                        "downloadsTidy.rationale.createScreenshotsFolder",
+                        defaultValue: "Create Pictures/Screenshots folder for screenshots"
+                    )
+                    operations.append(
+                        AIFileOperation(
+                            kind: .createDirectory,
+                            sourceURL: nil,
+                            destinationURL: folderURL,
+                            rationale: createRationale,
+                            confidence: 1.0,
+                            hasConflict: false,
+                            isApproved: true
+                        )
+                    )
+                }
+
+                let destinationURL = resolveDeterministicDestination(
+                    for: item.sourceURL,
+                    in: folderURL,
+                    folderKey: folderKey,
+                    reservedPathsLower: &reservedPathsLower,
+                    fileManager: fm
                 )
-            )
+                let moveRationale = GotooAIL10n.text(
+                    "downloadsTidy.rationale.moveScreenshot",
+                    defaultValue: "Move screenshot to Pictures/Screenshots"
+                )
+                operations.append(
+                    AIFileOperation(
+                        kind: .move,
+                        sourceURL: item.sourceURL,
+                        destinationURL: destinationURL,
+                        rationale: moveRationale,
+                        confidence: 1.0,
+                        hasConflict: false,
+                        isApproved: true
+                    )
+                )
+                movedFileCount += 1
+
+            case .moveToCategory(let category):
+                let folderName = category.localizedFolderName
+                let folderURL = rootURL.appendingPathComponent(folderName, isDirectory: true).standardizedFileURL
+                let folderKey = folderURL.path.lowercased()
+                usedDestinationFolders.insert(folderKey)
+
+                var isDir: ObjCBool = false
+                let folderExists = fm.fileExists(atPath: folderURL.path, isDirectory: &isDir)
+                if !folderExists && !createdFolders.contains(folderKey) {
+                    createdFolders.insert(folderKey)
+                    let createRationale = String(
+                        format: GotooAIL10n.text(
+                            "downloadsTidy.rationale.createFolder",
+                            defaultValue: "Create %@ folder for Downloads Tidy"
+                        ),
+                        folderName
+                    )
+                    operations.append(
+                        AIFileOperation(
+                            kind: .createDirectory,
+                            sourceURL: nil,
+                            destinationURL: folderURL,
+                            rationale: createRationale,
+                            confidence: 1.0,
+                            hasConflict: false,
+                            isApproved: true
+                        )
+                    )
+                }
+
+                let destinationURL = resolveDeterministicDestination(
+                    for: item.sourceURL,
+                    in: folderURL,
+                    folderKey: folderKey,
+                    reservedPathsLower: &reservedPathsLower,
+                    fileManager: fm
+                )
+                let moveRationale = String(
+                    format: GotooAIL10n.text(
+                        "downloadsTidy.rationale.moveFile",
+                        defaultValue: "Move into %@"
+                    ),
+                    folderName
+                )
+                operations.append(
+                    AIFileOperation(
+                        kind: .move,
+                        sourceURL: item.sourceURL,
+                        destinationURL: destinationURL,
+                        rationale: moveRationale,
+                        confidence: 1.0,
+                        hasConflict: false,
+                        isApproved: true
+                    )
+                )
+                movedFileCount += 1
+            }
         }
 
         let summaryText = makeSummaryText(
-            movedCount: classifiedFiles.count,
+            movedCount: movedFileCount,
             folderCount: usedDestinationFolders.count,
+            trashedCount: trashedInstalledInstallerCount,
             skippedProtectedCount: scanSummary.totalSkippedProtectedCount
         )
 
@@ -486,9 +783,10 @@ public enum DownloadsTidyPlanner: Sendable {
     private static func makeSummaryText(
         movedCount: Int,
         folderCount: Int,
+        trashedCount: Int,
         skippedProtectedCount: Int
     ) -> String {
-        if movedCount == 0 {
+        if movedCount == 0 && trashedCount == 0 {
             if skippedProtectedCount > 0 {
                 return String(
                     format: GotooAIL10n.text(
@@ -499,6 +797,28 @@ public enum DownloadsTidyPlanner: Sendable {
                 )
             }
             return GotooAIL10n.text("downloadsTidy.plan.summary.empty", defaultValue: "No eligible loose files to organize.")
+        }
+
+        if movedCount == 0 && trashedCount > 0 {
+            return String(
+                format: GotooAIL10n.text(
+                    "downloadsTidy.plan.summary.trashOnly",
+                    defaultValue: "Move %d already-installed installers to Trash."
+                ),
+                trashedCount
+            )
+        }
+
+        if trashedCount > 0 {
+            return String(
+                format: GotooAIL10n.text(
+                    "downloadsTidy.plan.summary.withTrashed",
+                    defaultValue: "Organize %d files into %d folders and move %d installed installers to Trash."
+                ),
+                movedCount,
+                folderCount,
+                trashedCount
+            )
         }
 
         if skippedProtectedCount > 0 {
