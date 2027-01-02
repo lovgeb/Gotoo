@@ -76,6 +76,19 @@
   box-sizing: border-box;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 html,
 body {
   margin: 0;
@@ -582,13 +595,21 @@ body {
   white-space: nowrap;
 }
 
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .toast-action-btn {
   color: var(--agent-accent);
   background: var(--agent-accent-soft);
   font-weight: 600;
 }
 
-.toast-action-btn[hidden] {
+.toast-action-btn[hidden],
+.toast-dismiss-btn[hidden] {
   display: none;
 }
 

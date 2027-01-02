@@ -5545,14 +5545,17 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         let baseWidth: CGFloat
     }
 
-    private static let conditionalChoices: [(decision: ConflictDecision, option: ConflictPolicyOption)] = [
-        (.overwriteIfNewer, .overwriteIfNewer),
-        (.overwriteIfDifferentSize, .overwriteIfDifferentSize),
-        (.overwriteIfLarger, .overwriteIfLarger),
+    private static let conditionalChoices: [(decision: ConflictDecision, policy: ConflictPolicy, option: ConflictPolicyOption)] = [
+        (.overwriteIfNewer, .overwriteIfNewer, .overwriteIfNewer),
+        (.overwriteIfDifferentSize, .overwriteIfDifferentSize, .overwriteIfDifferentSize),
+        (.overwriteIfLarger, .overwriteIfLarger, .overwriteIfLarger),
     ]
 
     private var decision: ConflictDecision = .skip
     private var didFinish = false
+    private let sourceEntry: FileEntry
+    private let existingEntry: FileEntry
+    private let isDirectoryConflict: Bool
     private let hasWideButtonSet: Bool
     private let hasRemainingConflicts: Bool
     private let movesReplacedToTrash: Bool
@@ -5566,6 +5569,14 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         title: GotooL10n.text("conflict.conditional.applyButton", defaultValue: "Apply Rule"),
         style: .neutral
     )
+    private let conditionalPreviewLabel: NSTextField = {
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.font = DesignTokens.fontSmall(11)
+        label.alignment = .left
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 0
+        return label
+    }()
     private let applyAllCheck = GotooCheckBox(
         title: GotooL10n.text("conflict.applyAll.default", defaultValue: "Apply to all remaining conflicts"),
         isChecked: false
@@ -5585,12 +5596,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
 
     internal var applyAllCheckForTesting: GotooCheckBox { applyAllCheck }
     internal var conflictCardsForTesting: [BackgroundView] { conflictCardViews.map(\.card) }
+    internal var conflictCardBadgeTextsForTesting: [String] { conflictCardViews.map(\.badgeLabel.stringValue) }
+    internal var conflictCardIsNewerFlagsForTesting: [Bool] { conflictCardViews.map(\.isNewer) }
     internal var actionButtonsForTesting: [GotooPillButton] { actionButtonSpecs.map(\.button) }
     internal var replaceButtonForTesting: GotooPillButton? { actionButtonSpecs.last?.button }
     internal var replaceTrashHintLabelForTesting: NSTextField { replaceTrashHintLabel }
     internal var headerLabelForTesting: NSTextField? { headerLabel }
+    internal var conditionalRuleLabelForTesting: NSTextField { conditionalRuleLabel }
     internal var conditionalRulePopUpForTesting: GotooPopUpButton { conditionalRulePopUp }
     internal var applyConditionalButtonForTesting: GotooPillButton { applyConditionalButton }
+    internal var conditionalPreviewLabelForTesting: NSTextField { conditionalPreviewLabel }
     internal var selectedDecisionForTesting: ConflictDecision { decision }
 
     public static func presentSheet(
@@ -5660,16 +5675,20 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         )
     }
 
-    private init(
+    internal init(
         sourceEntry: FileEntry,
         existingEntry: FileEntry,
         remainingCount: Int,
-        allowMerge: Bool,
-        allowResume: Bool,
-        movesReplacedToTrash: Bool
+        allowMerge: Bool? = nil,
+        allowResume: Bool = false,
+        movesReplacedToTrash: Bool = true
     ) {
-        let canResume = allowResume && !allowMerge && !sourceEntry.isDirectory && !existingEntry.isDirectory
-        self.hasWideButtonSet = allowMerge || canResume
+        let resolvedAllowMerge = allowMerge ?? (sourceEntry.isDirectory && existingEntry.isDirectory)
+        let canResume = allowResume && !resolvedAllowMerge && !sourceEntry.isDirectory && !existingEntry.isDirectory
+        self.sourceEntry = sourceEntry
+        self.existingEntry = existingEntry
+        self.isDirectoryConflict = sourceEntry.isDirectory || existingEntry.isDirectory
+        self.hasWideButtonSet = resolvedAllowMerge || canResume
         self.hasRemainingConflicts = remainingCount > 0
         self.movesReplacedToTrash = movesReplacedToTrash
         let layout = UtilityWindowScaledLayout()
@@ -5691,7 +5710,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             sourceEntry: sourceEntry,
             existingEntry: existingEntry,
             remainingCount: remainingCount,
-            allowMerge: allowMerge,
+            allowMerge: resolvedAllowMerge,
             allowResume: canResume
         )
         registerForThemeUpdates()
@@ -5720,6 +5739,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         conditionalRuleLabel.textColor = theme.inkSecondary
         conditionalRulePopUp.applyTheme()
         applyConditionalButton.needsDisplay = true
+        conditionalPreviewLabel.textColor = theme.inkSecondary
         applyAllCheck.needsDisplay = true
         replaceTrashHintLabel.textColor = theme.inkSecondary
         for spec in actionButtonSpecs {
@@ -5738,6 +5758,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         conditionalRulePopUp.applyTextScale()
         applyConditionalButton.font = DesignTokens.fontSmall(12)
         applyConditionalButton.invalidateIntrinsicContentSize()
+        conditionalPreviewLabel.font = DesignTokens.fontSmall(11)
         applyAllCheck.applyTextScale()
         replaceTrashHintLabel.font = DesignTokens.fontSmall(11)
         for spec in actionButtonSpecs {
@@ -5773,7 +5794,15 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         headerLabel = header
         content.addSubview(header)
 
-        let srcNewer = (sourceEntry.modificationDate ?? .distantPast) > (existingEntry.modificationDate ?? .distantPast)
+        let sourceIsNewer: Bool
+        let existingIsNewer: Bool
+        if let srcDate = sourceEntry.modificationDate, let dstDate = existingEntry.modificationDate {
+            sourceIsNewer = srcDate > dstDate
+            existingIsNewer = dstDate > srcDate
+        } else {
+            sourceIsNewer = false
+            existingIsNewer = false
+        }
         let highlightBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
 
         func makeCard(title: String, entry: FileEntry, highlightNewer: Bool) {
@@ -5839,22 +5868,34 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         makeCard(
             title: GotooL10n.text("conflict.card.source", defaultValue: "Source"),
             entry: sourceEntry,
-            highlightNewer: srcNewer
+            highlightNewer: sourceIsNewer
         )
         makeCard(
             title: GotooL10n.text("conflict.card.existing", defaultValue: "Existing"),
             entry: existingEntry,
-            highlightNewer: !srcNewer
+            highlightNewer: existingIsNewer
         )
 
         conditionalRuleLabel.textColor = theme.inkSecondary
+        conditionalRuleLabel.isHidden = isDirectoryConflict
         content.addSubview(conditionalRuleLabel)
         conditionalRulePopUp.setItems(Self.conditionalChoices.map { $0.option.localizedTitle }, selectedIndex: 0)
+        conditionalRulePopUp.isHidden = isDirectoryConflict
+        conditionalRulePopUp.isEnabled = !isDirectoryConflict
+        conditionalRulePopUp.onSelect = { [weak self] _, _ in
+            self?.updateConditionalPreview()
+        }
         GotooAccessibilityHelpers.associateLabel(conditionalRuleLabel, with: conditionalRulePopUp)
         content.addSubview(conditionalRulePopUp)
         applyConditionalButton.target = self
         applyConditionalButton.action = #selector(actApplyConditional)
+        applyConditionalButton.isHidden = isDirectoryConflict
+        applyConditionalButton.isEnabled = !isDirectoryConflict
         content.addSubview(applyConditionalButton)
+
+        conditionalPreviewLabel.textColor = theme.inkSecondary
+        conditionalPreviewLabel.isHidden = isDirectoryConflict
+        content.addSubview(conditionalPreviewLabel)
 
         applyAllCheck.title =
             remainingCount > 0
@@ -5864,11 +5905,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             )
             : GotooL10n.text("conflict.applyAll.default", defaultValue: "Apply to all remaining conflicts")
         applyAllCheck.isHidden = remainingCount <= 0
+        applyAllCheck.onToggle = { [weak self] _ in
+            self?.updateConditionalPreview()
+        }
         content.addSubview(applyAllCheck)
 
         replaceTrashHintLabel.textColor = theme.inkSecondary
         replaceTrashHintLabel.isHidden = !movesReplacedToTrash
         content.addSubview(replaceTrashHintLabel)
+
+        updateConditionalPreview(relayout: false)
 
         let cancelTitle = GotooL10n.text("conflict.action.cancel", defaultValue: "Cancel")
         let skipTitle = GotooL10n.text("conflict.action.skip", defaultValue: "Skip")
@@ -5906,6 +5952,92 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         }
     }
 
+    private func selectedConditionalPolicy() -> ConflictPolicy {
+        Self.conditionalChoices[safe: conditionalRulePopUp.indexOfSelectedItem]?.policy ?? .overwriteIfNewer
+    }
+
+    private func updateConditionalPreview(relayout: Bool = true) {
+        guard !isDirectoryConflict else {
+            conditionalPreviewLabel.stringValue = ""
+            return
+        }
+        let evaluation = ConditionalConflictEvaluator.evaluate(
+            policy: selectedConditionalPolicy(),
+            source: sourceEntry,
+            existing: existingEntry
+        )
+        let basePreview = Self.localizedPreviewText(for: evaluation)
+        if hasRemainingConflicts && applyAllCheck.isChecked {
+            let folderNote = GotooL10n.text(
+                "conflict.conditional.preview.applyAllFolderNote",
+                defaultValue: "Any remaining folder conflicts will be skipped."
+            )
+            conditionalPreviewLabel.stringValue = "\(basePreview) \(folderNote)"
+        } else {
+            conditionalPreviewLabel.stringValue = basePreview
+        }
+        if relayout {
+            layoutViews()
+        }
+    }
+
+    internal static func localizedPreviewText(for evaluation: ConditionalConflictEvaluator.Evaluation) -> String {
+        switch evaluation.reason {
+        case .sourceNewer:
+            return GotooL10n.text(
+                "conflict.conditional.preview.overwriteNewer",
+                defaultValue: "Preview: Will overwrite — source is newer."
+            )
+        case .sourceOlder:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipOlder",
+                defaultValue: "Preview: Will skip — source is older."
+            )
+        case .sameModificationDate:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipSameDate",
+                defaultValue: "Preview: Will skip — modification dates are equal."
+            )
+        case .missingModificationDate:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipMissingDate",
+                defaultValue: "Preview: Will skip — modification date is unavailable."
+            )
+        case .differentFileSize:
+            return GotooL10n.text(
+                "conflict.conditional.preview.overwriteDifferentSize",
+                defaultValue: "Preview: Will overwrite — file sizes differ."
+            )
+        case .sameFileSize:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipSameSize",
+                defaultValue: "Preview: Will skip — file sizes are equal."
+            )
+        case .sourceLarger:
+            return GotooL10n.text(
+                "conflict.conditional.preview.overwriteLarger",
+                defaultValue: "Preview: Will overwrite — source is larger."
+            )
+        case .sourceSmaller:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipSmaller",
+                defaultValue: "Preview: Will skip — source is smaller."
+            )
+        case .missingFileSize:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipMissingSize",
+                defaultValue: "Preview: Will skip — file size is unavailable."
+            )
+        case .directoryConflict:
+            return GotooL10n.text(
+                "conflict.conditional.preview.skipDirectory",
+                defaultValue: "Preview: Will skip — conditional rules do not apply to folders."
+            )
+        case .unconditional:
+            return ""
+        }
+    }
+
     private func layoutViews() {
         guard let win = window, let content = win.contentView else { return }
         let layout = UtilityWindowScaledLayout()
@@ -5924,15 +6056,21 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             + CGFloat(max(0, buttonWidths.count - 1)) * btnGap
             + layout.dimension(16)
         let condH = max(
-            layout.targetHeight(26),
+            btnH,
             max(
-                ceil(conditionalRulePopUp.intrinsicContentSize.height),
-                ceil(applyConditionalButton.intrinsicContentSize.height)
+                layout.targetHeight(26),
+                max(
+                    ceil(conditionalRulePopUp.intrinsicContentSize.height),
+                    ceil(applyConditionalButton.intrinsicContentSize.height)
+                )
             )
         )
         let condLabelW = ceil(conditionalRuleLabel.intrinsicContentSize.width) + layout.dimension(6)
         let condApplyW = max(layout.targetWidth(84), ceil(applyConditionalButton.intrinsicContentSize.width))
-        let condMinRowW = outerPad * 2 + condLabelW + btnGap + layout.dimension(160) + btnGap + condApplyW
+        let condMinRowW: CGFloat =
+            isDirectoryConflict
+            ? 0
+            : (outerPad * 2 + condLabelW + btnGap + layout.dimension(160) + btnGap + condApplyW)
         let baseWinW: CGFloat = hasWideButtonSet ? 560 : 500
         let desiredW = max(max(layout.dimension(baseWinW), buttonsRowMinW), condMinRowW)
 
@@ -5957,10 +6095,23 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         let bottomPad = layout.dimension(14)
         let sectionGap = layout.rowSpacing(12)
         let hintGap = layout.rowSpacing(8)
+        let previewGap = layout.rowSpacing(6)
+        let previewMeasureW = max(120, desiredW - outerPad * 2)
+        let previewH: CGFloat
+        if isDirectoryConflict {
+            previewH = 0
+        } else {
+            conditionalPreviewLabel.preferredMaxLayoutWidth = previewMeasureW
+            let fittedH = ceil(
+                conditionalPreviewLabel.sizeThatFits(NSSize(width: previewMeasureW, height: .greatestFiniteMagnitude)).height
+            )
+            previewH = max(layout.labelHeight(16), fittedH)
+        }
         let hintSectionH: CGFloat = movesReplacedToTrash ? (hintH + hintGap) : 0
         let checkSectionH: CGFloat = hasRemainingConflicts ? (checkH + sectionGap) : 0
+        let condSectionH: CGFloat = isDirectoryConflict ? 0 : (previewH + previewGap + condH + sectionGap)
         let desiredH = ceil(
-            bottomPad + btnH + sectionGap + hintSectionH + checkSectionH + condH + sectionGap + cardH + sectionGap + headerH + topPad
+            bottomPad + btnH + sectionGap + hintSectionH + checkSectionH + condSectionH + cardH + sectionGap + headerH + topPad
         )
 
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
@@ -6014,24 +6165,42 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
 
         // Trash/Undo helper note directly above action buttons when local Replace moves targets to Trash
         let hintY = bottomPad + btnH + sectionGap
-        replaceTrashHintLabel.frame = NSRect(x: outerPad, y: hintY, width: max(120, W - outerPad * 2), height: hintH)
+        replaceTrashHintLabel.frame =
+            movesReplacedToTrash
+            ? NSRect(x: outerPad, y: hintY, width: max(120, W - outerPad * 2), height: hintH)
+            : .zero
 
         // Apply-to-all checkbox (>= 24pt height)
         let checkY = movesReplacedToTrash ? (hintY + hintH + hintGap) : (bottomPad + btnH + sectionGap)
-        applyAllCheck.frame = NSRect(x: outerPad, y: checkY, width: max(120, W - outerPad * 2), height: checkH)
+        applyAllCheck.frame =
+            hasRemainingConflicts
+            ? NSRect(x: outerPad, y: checkY, width: max(120, W - outerPad * 2), height: checkH)
+            : .zero
 
-        // Compact conditional rule selector row
-        let condY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : checkY
-        let condRowW = max(160, W - outerPad * 2)
-        let condPopW = max(120, condRowW - condLabelW - condApplyW - btnGap * 2)
-        conditionalRuleLabel.frame = NSRect(x: outerPad, y: condY, width: condLabelW, height: condH)
-        conditionalRulePopUp.frame = NSRect(x: outerPad + condLabelW + btnGap, y: condY, width: condPopW, height: condH)
-        applyConditionalButton.frame = NSRect(
-            x: W - outerPad - condApplyW,
-            y: condY + floor((condH - btnH) / 2),
-            width: condApplyW,
-            height: btnH
-        )
+        // Compact conditional rule selector row + live outcome preview (file conflicts only)
+        if isDirectoryConflict {
+            conditionalRuleLabel.frame = .zero
+            conditionalRulePopUp.frame = .zero
+            applyConditionalButton.frame = .zero
+            conditionalPreviewLabel.frame = .zero
+        } else {
+            let previewY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : checkY
+            let contentW = max(120, W - outerPad * 2)
+            conditionalPreviewLabel.preferredMaxLayoutWidth = contentW
+            conditionalPreviewLabel.frame = NSRect(x: outerPad, y: previewY, width: contentW, height: previewH)
+
+            let condY = previewY + previewH + previewGap
+            let condRowW = max(160, W - outerPad * 2)
+            let condPopW = max(120, condRowW - condLabelW - condApplyW - btnGap * 2)
+            conditionalRuleLabel.frame = NSRect(x: outerPad, y: condY, width: condLabelW, height: condH)
+            conditionalRulePopUp.frame = NSRect(x: outerPad + condLabelW + btnGap, y: condY, width: condPopW, height: condH)
+            applyConditionalButton.frame = NSRect(
+                x: W - outerPad - condApplyW,
+                y: condY + floor((condH - btnH) / 2),
+                width: condApplyW,
+                height: btnH
+            )
+        }
 
         // Action button row (Cancel left-aligned, remaining actions right-aligned)
         if let firstSpec = actionButtonSpecs.first, let firstW = buttonWidths.first {
@@ -6064,12 +6233,23 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     @objc private func actResume() { finish(with: .resume, returnCode: .OK) }
     @objc private func actOverwrite() { finish(with: .overwrite, returnCode: .OK) }
     @objc private func actApplyConditional() {
+        guard !isDirectoryConflict else { return }
         let selected = Self.conditionalChoices[safe: conditionalRulePopUp.indexOfSelectedItem]?.decision ?? .overwriteIfNewer
         finish(with: selected, returnCode: .OK)
     }
 
     internal func triggerApplyConditionalForTesting() {
         actApplyConditional()
+    }
+
+    internal func selectConditionalRuleForTesting(at index: Int) {
+        conditionalRulePopUp.selectItem(at: index)
+        updateConditionalPreview()
+    }
+
+    internal func setApplyAllForTesting(_ checked: Bool) {
+        applyAllCheck.isChecked = checked
+        updateConditionalPreview()
     }
 }
 

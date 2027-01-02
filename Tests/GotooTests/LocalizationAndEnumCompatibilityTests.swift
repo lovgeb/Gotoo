@@ -745,7 +745,7 @@ struct LocalizationAndEnumCompatibilityTests {
             ("sshQuickConnect.windowTitle", "SSH Quick Connect", "SSH 快速连接"),
             // Wave 6B: ArchiveInspectorWindow
             ("archiveInspector.extractAll", "Extract All", "全部解压"),
-            ("archiveInspector.status.queuedExtractAll", "Added full extraction to Task Queue", "已将完整解压加入任务队列"),
+            ("archiveInspector.status.queuedExtractAll", "Queued full archive extraction", "已将全量解压加入任务队列"),
             // Wave 6B: CloudDriveWindowController
             ("cloud.drive.location_color", "Location Color", "位置颜色"),
             ("cloud.drive.save_connect_btn", "Save & Connect", "保存并连接"),
@@ -804,6 +804,34 @@ struct LocalizationAndEnumCompatibilityTests {
         #expect(
             GotooL10n.format("spatial.canvas.relation_subtitle", localeIdentifier: "zh-Hans", Int64(85), "文件夹")
                 == "关联 85% · 文件夹"
+        )
+    }
+
+    @Test("Match & Select delta preview and regex error format strings resolve in English and Simplified Chinese")
+    func matchSelectDeltaAndRegexErrorLocalizations() {
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountAddFormat", localeIdentifier: "en", 2, 5)
+                == "Will add 2 items (5 selected)"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountAddFormat", localeIdentifier: "zh-Hans", 2, 5)
+                == "将追加 2 项（共选中 5 项）"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountDeselectFormat", localeIdentifier: "en", 0, 2)
+                == "Will deselect 0 items (2 remaining)"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.liveCountDeselectFormat", localeIdentifier: "zh-Hans", 0, 2)
+                == "将取消选择 0 项（剩余 2 项）"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.invalidRegexFormat", localeIdentifier: "en", "[unclosed", "syntax error")
+                == "Invalid regular expression /[unclosed/: syntax error"
+        )
+        #expect(
+            GotooL10n.format("fileTools.matchSelect.invalidRegexFormat", localeIdentifier: "zh-Hans", "[unclosed", "syntax error")
+                == "无效的正则表达式 /[unclosed/：syntax error"
         )
     }
 

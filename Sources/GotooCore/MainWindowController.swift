@@ -38,6 +38,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var appUninstallService: AppUninstallService = .shared
     private var activeUninstallTask: Task<Void, Never>?
     private var activeUninstallID: UUID?
+    nonisolated(unsafe) private var activeQuickLaunchTask: Task<Void, Never>?
+    private var activeQuickLaunchID: UUID?
+    internal var quickLaunchAutoPresentGraceSecondsForTesting: TimeInterval?
     private var activeUndoRedoTask: Task<Void, Never>?
     public var autoStashService: AutoStashService = .shared
     public var diskImageEjectService: DiskImageEjectService = .shared
@@ -185,6 +188,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
     private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
     private var transientRemotePasswords: [UUID: String] = [:]
+    private var transientRemoteS3SessionTokens: [UUID: String] = [:]
     private var cloudDriveController: CloudDriveWindowController?
     private var preferencesWindow: PreferencesWindowController?
     private var preferencesDockedToMainWindow = true
@@ -307,15 +311,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
     private var activeSaveBackUploadPaths: Set<String> = []
     private var activePreviewDownloadKeys: Set<String> = []
-    internal var previewCloudTransferOverrideForTesting:
-        (
-            @Sendable (
-                CloudDriveAccount,
-                FileEntry,
-                @escaping @Sendable (Double, Int64, Int64) -> Void,
-                TaskQueue.TaskItem
-            ) async -> Result<URL, FileOpError>
-        )?
     internal var previewServerTransferOverrideForTesting:
         (
             @Sendable (
@@ -426,6 +421,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderBriefTasks.removeAll()
         activeAIIntentTask?.cancel()
         activeAIIntentTask = nil
+        activeQuickLaunchTask?.cancel()
+        activeQuickLaunchTask = nil
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -7994,6 +7991,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             directorySearchCancellation = cancelToken
             spotlightSession.stop()
             let pwd = resolveServerPassword(for: cfg.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let rootRemotePath = pane.remotePath ?? cfg.basePath
             let showHidden = state.settings.showHiddenFiles
@@ -8034,6 +8032,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             rootPath: rootRemotePath,
                             query: parsed,
                             password: pwd,
+                            s3SessionToken: s3SessionToken,
                             tailscaleRoute: tailscaleRoute,
                             maxDepth: activeDepth,
                             limit: activeLimit,
@@ -16641,6 +16640,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 sessionID: paneID
             )
             let password = resolveServerPassword(for: config.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: config.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
             let transferOverride = remoteQuickLookServerTransferOverrideForTesting
             var trackedTaskID: UUID?
@@ -16715,7 +16715,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 config: config,
                                 remotePath: remotePath,
                                 password: password,
+                                sessionToken: s3SessionToken,
                                 to: destURL,
+                                tailscaleRoute: tailscaleRoute,
                                 onProgress: onProgress
                             )
                         default:
@@ -16943,6 +16945,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
 
         case .s3(let config, let remotePath, let password, let tailscaleRoute):
+            let s3SessionToken = resolveServerS3SessionToken(for: config.id)
             let destURL = RemoteLocationURL.make(serverID: config.id, remotePath: remotePath)
             let saveBackTitle = String(
                 format: GotooL10n.text("remoteEdit.autoSaveBackTitle", defaultValue: "Auto-upload %@"),
@@ -16959,6 +16962,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     password: password,
+                    sessionToken: s3SessionToken,
                     tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress
                 )
@@ -17410,6 +17414,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return KeychainHelper.loadPassword(account: serverID.uuidString)
     }
 
+    internal func resolveServerS3SessionToken(for serverID: UUID) -> String? {
+        if let transient = transientRemoteS3SessionTokens[serverID], !transient.isEmpty {
+            return transient
+        }
+        return nil
+    }
+
     private var remotePastePasswordLoader: RemotePasteCredentialResolver.PasswordLoader {
         remotePastePasswordLoaderForTesting ?? { KeychainHelper.loadPassword(account: $0) }
     }
@@ -17442,20 +17453,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    internal func registerTransientRemoteServer(_ config: ServerConnectionConfig, password: String? = nil) {
+    internal func registerTransientRemoteServer(
+        _ config: ServerConnectionConfig,
+        password: String? = nil,
+        s3SessionToken: String? = nil
+    ) {
         transientRemoteServers[config.id] = config
         if let password, !password.isEmpty {
             transientRemotePasswords[config.id] = password
+        }
+        let trimmedToken = s3SessionToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedToken, !trimmedToken.isEmpty {
+            transientRemoteS3SessionTokens[config.id] = trimmedToken
+        } else {
+            transientRemoteS3SessionTokens.removeValue(forKey: config.id)
         }
     }
 
     internal func clearTransientRemoteSession(for serverID: UUID) {
         transientRemotePasswords.removeValue(forKey: serverID)
+        transientRemoteS3SessionTokens.removeValue(forKey: serverID)
         transientRemoteServers.removeValue(forKey: serverID)
     }
 
     internal func clearAllTransientRemoteSessions() {
         transientRemotePasswords.removeAll()
+        transientRemoteS3SessionTokens.removeAll()
         transientRemoteServers.removeAll()
     }
 
@@ -17464,10 +17487,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for serverID in Array(transientRemotePasswords.keys) where !activeIDs.contains(serverID) {
             transientRemotePasswords.removeValue(forKey: serverID)
         }
+        for serverID in Array(transientRemoteS3SessionTokens.keys) where !activeIDs.contains(serverID) {
+            transientRemoteS3SessionTokens.removeValue(forKey: serverID)
+        }
     }
 
     internal func transientRemotePasswordForTesting(serverID: UUID) -> String? {
         transientRemotePasswords[serverID]
+    }
+
+    internal func transientRemoteS3SessionTokenForTesting(serverID: UUID) -> String? {
+        transientRemoteS3SessionTokens[serverID]
     }
 
     internal func transientRemoteServerForTesting(serverID: UUID) -> ServerConnectionConfig? {
@@ -17576,6 +17606,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             paneID: UUID,
             config: ServerConnectionConfig,
             password: String?,
+            s3SessionToken: String?,
             tailscaleRoute: TailscaleDialRoute?,
             targetPath: String
         )
@@ -17652,12 +17683,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     continue
                 }
                 let pwd = resolveServerPassword(for: cfg.id)
+                let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
                 let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
                 targets.append(
                     .remote(
                         paneID: other.id,
                         config: cfg,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: route,
                         targetPath: resolved.path
                     ))
@@ -17703,7 +17736,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             matches.append(.local(paneID: otherID, url: targetURL))
                         }
 
-                    case .remote(let otherID, let cfg, let pwd, let route, let targetPath):
+                    case .remote(let otherID, let cfg, let pwd, let s3SessionToken, let route, let targetPath):
                         let exists: Bool
                         switch cfg.kind {
                         case .webdav:
@@ -17746,7 +17779,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             let res = await NetworkService.listS3(
                                 config: cfg,
                                 remotePath: targetPath,
-                                password: pwd
+                                password: pwd,
+                                sessionToken: s3SessionToken,
+                                tailscaleRoute: route
                             )
                             if case .success = res {
                                 exists = true
@@ -17910,6 +17945,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         case .ftp, .webdav, .sftp, .s3:
             let pwd = resolveServerPassword(for: config.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: config.id)
             let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
             guard let descriptor = RemoteDirectoryLoadDescriptor.make(for: config, requestedPath: requestedPath) else {
@@ -18032,7 +18068,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let res = await NetworkService.listS3(
                         config: config,
                         remotePath: requestedPath,
-                        password: pwd
+                        password: pwd,
+                        sessionToken: s3SessionToken,
+                        tailscaleRoute: tailscaleRoute
                     )
                     guard let self else { return }
                     switch res {
@@ -18691,6 +18729,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         title: String,
         onComplete: @MainActor @Sendable @escaping (OpResult) -> Void
     ) {
+        let s3SessionToken = resolveServerS3SessionToken(for: config.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         let spec = PersistedTransferSpec(
             kind: .download,
@@ -18716,7 +18755,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     password: password,
+                    sessionToken: s3SessionToken,
                     to: destination,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress
                 )
             case .webdav:
@@ -18910,17 +18951,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     reportFinalProgressOnFTPSuccess: true,
                     sftpMode: .batchWhenNoResume
                 )
+                let s3SessionToken = self.resolveServerS3SessionToken(for: cfg.id)
                 _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .upload,
                     title: uploadTitle,
                     destination: FileManager.default.temporaryDirectory,
-                    persistedSpec: remoteUploadSpec
+                    persistedSpec: remoteUploadSpec,
+                    targetServerID: cfg.id,
+                    serverMaxConcurrent: cfg.effectiveMaxConcurrentTransfers
                 ) { [weak self] taskItem, onProgress in
                     defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
                     let res = await RemoteUploadPipelineExecutor.execute(
                         config: cfg,
                         targets: targets,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: tailscaleRoute,
                         taskItem: taskItem,
                         options: uploadOptions,
@@ -18967,6 +19012,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func createRemoteDirectory(name: String, config: ServerConnectionConfig, parentRemotePath: String, paneID: UUID) {
         let remoteTarget = joinedRemotePath(parent: parentRemotePath, child: name)
         let pwd = resolveServerPassword(for: config.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: config.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         if config.kind == .webdav {
             Task { [weak self] in
@@ -19003,7 +19049,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let res = await NetworkService.createS3Directory(
                     config: config,
                     remotePath: remoteTarget,
-                    password: pwd
+                    password: pwd,
+                    sessionToken: s3SessionToken,
+                    tailscaleRoute: tailscaleRoute
                 )
                 guard let self else { return }
                 switch res {
@@ -19044,6 +19092,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let parentPath = pane.remotePath ?? "/"
         let fromPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
         let pwd = resolveServerPassword(for: cfg.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
 
@@ -19087,7 +19136,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: cfg,
                     sourcePath: fromPath,
                     destinationPath: toPath,
-                    password: pwd
+                    password: pwd,
+                    sessionToken: s3SessionToken,
+                    tailscaleRoute: tailscaleRoute
                 )
                 switch res {
                 case .success:
@@ -19148,6 +19199,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let parentPath = pane.remotePath ?? "/"
         let pwd = resolveServerPassword(for: cfg.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
         let itemSpecs = targets.map { entry in
@@ -19181,7 +19233,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         res = await NetworkService.deleteS3(
                             config: cfg,
                             remotePath: spec.path,
-                            password: pwd
+                            password: pwd,
+                            sessionToken: s3SessionToken,
+                            tailscaleRoute: tailscaleRoute
                         )
                     } else {
                         res = await NetworkService.deleteWebDAV(
@@ -20822,6 +20876,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let mode = item.executionMode
                     let shouldRefresh = item.refreshPanesOnExit
                     let itemName = item.name
+                    let operationID = UUID()
+                    let startedAt = ProcessInfo.processInfo.systemUptime
+                    activeQuickLaunchID = operationID
+                    let cancelAction = StatusAction(title: GotooL10n.text("common.cancel", defaultValue: "Cancel")) { [weak self] in
+                        self?.cancelActiveQuickLaunch(id: operationID, itemName: itemName)
+                    }
                     state.setStatus(
                         String(
                             format: GotooL10n.text(
@@ -20830,76 +20890,128 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             ),
                             itemName
                         ),
-                        severity: .info
+                        severity: .info,
+                        action: cancelAction
                     )
-                    Task { @MainActor [weak self] in
+                    activeQuickLaunchTask = Task { @MainActor [weak self] in
+                        defer {
+                            if let self, self.activeQuickLaunchID == operationID {
+                                self.activeQuickLaunchID = nil
+                                self.activeQuickLaunchTask = nil
+                            }
+                        }
                         let result = await QuickLaunchService.runShellCommand(item, context: context)
                         guard let self else { return }
+                        if result.cancelled {
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.cancelled",
+                                        defaultValue: "Cancelled \"%@\""
+                                    ),
+                                    itemName
+                                ),
+                                severity: .info
+                            )
+                            return
+                        }
                         if shouldRefresh {
                             self.refreshLocalPanesAfterQuickLaunch(paneIDs: affectedPaneIDs)
                         }
+
+                        let statusMessage: String
+                        let statusSeverity: StatusSeverity
                         if let launchErr = result.launchErrorMessage {
-                            self.state.setStatus(launchErr, severity: .error)
+                            statusMessage = launchErr
+                            statusSeverity = .error
                         } else if result.timedOut {
-                            self.state.setStatus(
-                                String(
-                                    format: GotooL10n.text(
-                                        "quickLaunch.status.timedOut",
-                                        defaultValue: "\"%@\" timed out"
-                                    ),
-                                    itemName
+                            statusMessage = String(
+                                format: GotooL10n.text(
+                                    "quickLaunch.status.timedOut",
+                                    defaultValue: "\"%@\" timed out"
                                 ),
-                                severity: .error
+                                itemName
                             )
+                            statusSeverity = .error
                         } else if result.exitCode == 0 {
-                            self.state.setStatus(
-                                String(
-                                    format: GotooL10n.text(
-                                        "quickLaunch.status.completed",
-                                        defaultValue: "Completed \"%@\""
-                                    ),
-                                    itemName
+                            statusMessage = String(
+                                format: GotooL10n.text(
+                                    "quickLaunch.status.completed",
+                                    defaultValue: "Completed \"%@\""
                                 ),
-                                severity: .success
+                                itemName
                             )
+                            statusSeverity = .success
                         } else {
                             let excerpt = result.stderrExcerpt
                             if excerpt.isEmpty {
-                                self.state.setStatus(
-                                    String(
-                                        format: GotooL10n.text(
-                                            "quickLaunch.status.failedExitCode",
-                                            defaultValue: "\"%@\" exited with code %d"
-                                        ),
-                                        itemName,
-                                        result.exitCode
+                                statusMessage = String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.failedExitCode",
+                                        defaultValue: "\"%@\" exited with code %d"
                                     ),
-                                    severity: .error
+                                    itemName,
+                                    result.exitCode
                                 )
                             } else {
-                                self.state.setStatus(
-                                    String(
-                                        format: GotooL10n.text(
-                                            "quickLaunch.status.failedExitCodeWithDetail",
-                                            defaultValue: "\"%@\" exited with code %d: %@"
-                                        ),
-                                        itemName,
-                                        result.exitCode,
-                                        excerpt
+                                statusMessage = String(
+                                    format: GotooL10n.text(
+                                        "quickLaunch.status.failedExitCodeWithDetail",
+                                        defaultValue: "\"%@\" exited with code %d: %@"
                                     ),
-                                    severity: .error
+                                    itemName,
+                                    result.exitCode,
+                                    excerpt
                                 )
                             }
+                            statusSeverity = .error
                         }
 
-                        if mode == .captureOutput, let hostWindow = self.window {
-                            let controller = QuickLaunchOutputSheetController(itemName: itemName, result: result)
-                            if let sheetWindow = controller.window {
-                                _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
+                        if mode == .captureOutput {
+                            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+                            let grace = self.quickLaunchAutoPresentGraceSecondsForTesting ?? 2.0
+                            let hasActiveSheet = (self.window?.attachedSheet != nil)
+                            if elapsed < grace, !hasActiveSheet, self.window != nil {
+                                self.state.setStatus(statusMessage, severity: statusSeverity)
+                                self.presentQuickLaunchOutputSheet(itemName: itemName, result: result)
+                            } else {
+                                let viewOutputAction = StatusAction(
+                                    title: GotooL10n.text("quickLaunch.status.viewOutputAction", defaultValue: "View Output")
+                                ) { [weak self] in
+                                    self?.presentQuickLaunchOutputSheet(itemName: itemName, result: result)
+                                }
+                                self.state.setStatus(statusMessage, severity: statusSeverity, action: viewOutputAction)
                             }
+                        } else {
+                            self.state.setStatus(statusMessage, severity: statusSeverity)
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func cancelActiveQuickLaunch(id: UUID, itemName: String) {
+        guard activeQuickLaunchID == id else { return }
+        activeQuickLaunchTask?.cancel()
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "quickLaunch.status.cancelling",
+                    defaultValue: "Cancelling \"%@\"…"
+                ),
+                itemName
+            ),
+            severity: .info
+        )
+    }
+
+    private func presentQuickLaunchOutputSheet(itemName: String, result: QuickLaunchShellResult) {
+        guard let hostWindow = window else { return }
+        Task { @MainActor in
+            let controller = QuickLaunchOutputSheetController(itemName: itemName, result: result)
+            if let sheetWindow = controller.window {
+                _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
             }
         }
     }
@@ -21559,6 +21671,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         guard let cfg = resolvedConfig else { return nil }
         let pwd = resolveServerPassword(for: cfg.id)
+        let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let immutableTargets = targets
 
@@ -21587,6 +21700,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             config: cfg,
                             remotePath: target.remotePath,
                             password: pwd,
+                            s3SessionToken: s3SessionToken,
                             tailscaleRoute: tailscaleRoute
                         )
                         switch res {
@@ -22455,16 +22569,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func showMatchSelect(initialMode: MatchSelectMode = .replace) {
         let entries = state.activePane?.entries ?? []
-        let ctrl = MatchSelectWindowController(initialMode: initialMode, entries: entries)
+        let currentSelection = state.activePane?.selection ?? []
+        let ctrl = MatchSelectWindowController(
+            initialMode: initialMode,
+            entries: entries,
+            currentSelection: currentSelection
+        )
         ctrl.onApplySelection = { [weak self] query, mode in
-            guard let self, let pane = self.state.activePane, !query.isEmpty else { return }
+            guard let self, let pane = self.state.activePane, !query.isEmpty, !query.hasRegexErrors else { return }
             let matchNow = Date()
             let matched = MatchSelectWindowController.matchedURLs(for: query, in: pane.entries, now: matchNow)
-            let updated = MatchSelectMode.applySelection(
+            let delta = MatchSelectMode.evaluateSelection(
                 mode: mode,
                 currentSelection: pane.selection,
                 matched: matched
             )
+            let updated = delta.updatedSelection
             self.state.updatePane(id: pane.id) { $0.selection = updated }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs(updated)
             self.syncStatusBarOnly()
@@ -22476,7 +22596,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         "fileTools.matchSelect.status.replaceFormat",
                         defaultValue: "Selected %lld matching items"
                     ),
-                    Int64(matched.count)
+                    Int64(updated.count)
                 )
             case .add:
                 statusMessage = String(
@@ -22484,7 +22604,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         "fileTools.matchSelect.status.addFormat",
                         defaultValue: "Added %lld matching items (%lld selected)"
                     ),
-                    Int64(matched.count),
+                    Int64(delta.addedCount),
                     Int64(updated.count)
                 )
             case .deselect:
@@ -22493,7 +22613,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         "fileTools.matchSelect.status.deselectFormat",
                         defaultValue: "Deselected %lld matching items (%lld remaining)"
                     ),
-                    Int64(matched.count),
+                    Int64(delta.removedCount),
                     Int64(updated.count)
                 )
             }
@@ -22806,13 +22926,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 statusMessage: statusMessage
             )
         }
-        ctrl.onConnect = { [weak self] cfg, pwd in
+        ctrl.onConnectWithSessionToken = { [weak self] cfg, pwd, s3Token in
             guard let self, let pid = self.state.activePane?.id else { return }
             let isSaved = self.state.settings.savedServers.contains(where: { $0.id == cfg.id })
             if !isSaved {
-                self.registerTransientRemoteServer(cfg, password: pwd)
+                self.registerTransientRemoteServer(cfg, password: pwd, s3SessionToken: s3Token)
             } else {
                 self.transientRemotePasswords.removeValue(forKey: cfg.id)
+                self.transientRemoteS3SessionTokens.removeValue(forKey: cfg.id)
             }
             self.loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
         }
@@ -25138,7 +25259,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             activePreviewDownloadKeys.insert(downloadKey)
             previewPanel.setRemoteDownloadState(.downloading(progress: nil), for: downloadKey)
             let cacheURL = service.cachedFileURL(account: account, entry: entry)
-            let cloudOverride = previewCloudTransferOverrideForTesting
             state.setStatus("正在下载预览：\(entry.name)…", severity: .info)
             _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .download,
@@ -25155,20 +25275,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.previewPanel.setRemoteDownloadState(.downloading(progress: clamped), for: downloadKey)
                     }
                 }
-                let res: Result<URL, FileOpError>
-                if let cloudOverride {
-                    res = await cloudOverride(account, entry, wrappedProgress, taskItem)
-                } else {
-                    let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
-                        taskItem.bindURLSessionTask(sessionTask)
-                    }
-                    res = await service.materializeToCache(
-                        account: account,
-                        entry: entry,
-                        onProgress: wrappedProgress,
-                        onTaskCreated: onTask
-                    )
+                let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
+                    taskItem.bindURLSessionTask(sessionTask)
                 }
+                let res = await service.materializeToCache(
+                    account: account,
+                    entry: entry,
+                    onProgress: wrappedProgress,
+                    onTaskCreated: onTask
+                )
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.activePreviewDownloadKeys.remove(downloadKey)
@@ -25275,6 +25390,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 sessionID: paneID
             )
             let pwd = resolveServerPassword(for: cfg.id)
+            let s3SessionToken = resolveServerS3SessionToken(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let serverOverride = previewServerTransferOverrideForTesting
             Task { @MainActor [weak self] in
@@ -25315,7 +25431,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 config: cfg,
                                 remotePath: remotePath,
                                 password: pwd,
+                                sessionToken: s3SessionToken,
                                 to: destURL,
+                                tailscaleRoute: tailscaleRoute,
                                 onProgress: wrappedProgress
                             )
                         case .webdav:
