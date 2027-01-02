@@ -2636,8 +2636,9 @@ public final class TaskQueue {
             return .failure(FileOpError(message: failures.joined(separator: "\n")))
         }
         if TransferChecksumVerifier.shouldVerify(config: config), !uploadedPairs.isEmpty {
+            let pairsSnapshot = uploadedPairs
             let verifyItems = await BlockingIOExecutor.run(qos: .userInitiated) {
-                uploadedPairs.flatMap {
+                pairsSnapshot.flatMap {
                     TransferChecksumVerifier.collectVerificationItems(localURL: $0.localURL, remotePath: $0.remotePath)
                 }
             }
