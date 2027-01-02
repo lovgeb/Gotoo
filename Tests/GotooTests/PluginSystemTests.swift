@@ -4040,4 +4040,81 @@ struct PluginSystemTests {
         #expect(bootstrapJS.contains("--gotoo-target-min: 24px;"))
         #expect(bootstrapJS.contains("@media (prefers-reduced-motion: reduce)"))
     }
+
+    @MainActor
+    @Test("PluginBridgeHandler theme payload and bootstrap script expose WCAG chip and accessible border tokens")
+    func themePayloadAndBootstrapScriptExposeWCAGChipAndAccessibleBorderTokens() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-chip-tokens-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("theme-plugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.a11y.theme",
+            name: "Theme Plugin",
+            permissions: ["theme.read"]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let plugin = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .installed, isEnabled: true)
+        let hostContext = MockPluginHostContext()
+        let bridge = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/theme", isDirectory: true)
+        )
+
+        let expectedColorKeys = [
+            "controlBorderAccessible",
+            "chipAccentFg",
+            "chipAccentBg",
+            "chipDangerFg",
+            "chipDangerBg",
+            "chipWarningFg",
+            "chipWarningBg",
+            "chipSuccessFg",
+            "chipSuccessBg",
+        ]
+        let settings = UserSettings()
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                for increasedContrast in [false, true] {
+                    let theme = ResolvedTheme.resolve(
+                        preset: preset,
+                        isDark: isDark,
+                        increasedContrast: increasedContrast
+                    )
+                    let payload = PluginBridgeHandler.makeThemePayload(
+                        theme: theme,
+                        settings: settings,
+                        reduceMotion: false
+                    )
+                    let colors = try #require(payload["colors"] as? [String: String])
+                    for key in expectedColorKeys {
+                        let hex = try #require(colors[key])
+                        #expect(hex.hasPrefix("#"))
+                    }
+                    #expect(colors["hairline"]?.hasPrefix("#") == true)
+                    #expect(colors["controlBorder"]?.hasPrefix("#") == true)
+                }
+            }
+        }
+
+        let bootstrapJS = bridge.makeBootstrapScriptSource()
+        let expectedCSSVars = [
+            "--gotoo-control-border-accessible",
+            "--gotoo-chip-accent-fg",
+            "--gotoo-chip-accent-bg",
+            "--gotoo-chip-danger-fg",
+            "--gotoo-chip-danger-bg",
+            "--gotoo-chip-warning-fg",
+            "--gotoo-chip-warning-bg",
+            "--gotoo-chip-success-fg",
+            "--gotoo-chip-success-bg",
+            "--gotoo-hairline",
+            "--gotoo-control-border",
+        ]
+        for cssVar in expectedCSSVars {
+            #expect(bootstrapJS.contains("\"\(cssVar)\""))
+        }
+    }
 }

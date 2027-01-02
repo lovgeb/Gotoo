@@ -996,3 +996,141 @@ test("ai-agents style.css defines disabled states for mini-btn and launcher-item
   assert.match(css, /\.mini-btn:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
   assert.match(css, /\.launcher-item:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*default;/);
 });
+
+test("ai-agents and dev-packages stylesheets bind WCAG chip/control-border tokens, compliant fallbacks, and prefers-contrast: more", () => {
+  function parseColor(raw) {
+    const trimmed = raw.trim();
+    const fallback = trimmed.startsWith("var(") && trimmed.endsWith(")")
+      ? trimmed.slice(trimmed.indexOf(",") + 1, -1).trim()
+      : trimmed;
+    if (fallback.startsWith("#")) {
+      const hex = fallback.slice(1);
+      assert.ok(hex.length === 6 || hex.length === 8, `unexpected hex color: ${fallback}`);
+      const r = parseInt(hex.slice(0, 2), 16) / 255;
+      const g = parseInt(hex.slice(2, 4), 16) / 255;
+      const b = parseInt(hex.slice(4, 6), 16) / 255;
+      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      return { r, g, b, a };
+    }
+    const match = fallback.match(/^rgba\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/);
+    assert.ok(match, `unsupported CSS color: ${fallback}`);
+    return {
+      r: Number(match[1]) / 255,
+      g: Number(match[2]) / 255,
+      b: Number(match[3]) / 255,
+      a: Number(match[4])
+    };
+  }
+
+  function composite(fg, bg) {
+    return {
+      r: fg.r * fg.a + bg.r * (1 - fg.a),
+      g: fg.g * fg.a + bg.g * (1 - fg.a),
+      b: fg.b * fg.a + bg.b * (1 - fg.a),
+      a: 1
+    };
+  }
+
+  function luminance(c) {
+    const lin = (v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  }
+
+  function contrastRatio(fg, bg) {
+    const over = composite(fg, bg);
+    const l1 = luminance(over);
+    const l2 = luminance(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function extractBlock(css, marker) {
+    const idx = css.indexOf(marker);
+    assert.notEqual(idx, -1, `missing CSS block marker: ${marker}`);
+    const open = css.indexOf("{", idx);
+    let depth = 0;
+    for (let i = open; i < css.length; i += 1) {
+      if (css[i] === "{") depth += 1;
+      else if (css[i] === "}") {
+        depth -= 1;
+        if (depth === 0) return css.slice(open + 1, i);
+      }
+    }
+    assert.fail(`unclosed CSS block for marker: ${marker}`);
+  }
+
+  function parseDecls(block) {
+    const stripped = block.replace(/\/\*[\s\S]*?\*\//g, "");
+    const out = {};
+    for (const stmt of stripped.split(";")) {
+      const colon = stmt.indexOf(":");
+      if (colon === -1) continue;
+      const k = stmt.slice(0, colon).trim();
+      const v = stmt.slice(colon + 1).trim();
+      if (k && v) out[k] = v;
+    }
+    return out;
+  }
+
+  const lightSurfaces = [parseColor("#FFFFFF"), parseColor("#F7F7F8")];
+  const darkSurfaces = [parseColor("#20242A"), parseColor("#282D35"), parseColor("#383431")];
+  const tones = ["accent", "danger", "warning", "success"];
+
+  for (const spec of [
+    { dir: "ai-agents", prefix: "agent", controls: [".tool-btn", ".mini-btn", ".group-tab", ".share-select"] },
+    { dir: "dev-packages", prefix: "pkg", controls: [".search-input", ".tool-btn", ".chip-btn"] }
+  ]) {
+    const css = fs.readFileSync(path.join(BUILTIN_DIR, spec.dir, "ui/style.css"), "utf8");
+    const light = parseDecls(extractBlock(css, ":root {"));
+    const dark = parseDecls(extractBlock(css, ':root[data-gotoo-theme="dark"] {'));
+    const hcLight = parseDecls(extractBlock(css, ':root[data-gotoo-contrast="high"] {'));
+    const hcDark = parseDecls(extractBlock(css, ':root[data-gotoo-theme="dark"][data-gotoo-contrast="high"] {'));
+    const prefersContrast = extractBlock(css, "@media (prefers-contrast: more) {");
+    const pcLight = parseDecls(extractBlock(prefersContrast, ':root:not([data-gotoo-contrast="normal"]) {'));
+    const pcDark = parseDecls(extractBlock(prefersContrast, ':root[data-gotoo-theme="dark"]:not([data-gotoo-contrast="normal"]) {'));
+
+    assert.deepEqual(pcLight, hcLight, `${spec.dir}: @media (prefers-contrast: more) light must match data-gotoo-contrast="high"`);
+    assert.deepEqual(pcDark, hcDark, `${spec.dir}: @media (prefers-contrast: more) dark must match dark data-gotoo-contrast="high"`);
+    assert.equal(light[`--${spec.prefix}-border-width`], "0.5px");
+    assert.equal(light[`--${spec.prefix}-control-border-width`], "1px");
+    assert.match(light[`--${spec.prefix}-control-border`], /var\(--gotoo-control-border-accessible,/);
+
+    for (const s of lightSurfaces) {
+      assert.ok(contrastRatio(parseColor(light[`--${spec.prefix}-ink-tertiary`]), s) >= 4.5);
+      assert.ok(contrastRatio(parseColor(light[`--${spec.prefix}-control-border`]), s) >= 3.0);
+    }
+    for (const s of darkSurfaces) {
+      assert.ok(contrastRatio(parseColor(dark[`--${spec.prefix}-ink-tertiary`]), s) >= 4.5);
+      assert.ok(contrastRatio(parseColor(dark[`--${spec.prefix}-control-border`]), s) >= 3.0);
+    }
+
+    for (const tone of tones) {
+      assert.match(light[`--${spec.prefix}-chip-${tone}-fg`], new RegExp(`var\\(--gotoo-chip-${tone}-fg,`));
+      assert.match(light[`--${spec.prefix}-chip-${tone}-bg`], new RegExp(`var\\(--gotoo-chip-${tone}-bg,`));
+      const lFg = parseColor(light[`--${spec.prefix}-chip-${tone}-fg`]);
+      const lBg = parseColor(light[`--${spec.prefix}-chip-${tone}-bg`]);
+      const lHcFg = parseColor(hcLight[`--${spec.prefix}-chip-${tone}-fg`]);
+      for (const s of lightSurfaces) {
+        const eff = composite(lBg, s);
+        assert.ok(contrastRatio(lFg, eff) >= 4.5, `${spec.dir} light ${tone} chip fg/bg < 4.5`);
+        assert.ok(contrastRatio(lHcFg, eff) >= 7.0, `${spec.dir} hc light ${tone} chip fg/bg < 7.0`);
+      }
+
+      const dFg = parseColor(dark[`--${spec.prefix}-chip-${tone}-fg`]);
+      const dBg = parseColor(dark[`--${spec.prefix}-chip-${tone}-bg`]);
+      const dHcFg = parseColor(hcDark[`--${spec.prefix}-chip-${tone}-fg`]);
+      for (const s of darkSurfaces) {
+        const eff = composite(dBg, s);
+        assert.ok(contrastRatio(dFg, eff) >= 4.5, `${spec.dir} dark ${tone} chip fg/bg < 4.5`);
+        assert.ok(contrastRatio(dHcFg, eff) >= 7.0, `${spec.dir} hc dark ${tone} chip fg/bg < 7.0`);
+      }
+    }
+
+    for (const sel of spec.controls) {
+      const decls = parseDecls(extractBlock(css, `\n${sel} {`));
+      assert.ok(
+        decls.border && decls.border.includes(`var(--${spec.prefix}-control-border)`),
+        `${spec.dir} ${sel} must bind border to --${spec.prefix}-control-border`
+      );
+    }
+  }
+});
