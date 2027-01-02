@@ -234,6 +234,8 @@ The canonical required status checks for `main` (GitHub repository ruleset `2944
 - **Keep gates in sync with workflow edits**: When adding, renaming, or adding path filters to jobs in `.github/workflows/ci.yml` or `.github/workflows/lint.yml`, update `ci-gate` or `lint-gate` in the same pull request so branch protection requires no ruleset changes.
 - **Ruleset rollout order**: Require `lint-gate` in ruleset `29447647` immediately (Phase 1); add `ci-gate` to `required_status_checks` (Phase 2) once `Swift (Build & Test)` passes reliably on `main` and pull requests.
 - **macOS runner pool override (`SWIFT_MACOS_RUNNER`)**: `.github/workflows/ci.yml` (`Swift (Build & Test)`) and `.github/workflows/release.yml` (`Build & Package (arm64)`) default to `macos-26-intel` (with explicit `--arch arm64` cross-compilation for releases). Maintainers can set the optional GitHub Actions repository variable `SWIFT_MACOS_RUNNER` (for example, to `macos-26`) to switch Swift CI and release jobs to another macOS runner image without editing workflow files.
+- **CI path filtering (`Tests/PluginJSTests/`)**: Changes restricted to `Tests/PluginJSTests/` trigger `plugin-js` (`ubuntu-latest`) and `ci-gate` while skipping the macOS `swift` job (`Swift (Build & Test)`). Changes under `Sources/GotooCore/BuiltInPlugins/` continue to trigger both `plugin-js` and `swift`.
+- **CI concurrency & cancellation**: `.github/workflows/ci.yml` cancels superseded in-progress or pending runs on `pull_request` events and on `push` events to `refs/heads/main`, while `workflow_call` invocations (such as `.github/workflows/release.yml`) run to completion without canceling.
 
 ### Ruleset Update & Verification Commands (`scripts/verify-main-ruleset.sh`)
 
