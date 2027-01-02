@@ -39,6 +39,18 @@ public enum MacPassCardRenderer {
         return "mac-pass-\(stem).png"
     }
 
+    /// Builds a VoiceOver-friendly text summary of the Mac Pass card matching the rendered header,
+    /// six hardware tiles, and prioritized checkup status while honoring `hideNames` and omitting serial numbers.
+    public static func accessibilitySummary(snapshot: SystemDiagnosticsSnapshot, hideNames: Bool) -> String {
+        let hostTitle = snapshot.displayHostName(hideNames: hideNames)
+        let identitySubtitle = "\(snapshot.displayIdentity(hideNames: hideNames)) · \(snapshot.chipThermal.modelIdentifier)"
+        let tileSummaries = buildTileSpecs(snapshot: snapshot).map { spec in
+            "\(spec.label): \(spec.primaryValue), \(spec.secondaryValue)"
+        }
+        let status = checkupStatus(for: snapshot)
+        return ([hostTitle, identitySubtitle] + tileSummaries + [status.title]).joined(separator: ". ")
+    }
+
     public static func render(
         snapshot: SystemDiagnosticsSnapshot,
         hideNames: Bool,
@@ -293,49 +305,43 @@ public enum MacPassCardRenderer {
         // Footer strip: prioritized Checkup badge + privacy note
         let footerY = gridTop + 2 * tileH + rowGap + 16
         let footerH: CGFloat = 28
-        let checkup = snapshot.checkupItems()
-        let urgentCount = checkup.filter { $0.severity != .healthy }.count
-        let highestSeverity = checkup.first?.severity ?? .healthy
-        let statusTint: NSColor
-        let statusTitle: String
-        if urgentCount == 0 {
-            statusTint = theme.success
-            statusTitle = GotooL10n.text("aboutMac.checkup.allHealthy", defaultValue: "All Checks Healthy")
-        } else {
-            statusTint = highestSeverity == .critical ? theme.danger : theme.warning
-            statusTitle = String(
-                format: GotooL10n.text("aboutMac.checkup.needsAttentionCount", defaultValue: "%d Needs Attention"),
-                urgentCount
-            )
-        }
+        let status = checkupStatus(for: snapshot)
+        let statusChip = theme.chipColors(
+            for: status.tone,
+            on: .surfaceBackground,
+            showsDefaultHairline: true
+        )
 
         let statusFont = DesignTokens.fontMedium(11)
         let statusAttrs: [NSAttributedString.Key: Any] = [
             .font: statusFont,
-            .foregroundColor: statusTint,
+            .foregroundColor: statusChip.foreground,
         ]
-        let statusTextW = ceil((statusTitle as NSString).size(withAttributes: statusAttrs).width)
+        let statusTextW = ceil((status.title as NSString).size(withAttributes: statusAttrs).width)
         let statusPillW = min(260, max(124, statusTextW + 34))
         let statusPillRect = NSRect(x: pad, y: footerY, width: statusPillW, height: footerH)
         let statusBg = NSBezierPath(roundedRect: statusPillRect, xRadius: footerH / 2, yRadius: footerH / 2)
-        statusTint.withAlphaComponent(theme.isDark ? 0.16 : 0.10).setFill()
+        statusChip.background.setFill()
         statusBg.fill()
-        let statusStroke = NSBezierPath(
-            roundedRect: statusPillRect.insetBy(dx: strokeInset, dy: strokeInset),
-            xRadius: footerH / 2,
-            yRadius: footerH / 2
-        )
-        statusStroke.lineWidth = borderWidth
-        (theme.isIncreasedContrast ? statusTint : statusTint.withAlphaComponent(0.32)).setStroke()
-        statusStroke.stroke()
+        if let border = statusChip.border, statusChip.borderWidth > 0 {
+            let statusStrokeInset = statusChip.borderWidth / 2
+            let statusStroke = NSBezierPath(
+                roundedRect: statusPillRect.insetBy(dx: statusStrokeInset, dy: statusStrokeInset),
+                xRadius: footerH / 2,
+                yRadius: footerH / 2
+            )
+            statusStroke.lineWidth = statusChip.borderWidth
+            border.setStroke()
+            statusStroke.stroke()
+        }
 
         GotooTextMetrics.drawOpticallyCenteredIconAndText(
-            symbolName: highestSeverity.symbolName,
+            symbolName: status.severity.symbolName,
             symbolPointSize: 11,
             symbolWeight: .medium,
-            title: statusTitle,
+            title: status.title,
             attributes: statusAttrs,
-            tint: statusTint,
+            tint: statusChip.foreground,
             in: statusPillRect,
             horizontalInset: 8,
             spacing: 5,
@@ -361,6 +367,31 @@ public enum MacPassCardRenderer {
 
     // MARK: - Private Tile Layout
 
+    private enum TileTone {
+        case accent
+        case success
+        case warning
+        case danger
+
+        func color(in theme: ResolvedTheme) -> NSColor {
+            switch self {
+            case .accent: return theme.accent
+            case .success: return theme.success
+            case .warning: return theme.warning
+            case .danger: return theme.danger
+            }
+        }
+    }
+
+    private struct PassTileSpec {
+        let symbol: String
+        let label: String
+        let primaryValue: String
+        let secondaryValue: String
+        let tone: TileTone
+        let progressFraction: Double?
+    }
+
     private struct PassTile {
         let symbol: String
         let label: String
@@ -370,7 +401,32 @@ public enum MacPassCardRenderer {
         let progressFraction: Double?
     }
 
-    private static func buildTiles(snapshot: SystemDiagnosticsSnapshot, theme: ResolvedTheme) -> [PassTile] {
+    private struct CheckupStatus {
+        let severity: SystemCheckupSeverity
+        let tone: SemanticChipTone
+        let title: String
+    }
+
+    private static func checkupStatus(for snapshot: SystemDiagnosticsSnapshot) -> CheckupStatus {
+        let checkup = snapshot.checkupItems()
+        let urgentCount = checkup.filter { $0.severity != .healthy }.count
+        let highestSeverity = checkup.first?.severity ?? .healthy
+        if urgentCount == 0 {
+            return CheckupStatus(
+                severity: .healthy,
+                tone: .success,
+                title: GotooL10n.text("aboutMac.checkup.allHealthy", defaultValue: "All Checks Healthy")
+            )
+        }
+        let tone: SemanticChipTone = highestSeverity == .critical ? .danger : .warning
+        let title = String(
+            format: GotooL10n.text("aboutMac.checkup.needsAttentionCount", defaultValue: "%d Needs Attention"),
+            urgentCount
+        )
+        return CheckupStatus(severity: highestSeverity, tone: tone, title: title)
+    }
+
+    private static func buildTileSpecs(snapshot: SystemDiagnosticsSnapshot) -> [PassTileSpec] {
         // 1. Chip
         let chip = snapshot.chipThermal
         let coresSummary: String
@@ -379,22 +435,22 @@ public enum MacPassCardRenderer {
         } else {
             coresSummary = "\(chip.totalCores) cores · \(chip.thermalState.localizedTitle)"
         }
-        let chipTint: NSColor =
+        let chipTone: TileTone =
             switch chip.thermalState {
-            case .critical: theme.danger
-            case .serious: theme.warning
-            case .nominal, .fair: theme.accent
+            case .critical: .danger
+            case .serious: .warning
+            case .nominal, .fair: .accent
             }
 
         // 2. Memory
         let mem = snapshot.memory
         let ramTotal = ByteCountFormatter.string(fromByteCount: mem.physicalBytes, countStyle: .memory)
         let ramUsed = ByteCountFormatter.string(fromByteCount: mem.usedBytes, countStyle: .memory)
-        let memTint: NSColor =
+        let memTone: TileTone =
             switch mem.pressureLevel {
-            case .critical: theme.danger
-            case .warning: theme.warning
-            case .normal: theme.accent
+            case .critical: .danger
+            case .warning: .warning
+            case .normal: .accent
             }
 
         // 3. Startup Disk
@@ -402,8 +458,8 @@ public enum MacPassCardRenderer {
         let diskAvail = ByteCountFormatter.string(fromByteCount: disk.availableBytes, countStyle: .file)
         let diskTotal = ByteCountFormatter.string(fromByteCount: disk.totalBytes, countStyle: .file)
         let diskPercent = Int((disk.usageFraction * 100).rounded())
-        let diskTint: NSColor =
-            disk.usageFraction >= 0.95 ? theme.danger : (disk.isWarningThreshold ? theme.warning : theme.accent)
+        let diskTone: TileTone =
+            disk.usageFraction >= 0.95 ? .danger : (disk.isWarningThreshold ? .warning : .accent)
 
         // 4. Display
         let primaryDisplay = snapshot.displays.first(where: \.isMain) ?? snapshot.displays.first
@@ -428,7 +484,7 @@ public enum MacPassCardRenderer {
         let sec = snapshot.security
         let enabledCount = [sec.fileVault, sec.firewall, sec.sip, sec.gatekeeper].filter { $0 == .enabled }.count
         let disabledCount = [sec.fileVault, sec.firewall, sec.sip, sec.gatekeeper].filter { $0 == .disabled }.count
-        let secTint: NSColor = sec.sip == .disabled ? theme.danger : (disabledCount > 0 ? theme.warning : theme.success)
+        let secTone: TileTone = sec.sip == .disabled ? .danger : (disabledCount > 0 ? .warning : .success)
         let secValue: String
         if disabledCount > 0 {
             secValue = String(
@@ -456,55 +512,68 @@ public enum MacPassCardRenderer {
         }
 
         return [
-            PassTile(
+            PassTileSpec(
                 symbol: "cpu",
                 label: GotooL10n.text("aboutMac.chip.processor", defaultValue: "Chip"),
                 primaryValue: chip.chipName,
                 secondaryValue: coresSummary,
-                accentTint: chipTint,
+                tone: chipTone,
                 progressFraction: nil
             ),
-            PassTile(
+            PassTileSpec(
                 symbol: "memorychip",
                 label: GotooL10n.text("aboutMac.section.memory", defaultValue: "Memory & Swap"),
                 primaryValue: ramTotal,
                 secondaryValue: "\(ramUsed) · \(mem.pressureLevel.localizedTitle)",
-                accentTint: memTint,
+                tone: memTone,
                 progressFraction: mem.usageFraction
             ),
-            PassTile(
+            PassTileSpec(
                 symbol: "internaldrive",
                 label: GotooL10n.text("aboutMac.section.startupDisk", defaultValue: "Startup Disk"),
                 primaryValue: "\(diskAvail) / \(diskTotal)",
                 secondaryValue: "\(disk.volumeName) · \(diskPercent)%",
-                accentTint: diskTint,
+                tone: diskTone,
                 progressFraction: disk.usageFraction
             ),
-            PassTile(
+            PassTileSpec(
                 symbol: "display",
                 label: GotooL10n.text("aboutMac.section.displays", defaultValue: "Displays"),
                 primaryValue: displayValue,
                 secondaryValue: displaySub,
-                accentTint: theme.accent,
+                tone: .accent,
                 progressFraction: nil
             ),
-            PassTile(
+            PassTileSpec(
                 symbol: "shippingbox",
                 label: GotooL10n.text("aboutMac.software.macOS", defaultValue: "macOS"),
                 primaryValue: sw.osVersionString,
                 secondaryValue: kernelSub,
-                accentTint: theme.accent,
+                tone: .accent,
                 progressFraction: nil
             ),
-            PassTile(
+            PassTileSpec(
                 symbol: "lock.shield",
                 label: GotooL10n.text("aboutMac.section.security", defaultValue: "Security"),
                 primaryValue: secValue,
                 secondaryValue: powerSub,
-                accentTint: secTint,
+                tone: secTone,
                 progressFraction: nil
             ),
         ]
+    }
+
+    private static func buildTiles(snapshot: SystemDiagnosticsSnapshot, theme: ResolvedTheme) -> [PassTile] {
+        buildTileSpecs(snapshot: snapshot).map { spec in
+            PassTile(
+                symbol: spec.symbol,
+                label: spec.label,
+                primaryValue: spec.primaryValue,
+                secondaryValue: spec.secondaryValue,
+                accentTint: spec.tone.color(in: theme),
+                progressFraction: spec.progressFraction
+            )
+        }
     }
 
     private static func drawTile(
