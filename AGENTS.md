@@ -225,7 +225,7 @@ pre-commit validate-config .pre-commit-config.yaml
 
 The canonical required status checks for `main` (GitHub repository ruleset `29447647`, "Protect main branch") are the two always-run aggregator jobs:
 
-- **`ci-gate`** (`.github/workflows/ci.yml`, `name: ci-gate`): Aggregates `changes`, `go`, `swift`, and `plugin-js`. Allows path-filtered skips on `go`, `swift`, and `plugin-js` while failing closed on any `failure` or `cancelled` result (or non-`success` `changes` result).
+- **`ci-gate`** (`.github/workflows/ci.yml`, `name: ci-gate`): Aggregates `changes`, `go`, `swift`, `prune-swift-cache`, and `plugin-js`. Allows path-filtered or event-filtered skips on `go`, `swift`, `prune-swift-cache`, and `plugin-js` while failing closed on any `failure` or `cancelled` result (or non-`success` `changes` result).
 - **`lint-gate`** (`.github/workflows/lint.yml`, `name: lint-gate`): Aggregates `hygiene-and-shell`, `go-lint`, and `swift-lint`. Fails closed whenever any upstream lint job does not succeed (`failure`, `cancelled`, or unexpected `skipped`).
 
 ### Maintenance & Rollout Rules
@@ -269,4 +269,16 @@ The script fetches the live ruleset and merges `required_status_checks` into the
 
 ```bash
 ./scripts/check-ruleset-gate-parity.sh
+```
+
+### Automated Actions Cache Cleanup (`.github/workflows/cache-cleanup.yml`)
+
+- **Workflow triggers & permissions**:
+  - `pull_request` (`types: [closed]`): Deletes GitHub Actions caches scoped to `refs/pull/<number>/merge` when a pull request is closed or merged.
+  - Daily `schedule` and manual `workflow_dispatch`: Prunes superseded `-swift-` caches (both legacy `-swift-` and older `-swift-v2-` entries) while retaining the 2 newest `refs/heads/main` `-swift-v2-` caches.
+  - Runs on `ubuntu-latest` with `actions: write` scoped strictly to the cleanup job (the macOS `swift` job in `.github/workflows/ci.yml` never receives `actions: write`).
+- **Manual cache quota recovery command**:
+
+```bash
+gh workflow run cache-cleanup.yml --ref main
 ```
