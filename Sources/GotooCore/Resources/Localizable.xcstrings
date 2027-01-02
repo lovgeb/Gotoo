@@ -91684,6 +91684,38 @@
         }
       }
     },
+    "browser.quickFilter.caseSensitiveA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match Case"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区分大小写"
+          }
+        }
+      }
+    },
+    "browser.quickFilter.caseSensitiveTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match Case"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区分大小写"
+          }
+        }
+      }
+    },
     "browser.quickFilter.closeA11y": {
       "localizations": {
         "en": {
@@ -91748,6 +91780,22 @@
         }
       }
     },
+    "browser.quickFilter.invalidRegex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid regex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正则无效"
+          }
+        }
+      }
+    },
     "browser.quickFilter.noMatch": {
       "localizations": {
         "en": {
@@ -91785,13 +91833,45 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quick filter current folder (Esc to clear)…"
+            "value": "Quick filter (*, ?, /regex/, !exclude)…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "快速筛选当前目录 (Esc 清除)…"
+            "value": "快速筛选 (*, ?, /正则/, !排除)…"
+          }
+        }
+      }
+    },
+    "browser.quickFilter.stickyA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Filter Across Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨目录保持筛选"
+          }
+        }
+      }
+    },
+    "browser.quickFilter.stickyTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Filter Across Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨目录保持筛选"
           }
         }
       }

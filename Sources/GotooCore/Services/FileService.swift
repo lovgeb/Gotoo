@@ -769,31 +769,31 @@ public enum FileService {
 
     private static let globCache = GlobRegexCache()
 
-    /// 通配符匹配（支持 `*` 与 `?`，大小写不敏感）。
-    public static func matchesGlob(_ name: String, pattern: String) -> Bool {
+    /// Wildcard matching supporting `*` and `?`, optionally case-sensitive (defaults to case-insensitive).
+    public static func matchesGlob(_ name: String, pattern: String, caseSensitive: Bool = false) -> Bool {
         let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
         if isFastPathASCII(name), isFastPathASCII(trimmed) {
             let hasWildcard = trimmed.contains("*") || trimmed.contains("?")
             if !hasWildcard {
-                return asciiCaseInsensitiveEquals(name, trimmed)
+                return caseSensitive ? (name == trimmed) : asciiCaseInsensitiveEquals(name, trimmed)
             } else if trimmed == "*" {
                 return true
             } else if trimmed.first == "*" {
                 let suffix = trimmed.dropFirst()
                 if !suffix.contains("*"), !suffix.contains("?") {
-                    return asciiCaseInsensitiveHasSuffix(name, suffix)
+                    return caseSensitive ? name.hasSuffix(suffix) : asciiCaseInsensitiveHasSuffix(name, suffix)
                 }
             } else if trimmed.last == "*" {
                 let prefix = trimmed.dropLast()
                 if !prefix.contains("*"), !prefix.contains("?") {
-                    return asciiCaseInsensitiveHasPrefix(name, prefix)
+                    return caseSensitive ? name.hasPrefix(prefix) : asciiCaseInsensitiveHasPrefix(name, prefix)
                 }
             }
         }
 
-        guard let re = globCache.regex(for: trimmed) else {
+        guard let re = globCache.regex(for: trimmed, caseSensitive: caseSensitive) else {
             return false
         }
         let range = NSRange(name.startIndex..<name.endIndex, in: name)
@@ -7158,16 +7158,22 @@ public enum FileService {
 }
 
 private final class GlobRegexCache: Sendable {
+    private struct CacheKey: Hashable, Sendable {
+        let pattern: String
+        let caseSensitive: Bool
+    }
+
     private struct State {
-        var entries: [String: NSRegularExpression] = [:]
-        var order: [String] = []
+        var entries: [CacheKey: NSRegularExpression] = [:]
+        var order: [CacheKey] = []
     }
 
     private let maxEntries = 512
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
-    func regex(for trimmedPattern: String) -> NSRegularExpression? {
-        if let cached = state.withLockUnchecked({ $0.entries[trimmedPattern] }) {
+    func regex(for trimmedPattern: String, caseSensitive: Bool = false) -> NSRegularExpression? {
+        let key = CacheKey(pattern: trimmedPattern, caseSensitive: caseSensitive)
+        if let cached = state.withLockUnchecked({ $0.entries[key] }) {
             return cached
         }
         var regex = "^"
@@ -7179,18 +7185,19 @@ private final class GlobRegexCache: Sendable {
             }
         }
         regex += "$"
-        guard let compiled = try? NSRegularExpression(pattern: regex, options: [.caseInsensitive]) else {
+        let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
+        guard let compiled = try? NSRegularExpression(pattern: regex, options: options) else {
             return nil
         }
         let maxEntries = self.maxEntries
         state.withLockUnchecked { state in
-            if state.entries[trimmedPattern] == nil {
+            if state.entries[key] == nil {
                 if state.order.count >= maxEntries, let oldest = state.order.first {
                     state.order.removeFirst()
                     state.entries.removeValue(forKey: oldest)
                 }
-                state.entries[trimmedPattern] = compiled
-                state.order.append(trimmedPattern)
+                state.entries[key] = compiled
+                state.order.append(key)
             }
         }
         return compiled

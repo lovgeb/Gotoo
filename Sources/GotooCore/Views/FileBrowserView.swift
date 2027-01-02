@@ -123,6 +123,18 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     )
     private let quickFilterField = GotooFocusAwareTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
+    private let quickFilterCaseBtn = GotooPillButton(
+        title: "Aa",
+        style: .ghost,
+        isToggleable: true
+    )
+    private let quickFilterStickyBtn = GotooPillButton(
+        title: "",
+        symbol: "pin",
+        style: .ghost,
+        compactIconOnly: true,
+        isToggleable: true
+    )
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
     private let inlineFormatBar = InlineNewFileFormatBar(frame: .zero)
     private weak var inlineFormatAnchorView: NSView?
@@ -153,6 +165,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var filterText: String = ""
     private var isQuickFilterOpen = false
     private var isQuickFilterFocused = false
+    private var isQuickFilterCaseSensitive = false
+    private var isQuickFilterSticky = false
+    private var isQuickFilterPatternInvalid = false
     private var isActivePane = true
     private var isMultiPane = false
     private var isUpdatingPane = false
@@ -179,6 +194,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let scale = DesignTokens.typography(for: tier)
         quickFilterField.font = scale.controlFont
         quickFilterCount.font = scale.listMetaFont
+        quickFilterCaseBtn.font = scale.listMetaFont
         applyQuickFilterTheme()
         listView.setTypographyTier(tier)
         columnsView.setTypographyTier(tier)
@@ -218,7 +234,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterField.cell?.lineBreakMode = .byTruncatingTail
         quickFilterField.placeholderString = GotooL10n.text(
             "browser.quickFilter.placeholder",
-            defaultValue: "Quick filter current folder (Esc to clear)…"
+            defaultValue: "Quick filter (*, ?, /regex/, !exclude)…"
         )
         quickFilterField.delegate = self
         quickFilterField.onFocusChanged = { [weak self] focused in
@@ -232,6 +248,36 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterCount.cell = countCell
         quickFilterCount.font = DesignTokens.fontMonoDigits(10.5)
         quickFilterCount.alignment = .right
+
+        quickFilterCaseBtn.font = DesignTokens.fontMedium(10.5)
+        quickFilterCaseBtn.cornerRadius = 5
+        quickFilterCaseBtn.visualHeight = 22
+        quickFilterCaseBtn.horizontalPadding = 5
+        quickFilterCaseBtn.verticalPadding = 2
+        quickFilterCaseBtn.toolTip = GotooL10n.text(
+            "browser.quickFilter.caseSensitiveTooltip",
+            defaultValue: "Match Case"
+        )
+        quickFilterCaseBtn.setAccessibilityLabel(
+            GotooL10n.text("browser.quickFilter.caseSensitiveA11y", defaultValue: "Match Case")
+        )
+        quickFilterCaseBtn.target = self
+        quickFilterCaseBtn.action = #selector(toggleQuickFilterCaseSensitive)
+
+        quickFilterStickyBtn.symbolPointSize = 11
+        quickFilterStickyBtn.cornerRadius = 5
+        quickFilterStickyBtn.visualHeight = 22
+        quickFilterStickyBtn.horizontalPadding = 4
+        quickFilterStickyBtn.verticalPadding = 2
+        quickFilterStickyBtn.toolTip = GotooL10n.text(
+            "browser.quickFilter.stickyTooltip",
+            defaultValue: "Keep Filter Across Folders"
+        )
+        quickFilterStickyBtn.setAccessibilityLabel(
+            GotooL10n.text("browser.quickFilter.stickyA11y", defaultValue: "Keep Filter Across Folders")
+        )
+        quickFilterStickyBtn.target = self
+        quickFilterStickyBtn.action = #selector(toggleQuickFilterSticky)
 
         quickFilterCloseBtn.isBordered = false
         quickFilterCloseBtn.title = ""
@@ -249,7 +295,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterCloseBtn.target = self
         quickFilterCloseBtn.action = #selector(closeQuickFilter)
 
-        for v: NSView in [quickFilterIcon, quickFilterField, quickFilterCount, quickFilterCloseBtn] {
+        for v: NSView in [quickFilterIcon, quickFilterField, quickFilterCount, quickFilterCaseBtn, quickFilterStickyBtn, quickFilterCloseBtn] {
             quickFilterBar.addSubview(v)
         }
         addSubview(quickFilterBar)
@@ -630,16 +676,33 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         if isQuickFilterOpen {
-            let closeSide = DesignTokens.minPointerTarget
+            let btnSide = DesignTokens.minPointerTarget
+            let btnY = floor((barH - btnSide) / 2)
+            let btnGap: CGFloat = 2
             quickFilterIcon.frame = NSRect(x: 10, y: 0, width: 16, height: barH)
-            quickFilterCloseBtn.frame = NSRect(x: bounds.width - closeSide - 4, y: floor((barH - closeSide) / 2), width: closeSide, height: closeSide)
-            let showCount = bounds.width >= 180
+            quickFilterCloseBtn.frame = NSRect(x: bounds.width - btnSide - 4, y: btnY, width: btnSide, height: btnSide)
+            quickFilterStickyBtn.frame = NSRect(
+                x: quickFilterCloseBtn.frame.minX - btnGap - btnSide,
+                y: btnY,
+                width: btnSide,
+                height: btnSide
+            )
+            let caseBtnW = max(btnSide, ceil(quickFilterCaseBtn.intrinsicContentSize.width))
+            quickFilterCaseBtn.frame = NSRect(
+                x: quickFilterStickyBtn.frame.minX - btnGap - caseBtnW,
+                y: btnY,
+                width: caseBtnW,
+                height: btnSide
+            )
+            let countW: CGFloat = 78
+            let fieldX: CGFloat = 32
+            let showCount = (quickFilterCaseBtn.frame.minX - 6 - countW - 6 - fieldX) >= 60
             quickFilterCount.isHidden = !showCount
             if showCount {
-                quickFilterCount.frame = NSRect(x: quickFilterCloseBtn.frame.minX - 6 - 66, y: 0, width: 66, height: barH)
-                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(60, quickFilterCount.frame.minX - 38), height: barH)
+                quickFilterCount.frame = NSRect(x: quickFilterCaseBtn.frame.minX - 6 - countW, y: 0, width: countW, height: barH)
+                quickFilterField.frame = NSRect(x: fieldX, y: 0, width: max(60, quickFilterCount.frame.minX - fieldX - 6), height: barH)
             } else {
-                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
+                quickFilterField.frame = NSRect(x: fieldX, y: 0, width: max(40, quickFilterCaseBtn.frame.minX - fieldX - 6), height: barH)
             }
         }
         let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - downloadsBarH - flatViewBarH))
@@ -771,7 +834,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         defer { isUpdatingPane = false }
 
         let newPath = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
-        if (newPath != lastDirectoryPath || pane.localLoadError != nil) && isQuickFilterOpen {
+        let shouldResetQuickFilter =
+            isQuickFilterOpen
+            && (pane.localLoadError != nil || (newPath != lastDirectoryPath && !isQuickFilterSticky))
+        if shouldResetQuickFilter {
             lastDirectoryPath = newPath
             filterText = ""
             quickFilterField.stringValue = ""
@@ -863,46 +929,75 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private func pushEntriesToActiveView() {
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let theme = AppState.shared.resolvedTheme
+        let matcher = QuickFilterMatcher(query: filterText, caseSensitive: isQuickFilterCaseSensitive)
+        isQuickFilterPatternInvalid = matcher.isInvalid
+
         let displayed: [FileEntry]
         let emptyHint: String?
-        if q.isEmpty {
+        let emptyStateQuery: String
+        let countText: String
+
+        if !matcher.isActive {
             displayed = unfilteredEntries
             emptyHint = nil
-        } else {
-            displayed = unfilteredEntries.filter { $0.name.localizedCaseInsensitiveContains(q) }
-            emptyHint = String(
-                format: GotooL10n.text("browser.quickFilter.noMatchFormat", defaultValue: "No items matching \"%@\""),
-                q
-            )
-        }
-        let countText =
-            q.isEmpty
-            ? String(
+            emptyStateQuery = ""
+            countText = String(
                 format: GotooL10n.text("browser.quickFilter.totalCountFormat", defaultValue: "%lld items"),
                 Int64(unfilteredEntries.count)
             )
-            : "\(displayed.count)/\(unfilteredEntries.count)"
-        if isQuickFilterOpen && !q.isEmpty {
-            let announcementText =
-                displayed.isEmpty
-                ? (emptyHint ?? GotooL10n.text("browser.quickFilter.noMatch", defaultValue: "No matching items"))
-                : String(
-                    format: GotooL10n.text("browser.quickFilter.filteredCountFormat", defaultValue: "Filtered %lld / %lld items"),
-                    Int64(displayed.count),
-                    Int64(unfilteredEntries.count)
-                )
-            quickFilterCount.setAccessibleStatus(
-                countText,
-                priority: .low,
-                channel: .quickFilter,
-                service: announcementService,
-                element: window ?? self,
-                announcementMessage: announcementText
-            )
-        } else {
+            quickFilterCount.textColor = theme.inkSecondary
             quickFilterCount.stringValue = countText
             announcementService.cancelPending(for: .quickFilter)
+        } else if matcher.isInvalid {
+            displayed = unfilteredEntries
+            emptyHint = nil
+            emptyStateQuery = ""
+            countText = GotooL10n.text("browser.quickFilter.invalidRegex", defaultValue: "Invalid regex")
+            quickFilterCount.textColor = theme.danger
+            if isQuickFilterOpen {
+                quickFilterCount.setAccessibleStatus(
+                    countText,
+                    priority: .low,
+                    channel: .quickFilter,
+                    service: announcementService,
+                    element: window ?? self,
+                    announcementMessage: countText
+                )
+            } else {
+                quickFilterCount.stringValue = countText
+                announcementService.cancelPending(for: .quickFilter)
+            }
+        } else {
+            displayed = unfilteredEntries.filter { matcher.matches($0.name) }
+            emptyStateQuery = matcher.normalizedQuery
+            emptyHint = String(
+                format: GotooL10n.text("browser.quickFilter.noMatchFormat", defaultValue: "No items matching \"%@\""),
+                matcher.normalizedQuery
+            )
+            countText = "\(displayed.count)/\(unfilteredEntries.count)"
+            quickFilterCount.textColor = theme.inkSecondary
+            if isQuickFilterOpen {
+                let announcementText =
+                    displayed.isEmpty
+                    ? (emptyHint ?? GotooL10n.text("browser.quickFilter.noMatch", defaultValue: "No matching items"))
+                    : String(
+                        format: GotooL10n.text("browser.quickFilter.filteredCountFormat", defaultValue: "Filtered %lld / %lld items"),
+                        Int64(displayed.count),
+                        Int64(unfilteredEntries.count)
+                    )
+                quickFilterCount.setAccessibleStatus(
+                    countText,
+                    priority: .low,
+                    channel: .quickFilter,
+                    service: announcementService,
+                    element: window ?? self,
+                    announcementMessage: announcementText
+                )
+            } else {
+                quickFilterCount.stringValue = countText
+                announcementService.cancelPending(for: .quickFilter)
+            }
         }
 
         let settings = AppState.shared.settings
@@ -910,7 +1005,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let asc = lastPane?.sortAscending ?? settings.defaultSortAscending
         let groupBy = lastPane?.groupBy ?? settings.defaultGroupBy
         let placement = settings.folderPlacement
-        let emptyState = resolveEmptyState(quickFilterQuery: q)
+        let emptyState = resolveEmptyState(quickFilterQuery: emptyStateQuery)
         let snippets = lastPane?.searchSnippets ?? [:]
 
         switch currentMode {
@@ -1026,10 +1121,34 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         focusContentView()
     }
 
+    @objc private func toggleQuickFilterCaseSensitive() {
+        isQuickFilterCaseSensitive.toggle()
+        quickFilterCaseBtn.isToggledOn = isQuickFilterCaseSensitive
+        pushEntriesToActiveView()
+    }
+
+    @objc private func toggleQuickFilterSticky() {
+        isQuickFilterSticky.toggle()
+        quickFilterStickyBtn.isToggledOn = isQuickFilterSticky
+        quickFilterStickyBtn.symbolName = isQuickFilterSticky ? "pin.fill" : "pin"
+    }
+
     internal func setQuickFilterQueryForTesting(_ query: String) {
         quickFilterField.stringValue = query
         filterText = query
         pushEntriesToActiveView()
+    }
+
+    internal func setQuickFilterCaseSensitiveForTesting(_ enabled: Bool) {
+        isQuickFilterCaseSensitive = enabled
+        quickFilterCaseBtn.isToggledOn = enabled
+        pushEntriesToActiveView()
+    }
+
+    internal func setQuickFilterStickyForTesting(_ enabled: Bool) {
+        isQuickFilterSticky = enabled
+        quickFilterStickyBtn.isToggledOn = enabled
+        quickFilterStickyBtn.symbolName = enabled ? "pin.fill" : "pin"
     }
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
@@ -1281,6 +1400,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     internal var quickFilterFieldForTesting: GotooFocusAwareTextField { quickFilterField }
     internal var quickFilterBarForTesting: BackgroundView { quickFilterBar }
+    internal var quickFilterCaseBtnForTesting: GotooPillButton { quickFilterCaseBtn }
+    internal var quickFilterStickyBtnForTesting: GotooPillButton { quickFilterStickyBtn }
+    internal var quickFilterCountForTesting: NSTextField { quickFilterCount }
+    internal var isQuickFilterOpenForTesting: Bool { isQuickFilterOpen }
+    internal var isQuickFilterCaseSensitiveForTesting: Bool { isQuickFilterCaseSensitive }
+    internal var isQuickFilterStickyForTesting: Bool { isQuickFilterSticky }
     internal var inlineFormatBarForTesting: InlineNewFileFormatBar { inlineFormatBar }
 
     private func applyQuickFilterTheme() {
@@ -1291,13 +1416,18 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterIcon.tintColor = theme.accent
         quickFilterField.textColor = theme.inkPrimary
         quickFilterField.placeholderAttributedString = NSAttributedString(
-            string: GotooL10n.text("browser.quickFilter.placeholder", defaultValue: "Quick filter current folder (Esc to clear)…"),
+            string: GotooL10n.text(
+                "browser.quickFilter.placeholder",
+                defaultValue: "Quick filter (*, ?, /regex/, !exclude)…"
+            ),
             attributes: [
                 .font: DesignTokens.typography(for: typographyTier).controlFont,
                 .foregroundColor: theme.inkTertiary,
             ]
         )
-        quickFilterCount.textColor = theme.inkSecondary
+        quickFilterCount.textColor = isQuickFilterPatternInvalid ? theme.danger : theme.inkSecondary
+        quickFilterCaseBtn.applyTheme()
+        quickFilterStickyBtn.applyTheme()
         quickFilterCloseBtn.contentTintColor = theme.inkSecondary
     }
 
