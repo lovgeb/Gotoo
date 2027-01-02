@@ -1589,6 +1589,328 @@ struct InWindowPeekOverlayTests {
         #expect(presentedAnchors[1] === menuButtons[1])
         #expect(presentedAnchors[2] === menuButtons[2])
     }
+
+    @Test("Space activates focused Peek buttons while preserving Space-to-dismiss on overlay and filmstrip")
+    func spaceActivatesFocusedButtonWithoutDismissingAndDismissesOnOverlayOrFilmstrip() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-space-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        try "alpha".write(to: fileA, atomically: true, encoding: .utf8)
+        try "beta".write(to: fileB, atomically: true, encoding: .utf8)
+        let entries = [
+            FileEntry(url: fileA, isDirectory: false, fileSize: 5),
+            FileEntry(url: fileB, isDirectory: false, fileSize: 4),
+        ]
+
+        let window = PeekKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 620),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 840, height: 620))
+        overlay.isStandaloneWindowMode = true
+        overlay.disableLiveQuickLookView = true
+        window.contentView = overlay
+        defer {
+            overlay.cancelAllBackgroundTasks()
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        var dismissCount = 0
+        overlay.onDismiss = { dismissCount += 1 }
+        overlay.setFilmstripEntries(entries, activeIndex: 0)
+        overlay.display(entry: entries[0], index: 0, total: entries.count)
+        overlay.layoutSubtreeIfNeeded()
+
+        let spaceEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: " ",
+                charactersIgnoringModifiers: " ",
+                isARepeat: false,
+                keyCode: 49
+            )
+        )
+
+        // Focused GotooPillButton: handleKeyEvent returns false so Space activates the button instead of dismissing
+        let infoBtn = overlay.topBarActionButtonsForTesting[5]
+        #expect(window.makeFirstResponder(infoBtn) == true)
+        #expect(overlay.handleKeyEvent(spaceEvent) == false)
+        #expect(dismissCount == 0)
+        infoBtn.keyDown(with: spaceEvent)
+        #expect(overlay.isInfoDrawerVisible == true)
+        #expect(dismissCount == 0)
+
+        // Focused overlay container: Space dismisses Peek
+        #expect(window.makeFirstResponder(overlay) == true)
+        #expect(overlay.handleKeyEvent(spaceEvent) == true)
+        #expect(dismissCount == 1)
+
+        // Focused sibling filmstrip: Space still dismisses Peek
+        let filmstrip = overlay.filmstripCollectionViewForTesting
+        #expect(window.makeFirstResponder(filmstrip) == true)
+        #expect(overlay.handleKeyEvent(spaceEvent) == true)
+        #expect(dismissCount == 2)
+    }
+
+    @Test("Faded top bar preserves Tab stops in visual order and excludes hidden contextual buttons")
+    func fadedTopBarPreservesTabStopsAndVisualOrder() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-tab-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("one.txt")
+        let fileB = dir.appendingPathComponent("two.txt")
+        try "one".write(to: fileA, atomically: true, encoding: .utf8)
+        try "two".write(to: fileB, atomically: true, encoding: .utf8)
+        let entries = [
+            FileEntry(url: fileA, isDirectory: false, fileSize: 3),
+            FileEntry(url: fileB, isDirectory: false, fileSize: 3),
+        ]
+
+        let peekCtrl = PeekWindowController()
+        peekCtrl.disableLiveQuickLookView = true
+        peekCtrl.present(relativeTo: nil, selection: [entries[0]], folderEntries: entries)
+        defer { peekCtrl.dismiss() }
+
+        let overlay = try #require(peekCtrl.overlayView)
+        #expect(peekCtrl.keyViewLoopRoots().count == overlay.keyViewLoopRootsForContainer.count)
+        for (ctrlRoot, overlayRoot) in zip(peekCtrl.keyViewLoopRoots(), overlay.keyViewLoopRootsForContainer) {
+            #expect(ctrlRoot === overlayRoot)
+        }
+
+        // Fade topBar to alpha 0 and rebuild the key-view loop
+        overlay.fadeTopBarForIdle(animated: false)
+        #expect(overlay.isTopBarFaded == true)
+        #expect(overlay.topBarViewForTesting.alphaValue == 0.0)
+
+        let loop = overlay.rebuildKeyViewLoop()
+        let visibleTopBarButtons = overlay.visibleTopBarButtonsInVisualOrderForTesting
+        #expect(visibleTopBarButtons.count >= 8)
+
+        // All visible top-bar buttons remain in the loop in exact left-to-right visual order
+        var topBarIndices: [Int] = []
+        for btn in visibleTopBarButtons {
+            let idx = try #require(loop.firstIndex(where: { $0 === btn }))
+            topBarIndices.append(idx)
+        }
+        #expect(topBarIndices == topBarIndices.sorted())
+
+        // sizingModeBtn sits between revealBtn and infoBtn in visual and Tab order
+        let revealIdx = try #require(loop.firstIndex(where: { $0 === overlay.topBarActionButtonsForTesting[4] }))
+        let sizingIdx = try #require(loop.firstIndex(where: { $0 === overlay.sizingModeButtonForTesting }))
+        let infoIdx = try #require(loop.firstIndex(where: { $0 === overlay.topBarActionButtonsForTesting[5] }))
+        let closeIdx = try #require(loop.firstIndex(where: { $0 === overlay.closeButtonForTesting }))
+        #expect(revealIdx < sizingIdx)
+        #expect(sizingIdx < infoIdx)
+        #expect(infoIdx < closeIdx)
+
+        // Hidden contextual buttons stay excluded even though topBar allows zero alpha
+        #expect(overlay.markdownSourceButtonForTesting.isHidden == true)
+        let containsHiddenMarkdown = loop.contains(where: { $0 === overlay.markdownSourceButtonForTesting })
+        #expect(containsHiddenMarkdown == false)
+
+        // Top bar precedes filmstrip and bottom bar in Tab order
+        let filmstripIdx = try #require(loop.firstIndex(where: { $0 === overlay.filmstripCollectionViewForTesting }))
+        let prevBtnIdx = try #require(loop.firstIndex(where: { $0 === overlay.stepPreviousButtonForTesting }))
+        #expect(closeIdx < filmstripIdx)
+        #expect(filmstripIdx < prevBtnIdx)
+    }
+
+    @Test("Sibling filmstrip tracks keyboard focus ring state distinctly from mouse clicks and resign")
+    func filmstripKeyboardFocusRingTracksKeyboardVsMouseAndResign() throws {
+        _ = NSApplication.shared
+        let prevEventOverride = GotooKeyboardNavigation.currentEventOverrideForTesting
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = prevEventOverride }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-ring-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("first.txt")
+        let fileB = dir.appendingPathComponent("second.txt")
+        try "first".write(to: fileA, atomically: true, encoding: .utf8)
+        try "second".write(to: fileB, atomically: true, encoding: .utf8)
+        let entries = [
+            FileEntry(url: fileA, isDirectory: false, fileSize: 5),
+            FileEntry(url: fileB, isDirectory: false, fileSize: 6),
+        ]
+
+        let window = PeekKeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 620),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 840, height: 620))
+        overlay.isStandaloneWindowMode = true
+        overlay.disableLiveQuickLookView = true
+        window.contentView = overlay
+        defer {
+            overlay.cancelAllBackgroundTasks()
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        overlay.setFilmstripEntries(entries, activeIndex: 0)
+        overlay.display(entry: entries[0], index: 0, total: entries.count)
+        overlay.layoutSubtreeIfNeeded()
+
+        let filmstrip = overlay.filmstripCollectionViewForTesting
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        #expect(window.makeFirstResponder(filmstrip) == true)
+        #expect(overlay.filmstripShowsKeyboardFocusRingForTesting == true)
+        #expect(overlay.isFilmstripKeyboardFocusedForTesting == true)
+        if let activeItem = filmstrip.item(at: IndexPath(item: 0, section: 0)) as? PeekFilmstripItem {
+            #expect(activeItem.showsKeyboardFocusRingForTesting == true)
+        }
+
+        // Mouse click clears keyboard focus ring
+        let clickEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 20, y: 20),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = clickEvent
+        filmstrip.mouseDown(with: clickEvent)
+        #expect(overlay.filmstripShowsKeyboardFocusRingForTesting == false)
+        if let activeItem = filmstrip.item(at: IndexPath(item: 0, section: 0)) as? PeekFilmstripItem {
+            #expect(activeItem.showsKeyboardFocusRingForTesting == false)
+        }
+
+        // Re-focusing via keyboard restores ring; resigning clears it
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        #expect(window.makeFirstResponder(overlay) == true)
+        #expect(window.makeFirstResponder(filmstrip) == true)
+        #expect(overlay.filmstripShowsKeyboardFocusRingForTesting == true)
+        #expect(window.makeFirstResponder(overlay) == true)
+        #expect(overlay.filmstripShowsKeyboardFocusRingForTesting == false)
+        #expect(overlay.isFilmstripKeyboardFocusedForTesting == false)
+    }
+
+    @Test("Selecting a new Peek sizing mode announces the localized mode title once")
+    func sizingModeSelectionPostsAnnouncementOnlyWhenChanged() throws {
+        _ = NSApplication.shared
+        let poster = MockPeekAnnouncementPoster()
+        let clock = PeekVirtualClock()
+        let scheduler = PeekManualScheduler(clock: clock)
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 840, height: 620))
+        overlay.announcementService = service
+        overlay.disableLiveQuickLookView = true
+        overlay.setSizingMode(.fixed)
+
+        var capturedMenu: NSMenu?
+        overlay.menuPresenterForTesting = { menu, _ in
+            capturedMenu = menu
+        }
+        defer { overlay.menuPresenterForTesting = nil }
+
+        overlay.sizingModeButtonForTesting.performClick(nil)
+        let menu = try #require(capturedMenu)
+        let perFileIndex = try #require(
+            menu.items.firstIndex(where: { ($0.representedObject as? String) == PeekSizingMode.perFile.rawValue })
+        )
+
+        // Changing from .fixed -> .perFile posts localized announcement
+        menu.performActionForItem(at: perFileIndex)
+        scheduler.advance(by: 0.2)
+        let expectedTitle = InWindowPeekPolicy.sizingModeTitle(for: .perFile)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.message.contains(expectedTitle) == true)
+
+        // Selecting .perFile again does not emit a duplicate announcement
+        menu.performActionForItem(at: perFileIndex)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.count == 1)
+        overlay.cancelAllBackgroundTasks()
+    }
+
+    @Test("Top bar collapses and wraps without overlapping titleLabel at 200% text scale")
+    func topBarReflowsWithoutOverlapAt200PercentScaleAcrossDefaultAndMinimumWidths() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-reflow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("architecture-overview.md")
+        try "# Overview\n\nDetails".write(to: mdURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: mdURL, isDirectory: false, fileSize: 20)
+
+        DesignTokens.configureTextScale(2.0)
+        let overlay = InWindowPeekOverlayView(frame: NSRect(origin: .zero, size: InWindowPeekPolicy.defaultWindowSize))
+        overlay.isStandaloneWindowMode = false
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+        overlay.display(entry: entry, index: 0, total: 1)
+        DesignTokens.refreshFonts(in: overlay)
+        overlay.layoutSubtreeIfNeeded()
+        defer { overlay.cancelAllBackgroundTasks() }
+
+        func assertNonOverlappingTopBar(label: String) {
+            let topBounds = overlay.topBarViewForTesting.bounds
+            let titleFrame = overlay.titleLabelForTesting.frame
+            let buttons = overlay.visibleTopBarButtonsInVisualOrderForTesting
+            #expect(buttons.isEmpty == false)
+            #expect(topBounds.contains(titleFrame) == true)
+            for idx in buttons.indices {
+                let frame = buttons[idx].frame
+                #expect(topBounds.contains(frame) == true)
+                #expect(frame.intersects(titleFrame) == false)
+                for otherIdx in (idx + 1)..<buttons.count {
+                    #expect(frame.intersects(buttons[otherIdx].frame) == false)
+                }
+            }
+            _ = label
+        }
+
+        // Default width (840pt) at 200% scale: icon-only collapse prevents overlap
+        #expect(overlay.isActionBarCompactIconOnly == true)
+        assertNonOverlappingTopBar(label: "default-840")
+        let defaultChromeHeight = overlay.currentChromeHeight
+
+        // Minimum width (480pt) at 200% scale: buttons wrap cleanly below titleLabel and update chrome height
+        overlay.frame = NSRect(origin: .zero, size: InWindowPeekPolicy.minWindowSize)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.isActionBarCompactIconOnly == true)
+        assertNonOverlappingTopBar(label: "min-480")
+        let wrappedTitleMinY = overlay.titleLabelForTesting.frame.minY
+        for btn in overlay.visibleTopBarButtonsInVisualOrderForTesting {
+            #expect(wrappedTitleMinY >= btn.frame.maxY)
+        }
+        #expect(overlay.currentChromeHeight > defaultChromeHeight)
+    }
 }
 
 @MainActor

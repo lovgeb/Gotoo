@@ -3026,6 +3026,8 @@ public enum GotooKeyViewLoop {
             isRoot: true,
             orderedRootIDs: [ObjectIdentifier(root)],
             excludedIDs: [],
+            allowZeroAlphaIDs: [],
+            insideZeroAlphaSubtree: false,
             into: &collected,
             seen: &seen
         )
@@ -3037,12 +3039,14 @@ public enum GotooKeyViewLoop {
         in window: NSWindow?,
         orderedRoots: [NSView],
         excludedSubtrees: [NSView] = [],
+        allowZeroAlphaSubtrees: [NSView] = [],
         preferredInitialFirstResponder: NSView? = nil
     ) -> [NSView] {
         var collected: [NSView] = []
         var seen = Set<ObjectIdentifier>()
         let orderedRootIDs = Set(orderedRoots.map(ObjectIdentifier.init))
         let excludedIDs = Set(excludedSubtrees.map(ObjectIdentifier.init))
+        let allowZeroAlphaIDs = Set(allowZeroAlphaSubtrees.map(ObjectIdentifier.init))
 
         for root in orderedRoots {
             let rootID = ObjectIdentifier(root)
@@ -3052,6 +3056,8 @@ public enum GotooKeyViewLoop {
                 isRoot: true,
                 orderedRootIDs: orderedRootIDs,
                 excludedIDs: excludedIDs,
+                allowZeroAlphaIDs: allowZeroAlphaIDs,
+                insideZeroAlphaSubtree: false,
                 into: &collected,
                 seen: &seen
             )
@@ -3101,12 +3107,15 @@ public enum GotooKeyViewLoop {
         isRoot: Bool,
         orderedRootIDs: Set<ObjectIdentifier>,
         excludedIDs: Set<ObjectIdentifier>,
+        allowZeroAlphaIDs: Set<ObjectIdentifier>,
+        insideZeroAlphaSubtree: Bool,
         into result: inout [NSView],
         seen: inout Set<ObjectIdentifier>
     ) {
-        guard !view.isHidden, view.alphaValue > 0.01 else { return }
-
         let id = ObjectIdentifier(view)
+        let allowsZeroAlpha = insideZeroAlphaSubtree || allowZeroAlphaIDs.contains(id)
+        guard !view.isHidden, allowsZeroAlpha || view.alphaValue > 0.01 else { return }
+
         if !isRoot && (orderedRootIDs.contains(id) || excludedIDs.contains(id)) {
             return
         }
@@ -3126,6 +3135,8 @@ public enum GotooKeyViewLoop {
                 isRoot: false,
                 orderedRootIDs: orderedRootIDs,
                 excludedIDs: excludedIDs,
+                allowZeroAlphaIDs: allowZeroAlphaIDs,
+                insideZeroAlphaSubtree: allowsZeroAlpha,
                 into: &result,
                 seen: &seen
             )
