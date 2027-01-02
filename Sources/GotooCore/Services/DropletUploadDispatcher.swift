@@ -643,7 +643,9 @@ public final class DropletUploadDispatcher {
             kind: .upload,
             title: uploadTitle,
             destination: FileManager.default.temporaryDirectory,
-            persistedSpec: spec
+            persistedSpec: spec,
+            targetServerID: cfg.id,
+            serverMaxConcurrent: cfg.effectiveMaxConcurrentTransfers
         ) { [weak self] taskItem, onProgress in
             let result = await RemoteUploadPipelineExecutor.execute(
                 config: cfg,

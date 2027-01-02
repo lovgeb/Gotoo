@@ -6,7 +6,7 @@ import ImageIO
 /// Supports Grid, Headlines, Masonry, and List layouts, content-type and tag filtering,
 /// sorting, `Cmd+V` clipboard URL paste, inline tag editing, and drag-to-collection.
 @MainActor
-public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, TextScaleResponsive {
+public final class BookmarksView: GotooFocusableView, NSTextFieldDelegate, GotooThemeable, TextScaleResponsive {
     public var onOpenURL: ((URL) -> Void)?
     public var onToggleStar: ((UUID) -> Void)?
     public var onEditTitle: ((UUID, String) -> Void)?
@@ -30,6 +30,8 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     public var onSortOrderChanged: ((BookmarkSortOrder) -> Void)?
     public var onCreateCollectionRequested: (() -> Void)?
     public var onFocused: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public private(set) var currentTarget: BookmarksLocationURL.Target = .all
     public private(set) var activeFilter: BookmarkFilterKind = .all
@@ -69,6 +71,14 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     internal var addLinkCollectionPopupForTesting: GotooPopUpButton { addLinkCollectionPopup }
     internal var addLinkErrorTextForTesting: String { addLinkErrorLabel.stringValue }
     internal var emptyHintTextForTesting: String { emptyHintLabel.stringValue }
+    internal var emptyTitleLabelForTesting: NSTextField { emptyTitleLabel }
+    internal var emptyHintLabelForTesting: NSTextField { emptyHintLabel }
+    internal var emptyStateBoxForTesting: NSView { emptyStateBox }
+    internal var pasteButtonForTesting: GotooPillButton { pasteBtn }
+    internal var layoutButtonsForTesting: [(mode: BookmarkLayoutMode, button: GotooPillButton)] { layoutButtons }
+    internal var filterButtonsForTesting: [(filter: BookmarkFilterKind, button: GotooPillButton)] { filterButtons }
+    internal var pasteboardForTesting: NSPasteboard?
+    internal var onContextMenuPopUpForTesting: ((NSMenu, BookmarkItemCardView) -> Void)?
     internal private(set) var lastScrolledRectForTesting: NSRect?
     internal var cardBorderWidthForTesting: CGFloat {
         AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
@@ -203,19 +213,34 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     )
 
     public override var isFlipped: Bool { true }
-    public override var acceptsFirstResponder: Bool { true }
+    public override var requiresFullKeyboardAccess: Bool { false }
+    public override var acceptsFirstResponder: Bool {
+        isKeyboardFocusable && !isHiddenOrHasHiddenAncestor
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
     }
 
-    required init?(coder: NSCoder) {
+    public required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            announcementService.cancelPending(for: .bookmarks)
+        }
     }
 
     private func setup() {
@@ -428,6 +453,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         self.sortOrder = sortOrder
 
         if targetChanged {
+            announcementService.cancelPending(for: .bookmarks)
             if target == .favourites {
                 activeFilter = .favourites
             } else if activeFilter == .favourites {
@@ -449,7 +475,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         syncLayoutButtons()
         syncFilterButtons()
         rebuildTagButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: false)
     }
 
     private func syncLastUpdateSnapshotDisplayPreferences() {
@@ -518,21 +544,21 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     public func selectFilterForTesting(_ filter: BookmarkFilterKind) {
         activeFilter = filter
         syncFilterButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
     }
 
     public func selectLayoutForTesting(_ mode: BookmarkLayoutMode) {
         layoutMode = mode
         syncLastUpdateSnapshotDisplayPreferences()
         syncLayoutButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: false)
     }
 
     public func selectSortForTesting(_ order: BookmarkSortOrder) {
         sortOrder = order
         syncLastUpdateSnapshotDisplayPreferences()
         syncHeaderChrome()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: false)
     }
 
     public func setInlineQueryForTesting(_ query: String) {
@@ -540,13 +566,17 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         filterDebounceTask = nil
         inlineQuery = query
         filterField.stringValue = query
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
     }
 
     public func selectTagForTesting(_ tag: String?) {
         activeTagFilter = tag
         rebuildTagButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
+    }
+
+    internal func makeTagEditorInputForTesting(for bookmark: SavedBookmark) -> NSTextField {
+        makeTagEditorInput(for: bookmark)
     }
 
     internal func buildOverflowTagsMenuForTesting() -> NSMenu {
@@ -698,7 +728,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         guard sender.tag >= 0, sender.tag < filters.count else { return }
         activeFilter = filters[sender.tag]
         syncFilterButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
     }
 
     @objc private func handleTagChipClicked(_ sender: GotooPillButton) {
@@ -711,7 +741,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             activeTagFilter = tapped
         }
         rebuildTagButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
     }
 
     @objc private func handleTagOverflowClicked(_ sender: GotooPillButton) {
@@ -746,7 +776,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             activeTagFilter = selected
         }
         rebuildTagButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
     }
 
     @objc private func handleClearFiltersClicked() {
@@ -770,7 +800,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         activeFilter = defaultFilterForCurrentTarget
         syncFilterButtons()
         rebuildTagButtons()
-        reloadDisplayedBookmarks()
+        reloadDisplayedBookmarks(announce: true)
     }
 
     private var defaultFilterForCurrentTarget: BookmarkFilterKind {
@@ -814,7 +844,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             filterDebounceTask = nil
             if nextQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 inlineQuery = nextQuery
-                reloadDisplayedBookmarks()
+                reloadDisplayedBookmarks(announce: true)
                 return
             }
             let delay = filterDebounceDurationForTesting
@@ -827,7 +857,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
                 guard let self, !Task.isCancelled else { return }
                 self.filterDebounceTask = nil
                 self.inlineQuery = nextQuery
-                self.reloadDisplayedBookmarks()
+                self.reloadDisplayedBookmarks(announce: true)
             }
             return
         }
@@ -878,6 +908,15 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             focusSearchField()
             return true
         }
+        if mods == .command && chars == "c" {
+            if isAnyTextFieldFocused {
+                return super.performKeyEquivalent(with: event)
+            }
+            if copySelectedBookmarkURL() {
+                onFocused?()
+                return true
+            }
+        }
         if mods == .command && chars == "v" {
             // Do not intercept Cmd+V if the user is typing inside an inline text field.
             if isAnyTextFieldFocused {
@@ -924,6 +963,11 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             removeSelectedBookmark()
         case 53:  // Escape
             cancelOperation(nil)
+        case 109 where event.modifierFlags.contains(.shift):  // Shift+F10
+            if !isAnyTextFieldFocused, presentContextMenuForSelectedCard(event: event) {
+                return
+            }
+            super.keyDown(with: event)
         default:
             super.keyDown(with: event)
         }
@@ -1097,6 +1141,31 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         onRemoveBookmark?(selectedID)
     }
 
+    private func resolvedActiveCard() -> BookmarkItemCardView? {
+        if let selectedID = selectedBookmarkID,
+            let card = mountedCardsByIndex.values.first(where: { $0.bookmark.id == selectedID })
+        {
+            return card
+        }
+        if let focusedCard = window?.firstResponder as? BookmarkItemCardView,
+            mountedCardsByIndex.values.contains(where: { $0 === focusedCard })
+        {
+            return focusedCard
+        }
+        return nil
+    }
+
+    private func copySelectedBookmarkURL() -> Bool {
+        guard let card = resolvedActiveCard() else { return false }
+        return card.copyURL(to: pasteboardForTesting ?? .general)
+    }
+
+    private func presentContextMenuForSelectedCard(event: NSEvent) -> Bool {
+        guard let card = resolvedActiveCard() else { return false }
+        onFocused?()
+        return card.presentContextMenu(event: event)
+    }
+
     // MARK: - Drag & Drop Reception
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -1216,7 +1285,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         }
     }
 
-    private func reloadDisplayedBookmarks() {
+    private func reloadDisplayedBookmarks(announce: Bool = false) {
         displayedBookmarks = Self.filterAndSort(
             bookmarks: allWebBookmarks,
             target: currentTarget,
@@ -1233,7 +1302,34 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         countBadgeLabel.stringValue = "\(displayedBookmarks.count)"
         rebuildCards()
         updateEmptyState()
+        if announce {
+            announceFilterResults()
+        }
         needsLayout = true
+    }
+
+    private func announceFilterResults() {
+        let message: String
+        if displayedBookmarks.isEmpty {
+            message =
+                hasActiveFilters
+                ? GotooL10n.text("bookmarks.empty.filteredTitle", defaultValue: "No Matching Bookmarks")
+                : GotooL10n.text("bookmarks.empty.title", defaultValue: "No Saved Bookmarks Yet")
+        } else if displayedBookmarks.count == 1 {
+            message = GotooL10n.text("bookmarks.filter.announce.singleResult", defaultValue: "1 matching bookmark")
+        } else {
+            let format = GotooL10n.text(
+                "bookmarks.filter.announce.resultsCountFormat",
+                defaultValue: "%d matching bookmarks"
+            )
+            message = String(format: format, displayedBookmarks.count)
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .bookmarks,
+            element: window ?? self
+        )
     }
 
     private func rebuildTagButtons() {
@@ -1334,6 +1430,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         }
 
         tagStrip.isHidden = tagButtons.isEmpty && tagOverflowButton == nil
+        onKeyViewLoopNeedsRebuild?()
     }
 
     private func rebuildCards() {
@@ -1400,6 +1497,14 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             previewLoader: previewLoader
         )
         card.setTypographyTier(typographyTier)
+        card.pasteboardProvider = { [weak self] in
+            self?.pasteboardForTesting ?? .general
+        }
+        card.onMenuPopUpForTesting = { [weak self, weak card] menu, _ in
+            guard let self, let card, let handler = self.onContextMenuPopUpForTesting else { return false }
+            handler(menu, card)
+            return true
+        }
         card.onSelect = { [weak self] id in
             guard let self else { return }
             self.onFocused?()
@@ -1445,8 +1550,12 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     private func syncVisibleCards(viewportHeight: CGFloat? = nil) {
         let count = min(displayedBookmarks.count, cardFrames.count)
         guard count > 0 else {
+            let hadMountedCards = !mountedCardsByIndex.isEmpty
             recycleAllMountedCards()
             needsReconfigureMountedCards = false
+            if hadMountedCards {
+                onKeyViewLoopNeedsRebuild?()
+            }
             return
         }
 
@@ -1476,9 +1585,11 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         let forceReconfigure = needsReconfigureMountedCards
         needsReconfigureMountedCards = false
 
+        var didChangeMountedCards = false
         for (idx, card) in mountedCardsByIndex where !targetIndices.contains(idx) {
             recycleCard(card)
             mountedCardsByIndex.removeValue(forKey: idx)
+            didChangeMountedCards = true
         }
 
         for idx in targetIndices.sorted() {
@@ -1509,8 +1620,21 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
                 card.frame = frame
                 documentView.addSubview(card)
                 mountedCardsByIndex[idx] = card
+                didChangeMountedCards = true
             }
         }
+        if didChangeMountedCards {
+            onKeyViewLoopNeedsRebuild?()
+        }
+    }
+
+    private func makeTagEditorInput(for bookmark: SavedBookmark) -> NSTextField {
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.stringValue = bookmark.tags.joined(separator: ", ")
+        input.setAccessibilityLabel(
+            GotooL10n.text("bookmarks.tags.inputAccessibility", defaultValue: "Bookmark tags")
+        )
+        return input
     }
 
     private func presentTitleEditor(for bookmark: SavedBookmark) {
@@ -1549,8 +1673,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             "bookmarks.tags.editPrompt",
             defaultValue: "Enter comma-separated tags for this bookmark:"
         )
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        input.stringValue = bookmark.tags.joined(separator: ", ")
+        let input = makeTagEditorInput(for: bookmark)
         alert.accessoryView = input
         alert.addButton(withTitle: GotooL10n.text("common.save", defaultValue: "Save"))
         alert.addButton(withTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"))
@@ -1607,15 +1730,17 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
     }
 
     private func updateEmptyState() {
+        let previousEmptyHidden = emptyStateBox.isHidden
+        let previousClearHidden = clearFiltersBtn.isHidden
+        let previousCaptureHidden = enableGlobalCaptureBtn.isHidden
+
         let isEmpty = displayedBookmarks.isEmpty
         emptyStateBox.isHidden = !isEmpty
         scrollView.isHidden = isEmpty
-        guard isEmpty else {
+        if !isEmpty {
             clearFiltersBtn.isHidden = true
             enableGlobalCaptureBtn.isHidden = true
-            return
-        }
-        if hasActiveFilters {
+        } else if hasActiveFilters {
             emptyIconView.symbolName = "magnifyingglass"
             emptyTitleLabel.stringValue = GotooL10n.text("bookmarks.empty.filteredTitle", defaultValue: "No Matching Bookmarks")
             emptyHintLabel.stringValue = GotooL10n.text(
@@ -1642,9 +1767,24 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
                 enableGlobalCaptureBtn.isHidden = false
             }
         }
+
+        if emptyStateBox.isHidden != previousEmptyHidden
+            || clearFiltersBtn.isHidden != previousClearHidden
+            || enableGlobalCaptureBtn.isHidden != previousCaptureHidden
+        {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     // MARK: - Layout
+
+    private static func measuredWrappedHeight(for label: NSTextField, width: CGFloat, minimum: CGFloat) -> CGFloat {
+        let font = label.font ?? DesignTokens.fontSmall(12)
+        let singleLine = ceil(font.ascender - font.descender + font.leading) + 4
+        let constrained = NSRect(x: 0, y: 0, width: max(40, width), height: .greatestFiniteMagnitude)
+        let measured = ceil(label.cell?.cellSize(forBounds: constrained).height ?? singleLine) + 4
+        return max(minimum, max(singleLine, measured))
+    }
 
     public override func layout() {
         super.layout()
@@ -1654,8 +1794,10 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
         let padX: CGFloat = 16
         let isCompactHeader = w < 660
-        let controlH: CGFloat = 26
-        let topRowH: CGFloat = 42
+        let controlH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(26))
+        let titleFont = titleLabel.font ?? DesignTokens.fontTitle(15)
+        let titleLineH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 6
+        let topRowH = max(DesignTokens.scaledDimension(42), max(controlH + 12, titleLineH + 10))
 
         // Compact icon-only mode for layout buttons when pane is narrow.
         let useIconOnlyLayouts = w < 780
@@ -1667,12 +1809,13 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         sortBtn.compactIconOnly = w < 540
 
         var y: CGFloat = 0
-        let headerH: CGFloat = isCompactHeader ? (topRowH + 34) : topRowH
+        let headerH: CGFloat = isCompactHeader ? (topRowH + controlH + 10) : topRowH
         headerContainer.frame = NSRect(x: 0, y: y, width: w, height: headerH)
 
         // Row 1: icon + title + count on left, layout + sort + paste + addLink on right
         let row1Y = floor((topRowH - controlH) / 2)
-        scopeIconView.frame = NSRect(x: padX, y: 0, width: 20, height: topRowH)
+        let scopeIconW = max(20, DesignTokens.scaledDimension(20))
+        scopeIconView.frame = NSRect(x: padX, y: 0, width: scopeIconW, height: topRowH)
 
         var rightX = w - padX
         // Layout buttons (right-most)
@@ -1714,7 +1857,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         }
 
         let badgeW: CGFloat = max(24, ceil(countBadgeLabel.intrinsicContentSize.width) + 12)
-        let titleStartX = padX + 26
+        let titleStartX = padX + scopeIconW + 6
         let maxTitleW = max(40, rightX - titleStartX - badgeW - 8)
         let naturalTitleW = min(maxTitleW, ceil(titleLabel.intrinsicContentSize.width) + 4)
         titleLabel.frame = NSRect(x: titleStartX, y: 0, width: naturalTitleW, height: topRowH)
@@ -1782,7 +1925,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         }
 
         // Filter bar (auto-wraps pills onto multiple rows if narrow so nothing clips or overlaps)
-        let pillH: CGFloat = 24
+        let pillH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
         let pillGapX: CGFloat = 6
         let pillGapY: CGFloat = 6
         var fx = padX
@@ -1834,23 +1977,37 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         scrollView.frame = contentRect
         layoutCards(viewportWidth: contentRect.width, minHeight: contentRect.height)
 
-        let emptyW = min(380, max(200, contentRect.width - 40))
+        let emptyW = min(420, max(200, contentRect.width - 40))
         let visibleActionBtn: GotooPillButton? =
             !clearFiltersBtn.isHidden ? clearFiltersBtn : (!enableGlobalCaptureBtn.isHidden ? enableGlobalCaptureBtn : nil)
-        let emptyH: CGFloat = visibleActionBtn != nil ? 168 : 132
+        let emptyIconSide = min(48, DesignTokens.scaledDimension(36))
+        let emptyTitleH = Self.measuredWrappedHeight(
+            for: emptyTitleLabel,
+            width: emptyW,
+            minimum: DesignTokens.scaledDimension(24)
+        )
+        let emptyHintH = Self.measuredWrappedHeight(
+            for: emptyHintLabel,
+            width: emptyW,
+            minimum: DesignTokens.scaledDimension(48)
+        )
+        let actionBtnH = controlH
+        let emptyH = emptyIconSide + 8 + emptyTitleH + 6 + emptyHintH + (visibleActionBtn != nil ? (10 + actionBtnH) : 0)
         emptyStateBox.frame = NSRect(
             x: floor((contentRect.width - emptyW) / 2),
-            y: y + floor(max(24, (contentRect.height - emptyH) / 2)),
+            y: y + floor(max(16, (contentRect.height - emptyH) / 2)),
             width: emptyW,
             height: emptyH
         )
-        emptyIconView.frame = NSRect(x: floor((emptyW - 36) / 2), y: 0, width: 36, height: 36)
-        emptyTitleLabel.frame = NSRect(x: 0, y: 44, width: emptyW, height: 24)
-        emptyHintLabel.frame = NSRect(x: 0, y: 74, width: emptyW, height: 48)
+        emptyIconView.frame = NSRect(x: floor((emptyW - emptyIconSide) / 2), y: 0, width: emptyIconSide, height: emptyIconSide)
+        let emptyTitleY = emptyIconSide + 8
+        emptyTitleLabel.frame = NSRect(x: 0, y: emptyTitleY, width: emptyW, height: emptyTitleH)
+        let emptyHintY = emptyTitleY + emptyTitleH + 6
+        emptyHintLabel.frame = NSRect(x: 0, y: emptyHintY, width: emptyW, height: emptyHintH)
         if let actionBtn = visibleActionBtn {
             let btnW = min(emptyW, max(120, ceil(actionBtn.fittingSize.width)))
-            let btnH: CGFloat = 26
-            actionBtn.frame = NSRect(x: floor((emptyW - btnW) / 2), y: 130, width: btnW, height: btnH)
+            let actionY = emptyHintY + emptyHintH + 10
+            actionBtn.frame = NSRect(x: floor((emptyW - btnW) / 2), y: actionY, width: btnW, height: actionBtnH)
         }
     }
 
@@ -1880,7 +2037,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             let gap: CGFloat = 12
             let cols = max(1, min(4, Int(floor((usableW + gap) / (220 + gap)))))
             let cardW = floor((usableW - CGFloat(cols - 1) * gap) / CGFloat(cols))
-            let cardH: CGFloat = 216
+            let cardH = BookmarkItemCardView.preferredGridHeight(typographyTier: typographyTier)
             for idx in 0..<displayedBookmarks.count {
                 let col = idx % cols
                 let row = idx / cols
@@ -1895,8 +2052,10 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
             let gap: CGFloat = 10
             var y = pad
             for bookmark in displayedBookmarks {
-                let hasTags = !bookmark.tags.isEmpty
-                let cardH: CGFloat = hasTags ? 114 : 96
+                let cardH = BookmarkItemCardView.preferredHeadlinesHeight(
+                    for: bookmark,
+                    typographyTier: typographyTier
+                )
                 newFrames.append(NSRect(x: pad, y: y, width: usableW, height: cardH))
                 y += cardH + gap
             }
@@ -1912,6 +2071,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
                 let cardH = BookmarkItemCardView.preferredMasonryHeight(
                     for: bookmark,
                     width: cardW,
+                    typographyTier: typographyTier,
                     previewLoader: previewLoader
                 )
                 let x = pad + CGFloat(shortestCol) * (cardW + gap)
@@ -1923,7 +2083,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
         case .list:
             let gap: CGFloat = 4
-            let rowH: CGFloat = 44
+            let rowH = BookmarkItemCardView.preferredListRowHeight(typographyTier: typographyTier)
             var y = pad
             for _ in displayedBookmarks {
                 newFrames.append(NSRect(x: pad, y: y, width: usableW, height: rowH))
@@ -2013,6 +2173,19 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
 
     public func applyTextScale() {
         setTypographyTier(typographyTier)
+        let metrics = DesignTokens.typography(for: typographyTier)
+        emptyTitleLabel.font = DesignTokens.fontTitle(14)
+        emptyHintLabel.font = metrics.listMetaFont
+        let pillFont = DesignTokens.fontSmall(11.5)
+        addLinkBtn.font = pillFont
+        pasteBtn.font = pillFont
+        sortBtn.font = pillFont
+        for entry in layoutButtons { entry.button.font = pillFont }
+        for entry in filterButtons { entry.button.font = pillFont }
+        for entry in tagButtons { entry.button.font = pillFont }
+        tagOverflowButton?.font = pillFont
+        clearFiltersBtn.font = pillFont
+        enableGlobalCaptureBtn.font = pillFont
         applyTheme()
         for card in mountedCardsByIndex.values {
             card.applyTextScale()
@@ -2219,7 +2392,73 @@ internal final class BookmarkPreviewImageLoader {
 // MARK: - Bookmark Item Card / Row View
 
 @MainActor
-internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemeable, TextScaleResponsive {
+internal final class BookmarkItemCardView: GotooFocusableView, NSDraggingSource, GotooThemeable, TextScaleResponsive {
+    struct ScaledCardMetrics {
+        let starSide: CGFloat
+        let titleLineHeight: CGFloat
+        let domainHeight: CGFloat
+        let descriptionHeight: CGFloat
+        let tagsHeight: CGFloat
+    }
+
+    static func starButtonSide() -> CGFloat {
+        max(DesignTokens.minPointerTarget, min(28, DesignTokens.scaledDimension(DesignTokens.minPointerTarget)))
+    }
+
+    private static func measuredLineHeight(for font: NSFont, extra: CGFloat = 2) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading) + extra
+    }
+
+    static func scaledMetrics(for tier: TypographyTier) -> ScaledCardMetrics {
+        let metrics = DesignTokens.typography(for: tier)
+        let titleFont = DesignTokens.fontTitle(max(12, metrics.bodySize))
+        let domainFont = DesignTokens.fontSmall(metrics.metaSize)
+        let descFont = DesignTokens.fontSmall(metrics.metaSize)
+        let tagsFont = DesignTokens.fontSmall(max(10, metrics.metaSize - 0.5))
+
+        let titleLineH = max(DesignTokens.scaledDimension(20), measuredLineHeight(for: titleFont, extra: 4))
+        let domainH = max(DesignTokens.scaledDimension(16), measuredLineHeight(for: domainFont, extra: 3))
+        let descH = max(DesignTokens.scaledDimension(32), measuredLineHeight(for: descFont, extra: 2) * 2 + 2)
+        let tagsH = max(DesignTokens.scaledDimension(16), measuredLineHeight(for: tagsFont, extra: 3))
+
+        return ScaledCardMetrics(
+            starSide: starButtonSide(),
+            titleLineHeight: titleLineH,
+            domainHeight: domainH,
+            descriptionHeight: descH,
+            tagsHeight: tagsH
+        )
+    }
+
+    static func preferredListRowHeight(typographyTier: TypographyTier = .standard) -> CGFloat {
+        let m = scaledMetrics(for: typographyTier)
+        let contentH = max(m.titleLineHeight, max(m.domainHeight, max(m.tagsHeight, m.starSide)))
+        return max(DesignTokens.scaledDimension(44), contentH + DesignTokens.scaledDimension(12))
+    }
+
+    static func preferredHeadlinesHeight(for bookmark: SavedBookmark, typographyTier: TypographyTier = .standard) -> CGFloat {
+        let m = scaledMetrics(for: typographyTier)
+        let pad: CGFloat = 12
+        let hasDesc = !(bookmark.linkMetadata?.descriptionText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasTags = !bookmark.tags.isEmpty
+        let titleH = max(DesignTokens.scaledDimension(22), m.titleLineHeight)
+        let topRowH = max(titleH, m.starSide)
+        var totalH = pad + topRowH + 2 + m.domainHeight
+        if hasDesc { totalH += 4 + m.descriptionHeight }
+        if hasTags { totalH += 4 + m.tagsHeight }
+        totalH += pad
+        return max(DesignTokens.scaledDimension(hasTags ? 114 : 96), totalH)
+    }
+
+    static func preferredGridHeight(typographyTier: TypographyTier = .standard) -> CGFloat {
+        let m = scaledMetrics(for: typographyTier)
+        let pad: CGFloat = 10
+        let previewH: CGFloat = 104
+        let topRowH = max(m.titleLineHeight, m.starSide)
+        let contentH = pad + previewH + 8 + topRowH + 2 + m.domainHeight + 4 + m.descriptionHeight + 4 + m.tagsHeight + pad
+        return max(DesignTokens.scaledDimension(216), contentH)
+    }
+
     private(set) var bookmark: SavedBookmark
     private(set) var layoutMode: BookmarkLayoutMode
     private var collections: [BookmarkCollection]
@@ -2246,6 +2485,14 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
     var onPinToProjectHub: ((URL, UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
     var onPreviewBecameMissing: ((String) -> Void)?
+    var onMenuPopUpForTesting: ((NSMenu, NSRect) -> Bool)?
+    var pasteboardProvider: (() -> NSPasteboard)?
+
+    internal var starButtonForTesting: GotooHoverButton { starButton }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var domainLabelForTesting: NSTextField { domainLabel }
+    internal var descriptionLabelForTesting: NSTextField { descriptionLabel }
+    internal var tagsLabelForTesting: NSTextField { tagsLabel }
 
     private let previewBox = BackgroundView(frame: .zero)
     private let previewImageView = NSImageView(frame: .zero)
@@ -2255,9 +2502,12 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
     private let domainLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11))
     private let descriptionLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
     private let tagsLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
-    private let starButton = NSButton(frame: .zero)
+    private let starButton = GotooHoverButton(frame: .zero)
 
     override var isFlipped: Bool { true }
+    override var focusRingCornerRadius: CGFloat {
+        layoutMode == .list ? DesignTokens.radiusRow : DesignTokens.radiusPanel
+    }
 
     init(
         bookmark: SavedBookmark,
@@ -2291,17 +2541,22 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
     static func preferredMasonryHeight(
         for bookmark: SavedBookmark,
         width: CGFloat,
+        typographyTier: TypographyTier = .standard,
         previewLoader: BookmarkPreviewImageLoader = .shared
     ) -> CGFloat {
+        let m = scaledMetrics(for: typographyTier)
+        let pad: CGFloat = 10
         let hasPreview = Self.hasCachedPreviewImage(for: bookmark, previewLoader: previewLoader)
         let hasDesc = !(bookmark.linkMetadata?.descriptionText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasTags = !bookmark.tags.isEmpty
-        var h: CGFloat = hasPreview ? 136 : 56
-        h += bookmark.displayTitle.count > 44 ? 40 : 24
-        h += 18  // domain row
-        if hasDesc { h += 38 }
-        if hasTags { h += 20 }
-        return h + 24
+        let previewH: CGFloat = hasPreview ? 124 : 44
+        let isLongTitle = bookmark.displayTitle.count > 44
+        let titleH = isLongTitle ? max(DesignTokens.scaledDimension(34), m.titleLineHeight * 2) : m.titleLineHeight
+        let topRowH = max(titleH, m.starSide)
+        var h: CGFloat = pad + previewH + 8 + topRowH + 2 + m.domainHeight
+        if hasDesc { h += 4 + m.descriptionHeight }
+        if hasTags { h += 4 + m.tagsHeight }
+        return h + pad
     }
 
     static func hasCachedPreviewImage(
@@ -2341,17 +2596,23 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         tagsLabel.lineBreakMode = .byTruncatingTail
         addSubview(tagsLabel)
 
+        let minTarget = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
+        let starLabel = GotooL10n.text("bookmarks.action.toggleFavourite", defaultValue: "Toggle Favourite")
         starButton.isBordered = false
         starButton.title = ""
+        starButton.minimumTargetSize = minTarget
+        starButton.isToggleable = true
+        starButton.isToggledOn = bookmark.isStarred
         starButton.target = self
         starButton.action = #selector(handleStarClicked)
-        starButton.toolTip = GotooL10n.text("bookmarks.action.toggleFavourite", defaultValue: "Toggle Favourite")
-        starButton.setAccessibilityLabel(GotooL10n.text("bookmarks.action.toggleFavourite", defaultValue: "Toggle Favourite"))
+        starButton.toolTip = starLabel
+        starButton.setAccessibilityLabel("\(starLabel): \(bookmark.displayTitle)")
         addSubview(starButton)
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        clearKeyboardFocusRing()
         previewLoadTask?.cancel()
         previewLoadTask = nil
         activePreviewImagePath = nil
@@ -2392,6 +2653,10 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         let tagSummary = bookmark.tags.prefix(4).map { "#\($0)" }.joined(separator: "  ")
         tagsLabel.stringValue = tagSummary
         tagsLabel.isHidden = tagSummary.isEmpty
+
+        let starLabel = GotooL10n.text("bookmarks.action.toggleFavourite", defaultValue: "Toggle Favourite")
+        starButton.isToggledOn = bookmark.isStarred
+        starButton.setAccessibilityLabel("\(starLabel): \(bookmark.displayTitle)")
 
         configurePreviewImage()
         applyTheme()
@@ -2504,11 +2769,123 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         mouseDownPoint = convert(event.locationInWindow, from: nil)
         onSelect?(bookmark.id)
         if event.clickCount >= 2 {
             onOpen?(bookmark)
         }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onSelect?(bookmark.id)
+        onOpen?(bookmark)
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard mods == [.shift], event.keyCode == 109 else { return false }
+        return presentContextMenu(event: event)
+    }
+
+    override func isAccessibilitySelected() -> Bool {
+        isSelected
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        var actions: [NSAccessibilityCustomAction] = []
+
+        let openTitle = GotooL10n.text("bookmarks.menu.openInBrowser", defaultValue: "Open in Browser")
+        actions.append(
+            NSAccessibilityCustomAction(name: openTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.ctxOpen()
+                    return true
+                }
+            }
+        )
+
+        let copyTitle = GotooL10n.text("bookmarks.menu.copyURL", defaultValue: "Copy URL")
+        actions.append(
+            NSAccessibilityCustomAction(name: copyTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.ctxCopyURL()
+                    return true
+                }
+            }
+        )
+
+        let starTitle =
+            bookmark.isStarred
+            ? GotooL10n.text("bookmarks.menu.unfavourite", defaultValue: "Remove from Favourites")
+            : GotooL10n.text("bookmarks.menu.favourite", defaultValue: "Add to Favourites")
+        actions.append(
+            NSAccessibilityCustomAction(name: starTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.handleStarClicked()
+                    return true
+                }
+            }
+        )
+
+        let editTagsTitle = GotooL10n.text("bookmarks.menu.editTags", defaultValue: "Edit Tags…")
+        actions.append(
+            NSAccessibilityCustomAction(name: editTagsTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.ctxEditTags()
+                    return true
+                }
+            }
+        )
+
+        if !collections.isEmpty {
+            let movePrefix = GotooL10n.text("bookmarks.menu.moveToCollection", defaultValue: "Move to Collection")
+            let unassignedTitle = GotooL10n.text("bookmarks.menu.unassigned", defaultValue: "No Collection")
+            actions.append(
+                NSAccessibilityCustomAction(name: "\(movePrefix): \(unassignedTitle)") { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return false }
+                        self.onAssignCollection?(self.bookmark.id, nil)
+                        return true
+                    }
+                }
+            )
+            for col in collections {
+                let targetCollectionID = col.id
+                actions.append(
+                    NSAccessibilityCustomAction(name: "\(movePrefix): \(col.name)") { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self else { return false }
+                            self.onAssignCollection?(self.bookmark.id, targetCollectionID)
+                            return true
+                        }
+                    }
+                )
+            }
+        }
+
+        let removeTitle = GotooL10n.text("bookmarks.menu.remove", defaultValue: "Remove Bookmark")
+        actions.append(
+            NSAccessibilityCustomAction(name: removeTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.ctxRemove()
+                    return true
+                }
+            }
+        )
+
+        return actions
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -2534,6 +2911,21 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
 
     override func menu(for event: NSEvent) -> NSMenu? {
         onSelect?(bookmark.id)
+        return buildContextMenu()
+    }
+
+    @discardableResult
+    func presentContextMenu(event: NSEvent? = nil) -> Bool {
+        let menu = buildContextMenu()
+        let anchorRect = NSRect(x: min(max(12, bounds.width - 12), 24), y: bounds.midY, width: 1, height: 1)
+        if let onMenuPopUpForTesting, onMenuPopUpForTesting(menu, anchorRect) {
+            return true
+        }
+        menu.popUp(positioning: nil, at: anchorRect.origin, in: self)
+        return true
+    }
+
+    private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         let openItem = NSMenuItem(
             title: GotooL10n.text("bookmarks.menu.openInBrowser", defaultValue: "Open in Browser"),
@@ -2546,8 +2938,9 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         let copyItem = NSMenuItem(
             title: GotooL10n.text("bookmarks.menu.copyURL", defaultValue: "Copy URL"),
             action: #selector(ctxCopyURL),
-            keyEquivalent: ""
+            keyEquivalent: "c"
         )
+        copyItem.keyEquivalentModifierMask = [.command]
         copyItem.target = self
         menu.addItem(copyItem)
 
@@ -2634,12 +3027,17 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         return menu
     }
 
+    @discardableResult
+    func copyURL(to pasteboard: NSPasteboard) -> Bool {
+        guard let urlStr = bookmark.webURL ?? bookmark.resolvedWebURL?.absoluteString else { return false }
+        pasteboard.clearContents()
+        pasteboard.setString(urlStr, forType: .string)
+        return true
+    }
+
     @objc private func ctxOpen() { onOpen?(bookmark) }
     @objc private func ctxCopyURL() {
-        guard let urlStr = bookmark.webURL ?? bookmark.resolvedWebURL?.absoluteString else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(urlStr, forType: .string)
+        _ = copyURL(to: pasteboardProvider?() ?? .general)
     }
     @objc private func ctxEditTitle() { onEditTitleRequested?(bookmark) }
     @objc private func ctxEditTags() { onEditTagsRequested?(bookmark) }
@@ -2668,14 +3066,19 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         let h = bounds.height
         guard w > 0, h > 0 else { return }
 
+        let m = Self.scaledMetrics(for: typographyTier)
+        let starSide = m.starSide
+        let iconW = max(14, DesignTokens.scaledDimension(14))
+
         switch layoutMode {
         case .list:
             previewBox.isHidden = true
             typeIconView.isHidden = false
-            typeIconView.frame = NSRect(x: 12, y: 0, width: 18, height: h)
-            starButton.frame = NSRect(x: w - 34, y: floor((h - 24) / 2), width: 24, height: 24)
+            let listIconW = max(18, DesignTokens.scaledDimension(18))
+            typeIconView.frame = NSRect(x: 12, y: 0, width: listIconW, height: h)
+            starButton.frame = NSRect(x: w - starSide - 10, y: floor((h - starSide) / 2), width: starSide, height: starSide)
 
-            let rightEdge = w - 40
+            let rightEdge = starButton.frame.minX - 6
             let domainW = min(160, max(70, ceil(domainLabel.intrinsicContentSize.width) + 8))
             let tagsW: CGFloat = tagsLabel.isHidden ? 0 : min(140, ceil(tagsLabel.intrinsicContentSize.width) + 8)
             let showTags = !tagsLabel.isHidden && w > 480
@@ -2686,7 +3089,7 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
                 tagsLabel.frame = .zero
             }
             domainLabel.frame = NSRect(x: domainX, y: 0, width: domainW, height: h)
-            let titleX: CGFloat = 36
+            let titleX = typeIconView.frame.maxX + 6
             titleLabel.frame = NSRect(x: titleX, y: 0, width: max(40, domainX - titleX - 8), height: h)
 
         case .headlines:
@@ -2701,18 +3104,33 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
                 previewImageView.frame = previewBox.bounds
                 previewSymbolView.frame = previewBox.bounds
             }
-            let textMaxW = max(80, w - pad * 2 - (showThumb ? thumbW + 12 : 0) - 28)
-            starButton.frame = NSRect(x: pad + textMaxW + 4, y: pad - 2, width: 24, height: 24)
-            titleLabel.frame = NSRect(x: pad, y: pad, width: textMaxW, height: 22)
-            typeIconView.frame = NSRect(x: pad, y: pad + 24, width: 14, height: 18)
-            domainLabel.frame = NSRect(x: pad + 18, y: pad + 24, width: max(40, textMaxW - 18), height: 18)
-            var nextY = pad + 44
+            let textMaxW = max(80, w - pad * 2 - (showThumb ? thumbW + 12 : 0) - (starSide + 4))
+            let titleH = max(DesignTokens.scaledDimension(22), m.titleLineHeight)
+            let topRowH = max(titleH, starSide)
+            starButton.frame = NSRect(
+                x: pad + textMaxW + 4,
+                y: pad + floor((topRowH - starSide) / 2),
+                width: starSide,
+                height: starSide
+            )
+            titleLabel.frame = NSRect(x: pad, y: pad, width: textMaxW, height: titleH)
+            var nextY = pad + topRowH + 2
+            typeIconView.frame = NSRect(x: pad, y: nextY, width: iconW, height: m.domainHeight)
+            domainLabel.frame = NSRect(
+                x: pad + iconW + 4,
+                y: nextY,
+                width: max(40, textMaxW - iconW - 4),
+                height: m.domainHeight
+            )
+            nextY += m.domainHeight
             if !descriptionLabel.isHidden {
-                descriptionLabel.frame = NSRect(x: pad, y: nextY, width: textMaxW, height: 32)
-                nextY += 34
+                nextY += 4
+                descriptionLabel.frame = NSRect(x: pad, y: nextY, width: textMaxW, height: m.descriptionHeight)
+                nextY += m.descriptionHeight
             }
             if !tagsLabel.isHidden {
-                tagsLabel.frame = NSRect(x: pad, y: min(h - 22, nextY), width: textMaxW, height: 18)
+                nextY += 4
+                tagsLabel.frame = NSRect(x: pad, y: min(h - pad - m.tagsHeight, nextY), width: textMaxW, height: m.tagsHeight)
             }
 
         case .grid, .masonry:
@@ -2727,20 +3145,38 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
 
             typeIconView.isHidden = false
             var y = pad + previewH + 8
-            starButton.frame = NSRect(x: w - pad - 22, y: y - 2, width: 22, height: 22)
-            let titleH: CGFloat = (layoutMode == .masonry && bookmark.displayTitle.count > 44) ? 34 : 20
-            titleLabel.frame = NSRect(x: pad, y: y, width: max(40, innerW - 26), height: titleH)
-            y += titleH + 2
-            typeIconView.frame = NSRect(x: pad, y: y, width: 14, height: 16)
-            domainLabel.frame = NSRect(x: pad + 18, y: y, width: max(40, innerW - 18), height: 16)
-            y += 18
-            if !descriptionLabel.isHidden && y + 18 < h - 6 {
-                let descH = min(32, max(16, h - y - (tagsLabel.isHidden ? 8 : 24)))
+            let isLongMasonryTitle = (layoutMode == .masonry && bookmark.displayTitle.count > 44)
+            let titleH =
+                isLongMasonryTitle
+                ? max(DesignTokens.scaledDimension(34), m.titleLineHeight * 2)
+                : m.titleLineHeight
+            let topRowH = max(titleH, starSide)
+            starButton.frame = NSRect(
+                x: w - pad - starSide,
+                y: y + floor((topRowH - starSide) / 2),
+                width: starSide,
+                height: starSide
+            )
+            titleLabel.frame = NSRect(x: pad, y: y, width: max(40, innerW - starSide - 4), height: titleH)
+            y += topRowH + 2
+            typeIconView.frame = NSRect(x: pad, y: y, width: iconW, height: m.domainHeight)
+            domainLabel.frame = NSRect(
+                x: pad + iconW + 4,
+                y: y,
+                width: max(40, innerW - iconW - 4),
+                height: m.domainHeight
+            )
+            y += m.domainHeight + 4
+            if !descriptionLabel.isHidden && y + m.domainHeight <= h - pad {
+                let reservedTagsH: CGFloat = tagsLabel.isHidden ? 0 : (m.tagsHeight + 4)
+                let availDescH = max(m.domainHeight, h - y - pad - reservedTagsH)
+                let descH = min(m.descriptionHeight, availDescH)
                 descriptionLabel.frame = NSRect(x: pad, y: y, width: innerW, height: descH)
                 y += descH + 4
             }
-            if !tagsLabel.isHidden && y + 14 <= h - 4 {
-                tagsLabel.frame = NSRect(x: pad, y: h - 22, width: innerW, height: 16)
+            if !tagsLabel.isHidden {
+                let tagsY = min(max(y, h - pad - m.tagsHeight), max(y, h - m.tagsHeight))
+                tagsLabel.frame = NSRect(x: pad, y: tagsY, width: innerW, height: m.tagsHeight)
             }
         }
     }
@@ -2765,12 +3201,14 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         descriptionLabel.textColor = theme.inkSecondary
         tagsLabel.textColor = theme.accent
 
+        starButton.isToggledOn = bookmark.isStarred
         let starSymbol = bookmark.isStarred ? "star.fill" : "star"
         if let img = GotooSymbolMetrics.configuredImage(starSymbol, pointSize: 12.5, weight: .medium) {
             img.isTemplate = true
             starButton.image = img
         }
         starButton.contentTintColor = bookmark.isStarred ? NSColor.systemYellow : theme.inkTertiary
+        needsDisplay = true
     }
 
     func applyTextScale() {

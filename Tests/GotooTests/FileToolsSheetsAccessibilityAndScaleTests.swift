@@ -958,6 +958,133 @@ struct FileToolsSheetsScaleAccessibilityTests {
     }
 
     @MainActor
+    @Test("MatchSelectWindowController previews mode-aware selection deltas, gates empty queries, and shows regex errors")
+    func matchSelectDeltaPreviewsAndQueryValidation() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        let suiteName = "gotoo.test.matchSelect.validation.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-match-select-validation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let log1 = dir.appendingPathComponent("a.log")
+        let log2 = dir.appendingPathComponent("b.log")
+        let log3 = dir.appendingPathComponent("c.log")
+        let log4 = dir.appendingPathComponent("d.log")
+        let log5 = dir.appendingPathComponent("e.log")
+        let png1 = dir.appendingPathComponent("p1.png")
+        let png2 = dir.appendingPathComponent("p2.png")
+        let entries: [FileEntry] = [
+            FileEntry(url: log1, name: "a.log", isDirectory: false, fileSize: 10),
+            FileEntry(url: log2, name: "b.log", isDirectory: false, fileSize: 10),
+            FileEntry(url: log3, name: "c.log", isDirectory: false, fileSize: 10),
+            FileEntry(url: log4, name: "d.log", isDirectory: false, fileSize: 10),
+            FileEntry(url: log5, name: "e.log", isDirectory: false, fileSize: 10),
+            FileEntry(url: png1, name: "p1.png", isDirectory: false, fileSize: 10),
+            FileEntry(url: png2, name: "p2.png", isDirectory: false, fileSize: 10),
+        ]
+
+        // 1. Add mode with 3 already-selected .log files and 2 unselected .log files
+        AppState.shared.applyTextScale(1.0)
+        let addWC = MatchSelectWindowController(
+            initialMode: .add,
+            entries: entries,
+            currentSelection: [log1, log2, log3],
+            defaults: defaults
+        )
+        defer {
+            addWC.close()
+            addWC.window?.orderOut(nil)
+        }
+        let addWin = try #require(addWC.window)
+        addWC.showWindow(nil)
+
+        // Empty query disables okBtn and pressing Return keeps window open without applying or recording
+        var applyCount = 0
+        addWC.onApplySelection = { _, _ in applyCount += 1 }
+        #expect(!addWC.okBtnForTesting.isEnabled)
+        #expect(addWC.matchCountLabelForTesting.textColor == AppState.shared.resolvedTheme.inkTertiary)
+        addWC.applyForTesting()
+        #expect(applyCount == 0)
+        #expect(addWin.isVisible)
+        #expect(MatchSelectWindowController.loadRecentPatterns(from: defaults).isEmpty)
+
+        // Typing *.log in Add mode previews 2 added and 5 selected, and enables okBtn
+        addWC.queryFieldForTesting.stringValue = "*.log"
+        addWC.queryFieldForTesting.onTextChanged?("*.log")
+        #expect(addWC.okBtnForTesting.isEnabled)
+        let expectedAddPreview = String(
+            format: GotooL10n.text(
+                "fileTools.matchSelect.liveCountAddFormat",
+                defaultValue: "Will add %lld items (%lld selected)"
+            ),
+            Int64(2),
+            Int64(5)
+        )
+        #expect(addWC.matchCountLabelForTesting.stringValue == expectedAddPreview)
+        #expect(addWC.matchCountLabelForTesting.textColor == AppState.shared.resolvedTheme.inkTertiary)
+
+        // Invalid regex displays inline danger error, disables okBtn, preserves color on applyTheme, and blocks apply
+        addWC.queryFieldForTesting.stringValue = "/[unclosed/"
+        addWC.queryFieldForTesting.onTextChanged?("/[unclosed/")
+        #expect(!addWC.okBtnForTesting.isEnabled)
+        #expect(addWC.matchCountLabelForTesting.textColor == AppState.shared.resolvedTheme.danger)
+        #expect(addWC.matchCountLabelForTesting.stringValue.contains("/[unclosed/"))
+
+        addWC.applyTheme()
+        #expect(addWC.matchCountLabelForTesting.textColor == AppState.shared.resolvedTheme.danger)
+
+        addWC.applyForTesting()
+        #expect(applyCount == 0)
+        #expect(addWin.isVisible)
+        #expect(MatchSelectWindowController.loadRecentPatterns(from: defaults).isEmpty)
+
+        // Wrapped error text scales cleanly at 200% without clipping
+        AppState.shared.applyTextScale(2.0)
+        let addContent = try #require(addWin.contentView)
+        addContent.layoutSubtreeIfNeeded()
+        assertVisibleLabelsDoNotClipVertically(in: addContent, context: "MatchSelectWindowController error @200%")
+        AppState.shared.applyTextScale(1.0)
+
+        // Fixing the regex restores normal inkTertiary color and re-enables okBtn
+        addWC.queryFieldForTesting.stringValue = "/[a-e]\\.log/"
+        addWC.queryFieldForTesting.onTextChanged?("/[a-e]\\.log/")
+        #expect(addWC.okBtnForTesting.isEnabled)
+        #expect(addWC.matchCountLabelForTesting.textColor == AppState.shared.resolvedTheme.inkTertiary)
+        #expect(addWC.matchCountLabelForTesting.stringValue == expectedAddPreview)
+
+        // 2. Deselect mode with 2 selected .png files and unselected .log matches previews 0 deselected (2 remaining)
+        let deselectWC = MatchSelectWindowController(
+            initialMode: .deselect,
+            entries: entries,
+            currentSelection: [png1, png2],
+            defaults: defaults
+        )
+        defer {
+            deselectWC.close()
+            deselectWC.window?.orderOut(nil)
+        }
+        deselectWC.queryFieldForTesting.stringValue = "*.log"
+        deselectWC.queryFieldForTesting.onTextChanged?("*.log")
+        let expectedDeselectPreview = String(
+            format: GotooL10n.text(
+                "fileTools.matchSelect.liveCountDeselectFormat",
+                defaultValue: "Will deselect %lld items (%lld remaining)"
+            ),
+            Int64(0),
+            Int64(2)
+        )
+        #expect(deselectWC.matchCountLabelForTesting.stringValue == expectedDeselectPreview)
+        #expect(deselectWC.okBtnForTesting.isEnabled)
+    }
+
+    @MainActor
     @Test("SplitFileWindowController exposes source and unit labels, preserves focus on mode switch, and scales at 200%")
     func splitFileAccessibilityFocusAnd200Scale() throws {
         _ = NSApplication.shared
