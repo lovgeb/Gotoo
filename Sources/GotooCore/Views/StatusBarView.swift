@@ -2877,9 +2877,11 @@ public final class StatusBarView: NSView {
 
     private func makeTasksHoverMenuController() -> HoverActionMenuController {
         let allTasks = TaskQueue.shared.tasks
+        let counts = TaskQueue.shared.statusCountsSnapshot()
         let activeItems = allTasks.filter { $0.state.isActive }
         let finishedItems = Array(allTasks.filter { !$0.state.isActive }.suffix(4).reversed())
-        let hasFinished = allTasks.contains { !$0.state.isActive }
+        let hasClearableFinished = counts.clearableFinished > 0
+        let hasFailed = counts.failed > 0
 
         var sections: [HoverMenuActionSection] = []
 
@@ -2891,7 +2893,7 @@ public final class StatusBarView: NSView {
                 case .waiting:
                     badge = GotooL10n.text("statusBar.tasks.badge.waiting", defaultValue: "Waiting")
                     subtitle = String(
-                        format: GotooL10n.text("statusBar.tasks.subtitle.clickCancel", defaultValue: "%@ · Click to cancel"),
+                        format: GotooL10n.text("statusBar.tasks.subtitle.clickPause", defaultValue: "%@ · Click to pause"),
                         task.stateText
                     )
                 case .running:
@@ -2923,12 +2925,12 @@ public final class StatusBarView: NSView {
                     subtitle: subtitle
                 ) { [weak self] in
                     switch task.state {
-                    case .running:
+                    case .running, .waiting:
                         TaskQueue.shared.pause(task)
                     case .paused:
                         TaskQueue.shared.resume(task)
                     default:
-                        TaskQueue.shared.cancel(task)
+                        break
                     }
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
@@ -3032,10 +3034,6 @@ public final class StatusBarView: NSView {
         }
 
         let sc = AppState.shared.binding(for: .showTasks).displayString
-        let retryableFailed = allTasks.filter {
-            if case .failed = $0.state, $0.canRetry { return true }
-            return false
-        }
         var actionItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "task-open-window",
@@ -3046,13 +3044,13 @@ public final class StatusBarView: NSView {
                 self?.onOpenTasks?()
             }
         ]
-        if !retryableFailed.isEmpty {
+        if counts.retryableFailed > 0 {
             actionItems.append(
                 HoverMenuActionItem(
                     id: "task-retry-failed",
                     title: String(
                         format: GotooL10n.text("statusBar.tasks.retryFailed", defaultValue: "Retry Failed Tasks (%d)"),
-                        retryableFailed.count
+                        counts.retryableFailed
                     ),
                     symbol: "arrow.clockwise",
                     keepsOpenOnTrigger: true
@@ -3064,7 +3062,7 @@ public final class StatusBarView: NSView {
                 }
             )
         }
-        if hasFinished {
+        if hasClearableFinished {
             actionItems.append(
                 HoverMenuActionItem(
                     id: "task-clear-finished",
@@ -3075,6 +3073,26 @@ public final class StatusBarView: NSView {
                     TaskQueue.shared.clearFinished()
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                    }
+                }
+            )
+        }
+        if hasFailed {
+            actionItems.append(
+                HoverMenuActionItem(
+                    id: "task-clear-failed",
+                    title: GotooL10n.text("statusBar.tasks.clearFailed", defaultValue: "Clear Failed Tasks"),
+                    symbol: "trash",
+                    isDestructive: true,
+                    keepsOpenOnTrigger: false
+                ) { [weak self] in
+                    let hostWindow = self?.window
+                    Task { @MainActor [weak self] in
+                        let cleared = await TaskQueue.shared.confirmAndClearFailed(in: hostWindow)
+                        guard cleared else { return }
+                        if let self, self.hoverCoordinator.activeTrigger == .tasks {
+                            self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                        }
                     }
                 }
             )

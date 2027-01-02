@@ -233,6 +233,18 @@ public final class TaskQueue {
             default: return false
             }
         }
+
+        public var isClearableFinished: Bool {
+            switch self {
+            case .finished, .cancelled: return true
+            default: return false
+            }
+        }
+
+        public var isFailed: Bool {
+            if case .failed = self { return true }
+            return false
+        }
     }
 
     public struct TaskErrorEntry: Codable, Sendable, Equatable, Identifiable {
@@ -880,19 +892,27 @@ public final class TaskQueue {
         public let paused: Int
         public let failed: Int
         public let retryableFailed: Int
+        public let finished: Int
+        public let cancelled: Int
+
+        public var clearableFinished: Int { finished + cancelled }
 
         public init(
             total: Int = 0,
             active: Int = 0,
             paused: Int = 0,
             failed: Int = 0,
-            retryableFailed: Int = 0
+            retryableFailed: Int = 0,
+            finished: Int = 0,
+            cancelled: Int = 0
         ) {
             self.total = total
             self.active = active
             self.paused = paused
             self.failed = failed
             self.retryableFailed = retryableFailed
+            self.finished = finished
+            self.cancelled = cancelled
         }
     }
 
@@ -901,6 +921,8 @@ public final class TaskQueue {
         var paused = 0
         var failed = 0
         var retryableFailed = 0
+        var finished = 0
+        var cancelled = 0
         for task in tasks {
             switch task.state {
             case .waiting, .running:
@@ -913,8 +935,10 @@ public final class TaskQueue {
                 if task.canRetry {
                     retryableFailed += 1
                 }
-            case .finished, .cancelled:
-                break
+            case .finished:
+                finished += 1
+            case .cancelled:
+                cancelled += 1
             }
         }
         return StatusCounts(
@@ -922,7 +946,9 @@ public final class TaskQueue {
             active: active,
             paused: paused,
             failed: failed,
-            retryableFailed: retryableFailed
+            retryableFailed: retryableFailed,
+            finished: finished,
+            cancelled: cancelled
         )
     }
 
@@ -2826,13 +2852,86 @@ public final class TaskQueue {
     }
 
     public func clearFinished() {
-        for task in tasks where !task.state.isActive {
+        var didRemove = false
+        for task in tasks where task.state.isClearableFinished {
+            didRemove = true
             cancelPendingAutoRetry(for: task.id)
             task.releaseRetainedPayloads()
         }
-        tasks.removeAll { !$0.state.isActive }
+        guard didRemove else { return }
+        tasks.removeAll { $0.state.isClearableFinished }
         persistJournalAsync()
         emitChange()
+    }
+
+    @discardableResult
+    public func clearFailed() -> Int {
+        var removedCount = 0
+        for task in tasks where task.state.isFailed {
+            removedCount += 1
+            cancelPendingAutoRetry(for: task.id)
+            task.releaseRetainedPayloads()
+        }
+        guard removedCount > 0 else { return 0 }
+        tasks.removeAll { $0.state.isFailed }
+        if activeCount == 0 && pendingRetryTasks.isEmpty {
+            batchCompletedCount = 0
+            batchFailedCount = 0
+        }
+        persistJournalAsync()
+        emitChange()
+        return removedCount
+    }
+
+    @discardableResult
+    public func confirmAndClearFailed(in hostWindow: NSWindow?) async -> Bool {
+        let failedTasks = tasks.filter { $0.state.isFailed }
+        let failedCount = failedTasks.count
+        guard failedCount > 0 else { return false }
+
+        let pendingAutoRetryCount = failedTasks.reduce(0) { count, task in
+            count + ((task.isPendingAutoRetry || pendingRetryTasks[task.id] != nil) ? 1 : 0)
+        }
+        let title = GotooL10n.text(
+            "taskQueue.clearFailed.confirmTitle",
+            defaultValue: "Clear Failed Transfers?"
+        )
+        let message: String
+        if pendingAutoRetryCount > 0 {
+            message = String(
+                format: GotooL10n.text(
+                    "taskQueue.clearFailed.confirmMessageWithRetryFormat",
+                    defaultValue: "This will remove %lld failed transfer(s), discard their error logs, and cancel %lld pending auto-retry(s)."
+                ),
+                Int64(failedCount),
+                Int64(pendingAutoRetryCount)
+            )
+        } else {
+            message = String(
+                format: GotooL10n.text(
+                    "taskQueue.clearFailed.confirmMessageFormat",
+                    defaultValue: "This will remove %lld failed transfer(s) and discard their error logs and retry state."
+                ),
+                Int64(failedCount)
+            )
+        }
+        let confirmTitle = GotooL10n.text(
+            "taskQueue.clearFailed.confirmButton",
+            defaultValue: "Clear Failed"
+        )
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: hostWindow,
+            title: title,
+            message: message,
+            confirmTitle: confirmTitle,
+            cancelTitle: cancelTitle,
+            style: .warning,
+            isDestructive: true
+        )
+        guard confirmed else { return false }
+        return clearFailed() > 0
     }
 }
 
@@ -2871,7 +2970,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     private let completionActionLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let completionActionPopUp = GotooPopUpButton(frame: .zero)
     private lazy var footerButtonsContainer = FooterButtonWrapContainerView(
-        buttons: [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
+        buttons: [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearFailedButton, clearButton]
     )
     private let speedLimitButton = GotooPillButton(
         title: GotooL10n.text("taskQueue.speedLimit.buttonUnlimited", defaultValue: "Speed"),
@@ -2893,6 +2992,10 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     )
     private let stopAllButton = GotooPillButton(
         title: GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All"),
+        style: .destructive
+    )
+    private let clearFailedButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.clearFailed", defaultValue: "Clear Failed"),
         style: .destructive
     )
     private let clearButton = GotooPillButton(
@@ -3126,12 +3229,26 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         flushScheduledRefreshIfNeeded()
         return stopAllButton.isEnabled
     }
+    public var isClearFinishedEnabledForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return clearButton.isEnabled
+    }
+    public var isClearFailedVisibleForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return !clearFailedButton.isHidden
+    }
+    public var isClearFailedEnabledForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return clearFailedButton.isEnabled
+    }
     public var tableRowHeightForTesting: CGFloat { table.rowHeight }
     public var isCopyFeedbackVisibleForTesting: Bool { !copyFeedbackLabel.isHidden }
     public var copyFeedbackTextForTesting: String { copyFeedbackLabel.stringValue }
     public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
     public var footerButtonTitlesForTesting: [String] {
-        [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton].map(\.title)
+        [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearFailedButton, clearButton]
+            .filter { !$0.isHidden }
+            .map(\.title)
     }
     public var completionActionLabelTextForTesting: String { completionActionLabel.stringValue }
     public var completionActionTitlesForTesting: [String] { completionActionPopUp.items }
@@ -3152,7 +3269,8 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
     }
     public var speedLimitPopoverPresenterForTesting: TransferSpeedLimitPopoverPresenter { speedLimitPopoverPresenter }
     internal var footerButtonsForTesting: [GotooPillButton] {
-        [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
+        [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearFailedButton, clearButton]
+            .filter { !$0.isHidden }
     }
     internal var listCardFrameForTesting: NSRect { listCard.frame }
 
@@ -3171,6 +3289,14 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
 
     public func triggerStopAllForTesting() {
         stopAll()
+    }
+
+    public func triggerClearFinishedForTesting() {
+        clear()
+    }
+
+    public func triggerClearFailedForTesting() {
+        clearFailedClicked()
     }
 
     public func exportQueueLogs(to url: URL, format: TransferLogExportFormat) throws {
@@ -3437,6 +3563,10 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         stopAllButton.target = self
         stopAllButton.action = #selector(stopAll)
 
+        clearFailedButton.target = self
+        clearFailedButton.action = #selector(clearFailedClicked)
+        clearFailedButton.isHidden = true
+
         clearButton.target = self
         clearButton.action = #selector(clear)
 
@@ -3522,6 +3652,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         exportLogsButton.title = GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs")
         retryFailedButton.title = GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed")
         stopAllButton.title = GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All")
+        clearFailedButton.title = GotooL10n.text("taskQueue.button.clearFailed", defaultValue: "Clear Failed")
         clearButton.title = GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished")
         lastRenderedFooterSnapshot = nil
         updateSpeedLimitControls()
@@ -3688,6 +3819,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             downloadBandwidthLimitKBps: queue.downloadBandwidthLimitKBps,
             hasActiveSubprocessTransfer: queue.hasActiveSubprocessTransfer
         )
+        var clearFailedVisibilityChanged = false
         if footerSnapshot != lastRenderedFooterSnapshot {
             lastRenderedFooterSnapshot = footerSnapshot
             footerUpdateCountForTesting += 1
@@ -3737,13 +3869,18 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             stopAllButton.isEnabled = !isEmpty && active > 0
             retryFailedButton.isEnabled = counts.retryableFailed > 0
             exportLogsButton.isEnabled = !isEmpty
+            clearButton.isEnabled = counts.clearableFinished > 0
+            let shouldShowClearFailed = counts.failed > 0
+            clearFailedVisibilityChanged = clearFailedButton.isHidden == shouldShowClearFailed
+            clearFailedButton.isHidden = !shouldShowClearFailed
+            clearFailedButton.isEnabled = shouldShowClearFailed
             if completionActionPopUp.selectedCase(from: TaskQueue.CompletionAction.allCases) != queue.completionAction {
                 completionActionPopUp.selectCase(queue.completionAction, in: TaskQueue.CompletionAction.allCases)
             }
             updateSpeedLimitControls()
         }
 
-        if emptyStateVisibilityChanged {
+        if emptyStateVisibilityChanged || clearFailedVisibilityChanged {
             rebuildKeyViewLoop()
         }
     }
@@ -3779,7 +3916,18 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
             constraint.constant = drawerBtnHeight
         }
 
-        for button in [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton, copyErrorsButton, closeDrawerButton] {
+        let scalableButtons = [
+            speedLimitButton,
+            exportLogsButton,
+            retryFailedButton,
+            pauseAllButton,
+            stopAllButton,
+            clearFailedButton,
+            clearButton,
+            copyErrorsButton,
+            closeDrawerButton,
+        ]
+        for button in scalableButtons {
             button.invalidateIntrinsicContentSize()
         }
         speedLimitPopoverPresenter.activeController?.applyTextScale()
@@ -3820,11 +3968,20 @@ public final class TaskListWindowController: GotooAccessibleWindowController, NS
         retryFailedButton.applyTheme()
         pauseAllButton.applyTheme()
         stopAllButton.applyTheme()
+        clearFailedButton.applyTheme()
         clearButton.applyTheme()
         applyTextScale()
     }
 
     @objc private func clear() { queue.clearFinished() }
+
+    @objc private func clearFailedClicked() {
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.queue.confirmAndClearFailed(in: hostWindow)
+        }
+    }
 
     private func updateSpeedLimitControls() {
         let upload = queue.uploadBandwidthLimitKBps
@@ -4270,7 +4427,7 @@ private final class FooterButtonWrapContainerView: NSView {
         var currentRow: [(button: GotooPillButton, width: CGFloat, height: CGFloat)] = []
         var currentRowWidth: CGFloat = 0
 
-        for button in buttons {
+        for button in buttons where !button.isHidden {
             let intrinsic = button.intrinsicContentSize
             let buttonWidth = min(maxRowWidth, max(DesignTokens.minPointerTarget, ceil(intrinsic.width)))
             let buttonHeight = max(minButtonHeight, ceil(intrinsic.height))

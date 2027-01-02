@@ -193,7 +193,7 @@ struct TransferQueueTests {
 
     // MARK: - 3. Retry Retained TransferDescriptor & Payload Release
 
-    @Test("TaskQueue retries failed tasks via TransferDescriptor and releases payloads on clearFinished")
+    @Test("TaskQueue retries failed tasks via TransferDescriptor, preserves failed tasks on clearFinished, and releases payloads on clearFailed")
     func retryFailedTaskAndReleasePayloads() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -228,7 +228,8 @@ struct TransferQueueTests {
         #expect(task.errorEntries.isEmpty)
         #expect(task.transferDescriptor == nil)
 
-        // Verify clearFinished releases descriptor & error payloads on failed tasks
+        // Verify clearFinished preserves failed tasks and their payloads while removing finished tasks,
+        // and clearFailed removes failed tasks and releases descriptor & error payloads.
         let failingTask = queue.enqueueCustom(kind: .download, title: "Always Fails", destination: dir) {
             .failure(FileOpError(message: "权限不足"))
         }
@@ -240,6 +241,12 @@ struct TransferQueueTests {
         #expect(!failingTask.errorEntries.isEmpty)
 
         queue.clearFinished()
+        #expect(queue.tasks.map(\.id) == [failingTask.id])
+        #expect(failingTask.transferDescriptor != nil)
+        #expect(!failingTask.errorEntries.isEmpty)
+
+        let clearedFailed = queue.clearFailed()
+        #expect(clearedFailed == 1)
         #expect(queue.tasks.isEmpty)
         #expect(failingTask.transferDescriptor == nil)
         #expect(failingTask.errorEntries.isEmpty)
@@ -335,7 +342,11 @@ struct TransferQueueTests {
 
         let q = TaskQueue.shared
         q.clearFinished()
-        defer { q.clearFinished() }
+        q.clearFailed()
+        defer {
+            q.clearFinished()
+            q.clearFailed()
+        }
 
         let failedTask = q.enqueueCustom(kind: .copy, title: "Multi Fail", destination: dir) {
             .failure(FileOpError(message: "a.txt：权限不足\nb.txt：磁盘已满"))
@@ -373,7 +384,11 @@ struct TransferQueueTests {
 
         let q = TaskQueue.shared
         q.clearFinished()
-        defer { q.clearFinished() }
+        q.clearFailed()
+        defer {
+            q.clearFinished()
+            q.clearFailed()
+        }
 
         let failedTask = q.enqueueCustom(kind: .download, title: "Broken Download", destination: dir) {
             .failure(FileOpError(message: "连接重置"))
@@ -861,10 +876,12 @@ struct TransferQueueTests {
         q.autoRetryMaxAttempts = 0
         q.cancelAll()
         q.clearFinished()
+        q.clearFailed()
         defer {
             q.autoRetryMaxAttempts = prevMaxAttempts
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         let attempts = AtomicInt(0)
@@ -918,9 +935,11 @@ struct TransferQueueTests {
         let q = TaskQueue.shared
         q.cancelAll()
         q.clearFinished()
+        q.clearFailed()
         defer {
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         let ctrl = TaskListWindowController()
@@ -973,6 +992,7 @@ struct TransferQueueTests {
         let q = TaskQueue.shared
         q.cancelAll()
         q.clearFinished()
+        q.clearFailed()
 
         #expect(TaskQueue.Kind.copy.rawValue == "复制")
         #expect(TaskQueue.Kind.move.rawValue == "移动")
@@ -1093,10 +1113,12 @@ struct TransferQueueTests {
         q.autoRetryMaxAttempts = 0
         q.cancelAll()
         q.clearFinished()
+        q.clearFailed()
         defer {
             q.autoRetryMaxAttempts = prevMaxAttempts
             q.cancelAll()
             q.clearFinished()
+            q.clearFailed()
         }
 
         let failedTask = q.enqueueCustom(kind: .upload, title: "Failed Upload", destination: dir) {
@@ -1628,5 +1650,268 @@ struct TransferQueueTests {
         #expect(firedActions == [.quitApp])
         #expect(q.completionAction == .none)
         #expect(ctrl.selectedCompletionActionForTesting == .none)
+    }
+
+    @Test("clearFinished preserves failed tasks and pending auto-retries while clearFailed removes and cleans them up")
+    func splitClearSemanticsPreserveFailedTasksAndPendingAutoRetries() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let queue = TaskQueue()
+        queue.autoRetryMaxAttempts = 2
+        queue.autoRetryBaseDelaySeconds = 15
+        defer {
+            queue.cancelAll()
+            queue.clearFinished()
+            queue.clearFailed()
+        }
+
+        let finishedTask = queue.enqueueCustom(kind: .copy, title: "Done Copy", destination: dir) {
+            .success(())
+        }
+        try await waitUntil {
+            if case .finished = finishedTask.state { return true }
+            return false
+        }
+
+        queue.maxConcurrent = 0
+        let cancelledTask = queue.enqueueCustom(kind: .copy, title: "Cancelled Copy", destination: dir) {
+            .success(())
+        }
+        queue.cancel(cancelledTask)
+
+        queue.maxConcurrent = 2
+        let failedTask = queue.enqueueCustom(kind: .upload, title: "Transient Upload", destination: dir) {
+            .failure(FileOpError(message: "Connection reset by peer"))
+        }
+        try await waitUntil {
+            if case .failed = failedTask.state, failedTask.isPendingAutoRetry { return true }
+            return false
+        }
+
+        let countsBefore = queue.statusCountsSnapshot()
+        #expect(countsBefore.finished == 1)
+        #expect(countsBefore.cancelled == 1)
+        #expect(countsBefore.clearableFinished == 2)
+        #expect(countsBefore.failed == 1)
+
+        queue.clearFinished()
+        #expect(queue.tasks.map(\.id) == [failedTask.id])
+        #expect(failedTask.isPendingAutoRetry == true)
+        #expect(!failedTask.errorEntries.isEmpty)
+        #expect(failedTask.transferDescriptor != nil)
+
+        let countsAfterClearFinished = queue.statusCountsSnapshot()
+        #expect(countsAfterClearFinished.finished == 0)
+        #expect(countsAfterClearFinished.cancelled == 0)
+        #expect(countsAfterClearFinished.clearableFinished == 0)
+        #expect(countsAfterClearFinished.failed == 1)
+
+        let removedFailed = queue.clearFailed()
+        #expect(removedFailed == 1)
+        #expect(queue.tasks.isEmpty)
+        #expect(failedTask.isPendingAutoRetry == false)
+        #expect(failedTask.errorEntries.isEmpty)
+        #expect(failedTask.transferDescriptor == nil)
+    }
+
+    @Test("TaskListWindowController enables clearButton only for finished or cancelled tasks and confirms Clear Failed")
+    func taskListWindowClearFinishedButtonStateAndClearFailedConfirmation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxConcurrent = q.maxConcurrent
+        let prevAutoRetry = q.autoRetryMaxAttempts
+        let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
+        q.cancelAll()
+        q.clearFinished()
+        q.clearFailed()
+        q.autoRetryMaxAttempts = 0
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
+            q.maxConcurrent = prevMaxConcurrent
+            q.autoRetryMaxAttempts = prevAutoRetry
+            q.cancelAll()
+            q.clearFinished()
+            q.clearFailed()
+        }
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        ctrl.refresh()
+
+        // Empty queue: Clear Finished disabled, Clear Failed hidden.
+        #expect(ctrl.isClearFinishedEnabledForTesting == false)
+        #expect(ctrl.isClearFailedVisibleForTesting == false)
+
+        // Waiting and paused tasks: Clear Finished remains disabled.
+        q.maxConcurrent = 0
+        let waitingTask = q.enqueueCustom(kind: .copy, title: "Waiting Task", destination: dir) { .success(()) }
+        ctrl.refresh()
+        #expect(ctrl.isClearFinishedEnabledForTesting == false)
+        #expect(ctrl.isClearFailedVisibleForTesting == false)
+
+        q.pause(waitingTask)
+        ctrl.refresh()
+        #expect(ctrl.isClearFinishedEnabledForTesting == false)
+
+        // Cancel waiting task -> Clear Finished becomes enabled.
+        q.cancel(waitingTask)
+        ctrl.refresh()
+        #expect(ctrl.isClearFinishedEnabledForTesting == true)
+
+        // Add a failed task -> Clear Failed becomes visible and enabled.
+        q.maxConcurrent = 2
+        let failedTask = q.enqueueCustom(kind: .download, title: "Failed Task", destination: dir) {
+            .failure(FileOpError(message: "Permission denied"))
+        }
+        try await waitUntil {
+            if case .failed = failedTask.state { return true }
+            return false
+        }
+        ctrl.refresh()
+        #expect(ctrl.isClearFinishedEnabledForTesting == true)
+        #expect(ctrl.isClearFailedVisibleForTesting == true)
+        #expect(ctrl.isClearFailedEnabledForTesting == true)
+
+        // Clear Finished removes cancelled task, keeps failed task, and disables Clear Finished.
+        ctrl.triggerClearFinishedForTesting()
+        ctrl.refresh()
+        #expect(q.tasks.map(\.id) == [failedTask.id])
+        #expect(ctrl.isClearFinishedEnabledForTesting == false)
+        #expect(ctrl.isClearFailedVisibleForTesting == true)
+
+        // Rejecting Clear Failed confirmation keeps failed task and its payloads.
+        var confirmCalls = 0
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return false
+        }
+        ctrl.triggerClearFailedForTesting()
+        try await waitUntil { confirmCalls == 1 }
+        ctrl.refresh()
+        #expect(q.tasks.map(\.id) == [failedTask.id])
+        #expect(failedTask.transferDescriptor != nil)
+        #expect(ctrl.isClearFailedVisibleForTesting == true)
+
+        // Accepting Clear Failed confirmation removes failed task, releases payloads, and hides Clear Failed.
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return true
+        }
+        ctrl.triggerClearFailedForTesting()
+        try await waitUntil { q.tasks.isEmpty }
+        ctrl.refresh()
+        #expect(confirmCalls == 2)
+        #expect(failedTask.transferDescriptor == nil)
+        #expect(failedTask.errorEntries.isEmpty)
+        #expect(ctrl.isClearFailedVisibleForTesting == false)
+        #expect(ctrl.isClearFinishedEnabledForTesting == false)
+    }
+
+    @Test("StatusBarView hover menu pauses waiting tasks on click and splits Clear Completed vs Clear Failed")
+    func statusBarHoverMenuPausesWaitingTaskAndSplitsClearActions() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxConcurrent = q.maxConcurrent
+        let prevAutoRetry = q.autoRetryMaxAttempts
+        let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
+        q.cancelAll()
+        q.clearFinished()
+        q.clearFailed()
+        q.autoRetryMaxAttempts = 0
+        q.maxConcurrent = 0
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
+            q.maxConcurrent = prevMaxConcurrent
+            q.autoRetryMaxAttempts = prevAutoRetry
+            q.cancelAll()
+            q.clearFinished()
+            q.clearFailed()
+        }
+
+        let waitingTask = q.enqueueCustom(kind: .copy, title: "Queued Copy", destination: dir) { .success(()) }
+        #expect(waitingTask.state == .waiting)
+
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 960, height: 28))
+        bar.hoverMenusEnabled = true
+        bar.hoverCoordinator.bypassAppActiveCheckForTesting = true
+        bar.update(pane: nil, statusText: "Ready", activeTasks: q.activeCount, totalTasks: q.tasks.count)
+        bar.simulateTaskHoverForTesting(true, immediate: true)
+        defer { bar.dismissHoverMenus() }
+
+        let initialItems = bar.hoverMenuItemsForTesting()
+        let waitingItem = try #require(initialItems.first { $0.id == "task-active-\(waitingTask.id.uuidString)" })
+        let expectedSubtitle = String(
+            format: GotooL10n.text("statusBar.tasks.subtitle.clickPause", defaultValue: "%@ · Click to pause"),
+            waitingTask.stateText
+        )
+        #expect(waitingItem.subtitle == expectedSubtitle)
+        #expect(!initialItems.contains { $0.id == "task-clear-finished" })
+        #expect(!initialItems.contains { $0.id == "task-clear-failed" })
+
+        // Clicking a waiting task pauses it instead of cancelling it.
+        waitingItem.action()
+        #expect(waitingTask.state == .paused)
+
+        // Add a failed task while no finished/cancelled tasks exist -> only Clear Failed Tasks appears.
+        let failedTask = q.enqueueCustom(kind: .upload, title: "Broken Upload", destination: dir) {
+            .failure(FileOpError(message: "Disk full"))
+        }
+        q.maxConcurrent = 1
+        try await waitUntil {
+            if case .failed = failedTask.state { return true }
+            return false
+        }
+
+        bar.simulateTaskHoverForTesting(true, immediate: true)
+        let failedOnlyItems = bar.hoverMenuItemsForTesting()
+        #expect(!failedOnlyItems.contains { $0.id == "task-clear-finished" })
+        let clearFailedItem = try #require(failedOnlyItems.first { $0.id == "task-clear-failed" })
+        #expect(clearFailedItem.isDestructive == true)
+
+        // Add a finished task -> both Clear Completed Tasks and Clear Failed Tasks appear.
+        let finishedTask = q.enqueueCustom(kind: .copy, title: "Completed Copy", destination: dir) { .success(()) }
+        try await waitUntil {
+            if case .finished = finishedTask.state { return true }
+            return false
+        }
+
+        bar.simulateTaskHoverForTesting(true, immediate: true)
+        let mixedItems = bar.hoverMenuItemsForTesting()
+        let clearFinishedItem = try #require(mixedItems.first { $0.id == "task-clear-finished" })
+        #expect(mixedItems.contains { $0.id == "task-clear-failed" })
+
+        // Clear Completed Tasks removes only the finished task, keeping paused and failed tasks intact.
+        clearFinishedItem.action()
+        #expect(q.tasks.contains { $0.id == waitingTask.id })
+        #expect(q.tasks.contains { $0.id == failedTask.id })
+        #expect(!q.tasks.contains { $0.id == finishedTask.id })
+
+        // Clear Failed Tasks respects confirmation dialog.
+        var confirmCalls = 0
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return false
+        }
+        bar.simulateTaskHoverForTesting(true, immediate: true)
+        let clearFailedBeforeCancel = try #require(bar.hoverMenuItemsForTesting().first { $0.id == "task-clear-failed" })
+        clearFailedBeforeCancel.action()
+        try await waitUntil { confirmCalls == 1 }
+        #expect(q.tasks.contains { $0.id == failedTask.id })
+
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            confirmCalls += 1
+            return true
+        }
+        bar.simulateTaskHoverForTesting(true, immediate: true)
+        let clearFailedBeforeConfirm = try #require(bar.hoverMenuItemsForTesting().first { $0.id == "task-clear-failed" })
+        clearFailedBeforeConfirm.action()
+        try await waitUntil { !q.tasks.contains { $0.id == failedTask.id } }
+        #expect(confirmCalls == 2)
+        #expect(q.tasks.map(\.id) == [waitingTask.id])
     }
 }
