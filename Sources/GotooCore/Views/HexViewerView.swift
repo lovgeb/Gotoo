@@ -49,11 +49,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     public private(set) var searchMode: HexInspectionService.SearchMode = .hex
     public private(set) var lastStatusMessage: String = ""
 
-    public var cachedPageCountForTesting: Int { pageCache.cachedPageCount }
-    public var cachedByteCountForTesting: Int { pageCache.cachedByteCount }
-    public var rowCountForTesting: Int { totalRowCount }
     public var tableViewForTesting: NSTableView { tableView }
-    public var toolbarVisibleForTesting: Bool { !toolbarContainer.isHidden }
     public var hasHorizontalScrollerForTesting: Bool { scrollView.hasHorizontalScroller }
     internal var pageCacheForTesting: HexPageCache { pageCache }
     internal var pasteboardWriterForTesting: ((String) -> Void)?

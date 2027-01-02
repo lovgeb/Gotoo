@@ -1948,10 +1948,6 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         testIntegrityClicked()
     }
 
-    internal func waitForTestForTesting() async {
-        await testTask?.value
-    }
-
     internal func triggerExtractAllHereForTesting() {
         extractAllHere()
     }
