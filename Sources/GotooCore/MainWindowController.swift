@@ -22457,16 +22457,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func showMatchSelect(initialMode: MatchSelectMode = .replace) {
         let entries = state.activePane?.entries ?? []
-        let ctrl = MatchSelectWindowController(initialMode: initialMode, entries: entries)
+        let currentSelection = state.activePane?.selection ?? []
+        let ctrl = MatchSelectWindowController(
+            initialMode: initialMode,
+            entries: entries,
+            currentSelection: currentSelection
+        )
         ctrl.onApplySelection = { [weak self] query, mode in
-            guard let self, let pane = self.state.activePane, !query.isEmpty else { return }
+            guard let self, let pane = self.state.activePane, !query.isEmpty, !query.hasRegexErrors else { return }
             let matchNow = Date()
             let matched = MatchSelectWindowController.matchedURLs(for: query, in: pane.entries, now: matchNow)
-            let updated = MatchSelectMode.applySelection(
+            let delta = MatchSelectMode.evaluateSelection(
                 mode: mode,
                 currentSelection: pane.selection,
                 matched: matched
             )
+            let updated = delta.updatedSelection
             self.state.updatePane(id: pane.id) { $0.selection = updated }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs(updated)
             self.syncStatusBarOnly()
@@ -22478,7 +22484,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         "fileTools.matchSelect.status.replaceFormat",
                         defaultValue: "Selected %lld matching items"
                     ),
-                    Int64(matched.count)
+                    Int64(updated.count)
                 )
             case .add:
                 statusMessage = String(
@@ -22486,7 +22492,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         "fileTools.matchSelect.status.addFormat",
                         defaultValue: "Added %lld matching items (%lld selected)"
                     ),
-                    Int64(matched.count),
+                    Int64(delta.addedCount),
                     Int64(updated.count)
                 )
             case .deselect:
@@ -22495,7 +22501,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         "fileTools.matchSelect.status.deselectFormat",
                         defaultValue: "Deselected %lld matching items (%lld remaining)"
                     ),
-                    Int64(matched.count),
+                    Int64(delta.removedCount),
                     Int64(updated.count)
                 )
             }
