@@ -783,14 +783,16 @@ public enum CloudOAuthHelper {
         mimeType: String? = nil,
         cacheManager: CloudCacheManager?
     ) -> FileEntry {
-        let isMaterialized = !isDirectory
+        let isMaterialized =
+            !isDirectory
             && (cacheManager?.isMaterialized(accountID: accountID, remoteID: remoteID, filename: name) ?? false)
         let localizedKind: String
         if isDirectory {
             localizedKind = GotooL10n.text("common.folder", defaultValue: "Folder")
         } else {
             let ext = (name as NSString).pathExtension
-            localizedKind = UTType(filenameExtension: ext)?.localizedDescription
+            localizedKind =
+                UTType(filenameExtension: ext)?.localizedDescription
                 ?? GotooL10n.text("common.file", defaultValue: "File")
         }
         return FileEntry(
