@@ -1520,6 +1520,8 @@ struct GotooTests {
         #expect(!FileService.isValidItemName(".."))
         #expect(!FileService.isValidItemName("."))
         #expect(!FileService.isValidItemName("a/b.txt"))
+        #expect(!FileService.isValidItemName("a:b.txt"))
+        #expect(!FileService.isValidItemName(":"))
         #expect(!FileService.isValidItemName(""))
 
         let dir = try makeTempDir()

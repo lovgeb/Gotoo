@@ -28929,6 +28929,22 @@
         }
       }
     },
+    "fileOp.error.invalidNameCharacters": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item names cannot contain \"/\" or \":\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称不能包含“/”或“:”"
+          }
+        }
+      }
+    },
     "fileOp.error.invalidTargetName": {
       "localizations": {
         "en": {
@@ -96823,6 +96839,230 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前名称：%@"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extension.keep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep .%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留 .%@"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extension.use": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use .%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 .%@"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionAdd.keep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Don't Add"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不添加"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionAdd.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Are you sure you want to add the extension \".%@\" to the end of the name? Adding an extension may change how this item opens."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要在名称末尾添加扩展名“.%@”吗？添加扩展名可能会改变此项目的打开方式。"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionAdd.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Extension?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要添加文件扩展名吗？"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionChange.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Are you sure you want to change the extension from \".%@\" to \".%@\"? Changing the extension may make the file open in a different app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要将扩展名从“.%@”更改为“.%@”吗？更改扩展名可能会导致此文件改用其他应用打开。"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionChange.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change Extension?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要更改文件扩展名吗？"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionRemove.confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionRemove.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Are you sure you want to remove the extension \".%@\"? Removing the extension may prevent the file from opening in its default app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要移除扩展名“.%@”吗？移除扩展名可能会导致此文件无法使用默认应用打开。"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.extensionRemove.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Extension?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要移除文件扩展名吗？"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.leadingDot.keep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Visible"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保持可见"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.leadingDot.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Names starting with a dot (\".\") are hidden by default on macOS. Are you sure you want to rename this item to \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 macOS 中，以“.”开头的名称默认会被隐藏。确定要将此项目重命名为“%@”吗？"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.leadingDot.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Item with Leading Dot?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要以“.”开头并隐藏此项目吗？"
+          }
+        }
+      }
+    },
+    "workspace.rename.guard.leadingDot.use": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use \".\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用“.”"
           }
         }
       }
