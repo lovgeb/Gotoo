@@ -1158,7 +1158,10 @@ public final class FileIconGridItem: NSCollectionViewItem {
         titleLabel.font = scale.chromeTabRegularFont
         titleLabel.textColor = theme.inkPrimary
         subLabel.font = scale.microMonoFont
-        subLabel.stringValue = entry.isDirectory ? "文件夹" : entry.formattedSize
+        subLabel.stringValue =
+            entry.isDirectory
+            ? GotooL10n.text("common.folder", defaultValue: "Folder")
+            : entry.formattedSize
         subLabel.textColor = theme.inkTertiary
         setCutState(isCut, entry: entry)
         updateSelected(selected, entry: entry)

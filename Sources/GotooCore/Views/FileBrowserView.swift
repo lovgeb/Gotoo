@@ -115,7 +115,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private let quickFilterBar = BackgroundView(frame: .zero)
-    private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
+    private let quickFilterIcon = GotooCenteredSymbolView(
+        symbol: "line.3.horizontal.decrease.circle",
+        pointSize: 13,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("browser.quickFilter.iconA11y", defaultValue: "Filter")
+    )
     private let quickFilterField = GotooFocusAwareTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
@@ -135,9 +140,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         case .localDirectory, .localFlatView, .archiveDirectory, .archiveSearch:
             return ""
         case .cloudDirectory, .cloudSearch:
-            return "重新授权"
+            return GotooL10n.text("browser.remote.reauthorize", defaultValue: "Reauthorize")
         case .webdav, .sftp, .ftp, .s3, .remoteSearch:
-            return "重新连接"
+            return GotooL10n.text("browser.remote.reconnect", defaultValue: "Reconnect")
         }
     }
 
@@ -211,7 +216,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
         quickFilterField.font = DesignTokens.fontSmall(12)
         quickFilterField.cell?.lineBreakMode = .byTruncatingTail
-        quickFilterField.placeholderString = "快速筛选当前目录 (Esc 清除)…"
+        quickFilterField.placeholderString = GotooL10n.text(
+            "browser.quickFilter.placeholder",
+            defaultValue: "Quick filter current folder (Esc to clear)…"
+        )
         quickFilterField.delegate = self
         quickFilterField.onFocusChanged = { [weak self] focused in
             guard let self else { return }
@@ -231,13 +239,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             "xmark.circle.fill",
             pointSize: 12,
             weight: .medium,
-            accessibilityDescription: "关闭筛选"
+            accessibilityDescription: GotooL10n.text("browser.quickFilter.closeA11y", defaultValue: "Close Filter")
         ) {
             closeImg.isTemplate = true
             quickFilterCloseBtn.image = closeImg
         }
-        quickFilterCloseBtn.toolTip = "关闭筛选 (Esc)"
-        quickFilterCloseBtn.setAccessibilityLabel("关闭筛选")
+        quickFilterCloseBtn.toolTip = GotooL10n.text("browser.quickFilter.closeTooltip", defaultValue: "Close Filter (Esc)")
+        quickFilterCloseBtn.setAccessibilityLabel(GotooL10n.text("browser.quickFilter.closeA11y", defaultValue: "Close Filter"))
         quickFilterCloseBtn.target = self
         quickFilterCloseBtn.action = #selector(closeQuickFilter)
 
@@ -863,14 +871,27 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             emptyHint = nil
         } else {
             displayed = unfilteredEntries.filter { $0.name.localizedCaseInsensitiveContains(q) }
-            emptyHint = "没有匹配「\(q)」的项目"
+            emptyHint = String(
+                format: GotooL10n.text("browser.quickFilter.noMatchFormat", defaultValue: "No items matching \"%@\""),
+                q
+            )
         }
-        let countText = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
+        let countText =
+            q.isEmpty
+            ? String(
+                format: GotooL10n.text("browser.quickFilter.totalCountFormat", defaultValue: "%lld items"),
+                Int64(unfilteredEntries.count)
+            )
+            : "\(displayed.count)/\(unfilteredEntries.count)"
         if isQuickFilterOpen && !q.isEmpty {
             let announcementText =
                 displayed.isEmpty
-                ? (emptyHint ?? "没有匹配的项目")
-                : "已筛选 \(displayed.count) / \(unfilteredEntries.count) 项"
+                ? (emptyHint ?? GotooL10n.text("browser.quickFilter.noMatch", defaultValue: "No matching items"))
+                : String(
+                    format: GotooL10n.text("browser.quickFilter.filteredCountFormat", defaultValue: "Filtered %lld / %lld items"),
+                    Int64(displayed.count),
+                    Int64(unfilteredEntries.count)
+                )
             quickFilterCount.setAccessibleStatus(
                 countText,
                 priority: .low,
@@ -1270,7 +1291,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterIcon.tintColor = theme.accent
         quickFilterField.textColor = theme.inkPrimary
         quickFilterField.placeholderAttributedString = NSAttributedString(
-            string: "快速筛选当前目录 (Esc 清除)…",
+            string: GotooL10n.text("browser.quickFilter.placeholder", defaultValue: "Quick filter current folder (Esc to clear)…"),
             attributes: [
                 .font: DesignTokens.typography(for: typographyTier).controlFont,
                 .foregroundColor: theme.inkTertiary,

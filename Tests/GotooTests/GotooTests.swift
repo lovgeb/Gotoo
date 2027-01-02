@@ -4528,7 +4528,7 @@ struct GotooTests {
         // 3. 工作区按钮悬停文案简洁单行
         let wsBtn = WorkspaceSwitcherButton(frame: NSRect(x: 0, y: 0, width: 90, height: 26))
         wsBtn.configure(title: "1/4", iconName: "square.stack.3d.up", isNamedWorkspace: true, isModified: false, changeHint: nil)
-        #expect(wsBtn.toolTip == "1/4 · 已同步")
+        #expect(wsBtn.toolTip == "1/4 · \(GotooL10n.text("workspace.switcher.status.synced", defaultValue: "Synced"))")
         #expect(wsBtn.toolTip?.contains("\n") == false)
     }
 
@@ -7675,9 +7675,12 @@ struct GotooTests {
         headerBar.layoutSubtreeIfNeeded()
         #expect(headerBar.isAccessibilityElement())
         #expect(headerBar.accessibilityRole() == .group)
-        #expect(headerBar.accessibilityLabel() == "窗格状态栏")
+        #expect(headerBar.accessibilityLabel() == GotooL10n.text("paneHeader.a11y.statusBar", defaultValue: "Pane Status Bar"))
         #expect(headerBar.visibleStatsTextForTesting == "3 项")
-        #expect(headerBar.aiOrganizeButtonForTesting.accessibilityLabel()?.contains("AI 整理") == true)
+        #expect(
+            headerBar.aiOrganizeButtonForTesting.accessibilityLabel()?
+                .contains(GotooL10n.text("paneHeader.aiOrganize.title", defaultValue: "AI Organize")) == true
+        )
 
         let statusPathBar = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 360, height: 22))
         statusPathBar.configure(
@@ -10649,7 +10652,7 @@ struct GotooTests {
         #expect(win.firstResponder === wsBtn)
         #expect(ctrl.isVisible == true)
         #expect(ctrl.currentTrigger == .focus)
-        #expect(ctrl.currentDisplayedText == "1/4 · 已同步")
+        #expect(ctrl.currentDisplayedText == "1/4 · \(GotooL10n.text("workspace.switcher.status.synced", defaultValue: "Synced"))")
 
         // 5. GotooSegmentedPill focus + Left/Right arrow updates active segment tooltip instead of dismissing
         #expect(seg.becomeFirstResponder() == true)
@@ -10713,13 +10716,17 @@ struct GotooTests {
         #expect(ctrl.isVisible == true)
         #expect(ctrl.currentTrigger == .focus)
         #expect(tabBar.focusedActionTarget == .closeTab(0))
-        #expect(ctrl.currentDisplayedText?.hasPrefix("关闭标签页") == true)
+        #expect(
+            ctrl.currentDisplayedText?.hasPrefix(GotooL10n.text("tabBar.closeTab", defaultValue: "Close Tab")) == true
+        )
 
         tabBar.keyDown(with: rightArrow)
         tabBar.keyDown(with: rightArrow)
         #expect(tabBar.focusedActionTarget == .newTab)
         #expect(ctrl.isVisible == true)
-        #expect(ctrl.currentDisplayedText?.hasPrefix("新建标签页") == true)
+        #expect(
+            ctrl.currentDisplayedText?.hasPrefix(GotooL10n.text("tabBar.newTab", defaultValue: "New Tab")) == true
+        )
 
         #expect(win.makeFirstResponder(nil) == true)
         #expect(ctrl.isVisible == false)

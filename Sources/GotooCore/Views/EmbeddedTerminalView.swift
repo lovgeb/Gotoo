@@ -172,9 +172,16 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     public static func focusExitHelpText(for shortcutDisplay: String) -> String {
         let trimmed = shortcutDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            return "使用切换活动窗格快捷键将焦点移回活动文件窗格（保持终端打开）"
+            return GotooL10n.text(
+                "terminal.focusExit.helpNoShortcut",
+                defaultValue: "Use the Switch Active Pane shortcut to return focus to the active file pane (keeps terminal open)"
+            )
         }
-        return "按 \(trimmed) 将焦点移回活动文件窗格（保持终端打开）"
+        return GotooL10n.format(
+            "terminal.focusExit.helpWithShortcut",
+            defaultValue: "Press %@ to return focus to the active file pane (keeps terminal open)",
+            trimmed
+        )
     }
 
     public override func accessibilityHelp() -> String? {
@@ -1189,45 +1196,81 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        let copyItem = NSMenuItem(title: "拷贝", action: #selector(copy(_:)), keyEquivalent: "c")
+        let copyItem = NSMenuItem(
+            title: GotooL10n.text("common.copy", defaultValue: "Copy"),
+            action: #selector(copy(_:)),
+            keyEquivalent: "c"
+        )
         copyItem.target = self
         menu.addItem(copyItem)
 
-        let pasteItem = NSMenuItem(title: "粘贴", action: #selector(paste(_:)), keyEquivalent: "v")
+        let pasteItem = NSMenuItem(
+            title: GotooL10n.text("common.paste", defaultValue: "Paste"),
+            action: #selector(paste(_:)),
+            keyEquivalent: "v"
+        )
         pasteItem.target = self
         menu.addItem(pasteItem)
 
-        let selAllItem = NSMenuItem(title: "全选", action: #selector(selectAll(_:)), keyEquivalent: "a")
+        let selAllItem = NSMenuItem(
+            title: GotooL10n.text("common.selectAll", defaultValue: "Select All"),
+            action: #selector(selectAll(_:)),
+            keyEquivalent: "a"
+        )
         selAllItem.target = self
         menu.addItem(selAllItem)
 
         menu.addItem(.separator())
-        let histItem = NSMenuItem(title: "搜索命令历史…", action: #selector(menuSearchHistory), keyEquivalent: "r")
+        let histItem = NSMenuItem(
+            title: GotooL10n.text("terminal.menu.searchHistory", defaultValue: "Search Command History…"),
+            action: #selector(menuSearchHistory),
+            keyEquivalent: "r"
+        )
         histItem.keyEquivalentModifierMask = [.control]
         histItem.target = self
         menu.addItem(histItem)
 
-        let clearItem = NSMenuItem(title: "清屏", action: #selector(menuClearTerminal), keyEquivalent: "k")
+        let clearItem = NSMenuItem(
+            title: GotooL10n.text("terminal.menu.clearScreen", defaultValue: "Clear Screen"),
+            action: #selector(menuClearTerminal),
+            keyEquivalent: "k"
+        )
         clearItem.target = self
         menu.addItem(clearItem)
 
         menu.addItem(.separator())
-        let newTabItem = NSMenuItem(title: "新建终端标签", action: #selector(menuNewTab), keyEquivalent: "")
+        let newTabItem = NSMenuItem(
+            title: GotooL10n.text("terminal.menu.newTab", defaultValue: "New Terminal Tab"),
+            action: #selector(menuNewTab),
+            keyEquivalent: ""
+        )
         newTabItem.target = self
         newTabItem.applyShortcut(.newTerminalSession)
         menu.addItem(newTabItem)
 
-        let closeTabItem = NSMenuItem(title: "关闭终端标签", action: #selector(menuCloseTab), keyEquivalent: "")
+        let closeTabItem = NSMenuItem(
+            title: GotooL10n.text("terminal.menu.closeTab", defaultValue: "Close Terminal Tab"),
+            action: #selector(menuCloseTab),
+            keyEquivalent: ""
+        )
         closeTabItem.target = self
         closeTabItem.applyShortcut(.closeTerminalSession)
         menu.addItem(closeTabItem)
 
         menu.addItem(.separator())
-        let extItem = NSMenuItem(title: "在外部终端中打开", action: #selector(menuOpenExternal), keyEquivalent: "")
+        let extItem = NSMenuItem(
+            title: GotooL10n.text("terminal.menu.openExternal", defaultValue: "Open in External Terminal"),
+            action: #selector(menuOpenExternal),
+            keyEquivalent: ""
+        )
         extItem.target = self
         menu.addItem(extItem)
 
-        let restartItem = NSMenuItem(title: "重启终端会话", action: #selector(menuRestartSession), keyEquivalent: "")
+        let restartItem = NSMenuItem(
+            title: GotooL10n.text("terminal.menu.restartSession", defaultValue: "Restart Terminal Session"),
+            action: #selector(menuRestartSession),
+            keyEquivalent: ""
+        )
         restartItem.target = self
         menu.addItem(restartItem)
         return menu
@@ -1249,10 +1292,15 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                 Task { @MainActor [weak self] in
                     let confirmed = await WindowSheetCoordinator.confirm(
                         in: hostWindow,
-                        title: "确认粘贴多行文本",
-                        message: "当前终端未启用 Bracketed Paste 模式，粘贴包含 \(lineCount) 行的文本可能会立即逐行执行命令。是否继续粘贴？",
-                        confirmTitle: "继续粘贴",
-                        cancelTitle: "取消",
+                        title: GotooL10n.text("terminal.multilinePaste.title", defaultValue: "Confirm Multiline Paste"),
+                        message: GotooL10n.format(
+                            "terminal.multilinePaste.message",
+                            defaultValue:
+                                "Bracketed Paste mode is not active in this terminal. Pasting %lld lines may execute commands immediately line by line. Continue pasting?",
+                            lineCount
+                        ),
+                        confirmTitle: GotooL10n.text("terminal.multilinePaste.confirm", defaultValue: "Paste Anyway"),
+                        cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
                         style: .warning
                     )
                     guard confirmed, let self else { return }
@@ -1638,7 +1686,9 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     public override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
     public override func accessibilityLabel() -> String? {
         let trimmedTitle = buffer.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedTitle.isEmpty ? "内置终端" : "终端：\(trimmedTitle)"
+        return trimmedTitle.isEmpty
+            ? GotooL10n.text("terminal.title", defaultValue: "Embedded Terminal")
+            : GotooL10n.format("terminal.a11y.withTitle", defaultValue: "Terminal: %@", trimmedTitle)
     }
 
     private func visibleAccessibilityText() -> String {
@@ -1819,7 +1869,9 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             switch kind {
             case .local:
                 let name = currentDirectory.lastPathComponent
-                return name.isEmpty ? "当前目录" : name
+                return name.isEmpty
+                    ? GotooL10n.text("terminal.scope.currentFolder", defaultValue: "Current Folder")
+                    : name
             case .ssh(let spec, _):
                 return spec.displayTitle
             case .command(let title, _):
@@ -1864,15 +1916,43 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
     private let statusIconView = NSImageView(frame: .zero)
     private let statusStateLabel = NSTextField(labelWithString: "")
     private var currentStatusSymbolName: String = ""
-    private let folderLabel = NSTextField(labelWithString: "内置终端")
-    private let shellBadge = GotooPillButton(title: "zsh", symbol: "chevron.down", style: .neutral, tooltip: "切换或新建本地 / SSH / Tailscale 会话")
+    private let folderLabel = NSTextField(
+        labelWithString: GotooL10n.text("terminal.title", defaultValue: "Embedded Terminal")
+    )
+    private let shellBadge = GotooPillButton(
+        title: "zsh",
+        symbol: "chevron.down",
+        style: .neutral,
+        tooltip: GotooL10n.text(
+            "terminal.connector.tooltip",
+            defaultValue: "Switch or start a local / SSH / Tailscale session"
+        )
+    )
 
-    private let historyBtn = IconToolButton(symbol: "clock.arrow.circlepath", tooltip: "命令历史搜索 (⌃R)")
-    private let syncDirBtn = IconToolButton(symbol: "arrow.turn.down.right", tooltip: "同步目录")
-    private let sftpJumpBtn = IconToolButton(symbol: "folder.badge.gearshape", tooltip: "在文件窗格打开 SFTP 目录")
-    private let clearBtn = IconToolButton(symbol: "eraser", tooltip: "清屏 (⌘K)")
-    private let restartBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重启终端")
-    private let externalBtn = IconToolButton(symbol: "arrow.up.forward.app", tooltip: "外部终端打开")
+    private let historyBtn = IconToolButton(
+        symbol: "clock.arrow.circlepath",
+        tooltip: GotooL10n.text("terminal.header.historyTooltip", defaultValue: "Search Command History (⌃R)")
+    )
+    private let syncDirBtn = IconToolButton(
+        symbol: "arrow.turn.down.right",
+        tooltip: GotooL10n.text("terminal.header.syncDirTooltip", defaultValue: "Sync Directory")
+    )
+    private let sftpJumpBtn = IconToolButton(
+        symbol: "folder.badge.gearshape",
+        tooltip: GotooL10n.text("terminal.header.openSFTPTooltip", defaultValue: "Open SFTP Directory in File Pane")
+    )
+    private let clearBtn = IconToolButton(
+        symbol: "eraser",
+        tooltip: GotooL10n.text("terminal.header.clearTooltip", defaultValue: "Clear Screen (⌘K)")
+    )
+    private let restartBtn = IconToolButton(
+        symbol: "arrow.clockwise",
+        tooltip: GotooL10n.text("terminal.header.restartTooltip", defaultValue: "Restart Terminal")
+    )
+    private let externalBtn = IconToolButton(
+        symbol: "arrow.up.forward.app",
+        tooltip: GotooL10n.text("terminal.header.openExternalTooltip", defaultValue: "Open in External Terminal")
+    )
 
     private let tabBarView = TerminalSessionTabBarView(frame: .zero)
     private var tabBarHeightConstraint: NSLayoutConstraint?
@@ -1887,8 +1967,16 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
     public var focusExitHintText: String { exitHintLabel.stringValue }
 
     private let exitedBanner = BackgroundView(frame: .zero)
-    private let exitedLabel = NSTextField(labelWithString: "终端会话已结束 · 按回车或点击重启")
-    private let exitedRestartBtn = GotooPillButton(title: "重启会话", style: .accent)
+    private let exitedLabel = NSTextField(
+        labelWithString: GotooL10n.text(
+            "terminal.exited.defaultMessage",
+            defaultValue: "Terminal session ended · Press Return or click Restart"
+        )
+    )
+    private let exitedRestartBtn = GotooPillButton(
+        title: GotooL10n.text("terminal.exited.restartButton", defaultValue: "Restart Session"),
+        style: .accent
+    )
 
     private var sessions: [TerminalTabSession] = []
     private var activeSessionID: UUID?
@@ -1962,7 +2050,9 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                     let preview = cmd.count > 36 ? String(cmd.prefix(36)) + "…" : cmd
                     descriptions.append("\(session.title)（\(preview)）")
                 } else {
-                    descriptions.append("\(session.title)（运行中）")
+                    descriptions.append(
+                        GotooL10n.format("terminal.runningTask.running", defaultValue: "%@ (Running)", session.title)
+                    )
                 }
             case .ssh(let spec, _):
                 descriptions.append("SSH · \(spec.displayTitle)")
@@ -2047,7 +2137,9 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         statusIndicatorStack.addArrangedSubview(statusIconView)
         statusIndicatorStack.addArrangedSubview(statusStateLabel)
 
-        let folderCell = OpticallyCenteredTextFieldCell(textCell: "内置终端")
+        let folderCell = OpticallyCenteredTextFieldCell(
+            textCell: GotooL10n.text("terminal.title", defaultValue: "Embedded Terminal")
+        )
         folderCell.lineBreakMode = .byTruncatingMiddle
         folderLabel.cell = folderCell
         folderLabel.font = DesignTokens.fontMedium(12)
@@ -2352,19 +2444,32 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
     }
 
     public func refreshShortcutTooltips() {
-        clearBtn.toolTip = "清屏 (⌘K)"
-        historyBtn.toolTip = "命令历史搜索 (⌃R)"
-        restartBtn.toolTip = "重启终端"
-        externalBtn.toolTip = "外部终端打开"
+        clearBtn.toolTip = GotooL10n.text("terminal.header.clearTooltip", defaultValue: "Clear Screen (⌘K)")
+        historyBtn.toolTip = GotooL10n.text("terminal.header.historyTooltip", defaultValue: "Search Command History (⌃R)")
+        restartBtn.toolTip = GotooL10n.text("terminal.header.restartTooltip", defaultValue: "Restart Terminal")
+        externalBtn.toolTip = GotooL10n.text("terminal.header.openExternalTooltip", defaultValue: "Open in External Terminal")
         let newSC = AppState.shared.binding(for: .newTerminalSession).displayString
         let sshSC = AppState.shared.binding(for: .sshQuickConnect).displayString
         let hints = [
-            newSC.isEmpty ? nil : "新建 \(newSC)",
+            newSC.isEmpty ? nil : GotooL10n.format("terminal.connector.hintNew", defaultValue: "New %@", newSC),
             sshSC.isEmpty ? nil : "SSH \(sshSC)",
         ].compactMap { $0 }.joined(separator: " · ")
-        shellBadge.toolTip = hints.isEmpty ? "切换或新建本地 / SSH / Tailscale 会话" : "切换或新建会话 (\(hints))"
+        shellBadge.toolTip =
+            hints.isEmpty
+            ? GotooL10n.text("terminal.connector.tooltip", defaultValue: "Switch or start a local / SSH / Tailscale session")
+            : GotooL10n.format("terminal.connector.tooltipWithHints", defaultValue: "Switch or start session (%@)", hints)
         let cycleSC = AppState.shared.binding(for: .cyclePane).displayString
-        exitHintLabel.stringValue = cycleSC.isEmpty ? "使用切换活动窗格快捷键返回文件窗格" : "按 \(cycleSC) 返回文件窗格"
+        exitHintLabel.stringValue =
+            cycleSC.isEmpty
+            ? GotooL10n.text(
+                "terminal.focusExit.hintNoShortcut",
+                defaultValue: "Use the Switch Active Pane shortcut to return to the file pane"
+            )
+            : GotooL10n.format(
+                "terminal.focusExit.hintWithShortcut",
+                defaultValue: "Press %@ to return to the file pane",
+                cycleSC
+            )
         let exitHelp = TerminalCanvasView.focusExitHelpText(for: cycleSC)
         exitHintLabel.toolTip = exitHelp
         canvasView.setAccessibilityHelp(exitHelp)
@@ -2820,8 +2925,15 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         if tab.isExited {
             exitedLabel.stringValue =
                 tab.exitCode == 0
-                ? "终端会话已结束 · 按回车或点击重启"
-                : "终端已退出 (code \(tab.exitCode)) · 按回车或点击重启"
+                ? GotooL10n.text(
+                    "terminal.exited.defaultMessage",
+                    defaultValue: "Terminal session ended · Press Return or click Restart"
+                )
+                : GotooL10n.format(
+                    "terminal.exited.withCodeMessage",
+                    defaultValue: "Terminal exited (code %lld) · Press Return or click Restart",
+                    Int(tab.exitCode)
+                )
             exitedBanner.isHidden = false
         } else {
             exitedBanner.isHidden = true
@@ -2867,8 +2979,13 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 rows: session.buffer.rows
             )
         } catch {
-            let mapped = UserFacingErrorMapper.map(error, action: "启动终端")
-            let msg = Data("\r\n[Gotoo 终端] \(mapped.message)\r\n".utf8)
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("terminal.action.startTerminal", defaultValue: "Start Terminal")
+            )
+            let msg = Data(
+                GotooL10n.format("terminal.error.localPrefix", defaultValue: "\r\n[Gotoo Terminal] %@\r\n", mapped.message).utf8
+            )
             session.buffer.feed(msg)
             session.isExited = true
             if activeSession?.id == session.id {
@@ -2907,7 +3024,9 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         wirePTYHandlers(pty: pty, session: session, coalescer: coalescer)
         session.pty = pty
 
-        let banner = Data("[Gotoo SSH] 正在连接到 \(spec.displayTitle)…\r\n".utf8)
+        let banner = Data(
+            GotooL10n.format("terminal.ssh.connectingBanner", defaultValue: "[Gotoo SSH] Connecting to %@…\r\n", spec.displayTitle).utf8
+        )
         session.buffer.feed(banner)
         if activeSession?.id == session.id {
             canvasView.needsDisplay = true
@@ -2924,8 +3043,13 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             )
         } catch {
             started = false
-            let mapped = UserFacingErrorMapper.map(error, action: "启动远程连接")
-            let msg = Data("\r\n[Gotoo 远程终端] \(mapped.message)\r\n".utf8)
+            let mapped = UserFacingErrorMapper.map(
+                error,
+                action: GotooL10n.text("terminal.action.startRemote", defaultValue: "Start Remote Connection")
+            )
+            let msg = Data(
+                GotooL10n.format("terminal.error.remotePrefix", defaultValue: "\r\n[Gotoo Remote Terminal] %@\r\n", mapped.message).utf8
+            )
             session.buffer.feed(msg)
             session.isExited = true
             if activeSession?.id == session.id {
@@ -3050,8 +3174,15 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                     self.dismissCompletionPopup(restoreFocus: false)
                     self.exitedLabel.stringValue =
                         code == 0
-                        ? "终端会话已结束 · 按回车或点击重启"
-                        : "终端已退出 (code \(code)) · 按回车或点击重启"
+                        ? GotooL10n.text(
+                            "terminal.exited.defaultMessage",
+                            defaultValue: "Terminal session ended · Press Return or click Restart"
+                        )
+                        : GotooL10n.format(
+                            "terminal.exited.withCodeMessage",
+                            defaultValue: "Terminal exited (code %lld) · Press Return or click Restart",
+                            Int(code)
+                        )
                     self.exitedBanner.isHidden = false
                     self.refreshHeaderState()
                 }
@@ -3082,7 +3213,13 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             return
         }
         guard let cdCommand = TerminalService.safeChangeDirectoryCommand(for: directory.path, shellPath: shellPath) else {
-            AppState.shared.setStatus("目录路径包含控制字符，已跳过终端自动跟随（可点击同步按钮安全切换）", severity: .info)
+            AppState.shared.setStatus(
+                GotooL10n.text(
+                    "terminal.status.pathHasControlChars",
+                    defaultValue: "Directory path contains control characters; skipped auto-follow (click Sync to switch safely)"
+                ),
+                severity: .info
+            )
             return
         }
         pty.write(cdCommand)
@@ -3126,7 +3263,13 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 startLocalSession(session: active, in: dir, shell: sessionShellPath)
             }
         } else {
-            AppState.shared.setStatus("当前终端有前台任务运行，请结束后再同步目录", severity: .info)
+            AppState.shared.setStatus(
+                GotooL10n.text(
+                    "terminal.status.foregroundTaskRunning",
+                    defaultValue: "A foreground task is running in the terminal; wait for it to finish before syncing directory"
+                ),
+                severity: .info
+            )
         }
         focusTerminal()
     }
@@ -3237,15 +3380,25 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 shellBadge.title = active.badgeText
                 syncDirBtn.isHidden = false
                 sftpJumpBtn.isHidden = true
-                sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
+                sftpJumpBtn.toolTip = GotooL10n.text(
+                    "terminal.header.openSFTPTooltip",
+                    defaultValue: "Open SFTP Directory in File Pane"
+                )
             case .ssh(let spec, _):
                 folderLabel.stringValue = spec.displayTitle
                 if let remoteDir = active.remoteCurrentDirectory, !remoteDir.isEmpty {
                     folderLabel.toolTip = "\(spec.externalCommandLine) · \(remoteDir)"
-                    sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录 (\(remoteDir))"
+                    sftpJumpBtn.toolTip = GotooL10n.format(
+                        "terminal.header.openSFTPTooltipWithPath",
+                        defaultValue: "Open SFTP Directory in File Pane (%@)",
+                        remoteDir
+                    )
                 } else {
                     folderLabel.toolTip = spec.externalCommandLine
-                    sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
+                    sftpJumpBtn.toolTip = GotooL10n.text(
+                        "terminal.header.openSFTPTooltip",
+                        defaultValue: "Open SFTP Directory in File Pane"
+                    )
                 }
                 shellBadge.title = spec.badgeText
                 syncDirBtn.isHidden = true
@@ -3259,13 +3412,19 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             }
         } else {
             let displayDir = targetActiveDirectory
-            folderLabel.stringValue = displayDir?.lastPathComponent.isEmpty == false ? displayDir!.lastPathComponent : "内置终端"
+            folderLabel.stringValue =
+                displayDir?.lastPathComponent.isEmpty == false
+                ? displayDir!.lastPathComponent
+                : GotooL10n.text("terminal.title", defaultValue: "Embedded Terminal")
             folderLabel.toolTip = displayDir?.path
             shellBadge.title =
                 URL(fileURLWithPath: TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)).lastPathComponent
             syncDirBtn.isHidden = false
             sftpJumpBtn.isHidden = true
-            sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
+            sftpJumpBtn.toolTip = GotooL10n.text(
+                "terminal.header.openSFTPTooltip",
+                defaultValue: "Open SFTP Directory in File Pane"
+            )
         }
 
         let needsSync: Bool
@@ -3279,8 +3438,12 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         syncDirBtn.isToggledOn = needsSync
         syncDirBtn.toolTip =
             needsSync
-            ? "同步到 \(targetActiveDirectory?.lastPathComponent ?? "")"
-            : "已同步目录"
+            ? GotooL10n.format(
+                "terminal.header.syncToFolder",
+                defaultValue: "Sync to %@",
+                targetActiveDirectory?.lastPathComponent ?? ""
+            )
+            : GotooL10n.text("terminal.header.synced", defaultValue: "Directory Synced")
         shellBadge.needsDisplay = true
     }
 
@@ -3308,13 +3471,19 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             return item
         }
 
-        let newLocal = makeItem("新建本地终端标签", symbol: "terminal") { [weak self] in
+        let newLocal = makeItem(
+            GotooL10n.text("terminal.connector.newLocalTab", defaultValue: "New Local Terminal Tab"),
+            symbol: "terminal"
+        ) { [weak self] in
             self?.openNewLocalSession()
         }
         newLocal.applyShortcut(.newTerminalSession)
         menu.addItem(newLocal)
 
-        let quickSSH = makeItem("SSH 快速连接…", symbol: "bolt.shield") { [weak self] in
+        let quickSSH = makeItem(
+            GotooL10n.text("terminal.connector.sshQuickConnect", defaultValue: "SSH Quick Connect…"),
+            symbol: "bolt.shield"
+        ) { [weak self] in
             self?.onRequestQuickConnectSSH?()
         }
         quickSSH.applyShortcut(.sshQuickConnect)
@@ -3324,19 +3493,36 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         let tsStatus = AppState.shared.tailscaleStatus
         let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
         menu.addItem(.separator())
-        let tsHeader = NSMenuItem(title: "Tailscale 服务器", action: nil, keyEquivalent: "")
+        let tsHeader = NSMenuItem(
+            title: GotooL10n.text("terminal.connector.tailscaleServers", defaultValue: "Tailscale Servers"),
+            action: nil,
+            keyEquivalent: ""
+        )
         tsHeader.isEnabled = false
         menu.addItem(tsHeader)
 
         if tsStatus.state.isRunning {
             let remotePeers = tsStatus.peers.filter { !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0) }
             if remotePeers.isEmpty {
-                let emptyItem = NSMenuItem(title: "  暂无可用 Tailscale 设备", action: nil, keyEquivalent: "")
+                let emptyItem = NSMenuItem(
+                    title: "  "
+                        + GotooL10n.text(
+                            "terminal.connector.noTailscaleDevices",
+                            defaultValue: "No Tailscale devices available"
+                        ),
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 emptyItem.isEnabled = false
                 menu.addItem(emptyItem)
             } else {
                 for node in remotePeers.prefix(12) {
-                    let statusTag = node.isOnline ? (node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")) : "离线"
+                    let statusTag =
+                        node.isOnline
+                        ? (node.supportsTailscaleSSH
+                            ? "TS-SSH"
+                            : (node.ipv4 ?? GotooL10n.text("common.online", defaultValue: "Online")))
+                        : GotooL10n.text("common.offline", defaultValue: "Offline")
                     let item = makeItem("  \(node.hostName)  (\(statusTag))", symbol: node.symbolName) { [weak self] in
                         self?.openSSHSession(
                             target: .tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
@@ -3347,13 +3533,28 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 }
             }
         } else {
-            let statusItem = makeItem("  \(tsStatus.state.statusDescription) · 打开 Tailscale", symbol: "exclamationmark.triangle") {
+            let statusItem = makeItem(
+                "  "
+                    + GotooL10n.format(
+                        "terminal.connector.openTailscale",
+                        defaultValue: "%@ · Open Tailscale",
+                        tsStatus.state.statusDescription
+                    ),
+                symbol: "exclamationmark.triangle"
+            ) {
                 _ = TailscaleService.openTailscaleApp()
             }
             menu.addItem(statusItem)
         }
         menu.addItem(
-            makeItem("  刷新 Tailscale 状态", symbol: "arrow.clockwise") { [weak self] in
+            makeItem(
+                "  "
+                    + GotooL10n.text(
+                        "terminal.connector.refreshTailscale",
+                        defaultValue: "Refresh Tailscale Status"
+                    ),
+                symbol: "arrow.clockwise"
+            ) { [weak self] in
                 self?.onRefreshTailscale?()
             })
 
@@ -3361,7 +3562,11 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         let sshServers = AppState.shared.settings.savedServers.filter { $0.kind == .ssh || $0.kind == .sftp }
         if !sshServers.isEmpty {
             menu.addItem(.separator())
-            let srvHeader = NSMenuItem(title: "已保存服务器 (SSH)", action: nil, keyEquivalent: "")
+            let srvHeader = NSMenuItem(
+                title: GotooL10n.text("terminal.connector.savedServers", defaultValue: "Saved Servers (SSH)"),
+                action: nil,
+                keyEquivalent: ""
+            )
             srvHeader.isEnabled = false
             menu.addItem(srvHeader)
             for srv in sshServers.prefix(12) {
@@ -3378,7 +3583,11 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         }
         if AppState.shared.settings.showSSHConfigHosts && !cfgHosts.isEmpty {
             menu.addItem(.separator())
-            let cfgHeader = NSMenuItem(title: "~/.ssh/config 主机", action: nil, keyEquivalent: "")
+            let cfgHeader = NSMenuItem(
+                title: GotooL10n.text("terminal.connector.sshConfigHosts", defaultValue: "~/.ssh/config Hosts"),
+                action: nil,
+                keyEquivalent: ""
+            )
             cfgHeader.isEnabled = false
             menu.addItem(cfgHeader)
             for entry in cfgHosts.prefix(10) {
@@ -3388,7 +3597,16 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
                 menu.addItem(item)
             }
             if cfgHosts.count > 10 {
-                let moreItem = NSMenuItem(title: "  更多 SSH 主机 (\(cfgHosts.count - 10))", action: nil, keyEquivalent: "")
+                let moreItem = NSMenuItem(
+                    title: "  "
+                        + GotooL10n.format(
+                            "terminal.connector.moreSSHHosts",
+                            defaultValue: "More SSH Hosts (%lld)",
+                            cfgHosts.count - 10
+                        ),
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 let subMenu = NSMenu()
                 for entry in cfgHosts.dropFirst(10) {
                     subMenu.addItem(

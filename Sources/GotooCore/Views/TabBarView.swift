@@ -358,7 +358,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             needsDisplay = true
             if nextKey == "plus" {
                 GotooTooltipController.shared.schedule(
-                    text: GotooTooltipController.tooltipText("新建标签页", action: .newTab),
+                    text: GotooTooltipController.tooltipText(
+                        GotooL10n.text("tabBar.newTab", defaultValue: "New Tab"),
+                        action: .newTab
+                    ),
                     for: self,
                     anchorRect: plusRect
                 )
@@ -370,7 +373,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             {
                 let closeRect = closeHitRect(for: item.rect)
                 GotooTooltipController.shared.schedule(
-                    text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
+                    text: GotooTooltipController.tooltipText(
+                        GotooL10n.text("tabBar.closeTab", defaultValue: "Close Tab"),
+                        action: .closeTab
+                    ),
                     for: self,
                     anchorRect: closeRect
                 )
@@ -398,7 +404,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
         switch target {
         case .newTab:
             GotooTooltipController.shared.showForFocus(
-                text: GotooTooltipController.tooltipText("新建标签页", action: .newTab),
+                text: GotooTooltipController.tooltipText(
+                    GotooL10n.text("tabBar.newTab", defaultValue: "New Tab"),
+                    action: .newTab
+                ),
                 for: self,
                 anchorRect: plusRect
             )
@@ -409,7 +418,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             {
                 let closeRect = closeHitRect(for: item.rect)
                 GotooTooltipController.shared.showForFocus(
-                    text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
+                    text: GotooTooltipController.tooltipText(
+                        GotooL10n.text("tabBar.closeTab", defaultValue: "Close Tab"),
+                        action: .closeTab
+                    ),
                     for: self,
                     anchorRect: closeRect
                 )
@@ -520,7 +532,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                 tab.customSplitTree != nil
                 ? (tab.effectiveSplitTree.matchingPresetLayout()?.symbol ?? "rectangle.split.3x1")
                 : tab.layout.symbol
-            let multiLayoutDesc = tab.customSplitTree != nil ? "自由组合布局" : tab.layout.localizedTitle
+            let multiLayoutDesc =
+                tab.customSplitTree != nil
+                ? GotooL10n.text("tabBar.layout.customSplit", defaultValue: "Custom Split Layout")
+                : tab.layout.localizedTitle
             if tab.isPinned {
                 textStartX += 13
             } else if isMultiPaneTab,
@@ -582,7 +597,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                     weight: .semibold,
                     tint: theme.accent,
                     in: pinRect,
-                    accessibilityDescription: "已固定",
+                    accessibilityDescription: GotooL10n.text("tabBar.pinnedA11y", defaultValue: "Pinned"),
                     backingScale: scale,
                     isFlipped: false
                 )
@@ -614,7 +629,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                     weight: .semibold,
                     tint: theme.inkSecondary,
                     in: closeVisualRect,
-                    accessibilityDescription: "关闭标签",
+                    accessibilityDescription: GotooL10n.text("tabBar.closeTabA11y", defaultValue: "Close Tab"),
                     backingScale: scale,
                     isFlipped: false
                 )
@@ -633,7 +648,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             weight: .medium,
             tint: theme.inkSecondary,
             in: plusRect,
-            accessibilityDescription: "新建标签",
+            accessibilityDescription: GotooL10n.text("tabBar.newTabA11y", defaultValue: "New Tab"),
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
@@ -945,7 +960,14 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
     private func buildContextMenu(for targetTab: WindowTab?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil, actionID: .newTab))
+        menu.addItem(
+            makeItem(
+                GotooL10n.text("tabBar.newTab", defaultValue: "New Tab"),
+                #selector(actNewTab),
+                targetID: nil,
+                actionID: .newTab
+            )
+        )
         if let tab = targetTab {
             menu.addItem(.separator())
             let renameItem = makeItem(
@@ -992,11 +1014,32 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             colorMenuItem.submenu = colorSubmenu
             menu.addItem(colorMenuItem)
             menu.addItem(.separator())
-            menu.addItem(makeItem("复制标签页", #selector(actDuplicate(_:)), targetID: tab.id))
-            menu.addItem(makeItem(tab.isPinned ? "取消固定标签页" : "固定标签页", #selector(actPin(_:)), targetID: tab.id))
-            let detachItem = makeItem("移至新窗口", #selector(actDetachToNewWindow(_:)), targetID: tab.id)
+            menu.addItem(
+                makeItem(
+                    GotooL10n.text("tabBar.contextMenu.duplicateTab", defaultValue: "Duplicate Tab"),
+                    #selector(actDuplicate(_:)),
+                    targetID: tab.id
+                )
+            )
+            menu.addItem(
+                makeItem(
+                    tab.isPinned
+                        ? GotooL10n.text("tabBar.contextMenu.unpinTab", defaultValue: "Unpin Tab")
+                        : GotooL10n.text("tabBar.contextMenu.pinTab", defaultValue: "Pin Tab"),
+                    #selector(actPin(_:)),
+                    targetID: tab.id
+                )
+            )
+            let detachItem = makeItem(
+                GotooL10n.text("tabBar.contextMenu.moveToNewWindow", defaultValue: "Move to New Window"),
+                #selector(actDetachToNewWindow(_:)),
+                targetID: tab.id
+            )
             detachItem.isEnabled = tabs.count > 1
-            detachItem.toolTip = tabs.count > 1 ? "将此标签页拆出为独立窗口" : "当前窗口仅有一个标签页"
+            detachItem.toolTip =
+                tabs.count > 1
+                ? GotooL10n.text("tabBar.contextMenu.moveToNewWindowTooltip", defaultValue: "Detach this tab into a new window")
+                : GotooL10n.text("tabBar.contextMenu.onlyOneTabTooltip", defaultValue: "This window only has one tab")
             menu.addItem(detachItem)
 
             let activeTab = activeID.flatMap { aid in tabs.first(where: { $0.id == aid }) }
@@ -1004,7 +1047,11 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                 tab.id != activeID
                 && ((activeTab?.visiblePaneCount ?? 0) + tab.visiblePaneCount <= WindowTab.maxFreeLayoutPaneCount)
             if canCombineWithActive {
-                let combineItem = NSMenuItem(title: "与当前窗格分屏组合", action: nil, keyEquivalent: "")
+                let combineItem = NSMenuItem(
+                    title: GotooL10n.text("tabBar.contextMenu.combineWithActivePane", defaultValue: "Combine in Split View"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 let sub = NSMenu()
                 sub.autoenablesItems = false
                 for edge in [PaneDropEdge.left, .right, .top, .bottom] {
@@ -1015,7 +1062,14 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                     )
                     edgeItem.target = self
                     edgeItem.representedObject = TabCombineMenuPayload(tabID: tab.id, edge: edge)
-                    edgeItem.toolTip = "将「\(tab.displayTitle)」合并到当前活动标签页的\(edge.displayName)"
+                    edgeItem.toolTip = String(
+                        format: GotooL10n.text(
+                            "tabBar.contextMenu.combineEdgeTooltipFormat",
+                            defaultValue: "Merge \"%@\" into the active tab (%@)"
+                        ),
+                        tab.displayTitle,
+                        edge.displayName
+                    )
                     sub.addItem(edgeItem)
                 }
                 combineItem.submenu = sub
@@ -1026,15 +1080,44 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
                 addReorderMenuItems(to: menu, forTabAt: tabIndex)
             }
             menu.addItem(.separator())
-            menu.addItem(makeItem("关闭标签页", #selector(actClose(_:)), targetID: tab.id, actionID: .closeTab))
-            menu.addItem(makeItem("关闭其他标签页", #selector(actCloseOthers(_:)), targetID: tab.id))
-            menu.addItem(makeItem("关闭右侧标签页", #selector(actCloseRight(_:)), targetID: tab.id))
+            menu.addItem(
+                makeItem(
+                    GotooL10n.text("tabBar.closeTab", defaultValue: "Close Tab"),
+                    #selector(actClose(_:)),
+                    targetID: tab.id,
+                    actionID: .closeTab
+                )
+            )
+            menu.addItem(
+                makeItem(
+                    GotooL10n.text("tabBar.contextMenu.closeOtherTabs", defaultValue: "Close Other Tabs"),
+                    #selector(actCloseOthers(_:)),
+                    targetID: tab.id
+                )
+            )
+            menu.addItem(
+                makeItem(
+                    GotooL10n.text("tabBar.contextMenu.closeTabsToRight", defaultValue: "Close Tabs to the Right"),
+                    #selector(actCloseRight(_:)),
+                    targetID: tab.id
+                )
+            )
         }
         menu.addItem(.separator())
-        menu.addItem(makeItem("保存当前为标签页组…", #selector(actSaveGroup), targetID: nil))
+        menu.addItem(
+            makeItem(
+                GotooL10n.text("tabBar.contextMenu.saveAsTabGroup", defaultValue: "Save Current Tabs as Group…"),
+                #selector(actSaveGroup),
+                targetID: nil
+            )
+        )
         let groups = (stateOverride ?? AppState.activeWindowState).settings.tabGroups
         if !groups.isEmpty {
-            let restoreItem = NSMenuItem(title: "恢复标签页组", action: nil, keyEquivalent: "")
+            let restoreItem = NSMenuItem(
+                title: GotooL10n.text("tabBar.contextMenu.restoreTabGroup", defaultValue: "Restore Tab Group"),
+                action: nil,
+                keyEquivalent: ""
+            )
             let sub = NSMenu()
             for g in groups {
                 let gi = NSMenuItem(title: "\(g.name) (\(g.tabs.count))", action: #selector(actRestoreGroup(_:)), keyEquivalent: "")

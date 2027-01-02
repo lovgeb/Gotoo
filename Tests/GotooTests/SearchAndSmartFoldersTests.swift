@@ -276,8 +276,11 @@ struct SearchAndSmartFoldersTests {
         #expect(bar.currentChipLabelsForTesting[0] == "类型: PDF")
         #expect(bar.currentChipLabelsForTesting[1] == "修改: 7天内")
         #expect(bar.frame.height == 32)
-        #expect(bar.saveButtonForTesting.title == "保存")
-        #expect(bar.saveButtonForTesting.accessibilityLabel() == "保存为智能文件夹")
+        #expect(bar.saveButtonForTesting.title == GotooL10n.text("common.save", defaultValue: "Save"))
+        #expect(
+            bar.saveButtonForTesting.accessibilityLabel()
+                == GotooL10n.text("search.filterBar.saveSmartFolder", defaultValue: "Save as Smart Folder")
+        )
 
         bar.update(
             queryText: "ext:pdf modified:7d",
@@ -286,8 +289,11 @@ struct SearchAndSmartFoldersTests {
             isRemotePane: false,
             isReadOnlySmartFolder: true
         )
-        #expect(bar.saveButtonForTesting.title == "另存为")
-        #expect(bar.saveButtonForTesting.accessibilityLabel() == "另存为智能文件夹")
+        #expect(bar.saveButtonForTesting.title == GotooL10n.text("search.filterBar.saveAs", defaultValue: "Save As"))
+        #expect(
+            bar.saveButtonForTesting.accessibilityLabel()
+                == GotooL10n.text("search.filterBar.saveAsSmartFolderA11y", defaultValue: "Save as Smart Folder")
+        )
 
         bar.update(
             queryText: "ext:pdf modified:7d",
@@ -296,8 +302,11 @@ struct SearchAndSmartFoldersTests {
             isRemotePane: false,
             isReadOnlySmartFolder: false
         )
-        #expect(bar.saveButtonForTesting.title == "保存")
-        #expect(bar.saveButtonForTesting.accessibilityLabel() == "保存为智能文件夹")
+        #expect(bar.saveButtonForTesting.title == GotooL10n.text("common.save", defaultValue: "Save"))
+        #expect(
+            bar.saveButtonForTesting.accessibilityLabel()
+                == GotooL10n.text("search.filterBar.saveSmartFolder", defaultValue: "Save as Smart Folder")
+        )
     }
 
     @MainActor
@@ -911,13 +920,19 @@ struct SearchAndSmartFoldersTests {
         // Local pane exposes all three local scopes
         bar.update(queryText: "report", scope: .currentFolder, matchContent: false, searchBackend: .local)
         #expect(bar.displayedScopesForTesting == [.currentFolder, .spotlight, .semantic])
-        #expect(bar.scopeButtonTitlesForTesting == ["当前目录", "本机", "语义"])
+        #expect(
+            bar.scopeButtonTitlesForTesting == [
+                SearchScope.currentFolder.shortLabel,
+                SearchScope.spotlight.shortLabel,
+                SearchScope.semantic.shortLabel,
+            ]
+        )
         #expect(bar.currentScope == .currentFolder)
 
         // Remote SFTP/WebDAV pane exposes only the remote scope pill
         bar.update(queryText: "report", scope: .spotlight, matchContent: false, searchBackend: .remote)
         #expect(bar.displayedScopesForTesting == [.remote])
-        #expect(bar.scopeButtonTitlesForTesting == ["远程"])
+        #expect(bar.scopeButtonTitlesForTesting == [SearchScope.remote.shortLabel])
         #expect(bar.currentScope == .remote)
         bar.scopeButtonsForTesting.first?.performClick(nil)
         #expect(emittedScopes.isEmpty)
@@ -941,7 +956,12 @@ struct SearchAndSmartFoldersTests {
         let popover = CompactSearchPopoverController()
         _ = popover.view
         popover.updateState(query: "", scope: .currentFolder, matchContent: false, searchBackend: .local)
-        #expect(popover.visibleScopeTitlesForTesting == ["当前文件夹", "全盘 Spotlight"])
+        #expect(
+            popover.visibleScopeTitlesForTesting == [
+                GotooL10n.text("search.compact.scope.currentFolder", defaultValue: "Current Folder"),
+                GotooL10n.text("search.compact.scope.spotlight", defaultValue: "Spotlight (All Disks)"),
+            ]
+        )
         #expect(popover.isContentToggleHiddenForTesting == false)
 
         popover.updateState(query: "", scope: .spotlight, matchContent: true, searchBackend: .remote)
@@ -1762,7 +1782,11 @@ struct SearchAndSmartFoldersTests {
         let customSizeTitle = GotooL10n.text("search.filterBar.customSize", defaultValue: "Custom Size…")
         let customDateTitle = GotooL10n.text("search.filterBar.customDateRange", defaultValue: "Custom Date / Range…")
 
-        let tagMenuItem = try #require(localMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        let tagMenuTitle = GotooL10n.text("search.filterBar.tagMenu", defaultValue: "Tag")
+        let sizeMenuTitle = GotooL10n.text("search.filterBar.sizeMenu", defaultValue: "Size")
+        let matchContentTitle = GotooL10n.text("search.filterBar.matchContentMenu", defaultValue: "Also Match File Contents (Name & Content)")
+
+        let tagMenuItem = try #require(localMenu.items.first(where: { $0.title == tagMenuTitle }))
         #expect(tagMenuItem.isEnabled == true)
         let tagRepresentedNames = tagMenuItem.submenu?.items.compactMap { $0.representedObject as? String } ?? []
         #expect(tagRepresentedNames.contains(customTagName))
@@ -1771,7 +1795,7 @@ struct SearchAndSmartFoldersTests {
         let createdSubmenuTitles = createdMenuItem.submenu?.items.map(\.title) ?? []
         #expect(createdSubmenuTitles.contains(customDateTitle))
 
-        let sizeMenuItem = try #require(localMenu.items.first(where: { $0.title == "大小 (Size)" }))
+        let sizeMenuItem = try #require(localMenu.items.first(where: { $0.title == sizeMenuTitle }))
         let sizeSubmenuTitles = sizeMenuItem.submenu?.items.map(\.title) ?? []
         #expect(sizeSubmenuTitles.contains(customSizeTitle))
 
@@ -1782,17 +1806,17 @@ struct SearchAndSmartFoldersTests {
         bar.update(queryText: "ext:pdf", scope: .remote, matchContent: false, searchBackend: .remote)
         bar.triggerAddFilterMenuForTesting()
         let remoteMenu = try #require(capturedMenu)
-        let remoteTagItem = try #require(remoteMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        let remoteTagItem = try #require(remoteMenu.items.first(where: { $0.title == tagMenuTitle }))
         #expect(remoteTagItem.isEnabled == false)
-        let remoteContentItem = try #require(remoteMenu.items.first(where: { $0.title == "同时匹配文件内容 (Name & Content)" }))
+        let remoteContentItem = try #require(remoteMenu.items.first(where: { $0.title == matchContentTitle }))
         #expect(remoteContentItem.isEnabled == true)
 
         bar.update(queryText: "ext:pdf", scope: .remote, matchContent: false, searchBackend: .cloud)
         bar.triggerAddFilterMenuForTesting()
         let cloudMenu = try #require(capturedMenu)
-        let cloudTagItem = try #require(cloudMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        let cloudTagItem = try #require(cloudMenu.items.first(where: { $0.title == tagMenuTitle }))
         #expect(cloudTagItem.isEnabled == false)
-        let cloudContentItem = try #require(cloudMenu.items.first(where: { $0.title == "同时匹配文件内容 (Name & Content)" }))
+        let cloudContentItem = try #require(cloudMenu.items.first(where: { $0.title == matchContentTitle }))
         #expect(cloudContentItem.isEnabled == false)
 
         // 3. Compound ruleGroup displays a compound summary chip.

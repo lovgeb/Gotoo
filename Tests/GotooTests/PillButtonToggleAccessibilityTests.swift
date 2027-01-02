@@ -128,7 +128,9 @@ struct PillButtonToggleAccessibilityTests {
         }
         let paneHeader = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.paneHeaderHeight))
         let headerPills: [GotooPillButton] = findViews(in: paneHeader)
-        let organizePill = try #require(headerPills.first { $0.title == "AI 整理" })
+        let organizePill = try #require(
+            headerPills.first { $0.title == GotooL10n.text("paneHeader.aiOrganize.title", defaultValue: "AI Organize") }
+        )
         #expect(organizePill.isToggleable == false)
         #expect(organizePill.accessibilitySubrole() == nil)
         #expect(organizePill.accessibilityValue() == nil)

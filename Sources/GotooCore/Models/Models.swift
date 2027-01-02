@@ -666,10 +666,14 @@ public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
 
     public var shortLabel: String {
         switch self {
-        case .currentFolder: return "当前"
-        case .semantic: return "语义"
-        case .spotlight: return "全盘"
-        case .remote: return "远程"
+        case .currentFolder:
+            return GotooL10n.text("enum.searchScope.short.currentFolder", defaultValue: "Current")
+        case .semantic:
+            return GotooL10n.text("enum.searchScope.short.semantic", defaultValue: "Semantic")
+        case .spotlight:
+            return GotooL10n.text("enum.searchScope.short.spotlight", defaultValue: "All Disks")
+        case .remote:
+            return GotooL10n.text("enum.searchScope.short.remote", defaultValue: "Remote")
         }
     }
 }

@@ -66,7 +66,7 @@ public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
         symbol: "exclamationmark.triangle.fill",
         pointSize: 22,
         weight: .medium,
-        accessibilityLabel: "加载失败"
+        accessibilityLabel: GotooL10n.text("paneLoadOverlay.failedA11y", defaultValue: "Load Failed")
     )
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let messageLabel = NSTextField(wrappingLabelWithString: "")

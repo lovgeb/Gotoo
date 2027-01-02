@@ -92,10 +92,10 @@ struct SinglePointerControlsTests {
         let splitBtn = paneView.header.splitLayoutButtonForTesting
         #expect(splitBtn.isHidden == false)
         #expect(splitBtn.acceptsKeyboardFocus == true)
-        #expect(splitBtn.accessibilityLabel() == "调整分栏比例")
+        #expect(splitBtn.accessibilityLabel() == GotooL10n.text("paneHeader.tooltip.adjustSplitRatio", defaultValue: "Adjust Split Ratio"))
 
         let menu = grid.splitLayoutMenu(for: p1.id)
-        #expect(menu.items.contains { $0.title == "均分所有窗格" })
+        #expect(menu.items.contains { $0.title == GotooL10n.text("workspace.splitMenu.balanceAll", defaultValue: "Balance All Panes") })
 
         let clampedMin = grid.stepSplit(for: p1.id, vertical: true, delta: -2000)
         #expect(clampedMin != nil)

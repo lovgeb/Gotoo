@@ -535,7 +535,12 @@ public final class FileColumnsView: NSView {
             emptyView.configure(state: emptyState ?? .emptyFolder(canPaste: false))
         }
         if !newEntries.isEmpty {
-            appendColumn(entries: newEntries, title: "当前目录", depth: 0, directoryURL: incomingRootDir)
+            appendColumn(
+                entries: newEntries,
+                title: GotooL10n.text("enum.searchScope.currentFolder", defaultValue: "Current Folder"),
+                depth: 0,
+                directoryURL: incomingRootDir
+            )
             updateActiveColumnFlags()
         }
         scrollView.contentView.scroll(to: .zero)

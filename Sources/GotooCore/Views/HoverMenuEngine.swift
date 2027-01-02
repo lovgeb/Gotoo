@@ -472,7 +472,7 @@ public final class HoverActionRowView: GotooFocusableView {
                 weight: .semibold,
                 tint: theme.accent,
                 in: iconRect,
-                accessibilityDescription: "已选中",
+                accessibilityDescription: GotooL10n.text("hoverMenu.selectedA11y", defaultValue: "Selected"),
                 backingScale: scale,
                 isFlipped: isFlipped
             )
@@ -531,7 +531,7 @@ public final class HoverActionRowView: GotooFocusableView {
                 weight: .semibold,
                 tint: theme.accent,
                 in: checkRect,
-                accessibilityDescription: "已选中",
+                accessibilityDescription: GotooL10n.text("hoverMenu.selectedA11y", defaultValue: "Selected"),
                 backingScale: scale,
                 isFlipped: isFlipped
             )
@@ -648,7 +648,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
     public init(
         sections: [HoverMenuActionSection],
         width: CGFloat = 264,
-        footerHint: String = "↑↓ 选择 · ↵ 执行 · Esc 关闭",
+        footerHint: String = GotooL10n.text("hoverMenu.footerHint.default", defaultValue: "↑↓ Select · ↵ Run · Esc Close"),
         onDismissRequested: @escaping () -> Void = {},
         onItemTriggered: ((HoverMenuActionItem) -> Void)? = nil
     ) {

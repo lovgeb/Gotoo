@@ -1523,7 +1523,7 @@ public enum GotooTextMetrics {
         if let hit = offsetFromTopCache[key] {
             return hit
         }
-        let result = measureOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")
+        let result = measureOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")  // l10n-ignore: CJK+Latin optical calibration sample
         offsetFromTopCache[key] = result
         return result
     }
@@ -1537,7 +1537,11 @@ public enum GotooTextMetrics {
         if cellOffsetFromTopCache.count >= 512 {
             cellOffsetFromTopCache.removeAll(keepingCapacity: true)
         }
-        let result = measureCellOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0", singleLineMode: false)
+        let result = measureCellOpticalCenterOffsetFromTop(
+            for: font,
+            sample: "去重时间轴H0",  // l10n-ignore: CJK+Latin optical calibration sample
+            singleLineMode: false
+        )
         cellOffsetFromTopCache[key] = result
         return result
     }
@@ -1580,7 +1584,11 @@ public enum GotooTextMetrics {
         if inputCellOffsetFromTopCache.count >= 512 {
             inputCellOffsetFromTopCache.removeAll(keepingCapacity: true)
         }
-        let result = measureCellOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0", singleLineMode: false)
+        let result = measureCellOpticalCenterOffsetFromTop(
+            for: font,
+            sample: "去重时间轴H0",  // l10n-ignore: CJK+Latin optical calibration sample
+            singleLineMode: false
+        )
         inputCellOffsetFromTopCache[key] = result
         return result
     }
@@ -1594,7 +1602,7 @@ public enum GotooTextMetrics {
         if editorOffsetFromTopCache.count >= 512 {
             editorOffsetFromTopCache.removeAll(keepingCapacity: true)
         }
-        let result = measureEditorOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")
+        let result = measureEditorOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")  // l10n-ignore: CJK+Latin optical calibration sample
         editorOffsetFromTopCache[key] = result
         return result
     }
@@ -4668,8 +4676,18 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
     }
 
     let bgView = BackgroundView(frame: .zero)
-    private let iconView = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 11.5, weight: .medium, accessibilityLabel: "搜索")
-    private let clearBtn = GotooPillButton(symbol: "xmark.circle.fill", style: .ghost, compactIconOnly: true, tooltip: "清空搜索")
+    private let iconView = GotooCenteredSymbolView(
+        symbol: "magnifyingglass",
+        pointSize: 11.5,
+        weight: .medium,
+        accessibilityLabel: GotooL10n.text("search.compact.searchIconA11y", defaultValue: "Search")
+    )
+    private let clearBtn = GotooPillButton(
+        symbol: "xmark.circle.fill",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("search.compact.clearA11y", defaultValue: "Clear Search")
+    )
     private var isFocusedField = false
 
     internal var clearButtonForTesting: GotooPillButton { clearBtn }
@@ -5039,8 +5057,26 @@ public final class GotooCanvasSplitView: NSSplitView {
         let menu = NSMenu()
         menu.autoenablesItems = false
         let step = Int(stepIncrement.rounded())
-        let shrinkTitle = isVertical ? "向左收窄 (\(step)pt)" : "向上收窄 (\(step)pt)"
-        let growTitle = isVertical ? "向右加宽 (\(step)pt)" : "向下加宽 (\(step)pt)"
+        let shrinkTitle =
+            isVertical
+            ? String(
+                format: GotooL10n.text("splitDivider.shrinkLeftFormat", defaultValue: "Shrink Left (%lldpt)"),
+                Int64(step)
+            )
+            : String(
+                format: GotooL10n.text("splitDivider.shrinkUpFormat", defaultValue: "Shrink Up (%lldpt)"),
+                Int64(step)
+            )
+        let growTitle =
+            isVertical
+            ? String(
+                format: GotooL10n.text("splitDivider.growRightFormat", defaultValue: "Widen Right (%lldpt)"),
+                Int64(step)
+            )
+            : String(
+                format: GotooL10n.text("splitDivider.growDownFormat", defaultValue: "Grow Down (%lldpt)"),
+                Int64(step)
+            )
 
         let shrinkItem = NSMenuItem(title: shrinkTitle, action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
         shrinkItem.target = self
@@ -5059,7 +5095,7 @@ public final class GotooCanvasSplitView: NSSplitView {
         let presets: [(String, CGFloat)] = [
             ("25% / 75%", 0.25),
             ("33% / 67%", 1.0 / 3.0),
-            ("50% / 50%（均分）", 0.5),
+            (GotooL10n.text("splitDivider.ratioEqual", defaultValue: "50% / 50% (Equal)"), 0.5),
             ("67% / 33%", 2.0 / 3.0),
             ("75% / 25%", 0.75),
         ]
@@ -5067,16 +5103,23 @@ public final class GotooCanvasSplitView: NSSplitView {
             let item = NSMenuItem(title: title, action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = DividerMenuAction.ratio(dividerIndex: dividerIndex, ratio: ratio)
-            item.toolTip = "将分栏比例设为 \(title)"
+            item.toolTip = String(
+                format: GotooL10n.text("splitDivider.setRatioTooltipFormat", defaultValue: "Set split ratio to %@"),
+                title
+            )
             menu.addItem(item)
         }
 
         menu.addItem(.separator())
 
-        let eqItem = NSMenuItem(title: "重置均分", action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
+        let eqItem = NSMenuItem(
+            title: GotooL10n.text("splitDivider.resetEqual", defaultValue: "Equalize Panes"),
+            action: #selector(handleDividerMenuAction(_:)),
+            keyEquivalent: ""
+        )
         eqItem.target = self
         eqItem.representedObject = DividerMenuAction.equalize
-        eqItem.toolTip = "均分当前所有分栏区域"
+        eqItem.toolTip = GotooL10n.text("splitDivider.resetEqualTooltip", defaultValue: "Distribute all split panes evenly")
         menu.addItem(eqItem)
 
         return menu
@@ -7628,13 +7671,18 @@ public enum GotooAccessibilityHelpers {
     ) -> String {
         var states: [String] = []
         if isHiddenItem {
-            states.append("已隐藏")
+            states.append(GotooL10n.text("a11y.state.hidden", defaultValue: "Hidden"))
         }
         if !isTailscaleRow && isUnavailable {
-            states.append("不可用")
+            states.append(GotooL10n.text("a11y.state.unavailable", defaultValue: "Unavailable"))
         }
         guard !states.isEmpty else { return baseTitle }
-        return "\(baseTitle)（\(states.joined(separator: "、"))）"
+        let sep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
+        return String(
+            format: GotooL10n.text("a11y.sidebarItemWithStateFormat", defaultValue: "%@ (%@)"),
+            baseTitle,
+            states.joined(separator: sep)
+        )
     }
 
     public static func badgeSummary(

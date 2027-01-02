@@ -25,13 +25,13 @@ public final class FinderTagTokenField: NSTokenField, NSTokenFieldDelegate {
         tokenStyle = .rounded
         tokenizingCharacterSet = CharacterSet(charactersIn: ",，\n")
         font = DesignTokens.fontSmall(11.5)
-        placeholderString = "输入或选择标签，回车添加…"
+        placeholderString = GotooL10n.text("tagEditor.tokenField.placeholder", defaultValue: "Type or pick a tag, press Return to add…")
         isBezeled = true
         bezelStyle = .roundedBezel
         focusRingType = .default
         target = self
         action = #selector(handleActionCommit)
-        setAccessibilityLabel("自定义标签输入框")
+        setAccessibilityLabel(GotooL10n.text("tagEditor.tokenField.a11y", defaultValue: "Custom Tag Input"))
         applyTheme()
     }
 
@@ -139,12 +139,20 @@ public final class FinderTagTokenField: NSTokenField, NSTokenFieldDelegate {
 public final class FinderTagPopoverController: NSViewController {
     private var entries: [FileEntry]
     private var previousCommonTags: [String] = []
-    private let titleLabel = NSTextField(labelWithString: "编辑标签")
+    private let titleLabel = NSTextField(
+        labelWithString: GotooL10n.text("finderTag.popover.title", defaultValue: "Edit Tags")
+    )
     private let dotStack = NSStackView()
     private var dotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let tokenField = FinderTagTokenField(frame: .zero)
-    private let clearButton = GotooPillButton(title: "清除标签", style: .neutral)
-    private let doneButton = GotooPillButton(title: "完成", style: .accent)
+    private let clearButton = GotooPillButton(
+        title: GotooL10n.text("finderTag.popover.clear", defaultValue: "Clear Tags"),
+        style: .neutral
+    )
+    private let doneButton = GotooPillButton(
+        title: GotooL10n.text("common.done", defaultValue: "Done"),
+        style: .accent
+    )
 
     public var onToggleTag: ((String) -> [FileEntry])?
     public var onCommitTags: (([String], [String]) -> [FileEntry])?
@@ -165,7 +173,13 @@ public final class FinderTagPopoverController: NSViewController {
 
         let theme = AppState.shared.resolvedTheme
         let localCount = FileService.localFileURLs(from: entries).count
-        titleLabel.stringValue = localCount > 1 ? "编辑标签（\(localCount) 项）" : "编辑标签"
+        titleLabel.stringValue =
+            localCount > 1
+            ? String(
+                format: GotooL10n.text("tagEditor.titleCountFormat", defaultValue: "Edit Tags (%lld items)"),
+                Int64(localCount)
+            )
+            : GotooL10n.text("tagEditor.title", defaultValue: "Edit Tags")
         titleLabel.font = DesignTokens.fontMedium(12.5)
         titleLabel.textColor = theme.inkPrimary
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -282,9 +296,9 @@ public final class FinderTagPopoverController: NSViewController {
 
     private func accessibilityStateText(for state: FileService.FinderTagSelectionState) -> String {
         switch state {
-        case .on: return "已选"
-        case .mixed: return "部分已选"
-        case .off: return "未选"
+        case .on: return GotooL10n.text("tag.state.selected", defaultValue: "Selected")
+        case .mixed: return GotooL10n.text("tag.state.mixed", defaultValue: "Partially selected")
+        case .off: return GotooL10n.text("tag.state.unselected", defaultValue: "Not selected")
         }
     }
 

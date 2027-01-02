@@ -40,3 +40,25 @@ Sources/GotooCore/Views/BottomAIPanelView.swift
 
 # Wave 4C migrated files: Folder Sync Studio.
 Sources/GotooCore/Views/FolderSyncWindow.swift
+
+# Wave 5A migrated files: primary workspace views (list, preview, tabs, search, path, browser, overlays, tags, hover menu, reuse).
+Sources/GotooCore/Views/FileListView.swift
+Sources/GotooCore/Views/PreviewPanelView.swift
+Sources/GotooCore/Views/TabBarView.swift
+Sources/GotooCore/Views/SearchFilterBarView.swift
+Sources/GotooCore/Views/CompactSearchPopover.swift
+Sources/GotooCore/Views/PathBarView.swift
+Sources/GotooCore/Views/FileBrowserView.swift
+Sources/GotooCore/Views/FileColumnsView.swift
+Sources/GotooCore/Views/FileGalleryView.swift
+Sources/GotooCore/Views/FileIconsView.swift
+Sources/GotooCore/Views/PaneLoadStateOverlayView.swift
+Sources/GotooCore/Views/FinderTagEditorView.swift
+Sources/GotooCore/Views/HoverMenuEngine.swift
+Sources/GotooCore/Views/Reuse.swift
+
+# Wave 5C migrated files: secondary workspace panels (embedded terminal, workspace switcher, workspace grid, stash shelf).
+Sources/GotooCore/Views/EmbeddedTerminalView.swift
+Sources/GotooCore/Views/WorkspaceSwitcherView.swift
+Sources/GotooCore/Views/WorkspaceGridView.swift
+Sources/GotooCore/Views/StashShelfView.swift

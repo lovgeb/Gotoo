@@ -45,7 +45,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
     private let ellipsisButton = EllipsisSegmentButton()
-    private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("archive.badge.readOnly", defaultValue: "Read-Only Archive"),
+        font: DesignTokens.fontMicro(10),
+        alignment: .center
+    )
     private let writableArchiveBadge = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("archive.badge.writableZip", defaultValue: "Writable ZIP"),
         font: DesignTokens.fontMicro(10),
@@ -173,16 +177,24 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         textField.focusRingType = .none
         textField.isHidden = true
         textField.delegate = self
-        textField.setAccessibilityLabel("路径输入框")
-        toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
+        textField.setAccessibilityLabel(GotooL10n.text("pathBar.inputA11y", defaultValue: "Path Input"))
+        toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("pathBar.editPathTooltip", defaultValue: "Edit Path"),
+            action: .focusPath
+        )
         addSubview(textField)
 
         readOnlyArchiveBadge.wantsLayer = true
         readOnlyArchiveBadge.layer?.cornerRadius = 5
         readOnlyArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
         readOnlyArchiveBadge.isHidden = true
-        readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
-        readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
+        readOnlyArchiveBadge.setAccessibilityLabel(
+            GotooL10n.text("archive.badge.readOnly", defaultValue: "Read-Only Archive")
+        )
+        readOnlyArchiveBadge.toolTip = GotooL10n.text(
+            "archive.badge.readOnly.tooltip",
+            defaultValue: "Browsing archive contents in read-only mode"
+        )
         addSubview(readOnlyArchiveBadge)
 
         writableArchiveBadge.wantsLayer = true
@@ -384,7 +396,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public override func isAccessibilityElement() -> Bool { !isEditing }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    public override func accessibilityLabel() -> String? { "路径栏" }
+    public override func accessibilityLabel() -> String? {
+        GotooL10n.text("pathBar.a11y", defaultValue: "Path Bar")
+    }
     public override func accessibilityPerformPress() -> Bool {
         guard !isEditing, cloudAccountID == nil, currentURL?.isFileURL != false else { return false }
         beginEditing()
@@ -543,7 +557,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let activeCloudID = cloudAccountID ?? parsedCloud?.accountID
         if let activeCloudID {
             let provider = cloudProvider ?? parsedCloud?.provider
-            let fallbackName = provider?.localizedTitle ?? "云端存储"
+            let fallbackName = provider?.localizedTitle ?? GotooL10n.text("pathBar.cloudStorageFallback", defaultValue: "Cloud Storage")
             let chain = PathBarBreadcrumbHelper.resolveCloudChain(
                 url: url,
                 accountID: activeCloudID,
@@ -598,7 +612,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
         if let parsedRemote = RemoteLocationURL.parse(url) {
             let server = AppState.shared.settings.savedServers.first(where: { $0.id == parsedRemote.serverID })
-            let serverTitle = server?.name.isEmpty == false ? server!.name : "远程服务器"
+            let serverTitle =
+                server?.name.isEmpty == false
+                ? server!.name
+                : GotooL10n.text("pathBar.remoteServerFallback", defaultValue: "Remote Server")
             let iconView = NSImageView(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
             iconView.imageScaling = .scaleProportionallyUpOrDown
             if let img = NSImage(systemSymbolName: "server.rack", accessibilityDescription: serverTitle) {
@@ -720,7 +737,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             let chain = PathBarBreadcrumbHelper.resolveArchiveChain(
                 archiveURL: parsedArchive.archiveURL,
                 internalPath: parsedArchive.internalPath,
-                homeTitle: "主目录"
+                homeTitle: GotooL10n.text("pathBar.homeTitle", defaultValue: "Home")
             )
             let isWritableArchive = ArchiveBrowseService.isWritableArchive(parsedArchive.archiveURL)
             let theme = AppState.shared.resolvedTheme
@@ -761,7 +778,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
         let localChain = PathBarBreadcrumbHelper.resolveLocalChain(
             for: url,
-            homeTitle: "主目录"
+            homeTitle: GotooL10n.text("pathBar.homeTitle", defaultValue: "Home")
         )
         truncatedAncestors = localChain.truncatedAncestors.map(\.ancestorItem)
 
@@ -1088,7 +1105,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             case .failure(let readError):
                 menu.autoenablesItems = false
                 let item = NSMenuItem(
-                    title: "无法加载同级目录：\(readError.shortReason)",
+                    title: String(
+                        format: GotooL10n.text("pathBar.siblingLoadErrorFormat", defaultValue: "Unable to load sibling folders: %@"),
+                        readError.shortReason
+                    ),
                     action: nil,
                     keyEquivalent: ""
                 )
@@ -1236,7 +1256,7 @@ private final class EllipsisSegmentButton: GotooFocusableView, NSSpringLoadingDe
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         registerForDraggedTypes([.fileURL])
-        toolTip = "查看隐藏的上层路径"
+        toolTip = GotooL10n.text("pathBar.overflow.tooltip", defaultValue: "Show Hidden Parent Folders")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1271,7 +1291,9 @@ private final class EllipsisSegmentButton: GotooFocusableView, NSSpringLoadingDe
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "更多上层路径" }
+    override func accessibilityLabel() -> String? {
+        GotooL10n.text("pathBar.overflow.a11y", defaultValue: "More Parent Folders")
+    }
     override func accessibilityPerformPress() -> Bool {
         onClick?(self)
         return true

@@ -128,7 +128,10 @@ struct StashAutomationTests {
             entry: FileService.makeEntry(for: f3), addedAt: now.addingTimeInterval(2), lastInteractedAt: now.addingTimeInterval(2), origin: .autoDetected)
         shelf.setItems([item3, item2, item1])
         shelf.layoutSubtreeIfNeeded()
-        #expect(shelf.stackSummaryTitleForTesting == "design_final.png 等")
+        #expect(
+            shelf.stackSummaryTitleForTesting
+                == GotooL10n.format("stash.stack.summaryMultiple", defaultValue: "%@ and more", "design_final.png")
+        )
     }
 
     @MainActor
@@ -400,13 +403,16 @@ struct StashAutomationTests {
 
         let shelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
         shelf.layoutSubtreeIfNeeded()
-        #expect(shelf.visibleActionButtonTitlesForTesting == ["智能归类", "放入此处", "更多"])
+        let smartClassifyTitle = GotooL10n.text("stash.shelf.smartClassify", defaultValue: "Smart Classify")
+        let putHereTitle = GotooL10n.text("stash.shelf.putHere", defaultValue: "Put Here")
+        let moreTitle = GotooL10n.text("stash.shelf.more", defaultValue: "More")
+        #expect(shelf.visibleActionButtonTitlesForTesting == [smartClassifyTitle, putHereTitle, moreTitle])
 
         // 窄屏宽度（460pt）下仍全部保留 3 个触发器，仅将「更多」收敛为紧凑图标
         shelf.frame = NSRect(x: 0, y: 0, width: 460, height: 56)
         shelf.layoutSubtreeIfNeeded()
         #expect(shelf.visibleActionButtonTitlesForTesting.count == 3)
-        #expect(shelf.visibleActionButtonTitlesForTesting == ["智能归类", "放入此处", ""])
+        #expect(shelf.visibleActionButtonTitlesForTesting == [smartClassifyTitle, putHereTitle, ""])
 
         // 恢复宽屏检查空态与有文件态菜单项
         shelf.frame = NSRect(x: 0, y: 0, width: 920, height: 56)
@@ -418,7 +424,10 @@ struct StashAutomationTests {
         let emptyMore = shelf.moreMenuItemsForTesting
         #expect(emptyMore.first(where: { $0.id == "stash.pasteClipboard" })?.isEnabled == true)
         #expect(emptyMore.first(where: { $0.id == "stash.autoStash" })?.isEnabled == true)
-        #expect(emptyMore.first(where: { $0.id == "stash.autoStash" })?.badgeText == "已关闭")
+        #expect(
+            emptyMore.first(where: { $0.id == "stash.autoStash" })?.badgeText
+                == GotooL10n.text("stash.a11y.autoStashIndicator.disabled", defaultValue: "Off")
+        )
         #expect(emptyMore.first(where: { $0.id == "stash.preferences" })?.isEnabled == true)
         #expect(emptyMore.first(where: { $0.id == "stash.clear" })?.isEnabled == false)
         #expect(emptyMore.first(where: { $0.id == "stash.batchRename" })?.isEnabled == false)
@@ -426,7 +435,10 @@ struct StashAutomationTests {
         shelf.setAutoStashEnabled(true)
         shelf.layoutSubtreeIfNeeded()
         #expect(shelf.autoStashIndicatorViewForTesting.isHidden == false)
-        #expect(shelf.moreMenuItemsForTesting.first(where: { $0.id == "stash.autoStash" })?.badgeText == "已开启")
+        #expect(
+            shelf.moreMenuItemsForTesting.first(where: { $0.id == "stash.autoStash" })?.badgeText
+                == GotooL10n.text("stash.a11y.autoStashIndicator.enabled", defaultValue: "On")
+        )
 
         // 加入文件后检查「放入此处」和「更多」分组与动态快捷键
         shelf.setEntries([FileService.makeEntry(for: sample)])

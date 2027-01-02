@@ -498,9 +498,9 @@ struct TabDragAndFreeLayoutTests {
 
         let menu = grid.splitLayoutMenu(for: p0.id)
         let titles = menu.items.map(\.title)
-        #expect(titles.contains("拆分为独立标签页"))
-        #expect(titles.contains("移至新窗口"))
-        #expect(titles.contains("关闭此窗格"))
+        #expect(titles.contains(GotooL10n.text("contextMenu.detachPaneToTab", defaultValue: "Move Pane to New Tab")))
+        #expect(titles.contains(GotooL10n.text("contextMenu.detachPaneToNewWindow", defaultValue: "Move to New Window")))
+        #expect(titles.contains(GotooL10n.text("contextMenu.closePane", defaultValue: "Close This Pane")))
     }
 
     @Test("TabBarView preserves empty subviews, defers inactive click selection until mouseUp, and exposes drag/dock menu items")
@@ -578,9 +578,15 @@ struct TabDragAndFreeLayoutTests {
                 pressure: 1.0
             ))
         let ctxMenu = try #require(tabBar.menu(for: menuEvent))
-        let detachItem = try #require(ctxMenu.items.first { $0.title == "移至新窗口" })
+        let detachItem = try #require(
+            ctxMenu.items.first { $0.title == GotooL10n.text("tabBar.contextMenu.moveToNewWindow", defaultValue: "Move to New Window") }
+        )
         #expect(detachItem.isEnabled)
-        let combineItem = try #require(ctxMenu.items.first { $0.title == "与当前窗格分屏组合" })
+        let combineItem = try #require(
+            ctxMenu.items.first {
+                $0.title == GotooL10n.text("tabBar.contextMenu.combineWithActivePane", defaultValue: "Combine in Split View")
+            }
+        )
         let subTitles = combineItem.submenu?.items.map(\.title) ?? []
         #expect(subTitles == ["左侧分屏", "右侧分屏", "上方分屏", "下方分屏"])
     }
@@ -1258,7 +1264,9 @@ struct TabDragAndFreeLayoutTests {
         let twoPaneTab = WindowTab(layout: .vertical, panes: [pane, secondPane], activePaneID: pane.id)
         grid.sync(tab: twoPaneTab, alwaysShowHeaders: true, hasSidebar: false, hasPreview: false)
         let splitMenu = grid.splitLayoutMenu(for: pane.id)
-        let splitCloseItem = try #require(splitMenu.items.first { $0.title == "关闭此窗格" })
+        let splitCloseItem = try #require(
+            splitMenu.items.first { $0.title == GotooL10n.text("contextMenu.closePane", defaultValue: "Close This Pane") }
+        )
         #expect(splitCloseItem.keyEquivalent == "w")
         #expect(splitCloseItem.keyEquivalentModifierMask == [.command])
 
@@ -1546,7 +1554,7 @@ struct TabDragAndFreeLayoutTests {
         let titles = menu.items.map(\.title)
         let hasResizeAction = titles.contains(where: { $0.contains("40pt") })
         let hasRatioPreset = titles.contains(where: { $0.contains("50%") })
-        let hasBalanceAction = titles.contains(where: { $0.contains("均分") })
+        let hasBalanceAction = titles.contains(GotooL10n.text("workspace.splitMenu.balanceAll", defaultValue: "Balance All Panes"))
         let moveItem = menu.items.first(where: { $0.submenu != nil })
         let hasRepositionSubmenu = (moveItem?.submenu?.items.isEmpty == false)
         #expect(hasResizeAction)

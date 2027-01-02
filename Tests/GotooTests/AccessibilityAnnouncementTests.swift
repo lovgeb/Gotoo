@@ -1140,14 +1140,20 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.12)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .low)
-        #expect(h.poster.posted[0].message == "已筛选 1 / 2 项")
+        #expect(
+            h.poster.posted[0].message
+                == GotooL10n.format("browser.quickFilter.filteredCountFormat", defaultValue: "Filtered %lld / %lld items", 1, 2)
+        )
 
         // Zero-match query announces empty match hint
         browser.setQuickFilterQueryForTesting("zzz")
         h.scheduler.advance(by: 0.26)
         #expect(h.poster.posted.count == 2)
         #expect(h.poster.posted[1].priority == .low)
-        #expect(h.poster.posted[1].message == "没有匹配「zzz」的项目")
+        #expect(
+            h.poster.posted[1].message
+                == GotooL10n.format("browser.quickFilter.noMatchFormat", defaultValue: "No items matching “%@”", "zzz")
+        )
 
         // Closing quick filter cancels pending announcement
         browser.setQuickFilterQueryForTesting("beta")

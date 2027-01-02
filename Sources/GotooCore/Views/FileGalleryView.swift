@@ -58,7 +58,9 @@ public final class FileGalleryView: NSView, TextScaleResponsive {
 
     private let heroContainer = BackgroundView(frame: .zero)
     private let heroSurface = InlineQuickLookSurface(frame: .zero)
-    private let heroTitleLabel = NSTextField(labelWithString: "画廊视图")
+    private let heroTitleLabel = NSTextField(
+        labelWithString: GotooL10n.text("gallery.defaultTitle", defaultValue: "Gallery View")
+    )
     private let heroMetaLabel = NSTextField(labelWithString: "")
 
     private let stripScroll = GotooScrollView(frame: .zero)
@@ -774,7 +776,10 @@ public final class FileGalleryView: NSView, TextScaleResponsive {
     }
 
     private func formattedFolderCount(_ count: Int) -> String {
-        "\(count) 项"
+        String(
+            format: GotooL10n.text("gallery.folderItemCountFormat", defaultValue: "%lld items"),
+            Int64(count)
+        )
     }
 
     private func isEligibleForLocalFolderCount(_ entry: FileEntry) -> Bool {

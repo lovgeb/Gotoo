@@ -314,7 +314,7 @@ struct RemoteRecoveryAndSyncTests {
         browser.update(pane: cloudPane)
         #expect(browser.isRemoteErrorBannerVisible)
         #expect(browser.displayedRemoteErrorMessage == "OAuth 令牌已过期，请重新认证")
-        #expect(browser.remoteReconnectButtonTitle == "重新授权")
+        #expect(browser.remoteReconnectButtonTitle == GotooL10n.text("browser.remote.reauthorize", defaultValue: "Reauthorize"))
 
         browser.triggerRemoteErrorRetryForTesting()
         browser.triggerRemoteErrorReconnectForTesting()
@@ -337,7 +337,7 @@ struct RemoteRecoveryAndSyncTests {
         browser.update(pane: remotePane)
         #expect(browser.isRemoteErrorBannerVisible)
         #expect(browser.displayedRemoteErrorMessage == "WebDAV 连接超时 (HTTP 504)")
-        #expect(browser.remoteReconnectButtonTitle == "重新连接")
+        #expect(browser.remoteReconnectButtonTitle == GotooL10n.text("browser.remote.reconnect", defaultValue: "Reconnect"))
     }
 
     // MARK: - 3. Bundled OAuth Config Resolution & Guided Onboarding Disclosure
