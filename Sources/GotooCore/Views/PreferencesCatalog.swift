@@ -245,12 +245,72 @@ public enum PreferenceSearchIndex {
             itemTitle: GotooL10n.text("prefs.search.general.appleShortcuts.title", defaultValue: "Apple Shortcuts & Siri Actions"),
             subtitle: GotooL10n.text(
                 "prefs.search.general.appleShortcuts.subtitle",
-                defaultValue: "Open the macOS Shortcuts app to run non-destructive Gotoo workspace, folder, Stash, and Dedupe Studio actions"
+                defaultValue: "Open macOS Shortcuts to run non-destructive Gotoo workspace, folder, Stash, Dedupe Studio, Smart Clean, and bookmark actions"
             ),
             keywords: splitKeywords(
                 GotooL10n.text(
                     "prefs.search.general.appleShortcuts.keywords",
-                    defaultValue: "shortcuts,siri,appintents,automation,apple shortcuts"
+                    defaultValue: "shortcuts,siri,appintents,automation,apple shortcuts,smart clean,bookmarks,links"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.spotlight", defaultValue: "Spotlight Search"),
+            itemTitle: GotooL10n.text("prefs.general.spotlight.workspacesTitle", defaultValue: "Index Workspaces in Spotlight"),
+            subtitle: GotooL10n.text(
+                "prefs.general.spotlight.workspacesSub",
+                defaultValue: "Search and launch saved Gotoo workspaces directly from macOS Spotlight"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.spotlightWorkspaces.keywords",
+                    defaultValue: "spotlight,search,index,workspaces,launch"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.spotlight", defaultValue: "Spotlight Search"),
+            itemTitle: GotooL10n.text("prefs.general.spotlight.projectHubsTitle", defaultValue: "Index Project Hubs in Spotlight"),
+            subtitle: GotooL10n.text(
+                "prefs.general.spotlight.projectHubsSub",
+                defaultValue: "Search and open active Project Hubs from Spotlight (archived hubs are excluded)"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.spotlightProjectHubs.keywords",
+                    defaultValue: "spotlight,search,index,project hubs,hubs"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.spotlight", defaultValue: "Spotlight Search"),
+            itemTitle: GotooL10n.text("prefs.general.spotlight.bookmarkCollectionsTitle", defaultValue: "Index Bookmark Collections in Spotlight"),
+            subtitle: GotooL10n.text(
+                "prefs.general.spotlight.bookmarkCollectionsSub",
+                defaultValue: "Search and jump straight to Gotoo bookmark collections from Spotlight"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.spotlightBookmarkCollections.keywords",
+                    defaultValue: "spotlight,search,index,bookmarks,collections"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.spotlight", defaultValue: "Spotlight Search"),
+            itemTitle: GotooL10n.text("prefs.general.spotlight.savedLinksTitle", defaultValue: "Index Saved Links in Spotlight"),
+            subtitle: GotooL10n.text(
+                "prefs.general.spotlight.savedLinksSub",
+                defaultValue: "Search saved web bookmarks in Spotlight and open them in your default browser"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.spotlightSavedLinks.keywords",
+                    defaultValue: "spotlight,search,index,saved links,web links,bookmarks,url"
                 )
             )
         ),
@@ -266,6 +326,21 @@ public enum PreferenceSearchIndex {
                 GotooL10n.text(
                     "prefs.search.general.skipRules.keywords",
                     defaultValue: "skip,ignore,exclude,filter,transfer,glob,regex,DS_Store,node_modules,git"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.transferMetadata", defaultValue: "Transfer Timestamps & Permissions"),
+            itemTitle: GotooL10n.text("prefs.search.general.transferMetadata.title", defaultValue: "Preserve Timestamps, POSIX Permissions & Upload Modes"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.transferMetadata.subtitle",
+                defaultValue: "Control modification time and POSIX permission preservation plus default octal upload modes for SFTP, FTP, and WebDAV"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.transferMetadata.keywords",
+                    defaultValue: "timestamp,mtime,permission,chmod,octal,0644,0755,mfmt,sftp,ftp,webdav,metadata"
                 )
             )
         ),

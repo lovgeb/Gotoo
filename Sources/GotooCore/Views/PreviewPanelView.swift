@@ -1,4 +1,5 @@
 import AppKit
+import GotooAI
 
 public enum PreviewRemoteDownloadState: Equatable, Sendable {
     case idle
@@ -24,6 +25,8 @@ public final class PreviewPanelView: NSView {
     public var onQuickActions: (([FileEntry], NSView) -> Void)?
     public var onNavigateToURL: ((URL) -> Void)?
     public var onShowInfo: (([FileEntry]) -> Void)?
+    public var onSelectInsightURLs: ((Set<URL>) -> Void)?
+    public var onTidyFolder: ((URL, DownloadsTidyOptions) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     /// Optional provider resolving already-cached local preview URLs (e.g. `RemotePreviewCache`).
     public var materializedLocalURLProvider: ((FileEntry) -> URL?)? {
@@ -35,22 +38,28 @@ public final class PreviewPanelView: NSView {
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
         let materializedURL: URL?
+        let folderContext: FolderInsightsContext?
 
         static func == (lhs: LoadedPreviewState, rhs: LoadedPreviewState) -> Bool {
             lhs.materializedURL == rhs.materializedURL
+                && lhs.folderContext == rhs.folderContext
                 && FileEntry.listContentEquals(lhs.entries, rhs.entries)
         }
     }
 
     public private(set) var isPanelActive: Bool = true
     private var currentEntries: [FileEntry] = []
+    private var currentFolderContext: FolderInsightsContext?
     private var lastLoadedState: LoadedPreviewState?
     private var pendingEntries: [FileEntry]?
+    private var pendingFolderContext: FolderInsightsContext?
     private var pendingForce: Bool = false
     private var sizeToken = UUID()
+    private var folderInsightsToken = UUID()
     nonisolated(unsafe) private var sizeCancellationToken: CancellationToken?
     nonisolated(unsafe) private var sizeTask: Task<Void, Never>?
     nonisolated(unsafe) private var remoteSizeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var folderInsightsTask: Task<Void, Never>?
     private var isCalculatingRemoteSize = false
     private var remoteDownloadStates: [String: PreviewRemoteDownloadState] = [:]
 
@@ -62,6 +71,7 @@ public final class PreviewPanelView: NSView {
     private let quickLookContainer = BackgroundView(frame: .zero)
     private let previewSurface = InlineQuickLookSurface(frame: .zero)
     private let folderTreeView = FolderTreePreviewView(frame: .zero)
+    private let folderInsightsView = FolderInsightsView(frame: .zero)
     private let emptyPreviewBox = NSView(frame: .zero)
     private let emptyPreviewIcon = NSImageView()
     private let emptyPreviewLabel = NSTextField(labelWithString: GotooL10n.text("preview.empty.selectToPreview", defaultValue: "Select an item to preview"))
@@ -322,10 +332,15 @@ public final class PreviewPanelView: NSView {
     internal var sizeRowTextForTesting: String { sizeRow.valueText }
     internal var pathRowTextForTesting: String { pathRow.valueText }
     internal var lazyStatusTextForTesting: String { lazyStatusLabel.stringValue }
+    internal private(set) var remoteDownloadStateUpdateCountForTesting: Int = 0
+    internal func resetRemoteDownloadStateUpdateCountForTesting() {
+        remoteDownloadStateUpdateCountForTesting = 0
+    }
     public func remoteDownloadState(for entryID: String) -> PreviewRemoteDownloadState {
         remoteDownloadStates[entryID] ?? .idle
     }
     public func setRemoteDownloadState(_ state: PreviewRemoteDownloadState, for entryID: String) {
+        remoteDownloadStateUpdateCountForTesting += 1
         let previous = remoteDownloadStates[entryID] ?? .idle
         if state == .idle {
             remoteDownloadStates.removeValue(forKey: entryID)
@@ -373,6 +388,11 @@ public final class PreviewPanelView: NSView {
     internal private(set) var directoryScanCountForTesting: Int = 0
     internal private(set) var backgroundTaskCancelCountForTesting: Int = 0
     internal private(set) var setEntriesLoadCountForTesting: Int = 0
+    internal private(set) var folderInsightsTaskSpawnCountForTesting: Int = 0
+    internal private(set) var folderInsightsTaskCancelCountForTesting: Int = 0
+    internal var isFolderInsightsVisibleForTesting: Bool { !folderInsightsView.isHidden }
+    internal var isEmptyPreviewBoxVisibleForTesting: Bool { !emptyPreviewBox.isHidden }
+    internal var folderInsightsViewForTesting: FolderInsightsView { folderInsightsView }
     internal var isPanelActiveForTesting: Bool { isPanelActive }
     internal var titleTextForTesting: String { titleLabel.stringValue }
     internal var tagsTextForTesting: String { tagsRow.valueText }
@@ -385,6 +405,8 @@ public final class PreviewPanelView: NSView {
         directoryScanCountForTesting = 0
         backgroundTaskCancelCountForTesting = 0
         setEntriesLoadCountForTesting = 0
+        folderInsightsTaskSpawnCountForTesting = 0
+        folderInsightsTaskCancelCountForTesting = 0
     }
 
     private var richMetaRows: [MetaRowView] {
@@ -498,6 +520,7 @@ public final class PreviewPanelView: NSView {
         sizeCancellationToken?.cancel()
         sizeTask?.cancel()
         remoteSizeTask?.cancel()
+        folderInsightsTask?.cancel()
     }
 
     private func setup() {
@@ -531,6 +554,16 @@ public final class PreviewPanelView: NSView {
             self?.onNavigateToURL?(url)
         }
         quickLookContainer.addSubview(folderTreeView)
+
+        folderInsightsView.isHidden = true
+        folderInsightsView.translatesAutoresizingMaskIntoConstraints = false
+        folderInsightsView.onSelectURLs = { [weak self] urls in
+            self?.onSelectInsightURLs?(urls)
+        }
+        folderInsightsView.onTidyFolder = { [weak self] url, options in
+            self?.onTidyFolder?(url, options)
+        }
+        quickLookContainer.addSubview(folderInsightsView)
 
         emptyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
         emptyPreviewIcon.image = NSImage(
@@ -740,6 +773,11 @@ public final class PreviewPanelView: NSView {
             folderTreeView.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
             folderTreeView.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
             folderTreeView.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
+
+            folderInsightsView.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
+            folderInsightsView.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
+            folderInsightsView.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
+            folderInsightsView.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
 
             emptyPreviewBox.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             emptyPreviewBox.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
@@ -1135,6 +1173,7 @@ public final class PreviewPanelView: NSView {
             row.applyTypography(scale)
         }
         folderTreeView.applyTypography(scale)
+        folderInsightsView.setTypographyTier(tier)
         if !codeCard.isHidden {
             if activeMarkdownDocument != nil {
                 renderActiveMarkdown()
@@ -1540,10 +1579,14 @@ public final class PreviewPanelView: NSView {
         if !lazyPreviewBox.isHidden {
             syncLazyPreviewDocumentSize()
         }
+        if !folderInsightsView.isHidden {
+            folderInsightsView.syncDocumentSize()
+        }
     }
 
     private func applyCompactInspectorMode(_ compact: Bool) {
         refreshTagButtonsAppearance(compact: compact)
+        folderInsightsView.setCompactIconOnly(compact)
         if compact {
             clearTagBtn.symbolName = "xmark"
             clearTagBtn.symbolPointSize = 9.5
@@ -1698,6 +1741,7 @@ public final class PreviewPanelView: NSView {
         }
         previewSurface.applyTheme()
         folderTreeView.applyTheme()
+        folderInsightsView.applyTheme()
         lazyCloudIcon.contentTintColor = theme.inkSecondary
         lazyStatusLabel.textColor = theme.inkSecondary
         if currentEntries.count == 1,
@@ -1724,11 +1768,20 @@ public final class PreviewPanelView: NSView {
         needsDisplay = true
     }
 
+    private func cancelFolderInsightsWork() {
+        if folderInsightsTask != nil {
+            folderInsightsTask?.cancel()
+            folderInsightsTask = nil
+            folderInsightsTaskCancelCountForTesting += 1
+        }
+        folderInsightsToken = UUID()
+    }
+
     public func setPanelActive(_ active: Bool) {
         guard isPanelActive != active else { return }
         isPanelActive = active
         if !active {
-            let hadInFlightBackgroundWork = (sizeCancellationToken != nil)
+            let hadInFlightBackgroundWork = (sizeCancellationToken != nil) || (folderInsightsTask != nil)
             if let existing = sizeCancellationToken {
                 existing.cancel()
                 backgroundTaskCancelCountForTesting += 1
@@ -1737,35 +1790,46 @@ public final class PreviewPanelView: NSView {
             sizeTask?.cancel()
             sizeTask = nil
             cancelRemoteSizeCalculation()
+            cancelFolderInsightsWork()
             sizeToken = UUID()
             if hadInFlightBackgroundWork {
                 lastLoadedState = nil
                 pendingEntries = currentEntries
+                pendingFolderContext = currentFolderContext
                 pendingForce = false
             }
         } else if let pending = pendingEntries {
             let shouldForce = pendingForce
+            let pendingFolder = pendingFolderContext
             pendingEntries = nil
+            pendingFolderContext = nil
             pendingForce = false
-            setEntries(pending, force: shouldForce)
+            setEntries(pending, folderContext: pendingFolder, force: shouldForce)
         }
     }
 
-    public func setEntries(_ entries: [FileEntry], force: Bool = false) {
+    public func setEntries(_ entries: [FileEntry], folderContext: FolderInsightsContext? = nil, force: Bool = false) {
         guard isPanelActive else {
             pendingEntries = entries
+            pendingFolderContext = folderContext
             pendingForce = pendingForce || force
             return
         }
 
         let localMaterializedURL = (entries.count == 1) ? resolvedLocalMaterializedURL(for: entries[0]) : nil
-        let targetState = LoadedPreviewState(entries: entries, materializedURL: localMaterializedURL)
+        let effectiveFolderContext = entries.isEmpty ? folderContext : nil
+        let targetState = LoadedPreviewState(
+            entries: entries,
+            materializedURL: localMaterializedURL,
+            folderContext: effectiveFolderContext
+        )
         if !force, lastLoadedState == targetState {
             return
         }
 
         lastLoadedState = targetState
         pendingEntries = nil
+        pendingFolderContext = nil
         pendingForce = false
         setEntriesLoadCountForTesting += 1
 
@@ -1777,9 +1841,11 @@ public final class PreviewPanelView: NSView {
         sizeTask?.cancel()
         sizeTask = nil
         cancelRemoteSizeCalculation()
+        cancelFolderInsightsWork()
         let token = UUID()
         sizeToken = token
         currentEntries = entries
+        currentFolderContext = effectiveFolderContext
 
         guard !entries.isEmpty else {
             clearMarkdownPreviewState()
@@ -1792,9 +1858,36 @@ public final class PreviewPanelView: NSView {
             previewSurface.isHidden = true
             folderTreeView.clear()
             folderTreeView.isHidden = true
-            emptyPreviewBox.isHidden = false
             stopLazyProgressSpinner()
             lazyPreviewBox.isHidden = true
+            if let folderContext {
+                emptyPreviewBox.isHidden = true
+                folderInsightsView.isHidden = false
+                folderInsightsView.setCompactIconOnly(isCompactInspector)
+                let immediate = FolderInsightsService.buildImmediateSnapshot(for: folderContext)
+                folderInsightsView.display(snapshot: immediate)
+                if folderContext.isLocalFolder {
+                    let insightsToken = folderInsightsToken
+                    folderInsightsTaskSpawnCountForTesting += 1
+                    folderInsightsTask = Task { @MainActor [weak self] in
+                        let enriched = await FolderInsightsService.computeEnrichedSnapshot(for: folderContext)
+                        guard let self,
+                            !Task.isCancelled,
+                            self.folderInsightsToken == insightsToken,
+                            self.currentEntries.isEmpty,
+                            let enriched
+                        else {
+                            return
+                        }
+                        self.folderInsightsTask = nil
+                        self.folderInsightsView.display(snapshot: enriched)
+                    }
+                }
+            } else {
+                folderInsightsView.clear()
+                folderInsightsView.isHidden = true
+                emptyPreviewBox.isHidden = false
+            }
             for row in prioritizedMetaRows {
                 setMetaRow(row, dataVisible: false)
             }
@@ -1812,6 +1905,7 @@ public final class PreviewPanelView: NSView {
 
         setHeaderVisible(true)
         emptyPreviewBox.isHidden = true
+        folderInsightsView.isHidden = true
         updateTagBarEnabled(!FileService.localFileURLs(from: entries).isEmpty)
 
         let useTransparentPreviewCard = (entries.count == 1 && entries[0].isDirectory)

@@ -290,4 +290,143 @@ struct DirectoryListingExportTests {
         let readBack = try String(contentsOf: targetURL, encoding: .utf8)
         #expect(readBack == "报告_📄.txt,1024,2026-06-01T12:00:00Z")
     }
+
+    @Test("Neutralizes spreadsheet formula prefixes in CSV and TSV across untrusted metadata columns")
+    func neutralizesSpreadsheetFormulaPrefixesInCSVAndTSV() {
+        let modified = makeUTCDate(year: 2026, month: 3, day: 14, hour: 9, minute: 26, second: 53)
+        let archiveEntryURL = ArchiveLocationURL.make(
+            archiveURL: URL(fileURLWithPath: "/tmp/bundle.zip"),
+            internalPath: "=evil/payload.txt"
+        )
+        let entry = FileEntry(
+            url: archiveEntryURL,
+            name: "=HYPERLINK(\"a\",\"b\")",
+            isDirectory: false,
+            isSymlink: true,
+            fileSize: 128,
+            modificationDate: modified,
+            localizedKind: "Text",
+            tagNames: ["+urgent", "review"],
+            posixPermissions: 0o644,
+            ownerName: "-admin",
+            groupName: "@wheel",
+            symlinkTarget: "=cmd|' /C calc'!A0"
+        )
+        let options = DirectoryListingExportOptions(
+            visibleColumnIDs: ["name", "size", "date", "permissions", "tags", "owner", "group", "symlinkTarget"],
+            includeHeader: false,
+            includeFullPath: true
+        )
+
+        let csv = FileService.formatDirectoryListing(entries: [entry], format: .csv, options: options)
+        let expectedCSV = [
+            "\"'=HYPERLINK(\"\"a\"\",\"\"b\"\")\"",
+            "128",
+            "2026-03-14T09:26:53Z",
+            "0644",
+            "\"'+urgent, review\"",
+            "'-admin",
+            "'@wheel",
+            "'=cmd|' /C calc'!A0",
+            "'=evil/payload.txt",
+        ].joined(separator: ",")
+        #expect(csv == expectedCSV)
+
+        let tsv = FileService.formatDirectoryListing(entries: [entry], format: .tsv, options: options)
+        let tsvCells = tsv.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        #expect(
+            tsvCells == [
+                "'=HYPERLINK(\"a\",\"b\")",
+                "128",
+                "2026-03-14T09:26:53Z",
+                "0644",
+                "'+urgent, review",
+                "'-admin",
+                "'@wheel",
+                "'=cmd|' /C calc'!A0",
+                "'=evil/payload.txt",
+            ]
+        )
+    }
+
+    @Test("Neutralizes formula triggers preceded by leading spaces, tabs, or newlines in CSV and TSV")
+    func neutralizesLeadingWhitespaceFormulaPrefixesInCSVAndTSV() {
+        let singleLineEntries = [
+            FileEntry(url: URL(fileURLWithPath: "/tmp/space.txt"), name: "  =1+1", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/tab.txt"), name: "\t=1+1", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/plus.txt"), name: "+1+2", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/minus.txt"), name: "-2+3", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/at.txt"), name: "@SUM(1+1)", isDirectory: false),
+        ]
+        let newlineEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/newline.txt"),
+            name: "\r\n+SUM(A1:A2)",
+            isDirectory: false
+        )
+        let options = DirectoryListingExportOptions(
+            visibleColumnIDs: ["name"],
+            includeHeader: false,
+            includeFullPath: false
+        )
+
+        let tsv = FileService.formatDirectoryListing(
+            entries: singleLineEntries + [newlineEntry],
+            format: .tsv,
+            options: options
+        )
+        let tsvLines = tsv.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(tsvLines == ["'  =1+1", "' =1+1", "'+1+2", "'-2+3", "'@SUM(1+1)", "' +SUM(A1:A2)"])
+
+        let csvSingleLine = FileService.formatDirectoryListing(
+            entries: singleLineEntries,
+            format: .csv,
+            options: options
+        )
+        let csvLines = csvSingleLine.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(csvLines == ["'  =1+1", "'\t=1+1", "'+1+2", "'-2+3", "'@SUM(1+1)"])
+
+        let csvNewline = FileService.formatDirectoryListing(
+            entries: [newlineEntry],
+            format: .csv,
+            options: options
+        )
+        #expect(csvNewline == "\"'\r\n+SUM(A1:A2)\"")
+    }
+
+    @Test("Leaves Markdown and plain text exports unmodified for formula-prefixed values")
+    func leavesMarkdownAndPlainTextUnmodifiedForFormulaPrefixes() {
+        let entry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/formula.txt"),
+            name: "=1+1",
+            isDirectory: false,
+            isSymlink: true,
+            fileSize: 42,
+            tagNames: ["+tag"],
+            ownerName: "-owner",
+            groupName: "@group",
+            symlinkTarget: "  =target"
+        )
+
+        let markdown = FileService.formatDirectoryListing(
+            entries: [entry],
+            format: .markdown,
+            options: DirectoryListingExportOptions(
+                visibleColumnIDs: ["name", "size", "tags", "owner", "group", "symlinkTarget"],
+                includeHeader: false,
+                includeFullPath: false
+            )
+        )
+        #expect(markdown == "| =1+1 | 42 | +tag | -owner | @group |   =target |")
+
+        let plainText = FileService.formatDirectoryListing(
+            entries: [entry],
+            format: .plainText,
+            options: DirectoryListingExportOptions(
+                visibleColumnIDs: ["name", "size"],
+                includeHeader: false,
+                includeFullPath: false
+            )
+        )
+        #expect(plainText == "=1+1  42")
+    }
 }

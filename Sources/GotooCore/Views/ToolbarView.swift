@@ -52,6 +52,7 @@ public final class ToolbarView: NSView {
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
     public var onShare: ((NSView) -> Void)?
+    public var onAirDrop: (() -> Void)?
     public var onTogglePreview: (() -> Void)?
     public var onToggleRightPlugin: (() -> Void)?
     public var onSelectRightPlugin: ((String) -> Void)?
@@ -126,6 +127,10 @@ public final class ToolbarView: NSView {
     private let shareBtn = IconToolButton(
         symbol: "square.and.arrow.up",
         tooltip: GotooL10n.text("toolbar.share", defaultValue: "Share")
+    )
+    private let airDropBtn = IconToolButton(
+        symbol: ToolbarActionID.airDrop.symbolName,
+        tooltip: ToolbarActionID.airDrop.localizedTitle
     )
     private let appearanceBtn = IconToolButton(
         symbol: "moon",
@@ -326,6 +331,8 @@ public final class ToolbarView: NSView {
             guard let self else { return }
             self.onShare?(self.shareBtn)
         }
+        airDropBtn.isEnabled = false
+        airDropBtn.onClick = { [weak self] in self?.onAirDrop?() }
         newFolderBtn.onClick = { [weak self] in self?.onNewFolder?() }
         moveToTrashBtn.onClick = { [weak self] in self?.onMoveToTrash?() }
         renameBtn.onClick = { [weak self] in self?.onRename?() }
@@ -462,7 +469,7 @@ public final class ToolbarView: NSView {
         for v: NSView in [
             navGroupBg, backBtn, navSep1, forwardBtn, navSep2, upBtn,
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
-            layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn,
+            layoutBtn, syncBtn, stashBtn, shareBtn, airDropBtn, appearanceBtn,
             newFolderBtn, moveToTrashBtn, renameBtn, compressBtn,
             quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn, flatViewBtn,
             overflowBtn, groupSep2,
@@ -482,6 +489,7 @@ public final class ToolbarView: NSView {
         case .syncBrowsing: return syncBtn
         case .stash: return stashBtn
         case .share: return shareBtn
+        case .airDrop: return airDropBtn
         case .appearance: return appearanceBtn
         case .newFolder: return newFolderBtn
         case .moveToTrash: return moveToTrashBtn
@@ -742,7 +750,7 @@ public final class ToolbarView: NSView {
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
         for b in [
-            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn,
+            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, shareBtn, airDropBtn, appearanceBtn,
             newFolderBtn, moveToTrashBtn, renameBtn, compressBtn, quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn, flatViewBtn,
             overflowBtn, pluginBtn,
             terminalBtn,
@@ -1044,6 +1052,7 @@ public final class ToolbarView: NSView {
     internal var previewButtonForTesting: IconToolButton { previewBtn }
     internal var stashButtonForTesting: IconToolButton { stashBtn }
     internal var shareButtonForTesting: IconToolButton { shareBtn }
+    internal var airDropButtonForTesting: IconToolButton { airDropBtn }
     internal var overflowButtonForTesting: IconToolButton { overflowBtn }
     internal var sortButtonForTesting: IconToolButton { sortBtn }
     internal var viewModeSegForTesting: GotooSegmentedPill { viewModeSeg }
@@ -1071,6 +1080,7 @@ public final class ToolbarView: NSView {
 
     private func applySelectionState() {
         shareBtn.isEnabled = currentSelectionState.canShareSelection
+        airDropBtn.isEnabled = currentSelectionState.canAirDropSelection
         newFolderBtn.isEnabled = currentSelectionState.canCreateFolder
         moveToTrashBtn.isEnabled = currentSelectionState.canTrashSelection
         renameBtn.isEnabled = currentSelectionState.canRenameSelection
@@ -1929,6 +1939,18 @@ public final class ToolbarView: NSView {
                     ) { [weak self] in
                         guard let self else { return }
                         self.onShare?(self.overflowBtn)
+                    }
+                )
+            case .airDrop:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-airDrop",
+                        title: GotooL10n.text("toolbar.airDropEllipsis", defaultValue: "AirDrop…"),
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.airDrop),
+                        isEnabled: currentSelectionState.canAirDropSelection
+                    ) { [weak self] in
+                        self?.onAirDrop?()
                     }
                 )
             case .newFolder:
