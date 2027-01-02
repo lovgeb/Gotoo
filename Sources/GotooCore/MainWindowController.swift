@@ -307,15 +307,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
     private var activeSaveBackUploadPaths: Set<String> = []
     private var activePreviewDownloadKeys: Set<String> = []
-    internal var previewCloudTransferOverrideForTesting:
-        (
-            @Sendable (
-                CloudDriveAccount,
-                FileEntry,
-                @escaping @Sendable (Double, Int64, Int64) -> Void,
-                TaskQueue.TaskItem
-            ) async -> Result<URL, FileOpError>
-        )?
     internal var previewServerTransferOverrideForTesting:
         (
             @Sendable (
@@ -25138,7 +25129,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             activePreviewDownloadKeys.insert(downloadKey)
             previewPanel.setRemoteDownloadState(.downloading(progress: nil), for: downloadKey)
             let cacheURL = service.cachedFileURL(account: account, entry: entry)
-            let cloudOverride = previewCloudTransferOverrideForTesting
             state.setStatus("正在下载预览：\(entry.name)…", severity: .info)
             _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .download,
@@ -25155,20 +25145,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.previewPanel.setRemoteDownloadState(.downloading(progress: clamped), for: downloadKey)
                     }
                 }
-                let res: Result<URL, FileOpError>
-                if let cloudOverride {
-                    res = await cloudOverride(account, entry, wrappedProgress, taskItem)
-                } else {
-                    let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
-                        taskItem.bindURLSessionTask(sessionTask)
-                    }
-                    res = await service.materializeToCache(
-                        account: account,
-                        entry: entry,
-                        onProgress: wrappedProgress,
-                        onTaskCreated: onTask
-                    )
+                let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
+                    taskItem.bindURLSessionTask(sessionTask)
                 }
+                let res = await service.materializeToCache(
+                    account: account,
+                    entry: entry,
+                    onProgress: wrappedProgress,
+                    onTaskCreated: onTask
+                )
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.activePreviewDownloadKeys.remove(downloadKey)

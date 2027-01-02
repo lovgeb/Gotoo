@@ -1537,7 +1537,6 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     internal var isLoadingForTesting: Bool { isLoadingEntries }
     internal var isExtractingForTesting: Bool { isExtracting }
-    internal var isTestingForTesting: Bool { isTesting }
     internal var hasStoredPasswordForTesting: Bool {
         passwordStore.password(for: archiveURL, sessionID: passwordSessionID) != nil
     }
@@ -1557,7 +1556,6 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     internal var previewTextLabelForTesting: NSTextField { previewTextLabel }
     internal var selectionSummaryLabelForTesting: NSTextField { selectionSummaryLabel }
     internal var upButtonForTesting: GotooPillButton { upBtn }
-    internal var testIntegrityButtonForTesting: GotooPillButton { testIntegrityBtn }
     internal var extractPrimaryButtonForTesting: GotooPillButton { extractPrimaryBtn }
     internal var extractToButtonForTesting: GotooPillButton { extractToBtn }
     internal var searchFieldForTesting: GotooCapsuleSearchField { searchField }
@@ -1571,14 +1569,6 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         searchQuery = query
         searchField.stringValue = query
         reloadDisplayedEntries()
-    }
-
-    internal func triggerTestIntegrityForTesting() {
-        testIntegrityClicked()
-    }
-
-    internal func waitForTestForTesting() async {
-        await testTask?.value
     }
 
     internal func triggerExtractAllHereForTesting() {

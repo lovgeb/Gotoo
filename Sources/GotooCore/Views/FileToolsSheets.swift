@@ -6009,7 +6009,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
-    internal var currentConflictPolicyOverrideForTesting: ConflictPolicyOption? { selectedConflictPolicyOverride }
     internal var statusTextForTesting: String { statusLabel.stringValue }
     internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
     internal var isFTPTLSModeVisibleForTesting: Bool { !ftpTLSModePopUp.isHidden && !ftpTLSModeLabel.isHidden }
@@ -6089,10 +6088,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectCase(mode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = custom
         updateSkipOverrideControls()
-    }
-
-    internal func setConflictPolicyOverrideForTesting(_ override: ConflictPolicyOption?) {
-        selectConflictPolicyOverride(override)
     }
 
     internal func setTransferMetadataOverrideForTesting(

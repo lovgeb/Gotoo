@@ -469,10 +469,6 @@ public final class FileDiffWindowController:
     public var isExternalToolButtonVisibleForTesting: Bool { !externalToolBtn.isHidden }
     public var isExternalToolErrorBannerVisibleForTesting: Bool { !externalToolErrorBanner.isHidden }
     public var externalToolErrorTextForTesting: String { externalToolErrorLabel.stringValue }
-    public var binaryHexExcerptForTesting: HexInspectionService.BinaryDiffExcerpt? { currentBinaryHexExcerpt }
-    public var isBinaryHexExcerptVisibleForTesting: Bool { !binaryHexExcerptCard.isHidden }
-    public var binaryHexLeftAttributedStringForTesting: NSAttributedString { binaryHexLeftField.attributedStringValue }
-    public var binaryHexRightAttributedStringForTesting: NSAttributedString { binaryHexRightField.attributedStringValue }
     public var tableRowCountForTesting: Int { diffTableView.numberOfRows }
     public var statsTextForTesting: String { statsLabel.stringValue }
     public var hunkIndexTextForTesting: String { hunkIndexLabel.stringValue }
@@ -501,7 +497,6 @@ public final class FileDiffWindowController:
     internal var modeSegmentedForTesting: GotooSegmentedPill { modeSegmented }
     internal var binarySummaryContainerForTesting: NSView { binarySummaryContainer }
     internal var errorContainerForTesting: NSView { errorContainer }
-    internal var externalToolErrorDismissButtonForTesting: GotooPillButton { externalToolErrorDismissBtn }
     internal var intraLineSpanCacheCountForTesting: Int { intraLineSpanCache.count }
 
     internal func waitForDiffLoadForTesting() async {
