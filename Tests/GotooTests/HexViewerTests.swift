@@ -972,14 +972,33 @@ struct HexViewerTests {
         #expect(viewer.selectedByteRange == 1..<2)
         #expect(viewer.tableViewForTesting.selectedRow == 0)
 
-        // Page Down advances by visible rows; End jumps to final byte; Home jumps to byte 0
+        // Page Down advances by visible rows without shrinking the standard 720x140 viewport;
+        // in a 140pt view (22pt header + hairline => ~117pt scroll viewport, 20pt rows => 5 visible rows,
+        // pageStride = 80 bytes), Page Down from byte 1 lands at 1 + pageStride (81 < 127), so Page Up
+        // returns symmetrically to byte 1 and a subsequent Page Up clamps to byte 0.
+        #expect(viewer.hasHorizontalScrollerForTesting == false)
+        let scrollView = try #require(viewer.tableViewForTesting.enclosingScrollView)
+        let rowHeight = max(1, viewer.tableViewForTesting.rowHeight)
+        let expectedPageRows = max(1, Int(floor(scrollView.contentView.bounds.height / rowHeight)))
+        #expect(expectedPageRows >= 4 && expectedPageRows < 8)
+        let expectedPageStride = Int64(expectedPageRows) * 16
+        let expectedAfterPageDown = min(127, 1 + expectedPageStride)
+        let expectedAfterPageUp = max(0, expectedAfterPageDown - expectedPageStride)
+
         #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 121)))
-        let afterPageDown = try #require(viewer.focusedByteOffset)
-        #expect(afterPageDown > 1)
+        #expect(viewer.focusedByteOffset == expectedAfterPageDown)
+        #expect(viewer.selectedByteRange == expectedAfterPageDown..<(expectedAfterPageDown + 1))
 
         #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 116)))
-        #expect(viewer.focusedByteOffset == 0)
+        #expect(viewer.focusedByteOffset == expectedAfterPageUp)
+        #expect(viewer.selectedByteRange == expectedAfterPageUp..<(expectedAfterPageUp + 1))
 
+        // Another Page Up from byte 1 clamps cleanly to byte 0
+        #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 116)))
+        #expect(viewer.focusedByteOffset == 0)
+        #expect(viewer.selectedByteRange == 0..<1)
+
+        // End jumps to final byte; Home jumps to byte 0
         #expect(viewer.handleKeyboardKeyDown(try makeKeyEvent(keyCode: 119)))
         #expect(viewer.focusedByteOffset == 127)
         #expect(viewer.selectedByteRange == 127..<128)

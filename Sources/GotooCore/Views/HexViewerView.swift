@@ -405,13 +405,17 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
     }
 
     public func selectByteRange(_ range: Range<Int64>?) {
+        applySelection(range, requestedFocusedByte: nil)
+    }
+
+    private func applySelection(_ range: Range<Int64>?, requestedFocusedByte: Int64?) {
         let clampedRange: Range<Int64>?
         let nextFocusedByte: Int64?
         if let range, fileSize > 0 {
             let lower = max(0, min(fileSize - 1, range.lowerBound))
             let upper = max(lower + 1, min(fileSize, range.upperBound))
             clampedRange = lower..<upper
-            if let focused = focusedByteOffset {
+            if let focused = requestedFocusedByte ?? focusedByteOffset {
                 if focused < lower || focused >= upper {
                     nextFocusedByte = lower
                 } else {
@@ -712,7 +716,7 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         let targetColumnWidth =
             needsHorizontalScroll
             ? max(availableWidth, initialMetrics.requiredWidth)
-            : availableWidth
+            : availableViewportWidth()
         if let col = rowColumn, abs(col.width - targetColumnWidth) > 0.5 {
             col.width = targetColumnWidth
         }
@@ -1097,14 +1101,12 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
         if extendSelection {
             let anchor = selectionAnchorByte ?? current
             selectionAnchorByte = anchor
-            focusedByteOffset = target
             let low = min(anchor, target)
             let high = max(anchor, target) + 1
-            selectByteRange(low..<high)
+            applySelection(low..<high, requestedFocusedByte: target)
         } else {
             selectionAnchorByte = target
-            focusedByteOffset = target
-            selectByteRange(target..<(target + 1))
+            applySelection(target..<(target + 1), requestedFocusedByte: target)
         }
         return true
     }
@@ -1134,23 +1136,21 @@ public final class HexViewerView: NSView, GotooThemeable, TextScaleResponsive, N
 
     private func handleBytePointerDown(at byteOffset: Int64, extend: Bool) {
         window?.makeFirstResponder(tableView)
-        focusedByteOffset = byteOffset
         if extend, let anchor = selectionAnchorByte {
             let low = min(anchor, byteOffset)
             let high = max(anchor, byteOffset) + 1
-            selectByteRange(low..<high)
+            applySelection(low..<high, requestedFocusedByte: byteOffset)
         } else {
             selectionAnchorByte = byteOffset
-            selectByteRange(byteOffset..<(byteOffset + 1))
+            applySelection(byteOffset..<(byteOffset + 1), requestedFocusedByte: byteOffset)
         }
     }
 
     private func handleBytePointerDragged(to byteOffset: Int64) {
         let anchor = selectionAnchorByte ?? byteOffset
-        focusedByteOffset = byteOffset
         let low = min(anchor, byteOffset)
         let high = max(anchor, byteOffset) + 1
-        selectByteRange(low..<high)
+        applySelection(low..<high, requestedFocusedByte: byteOffset)
     }
 
     private func updateEffectiveBytesPerRow(forceReload: Bool) {
