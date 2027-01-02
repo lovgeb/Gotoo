@@ -188,12 +188,15 @@ struct CloudDriveAccessibilityTests {
         let items = controller.colorPickerButtonsForTesting
         #expect(items.count == LocationColorPalette.options.count + 1)
 
+        let selectedValue = GotooL10n.text("cloud.accessibility.selected", defaultValue: "Selected")
+        let unselectedValue = GotooL10n.text("cloud.accessibility.unselected", defaultValue: "Not Selected")
+
         // Default selection (nil) should mark the default button selected with consistent radioButton semantics
         for item in items {
             let expectedSelected = (item.hex == nil)
             #expect(item.button.accessibilityRole() == .radioButton)
             #expect(item.button.isAccessibilitySelected() == expectedSelected)
-            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? "已选" : "未选"))
+            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? selectedValue : unselectedValue))
         }
 
         // Selecting a palette swatch updates all radio buttons consistently
@@ -203,7 +206,7 @@ struct CloudDriveAccessibilityTests {
             let expectedSelected = item.hex?.caseInsensitiveCompare(targetHex) == .orderedSame
             #expect(item.button.accessibilityRole() == .radioButton)
             #expect(item.button.isAccessibilitySelected() == expectedSelected)
-            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? "已选" : "未选"))
+            #expect((item.button.accessibilityValue() as? String) == (expectedSelected ? selectedValue : unselectedValue))
         }
 
         // Focusing a GotooHoverButton swatch via keyboard activates its focus ring and clears when focus leaves
@@ -225,5 +228,150 @@ struct CloudDriveAccessibilityTests {
         #expect(win.makeFirstResponder(segmented))
         controller.selectProviderForTesting(.cloud123)
         #expect(win.firstResponder === segmented)
+    }
+
+    @MainActor
+    @Test("Switching between Dropbox and OneDrive isolates drafts and loadForEditing locks provider switching")
+    func providerDraftIsolationAndEditModeLock() {
+        _ = NSApplication.shared
+        let controller = CloudDriveWindowController()
+        defer { controller.close() }
+
+        controller.selectProviderForTesting(.dropbox)
+        controller.oauthNameFieldForTesting.stringValue = "Work Dropbox"
+        controller.setOAuthClientIDForTesting("dbx-app-key-001")
+        controller.oauthClientSecretFieldForTesting.stringValue = "dbx-secret-001"
+        controller.oauthAccessTokenFieldForTesting.stringValue = "dbx-access-001"
+        controller.oauthRefreshTokenFieldForTesting.stringValue = "dbx-refresh-001"
+
+        // Switching to OneDrive shows clean empty credential fields and clears editingAccountID
+        controller.selectProviderForTesting(.oneDrive)
+        #expect(controller.selectedProviderForTesting == .oneDrive)
+        #expect(controller.editingAccountIDForTesting == nil)
+        #expect(controller.oauthClientIDFieldForTesting.stringValue.isEmpty)
+        #expect(controller.oauthClientSecretFieldForTesting.stringValue.isEmpty)
+        #expect(controller.oauthAccessTokenFieldForTesting.stringValue.isEmpty)
+        #expect(controller.oauthRefreshTokenFieldForTesting.stringValue.isEmpty)
+        #expect(
+            controller.oauthNameFieldForTesting.stringValue
+                == GotooL10n.text("cloud.onedrive.defaultName", defaultValue: "My OneDrive")
+        )
+
+        controller.oauthNameFieldForTesting.stringValue = "Personal OneDrive"
+        controller.setOAuthClientIDForTesting("od-client-002")
+        controller.oauthClientSecretFieldForTesting.stringValue = "od-secret-002"
+
+        // Switching back to Dropbox restores the Dropbox draft without OneDrive bleed
+        controller.selectProviderForTesting(.dropbox)
+        #expect(controller.oauthNameFieldForTesting.stringValue == "Work Dropbox")
+        #expect(controller.oauthClientIDFieldForTesting.stringValue == "dbx-app-key-001")
+        #expect(controller.oauthClientSecretFieldForTesting.stringValue == "dbx-secret-001")
+        #expect(controller.oauthAccessTokenFieldForTesting.stringValue == "dbx-access-001")
+        #expect(controller.oauthRefreshTokenFieldForTesting.stringValue == "dbx-refresh-001")
+
+        // Editing an existing saved account locks providerSegmented to the account's original provider
+        let savedDropbox = CloudDriveAccount(
+            provider: .dropbox,
+            displayName: "Saved Dropbox",
+            customClientID: "saved-dbx-key"
+        )
+        controller.loadForEditing(savedDropbox)
+        #expect(controller.selectedProviderForTesting == .dropbox)
+        #expect(controller.editingAccountIDForTesting == savedDropbox.id)
+        #expect(!controller.providerSegmentedForTesting.isEnabled)
+
+        controller.selectProviderForTesting(.oneDrive)
+        #expect(controller.selectedProviderForTesting == .dropbox)
+        #expect(controller.editingAccountIDForTesting == savedDropbox.id)
+        #expect(controller.oauthClientIDFieldForTesting.stringValue == "saved-dbx-key")
+    }
+
+    @MainActor
+    @Test("OAuth setup guidance shows fixed Redirect URI, scopes, and inline Cancel Authorization during wait")
+    func oauthSetupGuidanceAndCancelAuthorization() async throws {
+        _ = NSApplication.shared
+        let controller = CloudDriveWindowController()
+        defer { controller.close() }
+
+        controller.selectProviderForTesting(.dropbox)
+        #expect(!controller.oauthSignInButtonForTesting.isEnabled)
+        #expect(controller.oauthCancelButtonForTesting.isHidden)
+        #expect(controller.oauthRedirectURILabelForTesting.stringValue == LoopbackOAuthListener.defaultFixedRedirectURI)
+        #expect(controller.oauthRedirectURILabelForTesting.stringValue == "http://127.0.0.1:53682/oauth2callback")
+        #expect(controller.oauthScopesLabelForTesting.stringValue.contains(DropboxClient.recommendedScopes))
+        if !AppState.shared.resolvedTheme.isIncreasedContrast {
+            #expect(controller.oauthSetupGuideBoxForTesting.borderWidth == DesignTokens.strokeHairline)
+        }
+
+        controller.selectProviderForTesting(.oneDrive)
+        #expect(!controller.oauthSignInButtonForTesting.isEnabled)
+        #expect(controller.oauthRedirectURILabelForTesting.stringValue == "http://127.0.0.1:53682/oauth2callback")
+        #expect(controller.oauthScopesLabelForTesting.stringValue.contains(OneDriveClient.defaultScope))
+
+        controller.copyRedirectURIForTesting()
+        #expect(NSPasteboard.general.string(forType: .string) == "http://127.0.0.1:53682/oauth2callback")
+
+        controller.setOAuthClientIDForTesting("onedrive-client-id-123")
+        #expect(controller.oauthSignInButtonForTesting.isEnabled)
+
+        var launchCount = 0
+        controller.providerOAuthHandlerForTesting = { _, _, _, _ in
+            launchCount += 1
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                return .failure(FileOpError(message: "cancelled"))
+            }
+            return .failure(FileOpError(message: "timeout"))
+        }
+
+        controller.startProviderOAuthForTesting()
+        #expect(controller.isOAuthInProgressForTesting)
+        #expect(!controller.oauthSignInButtonForTesting.isEnabled)
+        #expect(!controller.oauthCancelButtonForTesting.isHidden)
+        #expect(controller.oauthCancelButtonForTesting.isEnabled)
+
+        // Duplicate clicks while in-progress are ignored
+        controller.startProviderOAuthForTesting()
+        await Task.yield()
+        #expect(launchCount == 1)
+
+        // Cancelling stops the wait immediately and restores idle state
+        controller.cancelProviderOAuthForTesting()
+        #expect(!controller.isOAuthInProgressForTesting)
+        #expect(controller.oauthSignInButtonForTesting.isEnabled)
+        #expect(controller.oauthCancelButtonForTesting.isHidden)
+        #expect(
+            controller.statusLabelForTesting.stringValue
+                == GotooL10n.text("cloud.oauth.status.cancelled", defaultValue: "Authorization cancelled")
+        )
+    }
+
+    @MainActor
+    @Test("CloudDriveWindowController renders localized English chrome with no mixed CJK text under default locale")
+    func englishLocaleConsistency() {
+        _ = NSApplication.shared
+        let controller = CloudDriveWindowController()
+        defer { controller.close() }
+
+        func containsCJK(_ text: String) -> Bool {
+            text.unicodeScalars.contains { scalar in
+                (0x4E00...0x9FFF).contains(scalar.value)
+            }
+        }
+
+        #expect(!containsCJK(controller.statusLabelForTesting.stringValue))
+        #expect(!containsCJK(controller.advancedToggleButtonForTesting.title))
+        #expect(!containsCJK(controller.colorPickerStackForTesting.accessibilityLabel() ?? ""))
+        for button in controller.footerButtonsForTesting {
+            #expect(!containsCJK(button.title))
+        }
+
+        controller.selectProviderForTesting(.dropbox)
+        #expect(!containsCJK(controller.oauthSignInButtonForTesting.title))
+        #expect(!containsCJK(controller.oauthCancelButtonForTesting.title))
+        #expect(!containsCJK(controller.oauthCopyRedirectURIButtonForTesting.title))
+        #expect(!containsCJK(controller.oauthSetupHintLabelForTesting.stringValue))
+        #expect(!containsCJK(controller.oauthScopesLabelForTesting.stringValue))
     }
 }

@@ -1924,6 +1924,7 @@ public final class CloudDriveService {
         providerDisplayName: String,
         clientID: String,
         clientSecret: String?,
+        preferredPort: UInt16? = LoopbackOAuthListener.defaultFixedPort,
         missingClientIDMessage: String,
         openURL: @MainActor (URL) -> Bool,
         buildAuthorizationURL: (String, String, String, String) throws -> URL,
@@ -1937,7 +1938,7 @@ public final class CloudDriveService {
         let listener = LoopbackOAuthListener(providerDisplayName: providerDisplayName)
         defer { listener.stop() }
         do {
-            let redirectURL = try await listener.start()
+            let redirectURL = try await listener.start(preferredPort: preferredPort)
             let verifier = CloudOAuthHelper.generateCodeVerifier()
             let challenge = CloudOAuthHelper.codeChallengeS256(for: verifier)
             let state = CloudOAuthHelper.generateState()
@@ -1973,12 +1974,14 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         clientID: String,
         clientSecret: String?,
+        preferredPort: UInt16? = LoopbackOAuthListener.defaultFixedPort,
         openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
         await authenticateWithLoopbackOAuth(
             providerDisplayName: "Dropbox",
             clientID: clientID,
             clientSecret: clientSecret,
+            preferredPort: preferredPort,
             missingClientIDMessage: GotooL10n.text(
                 "cloud.dropbox.error.missingClientID",
                 defaultValue: "Dropbox App Key (Client ID) is required to sign in."
@@ -1999,12 +2002,14 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         clientID: String,
         clientSecret: String?,
+        preferredPort: UInt16? = LoopbackOAuthListener.defaultFixedPort,
         openURL: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async -> Result<CloudOAuthToken, FileOpError> {
         await authenticateWithLoopbackOAuth(
             providerDisplayName: "OneDrive",
             clientID: clientID,
             clientSecret: clientSecret,
+            preferredPort: preferredPort,
             missingClientIDMessage: GotooL10n.text(
                 "cloud.onedrive.error.missingClientID",
                 defaultValue: "OneDrive Application (Client) ID is required to sign in."

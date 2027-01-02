@@ -63,3 +63,4 @@ Sources/GotooCore/Views/WorkspaceSwitcherView.swift
 Sources/GotooCore/Views/WorkspaceGridView.swift
 Sources/GotooCore/Views/StashShelfView.swift
 Sources/GotooCore/Services/SystemIntegrationService.swift
+Sources/GotooCore/Views/CloudDriveWindowController.swift
