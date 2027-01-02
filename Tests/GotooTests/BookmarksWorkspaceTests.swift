@@ -1668,4 +1668,330 @@ struct BookmarksWorkspaceTests {
             #expect(pinnedHubRequests.first?.1 == hubUnpinned.id)
         }
     }
+
+    // MARK: - 13. Virtualization, Snapshot Guards, Async Previews & Debouncing
+
+    private func writeTinyTestPNG(to url: URL, width: Int = 64, height: Int = 64) throws {
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: width,
+                pixelsHigh: height,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ),
+            let pngData = rep.representation(using: .png, properties: [:])
+        else {
+            throw NSError(domain: "BookmarksWorkspaceTests", code: 1, userInfo: nil)
+        }
+        try pngData.write(to: url, options: .atomic)
+    }
+
+    @MainActor
+    private func makeSampleWebBookmarksWithPreviews(
+        count: Int,
+        previewPathProvider: (Int) -> String?
+    ) -> [SavedBookmark] {
+        let base = Date()
+        return (0..<count).map { idx in
+            let url = "https://perf\(idx).example.com/item-\(idx)"
+            return SavedBookmark(
+                title: "Perf Bookmark \(idx)",
+                path: url,
+                kind: .webLink,
+                webURL: url,
+                isStarred: idx.isMultiple(of: 5),
+                tags: ["tag-\(String(format: "%02d", idx % 16))"],
+                linkMetadata: WebLinkMetadata(
+                    urlString: url,
+                    title: "Perf Bookmark \(idx)",
+                    host: "perf\(idx).example.com",
+                    previewImagePath: previewPathProvider(idx),
+                    descriptionText: idx.isMultiple(of: 2) ? "Cached preview benchmark description \(idx)." : nil,
+                    contentType: .article
+                ),
+                createdAt: base.addingTimeInterval(TimeInterval(-idx * 30))
+            )
+        }
+    }
+
+    @MainActor
+    @Test("BookmarksView initializes empty state on first update and treats identical subsequent updates as no-ops")
+    func bookmarksViewUnchangedUpdateIsNoOp() {
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
+        view.previewLoaderForTesting = BookmarkPreviewImageLoader()
+
+        // First update with empty bookmarks must still populate header and empty-state chrome
+        view.update(
+            target: .all,
+            bookmarks: [],
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+        #expect(view.cardReloadCountForTesting == 1)
+        #expect(view.displayedBookmarksForTesting.isEmpty)
+        #expect(!view.emptyHintTextForTesting.isEmpty)
+
+        // Identical empty update is a no-op
+        view.update(
+            target: .all,
+            bookmarks: [],
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        #expect(view.cardReloadCountForTesting == 1)
+
+        // Update with bookmarks reloads once, then repeated identical updates are no-ops
+        let bookmarks = makeSampleWebBookmarks(count: 10)
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+        #expect(view.cardReloadCountForTesting == 2)
+
+        let initialCardIdentity = view.cardViewsForTesting.first.map(ObjectIdentifier.init)
+        for _ in 0..<25 {
+            view.update(
+                target: .all,
+                bookmarks: bookmarks,
+                collections: [],
+                layoutMode: .grid,
+                sortOrder: .dateAdded
+            )
+        }
+        #expect(view.cardReloadCountForTesting == 2)
+        #expect(view.cardViewsForTesting.first.map(ObjectIdentifier.init) == initialCardIdentity)
+
+        // Changing sort order or layout mode triggers a reload
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .list,
+            sortOrder: .title
+        )
+        #expect(view.cardReloadCountForTesting == 3)
+    }
+
+    @MainActor
+    @Test("BookmarksView virtualizes and recycles cards for 500 bookmarks across all layout modes")
+    func bookmarksViewVirtualizationBoundsMountedCardsFor500Bookmarks() {
+        let bookmarks = makeSampleWebBookmarksWithPreviews(count: 500) { _ in nil }
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
+        view.previewLoaderForTesting = BookmarkPreviewImageLoader()
+
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+
+        for mode in BookmarkLayoutMode.allCases {
+            view.selectLayoutForTesting(mode)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.displayedBookmarksForTesting.count == 500)
+            #expect(view.cardFramesForTesting.count == 500)
+            #expect(
+                view.mountedCardCountForTesting > 0 && view.mountedCardCountForTesting < 100,
+                "Expected bounded mounted cards in \(mode.rawValue), got \(view.mountedCardCountForTesting)"
+            )
+        }
+
+        // Scroll deep into Grid mode and verify cards are recycled rather than allocating 500 views
+        view.selectLayoutForTesting(.grid)
+        view.layoutSubtreeIfNeeded()
+        view.scrollToOffsetForTesting(3200)
+        #expect(view.mountedCardCountForTesting > 0 && view.mountedCardCountForTesting < 100)
+        #expect(view.cardCreationCountForTesting < 120)
+        #expect(view.cardViewsForTesting.allSatisfy { $0.frame.maxY >= 2000 })
+    }
+
+    @MainActor
+    @Test("BookmarksView decodes preview images asynchronously without synchronous decoding or Masonry fileExists stalls")
+    func bookmarksViewAsyncPreviewDecodingAndMissingFileFallback() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bookmarks-preview-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let validImageURL = tempDir.appendingPathComponent("valid-preview.png")
+        try writeTinyTestPNG(to: validImageURL)
+        let missingImagePath = tempDir.appendingPathComponent("deleted-preview.png").path
+
+        let loader = BookmarkPreviewImageLoader()
+        let bookmarks = makeSampleWebBookmarksWithPreviews(count: 2) { idx in
+            idx == 0 ? validImageURL.path : missingImagePath
+        }
+
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
+        view.previewLoaderForTesting = loader
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .masonry,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+
+        // Zero synchronous decoding or blocking fileExists during card creation and Masonry layout
+        #expect(loader.asyncDecodeCountForTesting == 0)
+        #expect(loader.cachedAvailability(forPath: missingImagePath) == nil)
+        let initialMissingHeight = BookmarkItemCardView.preferredMasonryHeight(
+            for: bookmarks[1],
+            width: 260,
+            previewLoader: loader
+        )
+
+        // Wait for async ImageIO decoding and missing-path resolution to settle
+        for _ in 0..<50 {
+            if loader.cachedImage(forPath: validImageURL.path) != nil
+                && loader.cachedAvailability(forPath: missingImagePath) == .missing
+            {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(loader.asyncDecodeCountForTesting >= 2)
+        #expect(loader.cachedImage(forPath: validImageURL.path) != nil)
+        #expect(loader.cachedAvailability(forPath: missingImagePath) == .missing)
+
+        let cards = view.cardViewsForTesting
+        #expect(cards.count == 2)
+        #expect(cards[0].hasLoadedPreviewImageForTesting)
+        #expect(!cards[1].hasLoadedPreviewImageForTesting)
+
+        // Masonry height shrinks cleanly once the missing preview path is cached as unavailable
+        let resolvedMissingHeight = BookmarkItemCardView.preferredMasonryHeight(
+            for: bookmarks[1],
+            width: 260,
+            previewLoader: loader
+        )
+        #expect(resolvedMissingHeight < initialMissingHeight)
+    }
+
+    @MainActor
+    @Test("BookmarksView debounces live filter typing in controlTextDidChange and fires immediately when cleared")
+    func bookmarksViewDebouncesLiveFilterTyping() async {
+        let bookmarks = makeSampleWebBookmarks(count: 20)
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
+        view.previewLoaderForTesting = BookmarkPreviewImageLoader()
+        view.filterDebounceDurationForTesting = .milliseconds(60)
+        view.update(
+            target: .all,
+            bookmarks: bookmarks,
+            collections: [],
+            layoutMode: .grid,
+            sortOrder: .dateAdded
+        )
+        view.layoutSubtreeIfNeeded()
+        let baselineReloads = view.cardReloadCountForTesting
+
+        // Simulate rapid keystrokes
+        for partial in ["Bookmark", "Bookmark 1", "Bookmark 19"] {
+            view.filterFieldForTesting.stringValue = partial
+            view.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: view.filterFieldForTesting)
+            )
+        }
+
+        // Non-empty keystrokes should not synchronously reload on every character
+        #expect(view.cardReloadCountForTesting == baselineReloads)
+        #expect(view.inlineQuery.isEmpty)
+
+        // After debounce elapses, a single coalesced reload applies the latest query
+        for _ in 0..<25 {
+            if view.cardReloadCountForTesting > baselineReloads {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(view.cardReloadCountForTesting == baselineReloads + 1)
+        #expect(view.inlineQuery == "Bookmark 19")
+        #expect(view.displayedBookmarksForTesting.count == 1)
+
+        // Clearing the query fires immediately without waiting for debounce
+        view.filterFieldForTesting.stringValue = ""
+        view.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: view.filterFieldForTesting)
+        )
+        #expect(view.inlineQuery.isEmpty)
+        #expect(view.displayedBookmarksForTesting.count == 20)
+        #expect(view.cardReloadCountForTesting == baselineReloads + 2)
+    }
+
+    @MainActor
+    @Test("BookmarksView 500-bookmark harness keeps repeated syncs, filter edits, and Masonry resizes bounded")
+    func bookmarksView500BookmarkPerformanceHarness() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bookmarks-perf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sharedPreviewURL = tempDir.appendingPathComponent("preview.png")
+        try writeTinyTestPNG(to: sharedPreviewURL)
+
+        let loader = BookmarkPreviewImageLoader()
+        let bookmarks = makeSampleWebBookmarksWithPreviews(count: 500) { idx in
+            idx.isMultiple(of: 2) ? sharedPreviewURL.path : nil
+        }
+
+        let view = BookmarksView(frame: NSRect(x: 0, y: 0, width: 960, height: 680))
+        view.previewLoaderForTesting = loader
+
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            view.update(
+                target: .all,
+                bookmarks: bookmarks,
+                collections: [],
+                layoutMode: .masonry,
+                sortOrder: .dateAdded
+            )
+            view.layoutSubtreeIfNeeded()
+
+            // Repeated unchanged workspace syncs should be no-ops
+            for _ in 0..<20 {
+                view.update(
+                    target: .all,
+                    bookmarks: bookmarks,
+                    collections: [],
+                    layoutMode: .masonry,
+                    sortOrder: .dateAdded
+                )
+            }
+
+            // Resize passes in Masonry mode should compute frames without mounting all 500 cards
+            for width in [CGFloat(720), CGFloat(1080), CGFloat(540), CGFloat(960)] {
+                view.frame = NSRect(x: 0, y: 0, width: width, height: 680)
+                view.layoutSubtreeIfNeeded()
+            }
+
+            // Filter edit narrows and restores cleanly
+            view.setInlineQueryForTesting("Perf Bookmark 42")
+            view.layoutSubtreeIfNeeded()
+            view.setInlineQueryForTesting("")
+            view.layoutSubtreeIfNeeded()
+        }
+
+        #expect(view.cardReloadCountForTesting == 3)
+        #expect(view.mountedCardCountForTesting < 100)
+        #expect(view.cardCreationCountForTesting < 120)
+        #expect(elapsed < .seconds(5))
+    }
 }
