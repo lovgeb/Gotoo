@@ -4841,6 +4841,7 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
 public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
+    public var onConnectWithSessionToken: ((ServerConnectionConfig, String?, String?) -> Void)?
     public var onExportDroplet: ((ServerConnectionConfig) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
@@ -5083,7 +5084,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             LocalMachineIdentitySnapshot?
         ) async -> Result<String, FileOpError>
 
+    public typealias ConnectionTestWithSessionTokenHandler =
+        @Sendable (
+            ServerConnectionConfig,
+            String?,
+            String?,
+            TailscaleDialRoute?,
+            LocalMachineIdentitySnapshot?
+        ) async -> Result<String, FileOpError>
+
     internal var connectionTesterForTesting: ConnectionTestHandler?
+    internal var connectionTesterWithSessionTokenForTesting: ConnectionTestWithSessionTokenHandler?
     internal var hostKeyRecoveryRunnerForTesting: (@MainActor (SSHHostKeyMismatchInfo, NSWindow?, (() -> Void)?) async -> SSHHostKeyRecoveryOutcome)?
 
     private var savedServers: [ServerConnectionConfig] = []
@@ -5102,6 +5113,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var headerTitleLabel: NSTextField?
     private var headerSubLabel: NSTextField?
     private var primaryRowLabels: [NSTextField] = []
+    private var userRowLabel: NSTextField?
+    private var passRowLabel: NSTextField?
+    private var pathRowLabel: NSTextField?
     private var portLabel: NSTextField?
     private var formLabels: [NSTextField] = []
     private let savedDivider = HairlineView(frame: .zero)
@@ -5894,10 +5908,19 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "files.example.com or sftp://user@host/path"
         )
         portField.stringValue = "443"
-        userField.placeholderString = "例如：root 或 ubuntu"
-        passField.placeholderString = "可选（使用 SSH 私钥时留空）"
+        userField.placeholderString = GotooL10n.text(
+            "connectServer.usernamePlaceholder",
+            defaultValue: "e.g. root or ubuntu"
+        )
+        passField.placeholderString = GotooL10n.text(
+            "connectServer.passwordPlaceholder",
+            defaultValue: "Optional (leave empty when using SSH key)"
+        )
         pathField.stringValue = "/"
-        pathField.placeholderString = "例如：/ 或 /srv/data"
+        pathField.placeholderString = GotooL10n.text(
+            "connectServer.basePathPlaceholder",
+            defaultValue: "e.g. / or /srv/data"
+        )
         webURLField.placeholderString = GotooL10n.text(
             "connectServer.webURLPlaceholder",
             defaultValue: "Optional, e.g. https://cdn.example.com"
@@ -6027,9 +6050,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField),
             ("协议", kindPopUp),
             ("主机地址", hostField),
-            ("用户名", userField),
-            ("密码", passField),
-            ("根路径", pathField),
+            (GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username"), userField),
+            (GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password"), passField),
+            (GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path"), pathField),
             (GotooL10n.text("connectServer.webURLLabel", defaultValue: "Web URL"), webURLField),
             (GotooL10n.text("connectServer.webRootPathLabel", defaultValue: "Web Root Path"), webRootPathField),
         ]
@@ -6040,6 +6063,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             primaryRowLabels.append(l)
             formLabels.append(l)
             formDocumentView.addSubview(l)
+
+            if control === userField {
+                userRowLabel = l
+            } else if control === passField {
+                passRowLabel = l
+            } else if control === pathField {
+                pathRowLabel = l
+            }
 
             GotooAccessibilityHelpers.associateLabel(l, with: control, fallbackLabel: title)
             formDocumentView.addSubview(control)
@@ -6525,8 +6556,57 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         await activeTestTask?.value
     }
 
+    internal func setS3PresetForTesting(_ preset: S3ProviderPreset) {
+        s3PresetPopUp.selectCase(preset, in: S3ProviderPreset.allCases)
+        s3PresetChanged()
+    }
+
+    internal var currentS3PresetForTesting: S3ProviderPreset {
+        s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases) ?? .custom
+    }
+
+    internal func setS3SessionTokenInputForTesting(_ token: String) {
+        s3SessionTokenField.stringValue = token
+    }
+
+    internal var currentS3SessionTokenInputForTesting: String {
+        s3SessionTokenField.stringValue
+    }
+
+    internal var hostPlaceholderForTesting: String? {
+        hostField.placeholderString
+    }
+
+    internal var userLabelTextForTesting: String? {
+        userRowLabel?.stringValue
+    }
+
+    internal var passLabelTextForTesting: String? {
+        passRowLabel?.stringValue
+    }
+
+    internal var pathLabelTextForTesting: String? {
+        pathRowLabel?.stringValue
+    }
+
+    internal var userPlaceholderForTesting: String? {
+        userField.placeholderString
+    }
+
+    internal var passPlaceholderForTesting: String? {
+        passField.placeholderString
+    }
+
+    internal var pathPlaceholderForTesting: String? {
+        pathField.placeholderString
+    }
+
+    internal var userFieldForTesting: GotooCapsuleTextField { userField }
+    internal var passFieldForTesting: GotooCapsuleTextField { passField }
+    internal var pathFieldForTesting: GotooCapsuleTextField { pathField }
+
     public func triggerConnectForTesting() {
-        if connectionTesterForTesting != nil {
+        if connectionTesterForTesting != nil || connectionTesterWithSessionTokenForTesting != nil {
             connect()
             return
         }
@@ -6535,7 +6615,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         case .failure(let err):
             showStatus(err.message, color: theme.danger, isError: true)
         case .success(let (cfg, pwd)):
-            completeConnect(config: cfg, password: pwd)
+            let s3SessionToken: String? =
+                cfg.kind == .s3
+                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            completeConnect(config: cfg, password: pwd, sessionToken: s3SessionToken)
         }
     }
 
@@ -6770,7 +6854,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let isFTP = (k == .ftp)
         let supportsSimpleTLS = (k == .webdav || isS3)
         tlsCheck.isHidden = !supportsSimpleTLS
-        allowInsecureTLSCheck.isHidden = !((k == .webdav && tlsCheck.isChecked) || (isFTP && selectedFTPTLSMode.usesTLS))
+        allowInsecureTLSCheck.isHidden = !(((k == .webdav || isS3) && tlsCheck.isChecked) || (isFTP && selectedFTPTLSMode.usesTLS))
         tsSSHCheck.isHidden = (k != .ssh)
         let usesSSH = (k == .sftp || k == .ssh)
         sshKeyLabel.isHidden = !usesSSH
@@ -6800,14 +6884,62 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         ftpASCIIExtensionsField.isHidden = !showFTPASCIIExtensions
         ftpCharsetLabel.isHidden = !isFTP
         ftpCharsetPopUp.isHidden = !isFTP
+        let userTitle: String
+        let passTitle: String
+        let pathTitle: String
         if isS3 {
+            userTitle = GotooL10n.text("connectServer.s3AccessKeyLabel", defaultValue: "Access Key ID")
+            passTitle = GotooL10n.text("connectServer.s3SecretKeyLabel", defaultValue: "Secret Access Key")
+            pathTitle = GotooL10n.text("connectServer.s3PrefixLabel", defaultValue: "Key Prefix")
             userField.placeholderString = GotooL10n.text("connectServer.s3AccessKeyPlaceholder", defaultValue: "Access Key ID")
             passField.placeholderString = GotooL10n.text("connectServer.s3SecretKeyPlaceholder", defaultValue: "Secret Access Key")
             pathField.placeholderString = GotooL10n.text("connectServer.s3PrefixPlaceholder", defaultValue: "Optional prefix, e.g. / or /backups")
+            if let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases), preset.isTemplateHost {
+                hostField.placeholderString = preset.defaultHost
+            } else {
+                hostField.placeholderString = GotooL10n.text(
+                    "connectServer.hostPlaceholder",
+                    defaultValue: "files.example.com or sftp://user@host/path"
+                )
+            }
         } else {
-            userField.placeholderString = "例如：root 或 ubuntu"
-            passField.placeholderString = "可选（使用 SSH 私钥时留空）"
-            pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
+            userTitle = GotooL10n.text("connectServer.usernameLabel", defaultValue: "Username")
+            passTitle = GotooL10n.text("connectServer.passwordLabel", defaultValue: "Password")
+            pathTitle = GotooL10n.text("connectServer.basePathLabel", defaultValue: "Base Path")
+            userField.placeholderString = GotooL10n.text(
+                "connectServer.usernamePlaceholder",
+                defaultValue: "e.g. root or ubuntu"
+            )
+            passField.placeholderString = GotooL10n.text(
+                "connectServer.passwordPlaceholder",
+                defaultValue: "Optional (leave empty when using SSH key)"
+            )
+            pathField.placeholderString =
+                (k == .ssh)
+                ? GotooL10n.text(
+                    "connectServer.sshPathPlaceholder",
+                    defaultValue: "Optional working directory (e.g. ~/projects)"
+                )
+                : GotooL10n.text(
+                    "connectServer.basePathPlaceholder",
+                    defaultValue: "e.g. / or /srv/data"
+                )
+            hostField.placeholderString = GotooL10n.text(
+                "connectServer.hostPlaceholder",
+                defaultValue: "files.example.com or sftp://user@host/path"
+            )
+        }
+        if let userRowLabel {
+            userRowLabel.stringValue = userTitle
+            GotooAccessibilityHelpers.associateLabel(userRowLabel, with: userField, fallbackLabel: userTitle)
+        }
+        if let passRowLabel {
+            passRowLabel.stringValue = passTitle
+            GotooAccessibilityHelpers.associateLabel(passRowLabel, with: passField, fallbackLabel: passTitle)
+        }
+        if let pathRowLabel {
+            pathRowLabel.stringValue = pathTitle
+            GotooAccessibilityHelpers.associateLabel(pathRowLabel, with: pathField, fallbackLabel: pathTitle)
         }
         updateAdvancedControlsVisibility()
         applyTextScale()
@@ -6990,7 +7122,41 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         guard !host.isEmpty else {
             return .failure(FileOpError(message: "请输入主机地址或域名"))
         }
+        guard !host.contains("<") && !host.contains(">") else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.placeholderHost",
+                        defaultValue: "Replace the placeholder in Host with your actual endpoint hostname."
+                    )
+                )
+            )
+        }
         let kind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        if kind == .s3 {
+            let accessKey = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !accessKey.isEmpty else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.s3MissingAccessKey",
+                            defaultValue: "Please enter an S3 Access Key ID."
+                        )
+                    )
+                )
+            }
+            let secretKey = passField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !secretKey.isEmpty else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "connectServer.error.s3MissingSecretKey",
+                            defaultValue: "Please enter an S3 Secret Access Key."
+                        )
+                    )
+                )
+            }
+        }
         let trimmedPort = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let port: Int
         if trimmedPort.isEmpty {
@@ -7055,7 +7221,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let ftpTLSMode = selectedFTPTLSMode
         let effectiveUseTLS = (kind == .ftp) ? ftpTLSMode.usesTLS : tlsCheck.isChecked
         let effectiveAllowInsecureTLS =
-            ((kind == .webdav && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
+            (((kind == .webdav || kind == .s3) && tlsCheck.isChecked) || (kind == .ftp && ftpTLSMode.usesTLS))
             && allowInsecureTLSCheck.isChecked
         let metadataMode =
             metadataOverrideModePopUp.selectedCase(from: ServerTransferMetadataOverrideMode.allCases) ?? .inherit
@@ -7349,15 +7515,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            let s3SessionToken: String? =
+                cfg.kind == .s3
+                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let testerWithToken = connectionTesterWithSessionTokenForTesting
             let tester = connectionTesterForTesting
             activeTestTask = Task { @MainActor [weak self] in
                 let res: Result<String, FileOpError>
-                if let tester {
+                if let testerWithToken {
+                    res = await testerWithToken(cfg, pwd, s3SessionToken, route, localIdentity)
+                } else if let tester {
                     res = await tester(cfg, pwd, route, localIdentity)
                 } else {
                     res = await NetworkService.testConnection(
                         config: cfg,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: route,
                         localIdentity: localIdentity
                     )
@@ -7436,7 +7610,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         webURLField.stringValue = cfg.webURL ?? ""
         webRootPathField.stringValue = cfg.webRootPath ?? ""
         proxyJumpField.stringValue = cfg.proxyJump ?? ""
-        s3PresetPopUp.selectCase(.custom, in: S3ProviderPreset.allCases)
+        let inferredS3Preset: S3ProviderPreset =
+            cfg.kind == .s3 ? S3ProviderPreset.infer(from: cfg.host, port: cfg.port) : .custom
+        s3PresetPopUp.selectCase(inferredS3Preset, in: S3ProviderPreset.allCases)
         s3RegionField.stringValue = cfg.s3Region ?? "us-east-1"
         s3BucketField.stringValue = cfg.s3Bucket ?? ""
         s3SessionTokenField.stringValue = (cfg.kind == .s3 ? S3Client.loadSessionToken(for: cfg) : nil) ?? ""
@@ -7539,11 +7715,25 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     @objc private func s3PresetChanged() {
-        guard let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases), preset != .custom else {
+        guard let preset = s3PresetPopUp.selectedCase(from: S3ProviderPreset.allCases) else {
             return
         }
-        if !preset.defaultHost.isEmpty {
+        guard preset != .custom else {
+            hostField.placeholderString = GotooL10n.text(
+                "connectServer.hostPlaceholder",
+                defaultValue: "files.example.com or sftp://user@host/path"
+            )
+            return
+        }
+        if preset.isTemplateHost {
+            hostField.stringValue = ""
+            hostField.placeholderString = preset.defaultHost
+        } else if !preset.defaultHost.isEmpty {
             hostField.stringValue = preset.defaultHost
+            hostField.placeholderString = GotooL10n.text(
+                "connectServer.hostPlaceholder",
+                defaultValue: "files.example.com or sftp://user@host/path"
+            )
         }
         portField.stringValue = "\(preset.defaultPort)"
         s3RegionField.stringValue = preset.defaultRegion
@@ -7645,16 +7835,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
     }
 
-    private func completeConnect(config: ServerConnectionConfig, password: String?) {
+    private func completeConnect(config: ServerConnectionConfig, password: String?, sessionToken: String? = nil) {
         lastValidationError = nil
+        let trimmedToken = config.kind == .s3 ? sessionToken?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let effectiveSessionToken = (trimmedToken?.isEmpty == false) ? trimmedToken : nil
         if saveServerCheck.isChecked {
             AppState.shared.saveServer(config, password: password)
             persistCustomProxyPasswordIfNeeded(for: config)
             if config.kind == .s3 {
-                let token = s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                S3Client.saveSessionToken(token.isEmpty ? nil : token, for: config)
+                S3Client.saveSessionToken(effectiveSessionToken, for: config)
             }
         }
+        onConnectWithSessionToken?(config, password, effectiveSessionToken)
         onConnect?(config, password)
         window?.close()
     }
@@ -7702,15 +7894,23 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            let s3SessionToken: String? =
+                cfg.kind == .s3
+                ? s3SessionTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let testerWithToken = connectionTesterWithSessionTokenForTesting
             let tester = connectionTesterForTesting
             activeTestTask = Task { @MainActor [weak self] in
                 let res: Result<String, FileOpError>
-                if let tester {
+                if let testerWithToken {
+                    res = await testerWithToken(cfg, pwd, s3SessionToken, route, localIdentity)
+                } else if let tester {
                     res = await tester(cfg, pwd, route, localIdentity)
                 } else {
                     res = await NetworkService.testConnection(
                         config: cfg,
                         password: pwd,
+                        s3SessionToken: s3SessionToken,
                         tailscaleRoute: route,
                         localIdentity: localIdentity
                     )
@@ -7722,7 +7922,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 self.connectBtn.isEnabled = true
                 switch res {
                 case .success:
-                    self.completeConnect(config: cfg, password: pwd)
+                    self.completeConnect(config: cfg, password: pwd, sessionToken: s3SessionToken)
                 case .failure(let err):
                     self.showStatus("✗ \(err.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
                     if let mismatch = err.sshHostKeyMismatch {

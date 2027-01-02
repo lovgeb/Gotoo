@@ -83,6 +83,7 @@ internal enum RemoteUploadPipelineExecutor {
         config: ServerConnectionConfig,
         targets: [RemoteUploadTarget],
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute?,
         taskItem: TaskQueue.TaskItem,
         options: RemoteUploadOptions,
@@ -90,7 +91,7 @@ internal enum RemoteUploadPipelineExecutor {
         onProgress: @escaping ProgressCallback
     ) async -> OpResult {
         await Runner(
-            config: config, targets: targets, password: password, tailscaleRoute: tailscaleRoute,
+            config: config, targets: targets, password: password, s3SessionToken: s3SessionToken, tailscaleRoute: tailscaleRoute,
             taskItem: taskItem, options: options, hooks: hooks, onProgress: onProgress
         ).run()
     }
@@ -105,6 +106,7 @@ internal enum RemoteUploadPipelineExecutor {
         let config: ServerConnectionConfig
         let targets: [RemoteUploadTarget]
         let password: String?
+        let s3SessionToken: String?
         let tailscaleRoute: TailscaleDialRoute?
         let taskItem: TaskQueue.TaskItem
         let options: RemoteUploadOptions
@@ -156,6 +158,7 @@ internal enum RemoteUploadPipelineExecutor {
                     config: config,
                     remotePath: dir,
                     password: password,
+                    sessionToken: s3SessionToken,
                     tailscaleRoute: tailscaleRoute
                 )
             }
@@ -170,6 +173,7 @@ internal enum RemoteUploadPipelineExecutor {
                     config: config,
                     remotePath: item.remotePath,
                     password: password,
+                    sessionToken: s3SessionToken,
                     tailscaleRoute: tailscaleRoute
                 )
                 if case .failure(let err) = result {

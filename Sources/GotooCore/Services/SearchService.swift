@@ -2135,6 +2135,22 @@ public enum SearchService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?
     ) async -> Result<[FileEntry], FileOpError> {
+        await defaultRemoteDirectoryLister(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            s3SessionToken: nil,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    internal static func defaultRemoteDirectoryLister(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        s3SessionToken: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    ) async -> Result<[FileEntry], FileOpError> {
         switch config.kind {
         case .webdav:
             return await NetworkService.listWebDAV(
@@ -2148,6 +2164,7 @@ public enum SearchService {
                 config: config,
                 remotePath: remotePath,
                 password: password,
+                sessionToken: s3SessionToken,
                 tailscaleRoute: tailscaleRoute
             )
         case .sftp:
@@ -2340,6 +2357,26 @@ public enum SearchService {
         maxBytes: Int,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> Data? {
+        await defaultRemoteFileContentReader(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            s3SessionToken: nil,
+            tailscaleRoute: tailscaleRoute,
+            maxBytes: maxBytes,
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func defaultRemoteFileContentReader(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        s3SessionToken: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxBytes: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> Data? {
         guard maxBytes > 0, !isCancelled(), !Task.isCancelled else { return nil }
 
         switch config.kind {
@@ -2399,7 +2436,11 @@ public enum SearchService {
             return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
 
         case .s3:
-            let credentials = S3Client.loadCredentials(for: config, passwordOverride: password)
+            let credentials = S3Client.loadCredentials(
+                for: config,
+                passwordOverride: password,
+                sessionTokenOverride: s3SessionToken
+            )
             let (bucketOpt, key) = S3Client.splitBucketAndKey(config: config, remotePath: remotePath)
             guard let bucket = bucketOpt, !bucket.isEmpty, !key.isEmpty else { return nil }
             do {
@@ -2853,6 +2894,7 @@ public enum SearchService {
         rootPath: String,
         query: SearchQuery,
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
@@ -2867,6 +2909,7 @@ public enum SearchService {
             rootPath: rootPath,
             query: query,
             password: password,
+            s3SessionToken: s3SessionToken,
             tailscaleRoute: tailscaleRoute,
             maxDepth: maxDepth,
             limit: limit,
@@ -2884,6 +2927,7 @@ public enum SearchService {
         rootPath: String,
         query: SearchQuery,
         password: String?,
+        s3SessionToken: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 4,
         limit: Int = 300,
@@ -2901,6 +2945,7 @@ public enum SearchService {
                 rootPath: rootPath,
                 query: query,
                 password: password,
+                s3SessionToken: s3SessionToken,
                 tailscaleRoute: tailscaleRoute,
                 maxDepth: maxDepth,
                 limit: limit,
@@ -2920,6 +2965,7 @@ public enum SearchService {
         rootPath: String,
         query: SearchQuery,
         password: String?,
+        s3SessionToken: String?,
         tailscaleRoute: TailscaleDialRoute?,
         maxDepth: Int,
         limit: Int,
@@ -2932,8 +2978,30 @@ public enum SearchService {
         sessionState: SFTPPrefixSearchSessionState
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
-        let effectiveListDirectory = listDirectory ?? defaultRemoteDirectoryLister
-        let effectiveReadRemoteFilePrefix = readRemoteFilePrefix ?? defaultRemoteFileContentReader
+        let effectiveListDirectory: RemoteDirectoryLister =
+            listDirectory
+            ?? { cfg, path, pwd, route in
+                await defaultRemoteDirectoryLister(
+                    config: cfg,
+                    remotePath: path,
+                    password: pwd,
+                    s3SessionToken: s3SessionToken,
+                    tailscaleRoute: route
+                )
+            }
+        let effectiveReadRemoteFilePrefix: RemoteFileContentReader =
+            readRemoteFilePrefix
+            ?? { cfg, path, pwd, route, maxBytes, cancel in
+                await defaultRemoteFileContentReader(
+                    config: cfg,
+                    remotePath: path,
+                    password: pwd,
+                    s3SessionToken: s3SessionToken,
+                    tailscaleRoute: route,
+                    maxBytes: maxBytes,
+                    isCancelled: cancel
+                )
+            }
 
         if isCancelled() || Task.isCancelled {
             return .success(
