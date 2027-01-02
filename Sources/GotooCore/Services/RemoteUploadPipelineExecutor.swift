@@ -284,8 +284,10 @@ internal enum RemoteUploadPipelineExecutor {
                 if let hook = hooks?.uploadFTP {
                     fallbackRes = await BlockingIOExecutor.run { hook(fallback.localURL, fallback.remoteTarget, onProgress) }
                 } else {
-                    fallbackRes = await PasteRoutingService.runTrackedSubprocess(processRegistry: options.processRegistry, taskItem: taskItem) {
-                        onProcessCreated in
+                    fallbackRes = await PasteRoutingService.runTrackedSubprocess(
+                        processRegistry: options.processRegistry,
+                        taskItem: taskItem
+                    ) { onProcessCreated in
                         NetworkService.uploadFTP(
                             localURL: fallback.localURL, config: config, remotePath: fallback.remoteTarget, password: password,
                             tailscaleRoute: tailscaleRoute,

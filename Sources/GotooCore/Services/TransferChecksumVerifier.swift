@@ -107,7 +107,8 @@ public enum TransferChecksumVerifier {
             ]
         }
 
-        let normalizedRemoteRoot = remotePath.hasSuffix("/") && remotePath.count > 1
+        let normalizedRemoteRoot =
+            remotePath.hasSuffix("/") && remotePath.count > 1
             ? String(remotePath.dropLast())
             : remotePath
         guard
@@ -187,12 +188,14 @@ public enum TransferChecksumVerifier {
                 return .failure(FileOpError(message: cancellationMessage))
             }
 
-            guard let remoteTarget = makeRemoteHashTarget(
-                item: item,
-                config: config,
-                password: password,
-                tailscaleRoute: tailscaleRoute
-            ) else {
+            guard
+                let remoteTarget = makeRemoteHashTarget(
+                    item: item,
+                    config: config,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            else {
                 continue
             }
 
