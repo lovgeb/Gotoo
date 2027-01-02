@@ -202,11 +202,19 @@ struct PostTransferChecksumVerificationTests {
                     onProgress(1.0, Int64(payload.count), Int64(payload.count))
                     return .success(())
                 },
-                uploadFTPBatch: { _, _, _, _, onProgress in
+                uploadFTPBatch: { items, _, onProgress in
+                    onProgress(1.0, Int64(payload.count), Int64(payload.count))
+                    return FTPService.FTPBatchUploadResult(
+                        completedCount: items.count,
+                        failures: [],
+                        wasCancelled: false
+                    )
+                },
+                uploadSFTPBatch: { _, _, _, _, onProgress in
                     onProgress(1.0, Int64(payload.count), Int64(payload.count))
                     return .success(())
                 },
-                uploadSFTPDirect: { _, _, _, onProgress in
+                uploadSFTP: { _, _, _, _, onProgress in
                     onProgress(1.0, Int64(payload.count), Int64(payload.count))
                     return .success(())
                 }
@@ -261,7 +269,11 @@ struct PostTransferChecksumVerificationTests {
 
         let taskItem = TaskQueue.TaskItem(kind: .upload, title: "Upload Unsupported", destination: dir)
         let uploadHooks = RemoteUploadPipelineExecutor.Hooks(
-            uploadSFTPDirect: { _, _, _, onProgress in
+            uploadSFTPBatch: { _, _, _, _, onProgress in
+                onProgress(1.0, 24, 24)
+                return .success(())
+            },
+            uploadSFTP: { _, _, _, _, onProgress in
                 onProgress(1.0, 24, 24)
                 return .success(())
             }
@@ -294,12 +306,12 @@ struct PostTransferChecksumVerificationTests {
             Issue.record("Expected clean success on serverUnsupported, got: \(err.message)")
         }
         if case .unverified(let reason) = taskItem.checksumVerificationStatus {
-            #expect(reason.contains("check-file"))
+            #expect(reason?.contains("check-file") == true)
         } else {
             Issue.record("Expected .unverified status, got \(taskItem.checksumVerificationStatus)")
         }
         #expect(taskItem.stagedErrorEntries.isEmpty)
-        #expect(taskItem.errors.isEmpty)
+        #expect(taskItem.errorEntries.isEmpty)
         #expect(taskItem.disableResumeOnNextRetry == false)
     }
 
