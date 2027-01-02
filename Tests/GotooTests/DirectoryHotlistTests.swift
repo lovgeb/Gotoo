@@ -196,9 +196,11 @@ struct DirectoryHotlistTests {
             win.orderOut(nil)
         }
 
-        // Add a background tab to ensure hotlist switching never closes other tabs
+        // Initialize an active single-pane tab plus a background tab to ensure hotlist switching never closes other tabs
+        _ = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
         _ = isolatedState.addTab(url: dirC, layout: .single, activate: false)
         let initialTabCount = isolatedState.tabs.count
+        #expect(initialTabCount == 2)
         isolatedState.setActiveTabLayout(.single)
         #expect(isolatedState.activeTab?.layout == .single)
 

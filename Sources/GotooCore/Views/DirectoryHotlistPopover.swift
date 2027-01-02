@@ -706,7 +706,8 @@ private final class DirectoryHotlistGroupCellView: NSTableCellView {
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
         font: DesignTokens.fontSmall(11),
-        lineBreakMode: .byTruncatingTail
+        lineBreakMode: .byTruncatingTail,
+        centerByInkContent: true
     )
 
     override init(frame frameRect: NSRect) {
@@ -767,12 +768,14 @@ private final class DirectoryHotlistItemCellView: NSTableCellView {
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
         font: DesignTokens.fontBody(13),
-        lineBreakMode: .byTruncatingMiddle
+        lineBreakMode: .byTruncatingMiddle,
+        centerByInkContent: true
     )
     private let subLabel = NSTextField.gotooOpticallyCenteredLabel(
         "",
         font: DesignTokens.fontSmall(10.5),
-        lineBreakMode: .byTruncatingMiddle
+        lineBreakMode: .byTruncatingMiddle,
+        centerByInkContent: true
     )
     private let badge = ShortcutBadgeView(frame: .zero)
 
