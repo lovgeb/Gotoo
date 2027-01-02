@@ -3142,11 +3142,12 @@ public enum FolderSyncService {
         trackBytes: Bool,
         progressTracker: SyncExecutionProgressTracker,
         isCancelled: @escaping @Sendable () -> Bool,
-        operation: @escaping @Sendable (
-            @escaping @Sendable () -> Bool,
-            @escaping @Sendable (Int) -> Void,
-            @escaping @Sendable (Process) -> Void
-        ) -> NetworkService.SFTPBatchItemResults
+        operation:
+            @escaping @Sendable (
+                @escaping @Sendable () -> Bool,
+                @escaping @Sendable (Int) -> Void,
+                @escaping @Sendable (Process) -> Void
+            ) -> NetworkService.SFTPBatchItemResults
     ) async -> NetworkService.SFTPBatchItemResults {
         let opts = endpoint.batchOptions
         let processBox = ActiveProcessBox()
