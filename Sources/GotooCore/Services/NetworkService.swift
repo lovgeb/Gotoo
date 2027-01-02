@@ -4683,6 +4683,610 @@ public enum NetworkService {
         return .success(())
     }
 
+    public struct SFTPCopyTarget: Sendable, Equatable {
+        public let fromPath: String
+        public let toPath: String
+        public let overwrite: Bool
+
+        public init(fromPath: String, toPath: String, overwrite: Bool = false) {
+            self.fromPath = fromPath
+            self.toPath = toPath
+            self.overwrite = overwrite
+        }
+    }
+
+    public struct SFTPCopyBatchFailure: Sendable, Equatable {
+        public let index: Int
+        public let error: FileOpError
+
+        public init(index: Int, error: FileOpError) {
+            self.index = index
+            self.error = error
+        }
+
+        public static func == (lhs: SFTPCopyBatchFailure, rhs: SFTPCopyBatchFailure) -> Bool {
+            lhs.index == rhs.index
+                && lhs.error.message == rhs.error.message
+                && lhs.error.recoverySuggestion == rhs.error.recoverySuggestion
+                && lhs.error.technicalDetail == rhs.error.technicalDetail
+                && lhs.error.archiveErrorKind == rhs.error.archiveErrorKind
+        }
+    }
+
+    public struct SFTPCopyBatchResult: Sendable, Equatable {
+        public let succeededIndices: [Int]
+        public let failures: [SFTPCopyBatchFailure]
+        public let unsupportedIndices: [Int]
+        public let unsupportedMessage: String?
+        public let wasCancelled: Bool
+
+        public init(
+            succeededIndices: [Int],
+            failures: [SFTPCopyBatchFailure],
+            unsupportedIndices: [Int],
+            unsupportedMessage: String? = nil,
+            wasCancelled: Bool
+        ) {
+            self.succeededIndices = succeededIndices
+            self.failures = failures
+            self.unsupportedIndices = unsupportedIndices
+            self.unsupportedMessage = unsupportedMessage
+            self.wasCancelled = wasCancelled
+        }
+    }
+
+    public static let defaultRemoteCopyBatchMaxItemsPerChunk = 25
+    public static let defaultRemoteCopyBatchMaxCommandBytes = 32_768
+    public static let remoteCopyBatchMarkerPrefix = "__GOTOO_REMOTE_COPY_ITEM__"
+
+    private enum RemoteCopyBatchMarkerStatus: Equatable {
+        case ok
+        case failed(exitCode: Int32)
+    }
+
+    private struct ValidatedSFTPCopyItem {
+        let index: Int
+        let target: SFTPCopyTarget
+        let command: String
+    }
+
+    private static func remoteCopyBatchItemSnippet(
+        index: Int,
+        command: String,
+        quotedMarker: String
+    ) -> String {
+        "if ( \(command) ); then printf '%s:%d:OK\\n' \(quotedMarker) \(index); "
+            + "else __rc=$?; printf '%s:%d:ERR:%d\\n' \(quotedMarker) \(index) \"$__rc\"; fi"
+    }
+
+    public static func buildRemoteCopyBatchCommand(
+        items: [(index: Int, target: SFTPCopyTarget)],
+        markerPrefix: String = remoteCopyBatchMarkerPrefix
+    ) -> Result<String, FileOpError> {
+        guard !items.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteCopy.error.invalidCopyTarget",
+                        defaultValue: "Invalid remote copy source or destination path"
+                    )
+                )
+            )
+        }
+        let quotedMarker = QuickLaunchService.shellQuote(markerPrefix)
+        var statements: [String] = []
+        statements.reserveCapacity(items.count)
+        for item in items {
+            let singleCmd: String
+            switch buildRemoteCopyCommand(
+                fromPath: item.target.fromPath,
+                toPath: item.target.toPath,
+                overwrite: item.target.overwrite
+            ) {
+            case .success(let cmd):
+                singleCmd = cmd
+            case .failure(let err):
+                return .failure(err)
+            }
+            statements.append(
+                remoteCopyBatchItemSnippet(
+                    index: item.index,
+                    command: singleCmd,
+                    quotedMarker: quotedMarker
+                )
+            )
+        }
+        return .success(statements.joined(separator: "; "))
+    }
+
+    private static func chunkValidatedRemoteCopyItems(
+        _ items: [ValidatedSFTPCopyItem],
+        markerPrefix: String,
+        maxItemsPerChunk: Int,
+        maxCommandBytes: Int
+    ) -> [[ValidatedSFTPCopyItem]] {
+        let effectiveMaxItems = max(1, maxItemsPerChunk)
+        let effectiveMaxBytes = max(1, maxCommandBytes)
+        let quotedMarker = QuickLaunchService.shellQuote(markerPrefix)
+        var chunks: [[ValidatedSFTPCopyItem]] = []
+        var current: [ValidatedSFTPCopyItem] = []
+        var currentBytes = 0
+
+        for item in items {
+            let snippet = remoteCopyBatchItemSnippet(
+                index: item.index,
+                command: item.command,
+                quotedMarker: quotedMarker
+            )
+            let itemBytes = snippet.utf8.count + (current.isEmpty ? 0 : 2)
+            if !current.isEmpty && (current.count >= effectiveMaxItems || currentBytes + itemBytes > effectiveMaxBytes) {
+                chunks.append(current)
+                current = [item]
+                currentBytes = snippet.utf8.count
+            } else {
+                current.append(item)
+                currentBytes += itemBytes
+            }
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
+    }
+
+    private static func parseRemoteCopyBatchMarkers(
+        from stdout: String,
+        markerPrefix: String
+    ) -> [Int: RemoteCopyBatchMarkerStatus] {
+        var statuses: [Int: RemoteCopyBatchMarkerStatus] = [:]
+        let prefixWithColon = "\(markerPrefix):"
+        for rawLine in stdout.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix(prefixWithColon) else { continue }
+            let remainder = line.dropFirst(prefixWithColon.count)
+            let parts = remainder.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count >= 2, let idx = Int(parts[0]) else { continue }
+            if parts[1] == "OK" {
+                statuses[idx] = .ok
+            } else if parts[1] == "ERR" {
+                let code = parts.count >= 3 ? (Int32(parts[2]) ?? 1) : 1
+                statuses[idx] = .failed(exitCode: code)
+            }
+        }
+        return statuses
+    }
+
+    public static func copyRemoteSFTPBatch(
+        config: ServerConnectionConfig,
+        targets: [SFTPCopyTarget],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        maxItemsPerChunk: Int = defaultRemoteCopyBatchMaxItemsPerChunk,
+        maxCommandBytes: Int = defaultRemoteCopyBatchMaxCommandBytes,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        waitIfPaused: (@Sendable () async -> Bool)? = nil,
+        onChunkSucceeded: (@Sendable (Int) -> Void)? = nil
+    ) async -> SFTPCopyBatchResult {
+        await copyRemoteSFTPBatchUsingExecutable(
+            config: config,
+            targets: targets,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            maxItemsPerChunk: maxItemsPerChunk,
+            maxCommandBytes: maxCommandBytes,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled,
+            waitIfPaused: waitIfPaused,
+            onChunkSucceeded: onChunkSucceeded
+        )
+    }
+
+    internal static func copyRemoteSFTPBatchUsingExecutable(
+        config: ServerConnectionConfig,
+        targets: [SFTPCopyTarget],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        maxItemsPerChunk: Int = defaultRemoteCopyBatchMaxItemsPerChunk,
+        maxCommandBytes: Int = defaultRemoteCopyBatchMaxCommandBytes,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        waitIfPaused: (@Sendable () async -> Bool)? = nil,
+        onChunkSucceeded: (@Sendable (Int) -> Void)? = nil
+    ) async -> SFTPCopyBatchResult {
+        guard !targets.isEmpty else {
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: [],
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: false
+            )
+        }
+        guard !isCancelled(), !Task.isCancelled else {
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: [],
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: true
+            )
+        }
+
+        var validItems: [ValidatedSFTPCopyItem] = []
+        validItems.reserveCapacity(targets.count)
+        var failures: [SFTPCopyBatchFailure] = []
+        for (idx, target) in targets.enumerated() {
+            switch buildRemoteCopyCommand(
+                fromPath: target.fromPath,
+                toPath: target.toPath,
+                overwrite: target.overwrite
+            ) {
+            case .success(let cmd):
+                validItems.append(ValidatedSFTPCopyItem(index: idx, target: target, command: cmd))
+            case .failure(let err):
+                failures.append(SFTPCopyBatchFailure(index: idx, error: err))
+            }
+        }
+
+        guard !validItems.isEmpty else {
+            failures.sort { $0.index < $1.index }
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: failures,
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: false
+            )
+        }
+
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec):
+            targetSpec = spec
+        case .failure(let err):
+            for item in validItems {
+                failures.append(SFTPCopyBatchFailure(index: item.index, error: err))
+            }
+            failures.sort { $0.index < $1.index }
+            return SFTPCopyBatchResult(
+                succeededIndices: [],
+                failures: failures,
+                unsupportedIndices: [],
+                unsupportedMessage: nil,
+                wasCancelled: false
+            )
+        }
+
+        let markerPrefix = remoteCopyBatchMarkerPrefix
+        let chunks = chunkValidatedRemoteCopyItems(
+            validItems,
+            markerPrefix: markerPrefix,
+            maxItemsPerChunk: maxItemsPerChunk,
+            maxCommandBytes: maxCommandBytes
+        )
+        let hasPassword = (password?.isEmpty == false)
+        var succeededIndices: [Int] = []
+        succeededIndices.reserveCapacity(validItems.count)
+        var unsupportedIndices: [Int] = []
+        var unsupportedMessage: String?
+
+        for (chunkOffset, chunk) in chunks.enumerated() {
+            if let waitIfPaused {
+                let canContinue = await waitIfPaused()
+                if !canContinue {
+                    succeededIndices.sort()
+                    return SFTPCopyBatchResult(
+                        succeededIndices: succeededIndices,
+                        failures: [],
+                        unsupportedIndices: [],
+                        unsupportedMessage: nil,
+                        wasCancelled: true
+                    )
+                }
+            }
+            if isCancelled() || Task.isCancelled {
+                succeededIndices.sort()
+                return SFTPCopyBatchResult(
+                    succeededIndices: succeededIndices,
+                    failures: [],
+                    unsupportedIndices: [],
+                    unsupportedMessage: nil,
+                    wasCancelled: true
+                )
+            }
+
+            let quotedMarker = QuickLaunchService.shellQuote(markerPrefix)
+            let remoteCommand = chunk.map {
+                remoteCopyBatchItemSnippet(index: $0.index, command: $0.command, quotedMarker: quotedMarker)
+            }.joined(separator: "; ")
+
+            let chunkOutcome = await runRemoteCopySFTPChunk(
+                config: config,
+                targetSpec: targetSpec,
+                remoteCommand: remoteCommand,
+                hasPassword: hasPassword,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: timeoutSeconds,
+                retryOnStaleSocket: retryOnStaleSocket,
+                executableURL: executableURL,
+                markerPrefix: markerPrefix,
+                isCancelled: isCancelled
+            )
+
+            switch chunkOutcome {
+            case .cancelled:
+                succeededIndices.sort()
+                return SFTPCopyBatchResult(
+                    succeededIndices: succeededIndices,
+                    failures: [],
+                    unsupportedIndices: [],
+                    unsupportedMessage: nil,
+                    wasCancelled: true
+                )
+            case .chunkFailure(let err):
+                for item in chunk {
+                    failures.append(SFTPCopyBatchFailure(index: item.index, error: err))
+                }
+            case .unsupported(let message):
+                unsupportedMessage = message
+                for remainingChunk in chunks[chunkOffset...] {
+                    for item in remainingChunk {
+                        unsupportedIndices.append(item.index)
+                    }
+                }
+                succeededIndices.sort()
+                failures.sort { $0.index < $1.index }
+                unsupportedIndices.sort()
+                return SFTPCopyBatchResult(
+                    succeededIndices: succeededIndices,
+                    failures: failures,
+                    unsupportedIndices: unsupportedIndices,
+                    unsupportedMessage: unsupportedMessage,
+                    wasCancelled: false
+                )
+            case .completed(let markers, let stderrText, let stdoutText, let exitCode):
+                var chunkSucceededCount = 0
+                var triggeredUnsupported = false
+                for (itemPos, item) in chunk.enumerated() {
+                    if let status = markers[item.index] {
+                        switch status {
+                        case .ok:
+                            succeededIndices.append(item.index)
+                            chunkSucceededCount += 1
+                        case .failed(let itemExitCode):
+                            if isRemoteCopySSHUnsupportedError(
+                                stderr: stderrText,
+                                stdout: "",
+                                exitCode: itemExitCode
+                            ) {
+                                unsupportedMessage = GotooL10n.text(
+                                    "remoteCopy.error.sshShellUnavailable",
+                                    defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                                )
+                                for remainingItem in chunk[itemPos...] {
+                                    if markers[remainingItem.index] != .ok {
+                                        unsupportedIndices.append(remainingItem.index)
+                                    }
+                                }
+                                for remainingChunk in chunks[(chunkOffset + 1)...] {
+                                    for remainingItem in remainingChunk {
+                                        unsupportedIndices.append(remainingItem.index)
+                                    }
+                                }
+                                triggeredUnsupported = true
+                            } else {
+                                let msg = friendlySSHRemoteCommandError(
+                                    from: stderrText,
+                                    stdout: "",
+                                    exitCode: itemExitCode
+                                )
+                                failures.append(SFTPCopyBatchFailure(index: item.index, error: FileOpError(message: msg)))
+                            }
+                        }
+                    } else if isRemoteCopySSHUnsupportedError(
+                        stderr: stderrText,
+                        stdout: stdoutText,
+                        exitCode: exitCode
+                    ) {
+                        unsupportedMessage = GotooL10n.text(
+                            "remoteCopy.error.sshShellUnavailable",
+                            defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                        )
+                        for remainingItem in chunk[itemPos...] {
+                            if markers[remainingItem.index] != .ok {
+                                unsupportedIndices.append(remainingItem.index)
+                            }
+                        }
+                        for remainingChunk in chunks[(chunkOffset + 1)...] {
+                            for remainingItem in remainingChunk {
+                                unsupportedIndices.append(remainingItem.index)
+                            }
+                        }
+                        triggeredUnsupported = true
+                    } else {
+                        let msg = friendlySSHRemoteCommandError(
+                            from: stderrText,
+                            stdout: "",
+                            exitCode: exitCode == 0 ? 1 : exitCode
+                        )
+                        failures.append(SFTPCopyBatchFailure(index: item.index, error: FileOpError(message: msg)))
+                    }
+                    if triggeredUnsupported {
+                        break
+                    }
+                }
+                if chunkSucceededCount > 0 {
+                    onChunkSucceeded?(chunkSucceededCount)
+                }
+                if triggeredUnsupported {
+                    succeededIndices.sort()
+                    failures.sort { $0.index < $1.index }
+                    unsupportedIndices.sort()
+                    return SFTPCopyBatchResult(
+                        succeededIndices: succeededIndices,
+                        failures: failures,
+                        unsupportedIndices: unsupportedIndices,
+                        unsupportedMessage: unsupportedMessage,
+                        wasCancelled: false
+                    )
+                }
+            }
+        }
+
+        succeededIndices.sort()
+        failures.sort { $0.index < $1.index }
+        unsupportedIndices.sort()
+        return SFTPCopyBatchResult(
+            succeededIndices: succeededIndices,
+            failures: failures,
+            unsupportedIndices: unsupportedIndices,
+            unsupportedMessage: unsupportedMessage,
+            wasCancelled: false
+        )
+    }
+
+    private enum SFTPCopyChunkRunOutcome {
+        case cancelled
+        case chunkFailure(FileOpError)
+        case unsupported(String)
+        case completed(
+            markers: [Int: RemoteCopyBatchMarkerStatus],
+            stderrText: String,
+            stdoutText: String,
+            exitCode: Int32
+        )
+    }
+
+    private static func runRemoteCopySFTPChunk(
+        config: ServerConnectionConfig,
+        targetSpec: String,
+        remoteCommand: String,
+        hasPassword: Bool,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval,
+        retryOnStaleSocket: Bool,
+        executableURL: URL,
+        markerPrefix: String,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> SFTPCopyChunkRunOutcome {
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built):
+            args = built
+        case .failure(let err):
+            return .chunkFailure(err)
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            timeoutSeconds: max(5.0, timeoutSeconds),
+            terminationGraceSeconds: 0.8,
+            isCancelled: isCancelled
+        )
+
+        if let error = result.launchError {
+            return .chunkFailure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("remoteCopy.action.sshCopy", defaultValue: "Run remote SSH copy")
+                )
+            )
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .cancelled
+        }
+        if result.timedOut {
+            return .chunkFailure(
+                FileOpError(
+                    message: GotooL10n.text("remoteCopy.error.sshTimeout", defaultValue: "Remote SSH copy timed out")
+                )
+            )
+        }
+
+        let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+        let markers = parseRemoteCopyBatchMarkers(from: outText, markerPrefix: markerPrefix)
+
+        if markers.isEmpty && result.terminationStatus != 0 {
+            if let controlSocketPath,
+                retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText),
+                !isCancelled(),
+                !Task.isCancelled
+            {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await runRemoteCopySFTPChunk(
+                    config: config,
+                    targetSpec: targetSpec,
+                    remoteCommand: remoteCommand,
+                    hasPassword: hasPassword,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false,
+                    executableURL: executableURL,
+                    markerPrefix: markerPrefix,
+                    isCancelled: isCancelled
+                )
+            }
+            if isRemoteCopySSHUnsupportedError(
+                stderr: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            ) {
+                return .unsupported(
+                    GotooL10n.text(
+                        "remoteCopy.error.sshShellUnavailable",
+                        defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                    )
+                )
+            }
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .chunkFailure(FileOpError(message: message))
+        }
+
+        return .completed(
+            markers: markers,
+            stderrText: errText,
+            stdoutText: outText,
+            exitCode: result.terminationStatus
+        )
+    }
+
     // MARK: - On-Demand Remote Directory Size Calculation
 
     public struct RemoteDirectorySizeResult: Sendable, Equatable {
