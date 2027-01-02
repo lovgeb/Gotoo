@@ -14837,6 +14837,70 @@
         }
       }
     },
+    "conflict.action.cancel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "conflict.action.keepBoth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Both"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留两者"
+          }
+        }
+      }
+    },
+    "conflict.action.merge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并"
+          }
+        }
+      }
+    },
+    "conflict.action.replace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换"
+          }
+        }
+      }
+    },
     "conflict.action.resume": {
       "localizations": {
         "en": {
@@ -14849,6 +14913,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "续传"
+          }
+        }
+      }
+    },
+    "conflict.action.skip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过"
+          }
+        }
+      }
+    },
+    "conflict.applyAll.countFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply to all %lld conflicts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对全部 %lld 个冲突应用相同操作"
+          }
+        }
+      }
+    },
+    "conflict.applyAll.default": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply to all remaining conflicts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用于其余冲突项目"
+          }
+        }
+      }
+    },
+    "conflict.card.existing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有目标"
+          }
+        }
+      }
+    },
+    "conflict.card.metaFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size: %@\nModified: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小：%@\n修改：%@"
+          }
+        }
+      }
+    },
+    "conflict.card.newerBadgeFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · Newer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 较新"
+          }
+        }
+      }
+    },
+    "conflict.card.source": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "源文件"
           }
         }
       }
@@ -14881,6 +15057,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "条件规则"
+          }
+        }
+      }
+    },
+    "conflict.header.format": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"%@\" already exists in this location. Choose how to proceed:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标目录已存在“%@”，请选择处理方式："
+          }
+        }
+      }
+    },
+    "conflict.replace.trashHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replacing moves the existing item to the Trash so Undo can restore it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换会将已有项目移至废纸篓，可通过撤销恢复。"
+          }
+        }
+      }
+    },
+    "conflict.window.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item Already Exists"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存在同名项目"
           }
         }
       }
@@ -28880,6 +29104,22 @@
         }
       }
     },
+    "fileOp.error.trashUnsupportedForReplace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot move \"%@\" to the Trash because this volume does not support Trash."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将“%@”移至废纸篓，因为当前宗卷不支持废纸篓。"
+          }
+        }
+      }
+    },
     "fileOp.error.zipPasswordInvalidChars": {
       "localizations": {
         "en": {
@@ -28942,6 +29182,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请确认密码后重试。"
+          }
+        }
+      }
+    },
+    "fileOp.recovery.trashUnsupportedForReplace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Keep Both or delete the existing item manually before replacing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择“保留两者”，或先手动删除已有项目后再替换。"
           }
         }
       }
@@ -88549,6 +88805,38 @@
         }
       }
     },
+    "undo.copyItemsFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy %lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 %lld 项"
+          }
+        }
+      }
+    },
+    "undo.error.trashedItemMissing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot restore \"%@\" because it is no longer in the Trash."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法恢复“%@”，因为它已不在废纸篓中。"
+          }
+        }
+      }
+    },
     "undo.journalRollback.succeeded": {
       "localizations": {
         "en": {
@@ -88657,6 +88945,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "修改时间（%@）"
+          }
+        }
+      }
+    },
+    "undo.moveItemsFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移动 %lld 项"
+          }
+        }
+      }
+    },
+    "undo.recovery.trashedItemMissing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Trash may have been emptied or the item may have been moved."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "废纸篓可能已被清倒，或该项目已被移走。"
           }
         }
       }

@@ -2089,38 +2089,119 @@ public enum FileService {
         return dstPath.hasPrefix(prefix)
     }
 
+    public struct LocalTransferResult: Sendable {
+        public let pairs: [(from: URL, to: URL)]
+        public let replacedTrashPairs: [(original: URL, trashed: URL)]
+
+        public init(
+            pairs: [(from: URL, to: URL)],
+            replacedTrashPairs: [(original: URL, trashed: URL)] = []
+        ) {
+            self.pairs = pairs
+            self.replacedTrashPairs = replacedTrashPairs
+        }
+    }
+
     private static func atomicTempURL(nextTo target: URL) -> URL {
         target.deletingLastPathComponent().appendingPathComponent(".gotoo-tmp-\(UUID().uuidString)")
     }
 
-    private static func performAtomicOverwrite(at target: URL, fm: FileManager, writeTemp: (URL) throws -> Void) throws {
-        let tempURL = atomicTempURL(nextTo: target)
+    internal static func isTrashUnsupportedError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        let isFeatureUnsupported =
+            (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.featureUnsupported.rawValue)
+            || (underlying.map { $0.domain == NSCocoaErrorDomain && $0.code == CocoaError.featureUnsupported.rawValue } ?? false)
+        let isNotSupportedPOSIX =
+            isPOSIXError(nsError, code: .ENOTSUP)
+            || isPOSIXError(nsError, code: .EOPNOTSUPP)
+            || (underlying.map { isPOSIXError($0, code: .ENOTSUP) || isPOSIXError($0, code: .EOPNOTSUPP) } ?? false)
+        return isFeatureUnsupported || isNotSupportedPOSIX
+    }
+
+    private static func trashUnsupportedForReplaceError(for target: URL) -> FileOpError {
+        FileOpError(
+            message: String(
+                format: GotooL10n.text(
+                    "fileOp.error.trashUnsupportedForReplace",
+                    defaultValue: "Cannot move \"%@\" to the Trash because this volume does not support Trash."
+                ),
+                target.lastPathComponent
+            ),
+            recoverySuggestion: GotooL10n.text(
+                "fileOp.recovery.trashUnsupportedForReplace",
+                defaultValue: "Choose Keep Both or delete the existing item manually before replacing."
+            )
+        )
+    }
+
+    @discardableResult
+    internal static func placeStagedItemReplacingTargetWithTrash(
+        stagedURL: URL,
+        target: URL,
+        fm: FileManager = .default,
+        trashHandler: ((URL) throws -> URL?)? = nil
+    ) throws -> (original: URL, trashed: URL)? {
+        guard itemExistsAtPath(target.path, fm: fm) else {
+            try fm.moveItem(at: stagedURL, to: target)
+            return nil
+        }
+
+        let trashedURL: URL?
         do {
-            try writeTemp(tempURL)
-            if itemExistsAtPath(target.path, fm: fm) {
-                var st = stat()
-                let targetIsSymlink = (lstat(target.path, &st) == 0) && ((st.st_mode & S_IFMT) == S_IFLNK)
-                var tempSt = stat()
-                let tempIsDir = (lstat(tempURL.path, &tempSt) == 0) && ((tempSt.st_mode & S_IFMT) == S_IFDIR)
-                if targetIsSymlink || tempIsDir {
-                    // replaceItemAt fails across dir/symlink boundaries; move backup aside first
-                    let backup = atomicTempURL(nextTo: target)
-                    try fm.moveItem(at: target, to: backup)
-                    do {
-                        try fm.moveItem(at: tempURL, to: target)
-                        try? fm.removeItem(at: backup)
-                    } catch {
-                        try? fm.moveItem(at: backup, to: target)
-                        throw error
-                    }
-                } else {
-                    _ = try fm.replaceItemAt(target, withItemAt: tempURL)
-                }
+            if let trashHandler {
+                trashedURL = try trashHandler(target)
             } else {
-                try fm.moveItem(at: tempURL, to: target)
+                var resulting: NSURL?
+                try fm.trashItem(at: target, resultingItemURL: &resulting)
+                trashedURL = resulting as URL?
             }
         } catch {
-            try? fm.removeItem(at: tempURL)
+            if isTrashUnsupportedError(error) {
+                throw trashUnsupportedForReplaceError(for: target)
+            }
+            throw error
+        }
+
+        do {
+            try fm.moveItem(at: stagedURL, to: target)
+        } catch {
+            if let trashedURL {
+                try? fm.moveItem(at: trashedURL, to: target)
+            }
+            throw error
+        }
+        return trashedURL.map { (original: target, trashed: $0) }
+    }
+
+    @discardableResult
+    internal static func performTrashBackedOverwrite(
+        at target: URL,
+        fm: FileManager = .default,
+        trashHandler: ((URL) throws -> URL?)? = nil,
+        rollbackStaged: ((URL) -> Void)? = nil,
+        stageItem: (URL) throws -> Void
+    ) throws -> (original: URL, trashed: URL)? {
+        let tempURL = atomicTempURL(nextTo: target)
+        let cleanupStaged: (URL) -> Void = { staged in
+            if let rollbackStaged {
+                rollbackStaged(staged)
+            } else {
+                try? fm.removeItem(at: staged)
+            }
+        }
+        do {
+            try stageItem(tempURL)
+            return try placeStagedItemReplacingTargetWithTrash(
+                stagedURL: tempURL,
+                target: target,
+                fm: fm,
+                trashHandler: trashHandler
+            )
+        } catch {
+            if itemExistsAtPath(tempURL.path, fm: fm) {
+                cleanupStaged(tempURL)
+            }
             throw error
         }
     }
@@ -2560,6 +2641,14 @@ public enum FileService {
         to destination: URL,
         conflict: ConflictPolicy = .keepBoth
     ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        copyURLsDetailed(urls, to: destination, conflict: conflict).map(\.pairs)
+    }
+
+    public static func copyURLsDetailed(
+        _ urls: [URL],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<LocalTransferResult, FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: destination.path) else {
             return .failure(
@@ -2572,6 +2661,7 @@ public enum FileService {
             )
         }
         var copied: [(from: URL, to: URL)] = []
+        var replacedTrashPairs: [(original: URL, trashed: URL)] = []
         var failures: [String] = []
         for src in urls {
             if isSelfOrDescendant(source: src, destination: destination) {
@@ -2605,16 +2695,21 @@ public enum FileService {
                 }
                 if effectiveConflict == .merge && itemExistsAtPath(target.path, fm: fm) {
                     if isRealDirectory(src) && isRealDirectory(target) {
+                        let mergeReplaced = OSAllocatedUnfairLock<[(original: URL, trashed: URL)]>(initialState: [])
                         if case .failure(let err) = mergeDirectoryStreaming(
                             from: src,
                             to: target,
                             fileConflictPolicy: .keepBoth,
                             isCancelled: { false },
+                            onReplacedTarget: { pair in
+                                mergeReplaced.withLock { $0.append(pair) }
+                            },
                             onBytesCopied: { _ in }
                         ) {
                             failures.append(formatItemFailure(name: src.lastPathComponent, reason: err.message))
                             continue
                         }
+                        replacedTrashPairs.append(contentsOf: mergeReplaced.withLock { $0 })
                         copied.append((src, target))
                         continue
                     }
@@ -2624,8 +2719,10 @@ public enum FileService {
                     continue
                 }
                 if (effectiveConflict == .overwrite || effectiveConflict == .resume) && itemExistsAtPath(target.path, fm: fm) {
-                    try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                    if let trashedPair = try performTrashBackedOverwrite(at: target, fm: fm) { tempURL in
                         try fm.copyItem(at: src, to: tempURL)
+                    } {
+                        replacedTrashPairs.append(trashedPair)
                     }
                 } else {
                     try fm.copyItem(at: src, to: target)
@@ -2636,7 +2733,7 @@ public enum FileService {
             }
         }
         if failures.isEmpty {
-            return .success(copied)
+            return .success(LocalTransferResult(pairs: copied, replacedTrashPairs: replacedTrashPairs))
         }
         return .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
@@ -2654,6 +2751,14 @@ public enum FileService {
         to destination: URL,
         conflict: ConflictPolicy = .keepBoth
     ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        moveURLsDetailed(urls, to: destination, conflict: conflict).map(\.pairs)
+    }
+
+    public static func moveURLsDetailed(
+        _ urls: [URL],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<LocalTransferResult, FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: destination.path) else {
             return .failure(
@@ -2666,6 +2771,7 @@ public enum FileService {
             )
         }
         var moved: [(from: URL, to: URL)] = []
+        var replacedTrashPairs: [(original: URL, trashed: URL)] = []
         var failures: [String] = []
         for src in urls {
             if isSelfOrDescendant(source: src, destination: destination) {
@@ -2705,17 +2811,22 @@ public enum FileService {
                     }
                 } else if effectiveConflict == .merge && itemExistsAtPath(target.path, fm: fm) {
                     if isRealDirectory(src) && isRealDirectory(target) {
+                        let mergeReplaced = OSAllocatedUnfairLock<[(original: URL, trashed: URL)]>(initialState: [])
                         if case .failure(let err) = mergeDirectoryStreaming(
                             from: src,
                             to: target,
                             fileConflictPolicy: .keepBoth,
                             isCancelled: { false },
+                            onReplacedTarget: { pair in
+                                mergeReplaced.withLock { $0.append(pair) }
+                            },
                             onBytesCopied: { _ in }
                         ) {
                             failures.append(formatItemFailure(name: src.lastPathComponent, reason: err.message))
                             continue
                         }
                         try fm.removeItem(at: src)
+                        replacedTrashPairs.append(contentsOf: mergeReplaced.withLock { $0 })
                         moved.append((src, target))
                         continue
                     }
@@ -2724,8 +2835,18 @@ public enum FileService {
                     moved.append((src, fallbackTarget))
                     continue
                 } else if (effectiveConflict == .overwrite || effectiveConflict == .resume) && itemExistsAtPath(target.path, fm: fm) {
-                    try performAtomicOverwrite(at: target, fm: fm) { tempURL in
-                        try fm.moveItem(at: src, to: tempURL)
+                    let trashedPair = try performTrashBackedOverwrite(
+                        at: target,
+                        fm: fm,
+                        rollbackStaged: { staged in
+                            try? fm.moveItem(at: staged, to: src)
+                        },
+                        stageItem: { tempURL in
+                            try fm.moveItem(at: src, to: tempURL)
+                        }
+                    )
+                    if let trashedPair {
+                        replacedTrashPairs.append(trashedPair)
                     }
                 } else {
                     try fm.moveItem(at: src, to: target)
@@ -2736,7 +2857,7 @@ public enum FileService {
             }
         }
         if failures.isEmpty {
-            return .success(moved)
+            return .success(LocalTransferResult(pairs: moved, replacedTrashPairs: replacedTrashPairs))
         }
         return .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
@@ -3186,6 +3307,7 @@ public enum FileService {
         chunkSize: Int = 256 * 1024,
         isCancelled: @Sendable () -> Bool,
         waitIfPaused: (@Sendable () -> Bool)? = nil,
+        onReplacedTarget: (@Sendable ((original: URL, trashed: URL)) -> Void)? = nil,
         onChunk: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -3252,23 +3374,12 @@ public enum FileService {
                 try? (tempURL as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
             }
 
-            if itemExistsAtPath(destination.path, fm: fm) {
-                var st = stat()
-                if lstat(destination.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
-                    let backup = atomicTempURL(nextTo: destination)
-                    try fm.moveItem(at: destination, to: backup)
-                    do {
-                        try fm.moveItem(at: tempURL, to: destination)
-                        try? fm.removeItem(at: backup)
-                    } catch {
-                        try? fm.moveItem(at: backup, to: destination)
-                        throw error
-                    }
-                } else {
-                    _ = try fm.replaceItemAt(destination, withItemAt: tempURL)
-                }
-            } else {
-                try fm.moveItem(at: tempURL, to: destination)
+            if let trashedPair = try placeStagedItemReplacingTargetWithTrash(
+                stagedURL: tempURL,
+                target: destination,
+                fm: fm
+            ) {
+                onReplacedTarget?(trashedPair)
             }
             keepTemp = true
             return .success(())
@@ -3285,6 +3396,7 @@ public enum FileService {
         skipRules: [TransferSkipRule] = [],
         relativePathPrefix: String = "",
         onItemSkipped: (@Sendable () -> Void)? = nil,
+        onReplacedTarget: (@Sendable ((original: URL, trashed: URL)) -> Void)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -3299,8 +3411,10 @@ public enum FileService {
             do {
                 if isSameFile(source, destination) { return .success(()) }
                 if itemExistsAtPath(destination.path, fm: fm) {
-                    try performAtomicOverwrite(at: destination, fm: fm) { tempURL in
+                    if let trashedPair = try performTrashBackedOverwrite(at: destination, fm: fm) { tempURL in
                         try fm.copyItem(at: source, to: tempURL)
+                    } {
+                        onReplacedTarget?(trashedPair)
                     }
                 } else {
                     try fm.copyItem(at: source, to: destination)
@@ -3316,13 +3430,18 @@ public enum FileService {
                 to: destination,
                 isCancelled: isCancelled,
                 waitIfPaused: waitIfPaused,
+                onReplacedTarget: onReplacedTarget,
                 onChunk: onBytesCopied
             )
         }
 
-        let createdFreshDest = !itemExistsAtPath(destination.path, fm: fm)
+        let replacingExistingDest = itemExistsAtPath(destination.path, fm: fm)
+        let workingDest = replacingExistingDest ? atomicTempURL(nextTo: destination) : destination
+        let cleanupWorkingDest: () -> Void = {
+            try? fm.removeItem(at: workingDest)
+        }
         do {
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            try fm.createDirectory(at: workingDest, withIntermediateDirectories: true)
             let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
             let basePath = resolvedSource.path
             let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
@@ -3337,15 +3456,24 @@ public enum FileService {
                     options: []
                 )
             else {
+                if replacingExistingDest {
+                    if let trashedPair = try placeStagedItemReplacingTargetWithTrash(
+                        stagedURL: workingDest,
+                        target: destination,
+                        fm: fm
+                    ) {
+                        onReplacedTarget?(trashedPair)
+                    }
+                }
                 return .success(())
             }
             while let item = enumerator.nextObject() as? URL {
                 if let waitIfPaused, !waitIfPaused() {
-                    if createdFreshDest { try? fm.removeItem(at: destination) }
+                    cleanupWorkingDest()
                     return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 if isCancelled() {
-                    if createdFreshDest { try? fm.removeItem(at: destination) }
+                    cleanupWorkingDest()
                     return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 let itemPath = item.resolvingSymlinksInPath().standardizedFileURL.path
@@ -3371,10 +3499,10 @@ public enum FileService {
                         continue
                     }
                 }
-                let target = destination.appendingPathComponent(rel)
+                let target = workingDest.appendingPathComponent(rel)
                 if rv?.isSymbolicLink == true {
                     if itemExistsAtPath(target.path, fm: fm) {
-                        try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                        _ = try performTrashBackedOverwrite(at: target, fm: fm) { tempURL in
                             try fm.copyItem(at: item, to: tempURL)
                         }
                     } else {
@@ -3390,14 +3518,23 @@ public enum FileService {
                         waitIfPaused: waitIfPaused,
                         onChunk: onBytesCopied
                     ) {
-                        if createdFreshDest { try? fm.removeItem(at: destination) }
+                        cleanupWorkingDest()
                         return .failure(err)
                     }
                 }
             }
+            if replacingExistingDest {
+                if let trashedPair = try placeStagedItemReplacingTargetWithTrash(
+                    stagedURL: workingDest,
+                    target: destination,
+                    fm: fm
+                ) {
+                    onReplacedTarget?(trashedPair)
+                }
+            }
             return .success(())
         } catch {
-            if createdFreshDest { try? fm.removeItem(at: destination) }
+            cleanupWorkingDest()
             return .failure(FileOpError.from(error))
         }
     }
@@ -3418,6 +3555,7 @@ public enum FileService {
         skipRules: [TransferSkipRule] = [],
         relativePathPrefix: String = "",
         onItemSkipped: (@Sendable () -> Void)? = nil,
+        onReplacedTarget: (@Sendable ((original: URL, trashed: URL)) -> Void)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -3476,6 +3614,7 @@ public enum FileService {
                             skipRules: skipRules,
                             relativePathPrefix: childRel,
                             onItemSkipped: onItemSkipped,
+                            onReplacedTarget: onReplacedTarget,
                             onBytesCopied: onBytesCopied
                         )
                         if case .failure(let err) = sub { return .failure(err) }
@@ -3488,6 +3627,7 @@ public enum FileService {
                             skipRules: skipRules,
                             relativePathPrefix: childRel,
                             onItemSkipped: onItemSkipped,
+                            onReplacedTarget: onReplacedTarget,
                             onBytesCopied: onBytesCopied
                         )
                         if case .failure(let err) = sub { return .failure(err) }
@@ -3496,7 +3636,6 @@ public enum FileService {
                         case .skip, .overwriteIfNewer, .overwriteIfDifferentSize, .overwriteIfLarger:
                             continue
                         case .overwrite, .resume:
-                            try fm.removeItem(at: candidate)
                             let sub = copyItemWithProgress(
                                 from: child,
                                 to: candidate,
@@ -3505,6 +3644,7 @@ public enum FileService {
                                 skipRules: skipRules,
                                 relativePathPrefix: childRel,
                                 onItemSkipped: onItemSkipped,
+                                onReplacedTarget: onReplacedTarget,
                                 onBytesCopied: onBytesCopied
                             )
                             if case .failure(let err) = sub { return .failure(err) }
@@ -3544,8 +3684,10 @@ public enum FileService {
                     let rv = try? child.resourceValues(forKeys: [.isSymbolicLinkKey])
                     if rv?.isSymbolicLink == true {
                         if itemExistsAtPath(target.path, fm: fm) {
-                            try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                            if let trashedPair = try performTrashBackedOverwrite(at: target, fm: fm) { tempURL in
                                 try fm.copyItem(at: child, to: tempURL)
+                            } {
+                                onReplacedTarget?(trashedPair)
                             }
                         } else {
                             try fm.copyItem(at: child, to: target)
@@ -3556,6 +3698,7 @@ public enum FileService {
                             to: target,
                             isCancelled: isCancelled,
                             waitIfPaused: waitIfPaused,
+                            onReplacedTarget: onReplacedTarget,
                             onChunk: onBytesCopied
                         )
                         if case .failure(let err) = fileRes { return .failure(err) }

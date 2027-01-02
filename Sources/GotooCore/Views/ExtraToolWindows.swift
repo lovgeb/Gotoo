@@ -4842,6 +4842,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     private var didFinish = false
     private let hasWideButtonSet: Bool
     private let hasRemainingConflicts: Bool
+    private let movesReplacedToTrash: Bool
     private let conditionalRuleLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("conflict.conditional.label", defaultValue: "Conditional Rule"),
         font: DesignTokens.fontSmall(11.5),
@@ -4852,7 +4853,19 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         title: GotooL10n.text("conflict.conditional.applyButton", defaultValue: "Apply Rule"),
         style: .neutral
     )
-    private let applyAllCheck = GotooCheckBox(title: "应用于其余冲突项目", isChecked: false)
+    private let applyAllCheck = GotooCheckBox(
+        title: GotooL10n.text("conflict.applyAll.default", defaultValue: "Apply to all remaining conflicts"),
+        isChecked: false
+    )
+    private let replaceTrashHintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text(
+            "conflict.replace.trashHint",
+            defaultValue: "Replacing moves the existing item to the Trash so Undo can restore it."
+        ),
+        font: DesignTokens.fontSmall(11),
+        alignment: .left,
+        lineBreakMode: .byTruncatingTail
+    )
     private var headerLabel: NSTextField?
     private var conflictCardViews: [ConflictCardViews] = []
     private var actionButtonSpecs: [ActionButtonSpec] = []
@@ -4860,6 +4873,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     internal var applyAllCheckForTesting: GotooCheckBox { applyAllCheck }
     internal var conflictCardsForTesting: [BackgroundView] { conflictCardViews.map(\.card) }
     internal var actionButtonsForTesting: [GotooPillButton] { actionButtonSpecs.map(\.button) }
+    internal var replaceButtonForTesting: GotooPillButton? { actionButtonSpecs.last?.button }
+    internal var replaceTrashHintLabelForTesting: NSTextField { replaceTrashHintLabel }
     internal var headerLabelForTesting: NSTextField? { headerLabel }
     internal var conditionalRulePopUpForTesting: GotooPopUpButton { conditionalRulePopUp }
     internal var applyConditionalButtonForTesting: GotooPillButton { applyConditionalButton }
@@ -4869,7 +4884,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         in hostWindow: NSWindow?,
         source: URL,
         existing: URL,
-        remainingCount: Int
+        remainingCount: Int,
+        movesReplacedToTrash: Bool = true
     ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let srcEntry = FileService.makeEntry(for: source)
         let dstEntry = FileService.makeEntry(for: existing)
@@ -4878,7 +4894,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             sourceEntry: srcEntry,
             existingEntry: dstEntry,
             remainingCount: remainingCount,
-            allowMerge: srcEntry.isDirectory && dstEntry.isDirectory
+            allowMerge: srcEntry.isDirectory && dstEntry.isDirectory,
+            movesReplacedToTrash: movesReplacedToTrash
         )
     }
 
@@ -4888,7 +4905,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         existingEntry: FileEntry,
         remainingCount: Int,
         allowMerge: Bool? = nil,
-        allowResume: Bool = false
+        allowResume: Bool = false,
+        movesReplacedToTrash: Bool = true
     ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let canMerge = allowMerge ?? (sourceEntry.isDirectory && existingEntry.isDirectory)
         let canResume = allowResume && !sourceEntry.isDirectory && !existingEntry.isDirectory
@@ -4897,7 +4915,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             existingEntry: existingEntry,
             remainingCount: remainingCount,
             allowMerge: canMerge,
-            allowResume: canResume
+            allowResume: canResume,
+            movesReplacedToTrash: movesReplacedToTrash
         )
         if let win = ctrl.window {
             let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
@@ -4913,7 +4932,8 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         existing: URL,
         remainingCount: Int,
         allowMerge: Bool? = nil,
-        allowResume: Bool = false
+        allowResume: Bool = false,
+        movesReplacedToTrash: Bool = true
     ) {
         let srcEntry = FileService.makeEntry(for: source)
         let dstEntry = FileService.makeEntry(for: existing)
@@ -4922,18 +4942,27 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             existingEntry: dstEntry,
             remainingCount: remainingCount,
             allowMerge: allowMerge ?? (srcEntry.isDirectory && dstEntry.isDirectory),
-            allowResume: allowResume && !srcEntry.isDirectory && !dstEntry.isDirectory
+            allowResume: allowResume && !srcEntry.isDirectory && !dstEntry.isDirectory,
+            movesReplacedToTrash: movesReplacedToTrash
         )
     }
 
-    private init(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool, allowResume: Bool) {
+    private init(
+        sourceEntry: FileEntry,
+        existingEntry: FileEntry,
+        remainingCount: Int,
+        allowMerge: Bool,
+        allowResume: Bool,
+        movesReplacedToTrash: Bool
+    ) {
         let canResume = allowResume && !allowMerge && !sourceEntry.isDirectory && !existingEntry.isDirectory
         self.hasWideButtonSet = allowMerge || canResume
         self.hasRemainingConflicts = remainingCount > 0
+        self.movesReplacedToTrash = movesReplacedToTrash
         let layout = UtilityWindowScaledLayout()
         let baseWidth: CGFloat = hasWideButtonSet ? 560 : 500
         let initialSize = layout.clampedWindowContentSize(
-            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(312)),
+            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(336)),
             visibleFrame: NSScreen.main?.visibleFrame
         ).contentSize
         let win = NSWindow(
@@ -4942,7 +4971,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             backing: .buffered,
             defer: false
         )
-        win.title = "存在同名项目"
+        win.title = GotooL10n.text("conflict.window.title", defaultValue: "Item Already Exists")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI(
@@ -4966,8 +4995,10 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
         headerLabel?.textColor = theme.inkPrimary
+        let highlightBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         for item in conflictCardViews {
             item.card.backgroundColor = theme.surfaceRaised
+            item.card.borderWidth = item.isNewer ? highlightBorderWidth : DesignTokens.strokeHairline
             item.card.borderColor = item.isNewer ? theme.accent : theme.hairline
             item.badgeLabel.textColor = item.isNewer ? theme.accent : theme.inkSecondary
             item.nameLabel.textColor = theme.inkPrimary
@@ -4977,6 +5008,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         conditionalRulePopUp.applyTheme()
         applyConditionalButton.needsDisplay = true
         applyAllCheck.needsDisplay = true
+        replaceTrashHintLabel.textColor = theme.inkSecondary
         for spec in actionButtonSpecs {
             spec.button.needsDisplay = true
         }
@@ -4994,6 +5026,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         applyConditionalButton.font = DesignTokens.fontSmall(12)
         applyConditionalButton.invalidateIntrinsicContentSize()
         applyAllCheck.applyTextScale()
+        replaceTrashHintLabel.font = DesignTokens.fontSmall(11)
         for spec in actionButtonSpecs {
             spec.button.font = DesignTokens.fontSmall(12)
             spec.button.invalidateIntrinsicContentSize()
@@ -5010,26 +5043,46 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let header = NSTextField(labelWithString: "目标目录已存在「\(existingEntry.name)」，请选择处理方式：")
-        header.font = DesignTokens.fontTitle(13.5)
-        header.textColor = theme.inkPrimary
-        header.lineBreakMode = .byTruncatingMiddle
+        let headerText = String(
+            format: GotooL10n.text(
+                "conflict.header.format",
+                defaultValue: "\"%@\" already exists in this location. Choose how to proceed:"
+            ),
+            existingEntry.name
+        )
+        let header = NSTextField.gotooOpticallyCenteredLabel(
+            headerText,
+            font: DesignTokens.fontTitle(13.5),
+            textColor: theme.inkPrimary,
+            alignment: .left,
+            lineBreakMode: .byTruncatingMiddle
+        )
         headerLabel = header
         content.addSubview(header)
 
         let srcNewer = (sourceEntry.modificationDate ?? .distantPast) > (existingEntry.modificationDate ?? .distantPast)
+        let highlightBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
 
         func makeCard(title: String, entry: FileEntry, highlightNewer: Bool) {
             let card = BackgroundView(frame: .zero)
             card.cornerRadius = DesignTokens.radiusPanel
-            card.borderWidth = highlightNewer ? 1.0 : 0.5
+            card.borderWidth = highlightNewer ? highlightBorderWidth : DesignTokens.strokeHairline
             card.backgroundColor = theme.surfaceRaised
             card.borderColor = highlightNewer ? theme.accent : theme.hairline
 
-            let badge = highlightNewer ? "\(title) · 较新" : title
-            let tl = NSTextField(labelWithString: badge)
-            tl.font = DesignTokens.fontMicro(10.5)
-            tl.textColor = highlightNewer ? theme.accent : theme.inkSecondary
+            let badge =
+                highlightNewer
+                ? String(
+                    format: GotooL10n.text("conflict.card.newerBadgeFormat", defaultValue: "%@ · Newer"),
+                    title
+                )
+                : title
+            let tl = NSTextField.gotooOpticallyCenteredLabel(
+                badge,
+                font: DesignTokens.fontMicro(10.5),
+                textColor: highlightNewer ? theme.accent : theme.inkSecondary,
+                alignment: .left
+            )
             card.addSubview(tl)
 
             let icon = NSImageView(frame: .zero)
@@ -5037,13 +5090,21 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             icon.image = ThumbnailService.shared.immediateIcon(for: entry, size: 40)
             card.addSubview(icon)
 
-            let nl = NSTextField(labelWithString: entry.name)
-            nl.font = DesignTokens.fontMedium(12)
-            nl.textColor = theme.inkPrimary
-            nl.lineBreakMode = .byTruncatingMiddle
+            let nl = NSTextField.gotooOpticallyCenteredLabel(
+                entry.name,
+                font: DesignTokens.fontMedium(12),
+                textColor: theme.inkPrimary,
+                alignment: .left,
+                lineBreakMode: .byTruncatingMiddle
+            )
             card.addSubview(nl)
 
-            let ml = NSTextField(labelWithString: "大小：\(entry.formattedSize)\n修改：\(entry.formattedDate)")
+            let metaText = String(
+                format: GotooL10n.text("conflict.card.metaFormat", defaultValue: "Size: %@\nModified: %@"),
+                entry.formattedSize,
+                entry.formattedDate
+            )
+            let ml = NSTextField(labelWithString: metaText)
             ml.font = DesignTokens.fontMonoDigits(10.5)
             ml.textColor = theme.inkSecondary
             ml.maximumNumberOfLines = 2
@@ -5062,8 +5123,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             content.addSubview(card)
         }
 
-        makeCard(title: "源文件", entry: sourceEntry, highlightNewer: srcNewer)
-        makeCard(title: "已有目标", entry: existingEntry, highlightNewer: !srcNewer)
+        makeCard(
+            title: GotooL10n.text("conflict.card.source", defaultValue: "Source"),
+            entry: sourceEntry,
+            highlightNewer: srcNewer
+        )
+        makeCard(
+            title: GotooL10n.text("conflict.card.existing", defaultValue: "Existing"),
+            entry: existingEntry,
+            highlightNewer: !srcNewer
+        )
 
         conditionalRuleLabel.textColor = theme.inkSecondary
         content.addSubview(conditionalRuleLabel)
@@ -5074,33 +5143,44 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         applyConditionalButton.action = #selector(actApplyConditional)
         content.addSubview(applyConditionalButton)
 
-        applyAllCheck.title = remainingCount > 0 ? "对全部 \(remainingCount + 1) 个冲突应用相同操作" : "全部应用相同操作"
+        applyAllCheck.title =
+            remainingCount > 0
+            ? String(
+                format: GotooL10n.text("conflict.applyAll.countFormat", defaultValue: "Apply to all %lld conflicts"),
+                Int64(remainingCount + 1)
+            )
+            : GotooL10n.text("conflict.applyAll.default", defaultValue: "Apply to all remaining conflicts")
         applyAllCheck.isHidden = remainingCount <= 0
         content.addSubview(applyAllCheck)
 
-        let cancelTitle = "取消"
-        let skipTitle = "跳过"
-        let keepBothTitle = "保留两者"
-        let overwriteTitle = "覆盖已有"
+        replaceTrashHintLabel.textColor = theme.inkSecondary
+        replaceTrashHintLabel.isHidden = !movesReplacedToTrash
+        content.addSubview(replaceTrashHintLabel)
+
+        let cancelTitle = GotooL10n.text("conflict.action.cancel", defaultValue: "Cancel")
+        let skipTitle = GotooL10n.text("conflict.action.skip", defaultValue: "Skip")
+        let keepBothTitle = GotooL10n.text("conflict.action.keepBoth", defaultValue: "Keep Both")
+        let replaceTitle = GotooL10n.text("conflict.action.replace", defaultValue: "Replace")
+        let replaceStyle: GotooPillButton.Style = movesReplacedToTrash ? .neutral : .destructive
         let buttons: [(String, Selector, CGFloat, GotooPillButton.Style, String)]
         if allowMerge || allowResume {
             let primaryAction: (String, Selector) =
                 allowMerge
-                ? ("合并", #selector(actMerge))
+                ? (GotooL10n.text("conflict.action.merge", defaultValue: "Merge"), #selector(actMerge))
                 : (GotooL10n.text("conflict.action.resume", defaultValue: "Resume"), #selector(actResume))
             buttons = [
                 (cancelTitle, #selector(actCancel), 74, .neutral, "\u{1b}"),
                 (skipTitle, #selector(actSkip), 76, .neutral, ""),
                 (keepBothTitle, #selector(actKeepBoth), 88, .neutral, ""),
                 (primaryAction.0, primaryAction.1, 88, .accent, "\r"),
-                (overwriteTitle, #selector(actOverwrite), 104, .destructive, ""),
+                (replaceTitle, #selector(actOverwrite), 96, replaceStyle, ""),
             ]
         } else {
             buttons = [
                 (cancelTitle, #selector(actCancel), 88, .neutral, "\u{1b}"),
                 (skipTitle, #selector(actSkip), 88, .neutral, ""),
                 (keepBothTitle, #selector(actKeepBoth), 88, .accent, "\r"),
-                (overwriteTitle, #selector(actOverwrite), 88, .destructive, ""),
+                (replaceTitle, #selector(actOverwrite), 88, replaceStyle, ""),
             ]
         }
         for (title, sel, width, style, keyEq) in buttons {
@@ -5159,11 +5239,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         )
 
         let checkH = max(layout.targetHeight(24), ceil(applyAllCheck.intrinsicContentSize.height))
+        let hintH = layout.labelHeight(16)
         let topPad = layout.dimension(18)
         let bottomPad = layout.dimension(14)
         let sectionGap = layout.rowSpacing(12)
+        let hintGap = layout.rowSpacing(8)
+        let hintSectionH: CGFloat = movesReplacedToTrash ? (hintH + hintGap) : 0
         let checkSectionH: CGFloat = hasRemainingConflicts ? (checkH + sectionGap) : 0
-        let desiredH = ceil(bottomPad + btnH + sectionGap + checkSectionH + condH + sectionGap + cardH + sectionGap + headerH + topPad)
+        let desiredH = ceil(
+            bottomPad + btnH + sectionGap + hintSectionH + checkSectionH + condH + sectionGap + cardH + sectionGap + headerH + topPad
+        )
 
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
         let clamped = layout.clampedWindowContentSize(
@@ -5214,12 +5299,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             item.metaLabel.frame = NSRect(x: cardPad, y: cardPad, width: innerW, height: metaH)
         }
 
+        // Trash/Undo helper note directly above action buttons when local Replace moves targets to Trash
+        let hintY = bottomPad + btnH + sectionGap
+        replaceTrashHintLabel.frame = NSRect(x: outerPad, y: hintY, width: max(120, W - outerPad * 2), height: hintH)
+
         // Apply-to-all checkbox (>= 24pt height)
-        let checkY = bottomPad + btnH + sectionGap
+        let checkY = movesReplacedToTrash ? (hintY + hintH + hintGap) : (bottomPad + btnH + sectionGap)
         applyAllCheck.frame = NSRect(x: outerPad, y: checkY, width: max(120, W - outerPad * 2), height: checkH)
 
         // Compact conditional rule selector row
-        let condY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : (bottomPad + btnH + sectionGap)
+        let condY = hasRemainingConflicts ? (checkY + checkH + sectionGap) : checkY
         let condRowW = max(160, W - outerPad * 2)
         let condPopW = max(120, condRowW - condLabelW - condApplyW - btnGap * 2)
         conditionalRuleLabel.frame = NSRect(x: outerPad, y: condY, width: condLabelW, height: condH)
