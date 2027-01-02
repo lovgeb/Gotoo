@@ -306,4 +306,267 @@ struct InlineNewFileFormatChipsTests {
         #expect(cell.nameField.isEditable == true)
         #expect(cell.nameField.stringValue == "Snippet.swift")
     }
+
+    // MARK: - 5. Keyboard preset cycling, VoiceOver semantics, and TextScaleResponsive
+
+    @MainActor
+    @Test("Tab and Shift+Tab cycle format presets across List, Icons, and Columns views without ending edit")
+    func keyboardPresetCyclingAcrossListIconsAndColumnsViews() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-format-bar-keyboard")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("untitled.txt")
+        try Data().write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 680, height: 420))
+        let win = makeTestWindow(contentView: browser)
+        defer { win.orderOut(nil) }
+
+        var committed: [(FileEntry, String)] = []
+        browser.onInlineRename = { e, name in
+            committed.append((e, name))
+        }
+
+        let bar = browser.inlineFormatBarForTesting
+
+        // 1. List view
+        browser.showMode(.list, pushEntries: false)
+        browser.listView.setEntries([entry], sortKey: .name, ascending: true)
+        browser.listView.selectURLs([fileURL])
+        browser.layoutSubtreeIfNeeded()
+
+        // Regular rename does not intercept Tab/Backtab.
+        #expect(browser.startInlineRename() == true)
+        #expect(bar.isHidden == true)
+        let regularListCell = try #require(browser.listView.nameCellViewForTesting(at: 0))
+        #expect(regularListCell.control(regularListCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == false)
+        #expect(regularListCell.control(regularListCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == false)
+        _ = regularListCell.control(regularListCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+
+        // New-file rename cycles presets with wrap-around and handles custom extensions.
+        #expect(browser.startInlineRename(showFormatPicker: true) == true)
+        #expect(bar.isHidden == false)
+        #expect(bar.selectedPreset == .txt)
+        let listCell = try #require(browser.listView.nameCellViewForTesting(at: 0))
+
+        #expect(listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == true)
+        #expect(listCell.nameField.isEditable == true)
+        #expect(listCell.nameField.stringValue == "untitled.md")
+        #expect(bar.selectedPreset == .md)
+
+        #expect(listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == true)
+        #expect(listCell.nameField.stringValue == "untitled.txt")
+        #expect(bar.selectedPreset == .txt)
+
+        // Wrap backward from .txt to .csv, then forward from .csv to .txt.
+        #expect(listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == true)
+        #expect(listCell.nameField.stringValue == "untitled.csv")
+        #expect(bar.selectedPreset == .csv)
+
+        #expect(listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == true)
+        #expect(listCell.nameField.stringValue == "untitled.txt")
+        #expect(bar.selectedPreset == .txt)
+
+        // Custom extension clears selectedPreset; Tab picks .txt, Shift+Tab picks .csv.
+        listCell.nameField.stringValue = "script.py"
+        listCell.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: listCell.nameField))
+        #expect(bar.selectedPreset == nil)
+        #expect(listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == true)
+        #expect(listCell.nameField.stringValue == "script.txt")
+        #expect(bar.selectedPreset == .txt)
+
+        listCell.nameField.stringValue = "script.py"
+        listCell.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: listCell.nameField))
+        #expect(bar.selectedPreset == nil)
+        #expect(listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == true)
+        #expect(listCell.nameField.stringValue == "script.csv")
+        #expect(bar.selectedPreset == .csv)
+        #expect(committed.isEmpty)
+
+        _ = listCell.control(listCell.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        #expect(bar.isHidden == true)
+
+        // 2. Icons view
+        browser.showMode(.icons, pushEntries: false)
+        browser.iconsView.setEntries([entry])
+        browser.iconsView.selectURLs([fileURL])
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(browser.startInlineRename() == true)
+        let regularIconsField = try #require(browser.iconsView.activeRenameFieldForTesting)
+        #expect(regularIconsField.control(regularIconsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == false)
+        _ = regularIconsField.control(regularIconsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+
+        #expect(browser.startInlineRename(showFormatPicker: true) == true)
+        let iconsField = try #require(browser.iconsView.activeRenameFieldForTesting)
+        #expect(iconsField.control(iconsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == true)
+        #expect(iconsField.isEditable == true)
+        #expect(iconsField.stringValue == "untitled.md")
+        #expect(bar.selectedPreset == .md)
+
+        #expect(iconsField.control(iconsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == true)
+        #expect(iconsField.control(iconsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == true)
+        #expect(iconsField.stringValue == "untitled.csv")
+        #expect(bar.selectedPreset == .csv)
+        #expect(committed.isEmpty)
+
+        _ = iconsField.control(iconsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        #expect(bar.isHidden == true)
+
+        // 3. Columns view
+        var columnsPane = PaneState(currentURL: dir, viewMode: .columns)
+        columnsPane.entries = [entry]
+        browser.update(pane: columnsPane)
+        browser.selectURLs([fileURL])
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(browser.startInlineRename(showFormatPicker: true) == true)
+        let columnsField = try #require(browser.columnsView.activeRenameFieldForTesting)
+        #expect(columnsField.control(columnsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertTab(_:))) == true)
+        #expect(columnsField.isEditable == true)
+        #expect(columnsField.stringValue == "untitled.md")
+        #expect(bar.selectedPreset == .md)
+
+        #expect(columnsField.control(columnsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:))) == true)
+        #expect(columnsField.stringValue == "untitled.txt")
+        #expect(bar.selectedPreset == .txt)
+        #expect(committed.isEmpty)
+
+        _ = columnsField.control(columnsField, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        #expect(bar.isHidden == true)
+    }
+
+    @MainActor
+    @Test("InlineNewFileFormatBar exposes radioGroup semantics and chip accessibilityPerformPress updates extension without committing")
+    func voiceOverRadioGroupSemanticsAndChipAccessibilityPerformPress() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-format-bar-voiceover")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("untitled.txt")
+        try Data().write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 680, height: 420))
+        let win = makeTestWindow(contentView: browser)
+        defer { win.orderOut(nil) }
+
+        var committed: [(FileEntry, String)] = []
+        browser.onInlineRename = { e, name in
+            committed.append((e, name))
+        }
+
+        browser.showMode(.icons, pushEntries: false)
+        browser.iconsView.setEntries([entry])
+        browser.iconsView.selectURLs([fileURL])
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(browser.startInlineRename(showFormatPicker: true) == true)
+        let bar = browser.inlineFormatBarForTesting
+        let field = try #require(browser.iconsView.activeRenameFieldForTesting)
+
+        #expect(bar.isAccessibilityElement() == true)
+        #expect(bar.accessibilityRole() == .radioGroup)
+        let barLabel = try #require(bar.accessibilityLabel())
+        #expect(!barLabel.isEmpty)
+        #expect((bar.accessibilityValue() as? String) == NewFileFormatPreset.txt.localizedTitle)
+
+        let children = try #require(bar.accessibilityChildren())
+        #expect(children.count == NewFileFormatPreset.allCases.count)
+
+        let htmlChip = try #require(bar.chipViewForTesting(.html))
+        #expect(htmlChip.accessibilityRole() == .radioButton)
+        #expect(htmlChip.acceptsFirstResponder == false)
+        #expect(htmlChip.refusesFirstResponder == true)
+
+        #expect(htmlChip.accessibilityPerformPress() == true)
+        #expect(committed.isEmpty)
+        #expect(field.isEditable == true)
+        #expect(field.stringValue == "untitled.html")
+        #expect(bar.selectedPreset == .html)
+        #expect((bar.accessibilityValue() as? String) == NewFileFormatPreset.html.localizedTitle)
+        #expect((htmlChip.accessibilityValue() as? Int) == 1)
+    }
+
+    @MainActor
+    @Test("InlineNewFileFormatBar conforms to TextScaleResponsive and scales bar and chip heights cleanly at 150% and 200%")
+    func textScaleResponsiveScalesBarAndChipsWithoutVerticalClipping() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        let dir = try makeTempDir("gotoo-format-bar-scale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("untitled.txt")
+        try Data().write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        AppState.shared.applyTextScale(1.0)
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 680, height: 420))
+        let win = makeTestWindow(contentView: browser)
+        defer { win.orderOut(nil) }
+
+        browser.showMode(.list, pushEntries: false)
+        browser.listView.setEntries([entry], sortKey: .name, ascending: true)
+        browser.listView.selectURLs([fileURL])
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(browser.startInlineRename(showFormatPicker: true) == true)
+        let bar = browser.inlineFormatBarForTesting
+        let isResponsive = (bar as AnyObject) is any TextScaleResponsive
+        #expect(isResponsive)
+
+        let size100 = bar.preferredSize
+        let chipHeight100 = try #require(bar.chipFramesForTesting.first?.height)
+        #expect(size100.height == InlineNewFileFormatBar.barHeight)
+        #expect(chipHeight100 == InlineNewFileFormatBar.chipHeight)
+
+        // Scale to 150%
+        AppState.shared.applyTextScale(1.5)
+        DesignTokens.refreshFonts(in: browser)
+        browser.layoutSubtreeIfNeeded()
+
+        let size150 = bar.preferredSize
+        let chipHeight150 = try #require(bar.chipFramesForTesting.first?.height)
+        let font150 = DesignTokens.fontMedium(DesignTokens.typography(for: .standard).listMetaSize)
+        let lineHeight150 = ceil(font150.ascender - font150.descender)
+        #expect(size150.height > size100.height)
+        #expect(bar.frame.height == size150.height)
+        #expect(chipHeight150 > chipHeight100)
+        #expect(chipHeight150 >= lineHeight150 + 8)
+        #expect(chipHeight150 <= bar.bounds.height)
+
+        // Scale to 200%
+        AppState.shared.applyTextScale(2.0)
+        DesignTokens.refreshFonts(in: browser)
+        browser.layoutSubtreeIfNeeded()
+
+        let size200 = bar.preferredSize
+        let chipHeight200 = try #require(bar.chipFramesForTesting.first?.height)
+        let font200 = DesignTokens.fontMedium(DesignTokens.typography(for: .standard).listMetaSize)
+        let lineHeight200 = ceil(font200.ascender - font200.descender)
+        #expect(size200.height > size150.height)
+        #expect(bar.frame.height == size200.height)
+        #expect(chipHeight200 > chipHeight150)
+        #expect(chipHeight200 >= lineHeight200 + 8)
+        #expect(chipHeight200 <= bar.bounds.height)
+
+        // Narrow pane clamping preserves vertical chip height without collapsing text.
+        let narrowFrame = InlineNewFileFormatBar.resolvedFrame(
+            anchorRect: NSRect(x: 20, y: 200, width: 160, height: 24),
+            containerBounds: NSRect(x: 0, y: 0, width: 240, height: 320),
+            barSize: size200
+        )
+        bar.frame = narrowFrame
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.frame.width <= 240)
+        for chipFrame in bar.chipFramesForTesting {
+            #expect(chipFrame.height == chipHeight200)
+            #expect(chipFrame.minY >= 0)
+            #expect(chipFrame.maxY <= bar.bounds.height)
+        }
+    }
 }

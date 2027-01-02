@@ -47395,6 +47395,22 @@
         }
       }
     },
+    "newFile.formatBar.accessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File format"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件格式"
+          }
+        }
+      }
+    },
     "packages.export.panelMessage": {
       "extractionState": "manual",
       "localizations": {

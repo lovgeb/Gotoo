@@ -372,6 +372,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
     private var originalName: String = ""
     private var finishCallback: ((String?) -> Void)?
     public var onTextChanged: ((String) -> Void)?
+    public var onFormatCycle: ((Int) -> Bool)?
 
     nonisolated public static func stemSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
         let ns = name as NSString
@@ -445,6 +446,16 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
             complete(commit: false)
             return true
         }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if onFormatCycle?(1) == true {
+                return true
+            }
+        }
+        if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+            if onFormatCycle?(-1) == true {
+                return true
+            }
+        }
         return false
     }
 
@@ -461,6 +472,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
         guard let callback = finishCallback else { return }
         finishCallback = nil
         onTextChanged = nil
+        onFormatCycle = nil
         isEditable = false
         let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if commit && !trimmed.isEmpty && trimmed != originalName {
@@ -473,7 +485,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
 
 /// 不抢占焦点的行内新建文件格式选择条（展示 Text / Markdown / Rich Text / HTML / JSON / CSV 快捷胶囊）。
 @MainActor
-public final class InlineNewFileFormatBar: NSView {
+public final class InlineNewFileFormatBar: NSView, TextScaleResponsive {
 
     public static let barHeight: CGFloat = 30
     public static let chipHeight: CGFloat = 22
@@ -486,6 +498,8 @@ public final class InlineNewFileFormatBar: NSView {
         didSet {
             guard oldValue != selectedPreset else { return }
             syncChipSelection()
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         }
     }
 
@@ -506,8 +520,11 @@ public final class InlineNewFileFormatBar: NSView {
     private func setup() {
         wantsLayer = true
         layer?.cornerRadius = DesignTokens.radiusControl
-        setAccessibilityElement(false)
-        setAccessibilityRole(.group)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
+        setAccessibilityLabel(
+            GotooL10n.text("newFile.formatBar.accessibilityLabel", defaultValue: "File format")
+        )
 
         for preset in NewFileFormatPreset.allCases {
             let chip = InlineNewFileFormatChipView(preset: preset)
@@ -522,17 +539,64 @@ public final class InlineNewFileFormatBar: NSView {
         syncChipSelection()
     }
 
+    public override func accessibilityValue() -> Any? {
+        selectedPreset?.localizedTitle
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        chips
+    }
+
+    public func stepPreset(delta: Int) {
+        let all = NewFileFormatPreset.allCases
+        guard !all.isEmpty, delta != 0 else { return }
+        let next: NewFileFormatPreset
+        if let current = selectedPreset, let idx = all.firstIndex(of: current) {
+            let count = all.count
+            let nextIndex = ((idx + delta) % count + count) % count
+            next = all[nextIndex]
+        } else {
+            next = delta > 0 ? all[0] : all[all.count - 1]
+        }
+        selectedPreset = next
+        onSelectPreset?(next)
+    }
+
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     public override func mouseDown(with event: NSEvent) {
         // Absorb clicks on padding so the underlying browser view does not steal focus from the rename field.
     }
 
+    private var resolvedChipHeight: CGFloat {
+        let chipFont = resolvedChipFont()
+        let lineHeight = ceil(chipFont.ascender - chipFont.descender)
+        let scaledBase = DesignTokens.scaledDimension(Self.chipHeight)
+        return DesignTokens.activeTextScale <= 1.0 ? Self.chipHeight : max(scaledBase, lineHeight + 8)
+    }
+
+    private var resolvedBarHeight: CGFloat {
+        let verticalPadding = DesignTokens.scaledDimension(Self.barHeight - Self.chipHeight)
+        let scaledBase = DesignTokens.scaledDimension(Self.barHeight)
+        return DesignTokens.activeTextScale <= 1.0 ? Self.barHeight : max(scaledBase, resolvedChipHeight + verticalPadding)
+    }
+
     public var preferredSize: NSSize {
         let totalChipsWidth = chips.reduce(CGFloat(0)) { $0 + $1.preferredWidth }
         let totalSpacing = CGFloat(max(0, chips.count - 1)) * Self.chipSpacing
         let width = totalChipsWidth + totalSpacing + Self.horizontalPadding * 2
-        return NSSize(width: ceil(width), height: Self.barHeight)
+        return NSSize(width: ceil(width), height: resolvedBarHeight)
+    }
+
+    public func applyTextScale() {
+        let chipFont = resolvedChipFont()
+        for chip in chips {
+            chip.chipFont = chipFont
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+        superview?.needsLayout = true
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -575,11 +639,12 @@ public final class InlineNewFileFormatBar: NSView {
         } else {
             scale = 1.0
         }
+        let chipH = resolvedChipHeight
         var x = Self.horizontalPadding
-        let y = floor((bounds.height - Self.chipHeight) / 2)
+        let y = floor((bounds.height - chipH) / 2)
         for chip in chips {
             let w = floor(chip.preferredWidth * scale)
-            chip.frame = NSRect(x: x, y: y, width: w, height: Self.chipHeight)
+            chip.frame = NSRect(x: x, y: y, width: w, height: chipH)
             x += w + Self.chipSpacing
         }
     }
@@ -634,7 +699,7 @@ public final class InlineNewFileFormatBar: NSView {
     }
 
     private func resolvedChipFont() -> NSFont {
-        let baseSize = DesignTokens.typography(for: typographyTier).listMetaFont.pointSize
+        let baseSize = DesignTokens.typography(for: typographyTier).listMetaSize
         return DesignTokens.fontMedium(max(10.5, min(12.5, baseSize)))
     }
 
@@ -692,7 +757,9 @@ private final class InlineNewFileFormatChipView: NSControl {
 
     var preferredWidth: CGFloat {
         let textWidth = ceil((preset.localizedTitle as NSString).size(withAttributes: [.font: chipFont]).width)
-        return max(38, textWidth + 14)
+        let horizontalPadding = DesignTokens.scaledDimension(14)
+        let minWidth = DesignTokens.scaledDimension(38)
+        return max(minWidth, textWidth + horizontalPadding)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -737,6 +804,15 @@ private final class InlineNewFileFormatChipView: NSControl {
         }
     }
 
+    private func activateSelection() {
+        onSelect?(preset)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        activateSelection()
+        return true
+    }
+
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let inside = bounds.contains(pt)
@@ -745,12 +821,12 @@ private final class InlineNewFileFormatChipView: NSControl {
             needsDisplay = true
         }
         if inside {
-            onSelect?(preset)
+            activateSelection()
         }
     }
 
     func triggerSelectionForTesting() {
-        onSelect?(preset)
+        activateSelection()
     }
 
     override func draw(_ dirtyRect: NSRect) {

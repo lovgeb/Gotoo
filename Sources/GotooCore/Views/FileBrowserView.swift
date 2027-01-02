@@ -345,6 +345,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         listView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
             self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
         }
+        listView.onInlineRenameFormatCycle = { [weak self] delta in
+            self?.cycleInlineFormatPreset(delta: delta) ?? false
+        }
         listView.onInlineRenameTextChanged = { [weak self] text in
             self?.syncInlineFormatBarSelection(for: text)
         }
@@ -375,6 +378,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
         iconsView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
             self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        iconsView.onInlineRenameFormatCycle = { [weak self] delta in
+            self?.cycleInlineFormatPreset(delta: delta) ?? false
         }
         iconsView.onInlineRenameTextChanged = { [weak self] text in
             self?.syncInlineFormatBarSelection(for: text)
@@ -423,6 +429,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         columnsView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
             self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        columnsView.onInlineRenameFormatCycle = { [weak self] delta in
+            self?.cycleInlineFormatPreset(delta: delta) ?? false
         }
         columnsView.onInlineRenameTextChanged = { [weak self] text in
             self?.syncInlineFormatBarSelection(for: text)
@@ -1125,6 +1134,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private func syncInlineFormatBarSelection(for fileName: String) {
         guard !inlineFormatBar.isHidden else { return }
         inlineFormatBar.selectedPreset = NewFileFormatPreset.matching(fileName: fileName)
+    }
+
+    private func cycleInlineFormatPreset(delta: Int) -> Bool {
+        guard !inlineFormatBar.isHidden else { return false }
+        inlineFormatBar.stepPreset(delta: delta)
+        return true
     }
 
     private func repositionInlineFormatBar() {
