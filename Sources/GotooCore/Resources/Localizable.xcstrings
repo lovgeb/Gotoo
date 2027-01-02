@@ -71592,6 +71592,102 @@
         }
       }
     },
+    "remoteSearch.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索已取消"
+          }
+        }
+      }
+    },
+    "remoteSearch.error.emptyTerms": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search requires at least one non-empty search term"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索至少需要一个非空关键词"
+          }
+        }
+      }
+    },
+    "remoteSearch.error.invalidDepth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search depth cannot be negative"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索深度不能为负数"
+          }
+        }
+      }
+    },
+    "remoteSearch.error.invalidLimit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search limit must be positive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索数量上限必须为正数"
+          }
+        }
+      }
+    },
+    "remoteSearch.error.invalidTerm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search term contains illegal control characters or newlines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索关键词包含非法控制字符或换行符"
+          }
+        }
+      }
+    },
+    "remoteSearch.error.timeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote search command timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程搜索命令超时"
+          }
+        }
+      }
+    },
     "remote.status.folderCreated": {
       "localizations": {
         "en": {

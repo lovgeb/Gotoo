@@ -4475,6 +4475,750 @@ public enum NetworkService {
         return .success(bounded)
     }
 
+    // MARK: - POSIX SSH Remote Search (find / grep)
+
+    public static let remoteSearchMaxStdoutBytes: Int = 2 * 1024 * 1024
+
+    public enum RemoteSSHSearchError: Error, Sendable, Equatable {
+        case shellUnavailable(String)
+        case cancelled
+        case failed(String)
+
+        public var message: String {
+            switch self {
+            case .shellUnavailable(let msg), .failed(let msg):
+                return msg
+            case .cancelled:
+                return GotooL10n.text("remoteSearch.error.cancelled", defaultValue: "Remote search was cancelled")
+            }
+        }
+    }
+
+    public struct RemoteSSHSearchCommandOutput: Sendable, Equatable {
+        public let stdout: Data
+        public let truncatedStdout: Bool
+        public let exitCode: Int32
+
+        public init(stdout: Data, truncatedStdout: Bool = false, exitCode: Int32 = 0) {
+            self.stdout = stdout
+            self.truncatedStdout = truncatedStdout
+            self.exitCode = exitCode
+        }
+    }
+
+    public struct RemoteGrepMatch: Sendable, Equatable {
+        public let remotePath: String
+        public let lineNumber: Int
+        public let lineText: String
+
+        public init(remotePath: String, lineNumber: Int, lineText: String) {
+            self.remotePath = remotePath
+            self.lineNumber = lineNumber
+            self.lineText = lineText
+        }
+    }
+
+    public static func isRemoteSearchSSHUnsupportedError(
+        stderr rawStderr: String,
+        stdout: String = "",
+        exitCode: Int32 = 1
+    ) -> Bool {
+        if isSSHShellUnavailableError(stderr: rawStderr, stdout: stdout) {
+            return true
+        }
+        if exitCode == 127 {
+            return true
+        }
+        let combined = [rawStderr, stdout]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let lower = combined.lowercased()
+        return lower.contains("command not found")
+            || lower.contains("find: not found")
+            || lower.contains("grep: not found")
+            || lower.contains("xargs: not found")
+            || lower.contains("sh: not found")
+            || lower.contains("find: illegal option")
+            || lower.contains("find: unrecognized option")
+            || lower.contains("grep: invalid option")
+            || lower.contains("grep: illegal option")
+    }
+
+    private static func validateRemoteSearchTerm(_ term: String) -> Result<String, FileOpError> {
+        if term.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidTerm",
+                        defaultValue: "Remote search term contains illegal control characters or newlines"
+                    )
+                )
+            )
+        }
+        guard !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.emptyTerms",
+                        defaultValue: "Remote search requires at least one non-empty search term"
+                    )
+                )
+            )
+        }
+        return .success(term)
+    }
+
+    public static func buildRemoteFindSearchCommand(
+        rootPath: String,
+        maxDepth: Int,
+        limit: Int,
+        namePatterns: [String] = [],
+        directoriesOnly: Bool = false
+    ) -> Result<String, FileOpError> {
+        guard limit > 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidLimit",
+                        defaultValue: "Remote search limit must be positive"
+                    )
+                )
+            )
+        }
+        guard maxDepth >= 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidDepth",
+                        defaultValue: "Remote search depth cannot be negative"
+                    )
+                )
+            )
+        }
+        let validRoot: String
+        switch validateRemoteShellPath(rootPath) {
+        case .success(let path): validRoot = path
+        case .failure(let err): return .failure(err)
+        }
+
+        var validatedPatterns: [String] = []
+        validatedPatterns.reserveCapacity(namePatterns.count)
+        for pattern in namePatterns {
+            if pattern.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "remoteSearch.error.invalidTerm",
+                            defaultValue: "Remote search term contains illegal control characters or newlines"
+                        )
+                    )
+                )
+            }
+            if !pattern.isEmpty {
+                validatedPatterns.append(pattern)
+            }
+        }
+
+        let quotedRoot = QuickLaunchService.shellQuote(validRoot)
+        let findMaxDepth = maxDepth + 1
+        let recordLimit = limit + 1
+
+        var predicateParts: [String] = []
+        if directoriesOnly {
+            predicateParts.append("-type d")
+        }
+        if validatedPatterns.count == 1 {
+            predicateParts.append("-iname \(QuickLaunchService.shellQuote(validatedPatterns[0]))")
+        } else if validatedPatterns.count > 1 {
+            let clauses = validatedPatterns.map { "-iname \(QuickLaunchService.shellQuote($0))" }.joined(separator: " -o ")
+            predicateParts.append("\\( \(clauses) \\)")
+        }
+        let predicateSegment = predicateParts.isEmpty ? "" : " " + predicateParts.joined(separator: " ")
+
+        let prefixCheck =
+            "command -v find >/dev/null 2>&1 || { printf 'find: command not found\\n' >&2; exit 127; }; "
+            + "[ -d \(quotedRoot) ] || { printf 'find: %s: No such file or directory\\n' \(quotedRoot) >&2; exit 1; }; "
+        let gnuFind =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth)\(predicateSegment) -printf '%y\\t%s\\t%T@\\t%p\\n'"
+        let posixFind =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth)\(predicateSegment) -exec ls -ld -- {} +"
+        let command =
+            "\(prefixCheck)(if LC_ALL=C find /dev/null -maxdepth 0 -printf '' >/dev/null 2>&1; then \(gnuFind); else \(posixFind); fi) | head -n \(recordLimit)"
+        return .success(command)
+    }
+
+    public static func buildRemoteGrepSearchCommand(
+        rootPath: String,
+        terms: [String],
+        maxDepth: Int,
+        maxFileSizeBytes: Int64 = SearchService.remoteContentSearchMaxFileSizeBytes,
+        limit: Int
+    ) -> Result<String, FileOpError> {
+        guard limit > 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidLimit",
+                        defaultValue: "Remote search limit must be positive"
+                    )
+                )
+            )
+        }
+        guard maxDepth >= 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidDepth",
+                        defaultValue: "Remote search depth cannot be negative"
+                    )
+                )
+            )
+        }
+        guard maxFileSizeBytes > 0 else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.invalidLimit",
+                        defaultValue: "Remote search limit must be positive"
+                    )
+                )
+            )
+        }
+        guard !terms.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSearch.error.emptyTerms",
+                        defaultValue: "Remote search requires at least one non-empty search term"
+                    )
+                )
+            )
+        }
+        let validRoot: String
+        switch validateRemoteShellPath(rootPath) {
+        case .success(let path): validRoot = path
+        case .failure(let err): return .failure(err)
+        }
+
+        var validatedTerms: [String] = []
+        validatedTerms.reserveCapacity(terms.count)
+        for term in terms {
+            switch validateRemoteSearchTerm(term) {
+            case .success(let valid):
+                validatedTerms.append(valid)
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        let quotedRoot = QuickLaunchService.shellQuote(validRoot)
+        let findMaxDepth = maxDepth + 1
+        let sizeCeiling = maxFileSizeBytes + 1
+        let maxMatchesPerFile = validatedTerms.count == 1 ? 1 : min(validatedTerms.count + 2, 10)
+        let lineLimit = (limit + 1) * maxMatchesPerFile
+        let patternArgs = validatedTerms.map { "-e \(QuickLaunchService.shellQuote($0))" }.joined(separator: " ")
+
+        let prefixCheck =
+            "command -v find >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 || { printf 'grep: command not found\\n' >&2; exit 127; }; "
+            + "[ -d \(quotedRoot) ] || { printf 'find: %s: No such file or directory\\n' \(quotedRoot) >&2; exit 1; }; "
+        let grepWithMaxCount =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth) -type f -size -\(sizeCeiling)c"
+            + " -exec grep -F -i -n -I -m \(maxMatchesPerFile) \(patternArgs) -- /dev/null {} +"
+        let grepPortable =
+            "LC_ALL=C find -- \(quotedRoot) -mindepth 1 -maxdepth \(findMaxDepth) -type f -size -\(sizeCeiling)c"
+            + " -exec grep -F -i -n -I \(patternArgs) -- /dev/null {} +"
+        let command =
+            "\(prefixCheck)(if printf 'x\\n' | LC_ALL=C grep -m 1 -F -e 'x' >/dev/null 2>&1; then \(grepWithMaxCount); else \(grepPortable); fi)"
+            + " | head -n \(lineLimit)"
+        return .success(command)
+    }
+
+    public static func runSSHRemoteSearch(
+        config: ServerConnectionConfig,
+        remoteCommand: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxStdoutBytes: Int = remoteSearchMaxStdoutBytes,
+        timeoutSeconds: TimeInterval = 30,
+        retryOnStaleSocket: Bool = true,
+        allowGrepNoMatchExitCode: Bool = false,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<RemoteSSHSearchCommandOutput, RemoteSSHSearchError> {
+        await runSSHRemoteSearchUsingExecutable(
+            config: config,
+            remoteCommand: remoteCommand,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxStdoutBytes: maxStdoutBytes,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            allowGrepNoMatchExitCode: allowGrepNoMatchExitCode,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func runSSHRemoteSearchUsingExecutable(
+        config: ServerConnectionConfig,
+        remoteCommand: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxStdoutBytes: Int = remoteSearchMaxStdoutBytes,
+        timeoutSeconds: TimeInterval = 30,
+        retryOnStaleSocket: Bool = true,
+        allowGrepNoMatchExitCode: Bool = false,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<RemoteSSHSearchCommandOutput, RemoteSSHSearchError> {
+        guard maxStdoutBytes > 0 else {
+            return .success(RemoteSSHSearchCommandOutput(stdout: Data(), truncatedStdout: false, exitCode: 0))
+        }
+        guard !isCancelled(), !Task.isCancelled else {
+            return .failure(.cancelled)
+        }
+
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            maxStdoutBytes: maxStdoutBytes,
+            timeoutSeconds: max(0.05, timeoutSeconds),
+            terminationGraceSeconds: 0.5,
+            isCancelled: isCancelled
+        )
+
+        if let error = result.launchError {
+            let opErr = FileOpError.from(
+                error,
+                action: GotooL10n.text("remoteArchive.action.sshCommand", defaultValue: "Run remote SSH command")
+            )
+            return .failure(.failed(opErr.message))
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if result.truncatedStdout {
+            let bounded = result.stdout.count > maxStdoutBytes ? Data(result.stdout.prefix(maxStdoutBytes)) : result.stdout
+            return .success(
+                RemoteSSHSearchCommandOutput(
+                    stdout: bounded,
+                    truncatedStdout: true,
+                    exitCode: result.terminationStatus
+                )
+            )
+        }
+        if result.timedOut {
+            return .failure(
+                .failed(GotooL10n.text("remoteSearch.error.timeout", defaultValue: "Remote search command timed out"))
+            )
+        }
+
+        let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+
+        if result.terminationStatus != 0 {
+            if let controlSocketPath,
+                retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText),
+                !isCancelled(),
+                !Task.isCancelled
+            {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await runSSHRemoteSearchUsingExecutable(
+                    config: config,
+                    remoteCommand: remoteCommand,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    maxStdoutBytes: maxStdoutBytes,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false,
+                    allowGrepNoMatchExitCode: allowGrepNoMatchExitCode,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled
+                )
+            }
+            if isRemoteSearchSSHUnsupportedError(
+                stderr: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            ) {
+                let message = friendlySSHRemoteCommandError(
+                    from: errText,
+                    stdout: outText,
+                    exitCode: result.terminationStatus
+                )
+                return .failure(.shellUnavailable(message))
+            }
+            if allowGrepNoMatchExitCode
+                && (result.terminationStatus == 1 || result.terminationStatus == 123)
+                && result.stdout.isEmpty
+                && errText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                return .success(
+                    RemoteSSHSearchCommandOutput(
+                        stdout: Data(),
+                        truncatedStdout: false,
+                        exitCode: result.terminationStatus
+                    )
+                )
+            }
+            if !result.stdout.isEmpty
+                && (result.terminationStatus == 1 || result.terminationStatus == 123 || result.terminationStatus == 141)
+            {
+                let bounded = result.stdout.count > maxStdoutBytes ? Data(result.stdout.prefix(maxStdoutBytes)) : result.stdout
+                return .success(
+                    RemoteSSHSearchCommandOutput(
+                        stdout: bounded,
+                        truncatedStdout: false,
+                        exitCode: result.terminationStatus
+                    )
+                )
+            }
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .failure(.failed(message))
+        }
+
+        if result.stdout.isEmpty && isRemoteSearchSSHUnsupportedError(stderr: errText, stdout: outText, exitCode: 0) {
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .failure(.shellUnavailable(message))
+        }
+
+        let bounded = result.stdout.count > maxStdoutBytes ? Data(result.stdout.prefix(maxStdoutBytes)) : result.stdout
+        return .success(
+            RemoteSSHSearchCommandOutput(
+                stdout: bounded,
+                truncatedStdout: false,
+                exitCode: result.terminationStatus
+            )
+        )
+    }
+
+    private static let isoDateSecondsFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
+
+    private static let isoDateMinutesFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static func normalizeRemoteSearchResultPath(_ rawPath: String, rootPath: String) -> String {
+        var path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while path.contains("//") {
+            path = path.replacingOccurrences(of: "//", with: "/")
+        }
+        if path.hasPrefix("./") {
+            let base = rootPath == "/" ? "" : (rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath)
+            path = "\(base)/\(path.dropFirst(2))"
+        }
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        if !path.isEmpty && !path.hasPrefix("/") && !path.hasPrefix("~") {
+            let base = rootPath == "/" ? "" : (rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath)
+            path = "\(base)/\(path)"
+        }
+        return path
+    }
+
+    private static func splitSymlinkTarget(from rawPath: String, isSymlink: Bool) -> (path: String, target: String?) {
+        guard isSymlink, let arrowRange = rawPath.range(of: " -> ") else {
+            return (rawPath, nil)
+        }
+        let pathPart = String(rawPath[..<arrowRange.lowerBound])
+        let targetPart = String(rawPath[arrowRange.upperBound...])
+        return (pathPart, targetPart.isEmpty ? nil : targetPart)
+    }
+
+    private static func parseRemoteFindLongListingLine(
+        _ line: String,
+        config: ServerConnectionConfig,
+        normalizedRoot: String
+    ) -> FileEntry? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Handle GNU/BSD `find -ls` (leading inode and block count columns before permissions).
+        let tokensForPrefixCheck = trimmed.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        let listingBody: String
+        if tokensForPrefixCheck.count >= 3,
+            tokensForPrefixCheck[0].allSatisfy(\.isNumber),
+            tokensForPrefixCheck[1].allSatisfy(\.isNumber),
+            let firstPermChar = tokensForPrefixCheck[2].first,
+            firstPermChar == "d" || firstPermChar == "-" || firstPermChar == "l"
+        {
+            let permStart = tokensForPrefixCheck[2].startIndex
+            listingBody = String(trimmed[permStart...])
+        } else {
+            listingBody = trimmed
+        }
+
+        guard listingBody.hasPrefix("d") || listingBody.hasPrefix("-") || listingBody.hasPrefix("l") else {
+            return nil
+        }
+
+        // Check ISO date format (`ls -ld --full-time` / BusyBox ISO):
+        // perms links owner group size YYYY-MM-DD HH:MM:SS[.frac] [±ZZZZ] path
+        let isoParts = listingBody.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        if isoParts.count >= 8, isoParts[5].count == 10, isoParts[5].contains("-") {
+            let permStr = String(isoParts[0])
+            let ownerName = String(isoParts[2])
+            let groupName = String(isoParts[3])
+            let sizeVal = Int64(isoParts[4])
+            let datePart = String(isoParts[5])
+            let rawTimePart = String(isoParts[6])
+            let timeCore = rawTimePart.split(separator: ".").first.map(String.init) ?? rawTimePart
+            let modDate =
+                isoDateSecondsFormatter.date(from: "\(datePart) \(timeCore)")
+                ?? isoDateMinutesFormatter.date(from: "\(datePart) \(timeCore)")
+
+            let rawPath: String
+            if isoParts.count >= 9,
+                (isoParts[7].hasPrefix("+") || isoParts[7].hasPrefix("-") || isoParts[7] == "UTC" || isoParts[7] == "GMT")
+            {
+                rawPath = String(isoParts[8])
+            } else {
+                rawPath = String(listingBody[isoParts[7].startIndex...])
+            }
+            return makeRemoteSearchFileEntry(
+                rawPath: rawPath,
+                isDirectory: permStr.hasPrefix("d"),
+                isSymlink: permStr.hasPrefix("l"),
+                fileSize: permStr.hasPrefix("d") ? nil : sizeVal,
+                modificationDate: modDate,
+                posixPermissions: FileService.parsePOSIXPermissionString(permStr),
+                ownerName: ownerName.isEmpty ? nil : ownerName,
+                groupName: groupName.isEmpty ? nil : groupName,
+                config: config,
+                normalizedRoot: normalizedRoot
+            )
+        }
+
+        // Standard POSIX / BSD / GNU / BusyBox `ls -ld`:
+        // perms links owner group size Month Day TimeOrYear path...
+        let parts = listingBody.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+        guard parts.count >= 9 else { return nil }
+        let permStr = String(parts[0])
+        let ownerName = String(parts[2])
+        let groupName = String(parts[3])
+        let sizeVal = Int64(parts[4])
+        let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
+        let rawPath = String(parts[8])
+
+        return makeRemoteSearchFileEntry(
+            rawPath: rawPath,
+            isDirectory: permStr.hasPrefix("d"),
+            isSymlink: permStr.hasPrefix("l"),
+            fileSize: permStr.hasPrefix("d") ? nil : sizeVal,
+            modificationDate: modDate,
+            posixPermissions: FileService.parsePOSIXPermissionString(permStr),
+            ownerName: ownerName.isEmpty ? nil : ownerName,
+            groupName: groupName.isEmpty ? nil : groupName,
+            config: config,
+            normalizedRoot: normalizedRoot
+        )
+    }
+
+    private static func makeRemoteSearchFileEntry(
+        rawPath: String,
+        isDirectory: Bool,
+        isSymlink: Bool,
+        fileSize: Int64?,
+        modificationDate: Date?,
+        posixPermissions: Int?,
+        ownerName: String?,
+        groupName: String?,
+        config: ServerConnectionConfig,
+        normalizedRoot: String
+    ) -> FileEntry? {
+        let (cleanRawPath, symlinkTarget) = splitSymlinkTarget(from: rawPath, isSymlink: isSymlink)
+        let fullPath = normalizeRemoteSearchResultPath(cleanRawPath, rootPath: normalizedRoot)
+        guard !fullPath.isEmpty, fullPath != normalizedRoot else { return nil }
+        let name = (fullPath as NSString).lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", name != "/" else { return nil }
+        let url = RemoteLocationURL.make(serverID: config.id, remotePath: fullPath)
+        return FileEntry(
+            url: url,
+            name: name,
+            isDirectory: isDirectory,
+            isSymlink: isSymlink,
+            isHidden: name.hasPrefix("."),
+            fileSize: isDirectory ? nil : fileSize,
+            modificationDate: modificationDate,
+            isRemote: true,
+            posixPermissions: posixPermissions,
+            ownerName: ownerName,
+            groupName: groupName,
+            symlinkTarget: symlinkTarget
+        )
+    }
+
+    /// Parses GNU (`-printf`), BSD (`-ls` / `ls -ld`), and BusyBox (`ls -ld` / plain path) `find` output
+    /// into `FileEntry` values anchored to `RemoteLocationURL`.
+    public static func parseRemoteFindSearchOutput(
+        _ output: String,
+        config: ServerConnectionConfig,
+        rootPath: String
+    ) -> [FileEntry] {
+        let normalizedRoot = normalizeRemoteSearchResultPath(rootPath, rootPath: rootPath)
+        var entries: [FileEntry] = []
+        var seenPaths = Set<String>()
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+
+            let parsedEntry: FileEntry?
+            let tabParts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
+            if tabParts.count == 4, tabParts[0].count == 1 {
+                let typeFlag = tabParts[0]
+                let isDir = typeFlag == "d"
+                let isSymlink = typeFlag == "l"
+                let sizeVal = Int64(tabParts[1])
+                let modDate = Double(tabParts[2]).map { Date(timeIntervalSince1970: $0) }
+                let rawPath = String(tabParts[3])
+                parsedEntry = makeRemoteSearchFileEntry(
+                    rawPath: rawPath,
+                    isDirectory: isDir,
+                    isSymlink: isSymlink,
+                    fileSize: isDir ? nil : sizeVal,
+                    modificationDate: modDate,
+                    posixPermissions: nil,
+                    ownerName: nil,
+                    groupName: nil,
+                    config: config,
+                    normalizedRoot: normalizedRoot
+                )
+            } else if let longEntry = parseRemoteFindLongListingLine(line, config: config, normalizedRoot: normalizedRoot) {
+                parsedEntry = longEntry
+            } else if line.hasPrefix("/") || line.hasPrefix("./") || line.hasPrefix("~/") {
+                parsedEntry = makeRemoteSearchFileEntry(
+                    rawPath: line,
+                    isDirectory: false,
+                    isSymlink: false,
+                    fileSize: nil,
+                    modificationDate: nil,
+                    posixPermissions: nil,
+                    ownerName: nil,
+                    groupName: nil,
+                    config: config,
+                    normalizedRoot: normalizedRoot
+                )
+            } else {
+                parsedEntry = nil
+            }
+
+            if let entry = parsedEntry {
+                let dedupeKey = RemoteLocationURL.parse(entry.url)?.remotePath ?? entry.url.absoluteString
+                if seenPaths.insert(dedupeKey).inserted {
+                    entries.append(entry)
+                }
+            }
+        }
+        return entries
+    }
+
+    /// Parses GNU, BSD, and BusyBox `grep -F -i -n -I` output (`path:lineNumber:lineText`),
+    /// preserving colons and spaces in both file paths and matched line content.
+    public static func parseRemoteGrepSearchOutput(
+        _ output: String,
+        rootPath: String
+    ) -> [RemoteGrepMatch] {
+        let normalizedRoot = normalizeRemoteSearchResultPath(rootPath, rootPath: rootPath)
+        var matches: [RemoteGrepMatch] = []
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard !line.isEmpty else { continue }
+            guard let parsed = parseSingleRemoteGrepLine(line, normalizedRoot: normalizedRoot) else {
+                continue
+            }
+            matches.append(parsed)
+        }
+        return matches
+    }
+
+    private static func parseSingleRemoteGrepLine(
+        _ line: String,
+        normalizedRoot: String
+    ) -> RemoteGrepMatch? {
+        var searchStart = line.startIndex
+        while let firstColon = line[searchStart...].firstIndex(of: ":") {
+            let afterFirst = line.index(after: firstColon)
+            guard afterFirst < line.endIndex else { break }
+            guard let secondColon = line[afterFirst...].firstIndex(of: ":") else { break }
+            let numberSlice = line[afterFirst..<secondColon]
+            if !numberSlice.isEmpty,
+                numberSlice.count <= 9,
+                numberSlice.allSatisfy(\.isASCII),
+                numberSlice.allSatisfy(\.isNumber),
+                let lineNumber = Int(numberSlice),
+                lineNumber > 0
+            {
+                let rawPath = String(line[..<firstColon])
+                let normalizedPath = normalizeRemoteSearchResultPath(rawPath, rootPath: normalizedRoot)
+                if !normalizedPath.isEmpty && normalizedPath != "/dev/null" {
+                    let afterSecond = line.index(after: secondColon)
+                    let lineText = afterSecond <= line.endIndex ? String(line[afterSecond...]) : ""
+                    return RemoteGrepMatch(
+                        remotePath: normalizedPath,
+                        lineNumber: lineNumber,
+                        lineText: lineText
+                    )
+                }
+            }
+            searchStart = afterFirst
+        }
+        return nil
+    }
+
     public static func compressRemoteSFTP(
         config: ServerConnectionConfig,
         directoryPath: String,
