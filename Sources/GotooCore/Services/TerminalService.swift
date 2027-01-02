@@ -274,6 +274,128 @@ public enum TerminalService {
         }
     }
 
+    struct ResolvedExternalTerminalApp: Equatable, Sendable {
+        let path: String
+        let url: URL
+        let lowerName: String
+        let displayName: String
+    }
+
+    struct ExternalTerminalProcessSpec: Equatable, Sendable {
+        let executable: String
+        let arguments: [String]
+    }
+
+    static func resolveExternalTerminalApp(
+        settings: UserSettings,
+        forceAppPath: String? = nil
+    ) -> ResolvedExternalTerminalApp {
+        let fm = FileManager.default
+        let rawPath = forceAppPath ?? settings.customTerminalApp
+        let expanded = (rawPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        let resolvedPath = (!expanded.isEmpty && fm.fileExists(atPath: expanded)) ? expanded : systemDefaultTerminalPath
+        let appURL = URL(fileURLWithPath: resolvedPath)
+        return ResolvedExternalTerminalApp(
+            path: resolvedPath,
+            url: appURL,
+            lowerName: appURL.lastPathComponent.lowercased(),
+            displayName: displayNameForApp(at: resolvedPath)
+        )
+    }
+
+    static func externalTerminalProcessSpec(
+        for app: ResolvedExternalTerminalApp,
+        workingDirectory: URL? = nil,
+        command: String? = nil,
+        arguments: [String] = []
+    ) -> ExternalTerminalProcessSpec? {
+        if app.lowerName.contains("alacritty") {
+            var args = ["-na", app.path, "--args"]
+            if let workingDirectory {
+                args.append(contentsOf: ["--working-directory", workingDirectory.path])
+            }
+            if let command {
+                args.append(contentsOf: ["-e", command])
+                args.append(contentsOf: arguments)
+            }
+            return ExternalTerminalProcessSpec(executable: "/usr/bin/open", arguments: args)
+        }
+
+        if app.lowerName.contains("kitty") {
+            var args = ["-na", app.path, "--args"]
+            if let workingDirectory {
+                args.append(contentsOf: ["--directory", workingDirectory.path])
+            }
+            if let command {
+                args.append(command)
+                args.append(contentsOf: arguments)
+            }
+            return ExternalTerminalProcessSpec(executable: "/usr/bin/open", arguments: args)
+        }
+
+        if app.lowerName.contains("wezterm") {
+            let cliURL = app.url.appendingPathComponent("Contents/MacOS/wezterm")
+            if FileManager.default.isExecutableFile(atPath: cliURL.path) {
+                var args = ["start"]
+                if let workingDirectory {
+                    args.append(contentsOf: ["--cwd", workingDirectory.path])
+                }
+                if let command {
+                    args.append(contentsOf: ["--", command])
+                    args.append(contentsOf: arguments)
+                }
+                return ExternalTerminalProcessSpec(executable: cliURL.path, arguments: args)
+            }
+        }
+
+        return nil
+    }
+
+    private static func runDetachedProcess(
+        executable: String,
+        arguments: [String],
+        workingDirectory: URL,
+        errorAction: String,
+        successMessage: String
+    ) -> Result<String, FileOpError> {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.currentDirectoryURL = workingDirectory
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            return .success(successMessage)
+        } catch {
+            return .failure(FileOpError.from(error, action: errorAction))
+        }
+    }
+
+    @MainActor
+    private static func launchCommandScript(
+        directoryName: String,
+        filePrefix: String,
+        content: String,
+        appURL: URL,
+        errorAction: String,
+        successMessage: String
+    ) -> Result<String, FileOpError> {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent(directoryName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let scriptURL = tmpDir.appendingPathComponent("\(filePrefix)-\(UUID().uuidString.prefix(8)).command")
+            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open([scriptURL], withApplicationAt: appURL, configuration: cfg)
+            return .success(successMessage)
+        } catch {
+            return .failure(FileOpError.from(error, action: errorAction))
+        }
+    }
+
     /// Launches an allowlisted CLI executable in an external terminal app at `workingDirectory`.
     @MainActor
     public static func launchExternalCommand(
@@ -296,115 +418,43 @@ public enum TerminalService {
             )
         }
 
-        let fm = FileManager.default
-        let resolvedAppPath: String
-        if let forceAppPath {
-            let expanded = (forceAppPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            resolvedAppPath = fm.fileExists(atPath: expanded) ? expanded : systemDefaultTerminalPath
-        } else {
-            let expanded = (settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            resolvedAppPath = (!expanded.isEmpty && fm.fileExists(atPath: expanded)) ? expanded : systemDefaultTerminalPath
-        }
+        let app = resolveExternalTerminalApp(settings: settings, forceAppPath: forceAppPath)
+        let successMessage = String(
+            format: GotooL10n.text(
+                "plugin.agents.status.launchedInTerminal",
+                defaultValue: "Started %@ in %@"
+            ),
+            displayTitle,
+            app.displayName
+        )
 
-        let appURL = URL(fileURLWithPath: resolvedAppPath)
-        let lowerName = appURL.lastPathComponent.lowercased()
-        let terminalName = displayNameForApp(at: resolvedAppPath)
-
-        if lowerName.contains("alacritty") {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-na", resolvedAppPath, "--args", "--working-directory", workingDirectory.path, "-e", executablePath]
-            process.currentDirectoryURL = workingDirectory
-            do {
-                try process.run()
-                return .success(
-                    String(
-                        format: GotooL10n.text(
-                            "plugin.agents.status.launchedInTerminal",
-                            defaultValue: "Started %@ in %@"
-                        ),
-                        displayTitle,
-                        terminalName
-                    )
-                )
-            } catch {
-                return .failure(FileOpError.from(error, action: displayTitle))
-            }
-        }
-
-        if lowerName.contains("kitty") {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-na", resolvedAppPath, "--args", "--directory", workingDirectory.path, executablePath]
-            process.currentDirectoryURL = workingDirectory
-            do {
-                try process.run()
-                return .success(
-                    String(
-                        format: GotooL10n.text(
-                            "plugin.agents.status.launchedInTerminal",
-                            defaultValue: "Started %@ in %@"
-                        ),
-                        displayTitle,
-                        terminalName
-                    )
-                )
-            } catch {
-                return .failure(FileOpError.from(error, action: displayTitle))
-            }
-        }
-
-        if lowerName.contains("wezterm") {
-            let cliURL = appURL.appendingPathComponent("Contents/MacOS/wezterm")
-            if fm.isExecutableFile(atPath: cliURL.path) {
-                let process = Process()
-                process.executableURL = cliURL
-                process.arguments = ["start", "--cwd", workingDirectory.path, "--", executablePath]
-                process.currentDirectoryURL = workingDirectory
-                do {
-                    try process.run()
-                    return .success(
-                        String(
-                            format: GotooL10n.text(
-                                "plugin.agents.status.launchedInTerminal",
-                                defaultValue: "Started %@ in %@"
-                            ),
-                            displayTitle,
-                            terminalName
-                        )
-                    )
-                } catch {
-                    return .failure(FileOpError.from(error, action: displayTitle))
-                }
-            }
-        }
-
-        let tmpDir = fm.temporaryDirectory.appendingPathComponent("GotooAgentLaunch", isDirectory: true)
-        do {
-            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-            let scriptURL = tmpDir.appendingPathComponent("agent-\(UUID().uuidString.prefix(8)).command")
-            let content = """
-                #!/bin/zsh
-                cd -- \(quotedDir) || exit 1
-                exec \(quotedBin)
-                """
-            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-            let cfg = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.open([scriptURL], withApplicationAt: appURL, configuration: cfg)
-            return .success(
-                String(
-                    format: GotooL10n.text(
-                        "plugin.agents.status.launchedInTerminal",
-                        defaultValue: "Started %@ in %@"
-                    ),
-                    displayTitle,
-                    terminalName
-                )
+        if let processSpec = externalTerminalProcessSpec(
+            for: app,
+            workingDirectory: workingDirectory,
+            command: executablePath
+        ) {
+            return runDetachedProcess(
+                executable: processSpec.executable,
+                arguments: processSpec.arguments,
+                workingDirectory: workingDirectory,
+                errorAction: displayTitle,
+                successMessage: successMessage
             )
-        } catch {
-            return .failure(FileOpError.from(error, action: displayTitle))
         }
+
+        let content = """
+            #!/bin/zsh
+            cd -- \(quotedDir) || exit 1
+            exec \(quotedBin)
+            """
+        return launchCommandScript(
+            directoryName: "GotooAgentLaunch",
+            filePrefix: "agent",
+            content: content,
+            appURL: app.url,
+            errorAction: displayTitle,
+            successMessage: successMessage
+        )
     }
 
     public static func buildCustomCommand(template: String, folder: URL) -> String {
@@ -431,53 +481,19 @@ public enum TerminalService {
             return .success(.runShellCommand(command: cmd, workingDirectory: targetDir))
         }
 
-        let fm = FileManager.default
-        let configuredExpanded = (settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        let resolvedPath: String
-        if !configuredExpanded.isEmpty && fm.fileExists(atPath: configuredExpanded) {
-            resolvedPath = configuredExpanded
-        } else {
-            resolvedPath = systemDefaultTerminalPath
-        }
-
-        let appURL = URL(fileURLWithPath: resolvedPath)
-        let lowerName = appURL.lastPathComponent.lowercased()
-        let displayName = displayNameForApp(at: resolvedPath)
-
-        if lowerName.contains("alacritty") {
+        let app = resolveExternalTerminalApp(settings: settings)
+        if let processSpec = externalTerminalProcessSpec(for: app, workingDirectory: targetDir) {
             return .success(
                 .runProcess(
-                    executable: "/usr/bin/open",
-                    arguments: ["-na", resolvedPath, "--args", "--working-directory", targetDir.path],
+                    executable: processSpec.executable,
+                    arguments: processSpec.arguments,
                     workingDirectory: targetDir,
-                    displayName: displayName
-                ))
+                    displayName: app.displayName
+                )
+            )
         }
 
-        if lowerName.contains("kitty") {
-            return .success(
-                .runProcess(
-                    executable: "/usr/bin/open",
-                    arguments: ["-na", resolvedPath, "--args", "--directory", targetDir.path],
-                    workingDirectory: targetDir,
-                    displayName: displayName
-                ))
-        }
-
-        if lowerName.contains("wezterm") {
-            let cliURL = appURL.appendingPathComponent("Contents/MacOS/wezterm")
-            if fm.isExecutableFile(atPath: cliURL.path) {
-                return .success(
-                    .runProcess(
-                        executable: cliURL.path,
-                        arguments: ["start", "--cwd", targetDir.path],
-                        workingDirectory: targetDir,
-                        displayName: displayName
-                    ))
-            }
-        }
-
-        return .success(.openApp(appURL: appURL, folder: targetDir))
+        return .success(.openApp(appURL: app.url, folder: targetDir))
     }
 
     @MainActor
@@ -506,32 +522,22 @@ public enum TerminalService {
                 return .success("已在 \(displayNameForApp(at: appURL.path)) 中打开 \(folderName)")
 
             case .runProcess(let executable, let arguments, let workingDirectory, let displayName):
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = arguments
-                process.currentDirectoryURL = workingDirectory
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    return .success("已在 \(displayName) 中打开 \(folderName)")
-                } catch {
-                    return .failure(FileOpError.from(error, action: "启动 \(displayName)"))
-                }
+                return runDetachedProcess(
+                    executable: executable,
+                    arguments: arguments,
+                    workingDirectory: workingDirectory,
+                    errorAction: "启动 \(displayName)",
+                    successMessage: "已在 \(displayName) 中打开 \(folderName)"
+                )
 
             case .runShellCommand(let command, let workingDirectory):
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                process.arguments = ["-lc", command]
-                process.currentDirectoryURL = workingDirectory
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    return .success("已执行自定义终端命令（\(folderName)）")
-                } catch {
-                    return .failure(FileOpError.from(error, action: "执行自定义终端命令"))
-                }
+                return runDetachedProcess(
+                    executable: "/bin/zsh",
+                    arguments: ["-lc", command],
+                    workingDirectory: workingDirectory,
+                    errorAction: "执行自定义终端命令",
+                    successMessage: "已执行自定义终端命令（\(folderName)）"
+                )
             }
         }
     }
@@ -542,68 +548,36 @@ public enum TerminalService {
         settings: UserSettings,
         forceAppPath: String? = nil
     ) -> Result<String, FileOpError> {
-        let fm = FileManager.default
-        let resolvedAppPath: String
-        if let forceAppPath {
-            let expanded = (forceAppPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            resolvedAppPath = fm.fileExists(atPath: expanded) ? expanded : systemDefaultTerminalPath
-        } else {
-            let expanded = (settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            resolvedAppPath = (!expanded.isEmpty && fm.fileExists(atPath: expanded)) ? expanded : systemDefaultTerminalPath
-        }
+        let app = resolveExternalTerminalApp(settings: settings, forceAppPath: forceAppPath)
+        let homeDir = FileManager.default.homeDirectoryForCurrentUser
 
-        let appURL = URL(fileURLWithPath: resolvedAppPath)
-        let lowerName = appURL.lastPathComponent.lowercased()
-        let displayName = displayNameForApp(at: resolvedAppPath)
-        let homeDir = fm.homeDirectoryForCurrentUser
-
-        if lowerName.contains("alacritty") {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-na", resolvedAppPath, "--args", "-e", spec.executable] + spec.arguments
-            process.currentDirectoryURL = homeDir
-            try? process.run()
-            return .success("已在 \(displayName) 中启动 SSH：\(spec.displayTitle)")
-        }
-
-        if lowerName.contains("kitty") {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-na", resolvedAppPath, "--args", spec.executable] + spec.arguments
-            process.currentDirectoryURL = homeDir
-            try? process.run()
-            return .success("已在 \(displayName) 中启动 SSH：\(spec.displayTitle)")
-        }
-
-        if lowerName.contains("wezterm") {
-            let cliURL = appURL.appendingPathComponent("Contents/MacOS/wezterm")
-            if fm.isExecutableFile(atPath: cliURL.path) {
-                let process = Process()
-                process.executableURL = cliURL
-                process.arguments = ["start", "--", spec.executable] + spec.arguments
-                process.currentDirectoryURL = homeDir
-                try? process.run()
-                return .success("已在 \(displayName) 中启动 SSH：\(spec.displayTitle)")
-            }
+        if let processSpec = externalTerminalProcessSpec(
+            for: app,
+            command: spec.executable,
+            arguments: spec.arguments
+        ) {
+            return runDetachedProcess(
+                executable: processSpec.executable,
+                arguments: processSpec.arguments,
+                workingDirectory: homeDir,
+                errorAction: "在外部终端启动远程连接",
+                successMessage: "已在 \(app.displayName) 中启动 SSH：\(spec.displayTitle)"
+            )
         }
 
         // 通用可靠方案：生成独立 0700 .command 引导脚本交由目标终端应用打开，无 AppleScript 权限阻塞
-        let tmpDir = fm.temporaryDirectory.appendingPathComponent("GotooSSHLaunch", isDirectory: true)
-        do {
-            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-            let scriptURL = tmpDir.appendingPathComponent("ssh-\(UUID().uuidString.prefix(8)).command")
-            let content = """
-                #!/bin/zsh
-                clear
-                exec \(spec.externalCommandLine)
-                """
-            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-            let cfg = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.open([scriptURL], withApplicationAt: appURL, configuration: cfg)
-            return .success("已在 \(displayName) 中打开 SSH：\(spec.displayTitle)")
-        } catch {
-            return .failure(FileOpError.from(error, action: "在外部终端启动远程连接"))
-        }
+        let content = """
+            #!/bin/zsh
+            clear
+            exec \(spec.externalCommandLine)
+            """
+        return launchCommandScript(
+            directoryName: "GotooSSHLaunch",
+            filePrefix: "ssh",
+            content: content,
+            appURL: app.url,
+            errorAction: "在外部终端启动远程连接",
+            successMessage: "已在 \(app.displayName) 中打开 SSH：\(spec.displayTitle)"
+        )
     }
 }
