@@ -3797,4 +3797,8 @@ public final class ArchivePreviewCache: @unchecked Sendable {
     public func clearAll() {
         storage.clearAll()
     }
+
+    internal func waitForPendingCleanups() {
+        storage.waitForPendingCleanups()
+    }
 }
