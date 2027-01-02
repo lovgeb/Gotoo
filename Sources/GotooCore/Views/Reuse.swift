@@ -2048,7 +2048,12 @@ public final class GotooCenteredSymbolView: NSView {
     public var pointSize: CGFloat { didSet { needsDisplay = true } }
     public var weight: NSFont.Weight { didSet { needsDisplay = true } }
     public var tintColor: NSColor { didSet { needsDisplay = true } }
-    public var accessibilityLabel: String? { didSet { needsDisplay = true } }
+    public var accessibilityLabel: String? {
+        didSet {
+            syncAccessibility()
+            needsDisplay = true
+        }
+    }
 
     public init(
         symbol: String,
@@ -2064,9 +2069,22 @@ public final class GotooCenteredSymbolView: NSView {
         self.accessibilityLabel = accessibilityLabel
         super.init(frame: .zero)
         wantsLayer = true
+        syncAccessibility()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func syncAccessibility() {
+        let trimmed = accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            setAccessibilityElement(false)
+            setAccessibilityLabel(nil)
+        } else {
+            setAccessibilityElement(true)
+            setAccessibilityRole(.image)
+            setAccessibilityLabel(trimmed)
+        }
+    }
 
     public override func draw(_ dirtyRect: NSRect) {
         GotooSymbolMetrics.drawCenteredSymbol(
