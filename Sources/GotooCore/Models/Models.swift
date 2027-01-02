@@ -1960,6 +1960,168 @@ public struct BookmarkCollection: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public enum DirectoryHotlistEntryKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case item
+    case group
+    case separator
+}
+
+public struct DirectoryHotlistEntry: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var kind: DirectoryHotlistEntryKind
+    public var title: String
+    public var primaryPath: String?
+    public var primaryServerID: UUID?
+    public var targetPath: String?
+    public var targetServerID: UUID?
+    public var iconName: String?
+    public var groupID: UUID?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        kind: DirectoryHotlistEntryKind = .item,
+        title: String = "",
+        primaryPath: String? = nil,
+        primaryServerID: UUID? = nil,
+        targetPath: String? = nil,
+        targetServerID: UUID? = nil,
+        iconName: String? = nil,
+        groupID: UUID? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.primaryPath = Self.normalizedOptionalString(primaryPath)
+        self.primaryServerID = primaryServerID
+        self.targetPath = Self.normalizedOptionalString(targetPath)
+        self.targetServerID = targetServerID
+        self.iconName = Self.normalizedOptionalString(iconName)
+        self.groupID = groupID
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    private static func normalizedOptionalString(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case kind
+        case title
+        case primaryPath
+        case primaryServerID
+        case targetPath
+        case targetServerID
+        case iconName
+        case groupID
+        case createdAt
+        case updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try c.decodeIfPresent(DirectoryHotlistEntryKind.self, forKey: .kind) ?? .item
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        primaryPath = Self.normalizedOptionalString(try c.decodeIfPresent(String.self, forKey: .primaryPath))
+        primaryServerID = try c.decodeIfPresent(UUID.self, forKey: .primaryServerID)
+        targetPath = Self.normalizedOptionalString(try c.decodeIfPresent(String.self, forKey: .targetPath))
+        targetServerID = try c.decodeIfPresent(UUID.self, forKey: .targetServerID)
+        iconName = Self.normalizedOptionalString(try c.decodeIfPresent(String.self, forKey: .iconName))
+        groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public var hasPrimary: Bool {
+        primaryServerID != nil || primaryPath != nil
+    }
+
+    public var hasTarget: Bool {
+        targetServerID != nil || targetPath != nil
+    }
+
+    public var isPaired: Bool {
+        kind == .item && hasTarget
+    }
+
+    public var resolvedIconName: String {
+        if let iconName, !iconName.isEmpty {
+            return iconName
+        }
+        switch kind {
+        case .group:
+            return "folder.badge.gearshape"
+        case .separator:
+            return "minus"
+        case .item:
+            if isPaired {
+                return "rectangle.split.2x1"
+            }
+            if primaryServerID != nil {
+                return "externaldrive.connected.to.line.below"
+            }
+            return "folder.fill"
+        }
+    }
+
+    public static func item(
+        id: UUID = UUID(),
+        title: String,
+        primaryPath: String? = nil,
+        primaryServerID: UUID? = nil,
+        targetPath: String? = nil,
+        targetServerID: UUID? = nil,
+        iconName: String? = nil,
+        groupID: UUID? = nil
+    ) -> DirectoryHotlistEntry {
+        DirectoryHotlistEntry(
+            id: id,
+            kind: .item,
+            title: title,
+            primaryPath: primaryPath,
+            primaryServerID: primaryServerID,
+            targetPath: targetPath,
+            targetServerID: targetServerID,
+            iconName: iconName,
+            groupID: groupID
+        )
+    }
+
+    public static func group(
+        id: UUID = UUID(),
+        title: String,
+        iconName: String? = nil
+    ) -> DirectoryHotlistEntry {
+        DirectoryHotlistEntry(
+            id: id,
+            kind: .group,
+            title: title,
+            iconName: iconName
+        )
+    }
+
+    public static func separator(
+        id: UUID = UUID(),
+        groupID: UUID? = nil
+    ) -> DirectoryHotlistEntry {
+        DirectoryHotlistEntry(
+            id: id,
+            kind: .separator,
+            title: "",
+            groupID: groupID
+        )
+    }
+}
+
 public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var title: String

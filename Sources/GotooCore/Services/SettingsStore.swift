@@ -733,6 +733,7 @@ public struct UserSettings: Codable, Sendable {
 
     public var bookmarks: [SavedBookmark] = []
     public var bookmarkCollections: [BookmarkCollection] = []
+    public var directoryHotlist: [DirectoryHotlistEntry] = []
     public var bookmarksLayoutMode: BookmarkLayoutMode = .grid
     public var bookmarksSortOrder: BookmarkSortOrder = .dateAdded
     public var enableGlobalBookmarkCapture: Bool = false
@@ -852,7 +853,7 @@ public struct UserSettings: Codable, Sendable {
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
         case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground, colorfulSidebarIcons
-        case bookmarks, bookmarkCollections, bookmarksLayoutMode, bookmarksSortOrder, enableGlobalBookmarkCapture, projectHubs, smartFolders, workspaces,
+        case bookmarks, bookmarkCollections, directoryHotlist, bookmarksLayoutMode, bookmarksSortOrder, enableGlobalBookmarkCapture, projectHubs, smartFolders, workspaces,
             activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
             savedServers, shortcutPreset,
             customShortcuts, ai
@@ -1024,6 +1025,7 @@ public struct UserSettings: Codable, Sendable {
 
         bookmarks = try c.decodeIfPresent([SavedBookmark].self, forKey: .bookmarks) ?? []
         bookmarkCollections = try c.decodeIfPresent([BookmarkCollection].self, forKey: .bookmarkCollections) ?? []
+        directoryHotlist = try c.decodeIfPresent([DirectoryHotlistEntry].self, forKey: .directoryHotlist) ?? []
         bookmarksLayoutMode = (try? c.decodeIfPresent(BookmarkLayoutMode.self, forKey: .bookmarksLayoutMode)) ?? .grid
         bookmarksSortOrder = (try? c.decodeIfPresent(BookmarkSortOrder.self, forKey: .bookmarksSortOrder)) ?? .dateAdded
         enableGlobalBookmarkCapture = try c.decodeIfPresent(Bool.self, forKey: .enableGlobalBookmarkCapture) ?? false

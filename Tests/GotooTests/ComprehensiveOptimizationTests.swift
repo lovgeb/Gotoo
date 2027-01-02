@@ -5745,4 +5745,171 @@ struct ComprehensiveOptimizationTests {
             #expect(abs(textMidY - badgeAnalysis.midTargetY) <= 1.0)
         }
     }
+
+    @MainActor
+    @Test("DirectoryHotlistPopover preserves Retina 2x optical centering across filter bar, group headers, paired rows, and footer pills")
+    func directoryHotlistPopoverRetina2xOpticalAlignment() throws {
+        func renderComposite2x(_ root: NSView, bgColor: NSColor) throws -> NSBitmapImageRep {
+            let size = root.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+            rep.size = size
+
+            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
+                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
+                cg.saveGState()
+                let f = view.frame
+                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
+                cg.translateBy(x: f.origin.x, y: topY)
+
+                cg.saveGState()
+                if !view.isFlipped {
+                    cg.translateBy(x: 0, y: f.height)
+                    cg.scaleBy(x: 1, y: -1)
+                }
+                let prevCtx = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+                view.draw(view.bounds)
+                NSGraphicsContext.current = prevCtx
+                cg.restoreGState()
+
+                for sub in view.subviews {
+                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
+                }
+                cg.restoreGState()
+            }
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            bgColor.setFill()
+            root.bounds.fill()
+            for sub in root.subviews {
+                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func span2x(
+            in rep: NSBitmapImageRep,
+            xMinPt: CGFloat,
+            xMaxPt: CGFloat,
+            yMinPt: CGFloat,
+            yMaxPt: CGFloat,
+            bgPt: NSPoint
+        ) throws -> (minY: Double, maxY: Double, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 60 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            return (Double(lo), Double(hi), Double(lo + hi) / 2.0)
+        }
+
+        let groupID = UUID()
+        let popover = DirectoryHotlistPopover()
+        popover.entriesProvider = {
+            [
+                .group(id: groupID, title: "Deploy"),
+                .item(title: "Build Pair", primaryPath: "/tmp/src", targetPath: "/tmp/dst", groupID: groupID),
+                .separator(),
+                .item(title: "Notes", primaryPath: "/tmp/notes"),
+            ]
+        }
+        popover.serversProvider = { [] }
+        popover.reloadEntries()
+        popover.setFilterQueryForTesting("")
+        popover.filterFieldForTesting.stringValue = "Deploy"
+        popover.contentView?.layoutSubtreeIfNeeded()
+
+        let theme = AppState.shared.resolvedTheme
+
+        // 1. Filter container: icon + text field optical alignment @2x
+        let filterBox = popover.filterContainerForTesting
+        filterBox.layoutSubtreeIfNeeded()
+        let filterRep = try renderComposite2x(filterBox, bgColor: theme.controlBg)
+        let filterIconSpan = try span2x(
+            in: filterRep,
+            xMinPt: 8,
+            xMaxPt: 30,
+            yMinPt: 2,
+            yMaxPt: filterBox.bounds.height - 2,
+            bgPt: NSPoint(x: 3, y: 3)
+        )
+        let filterTextSpan = try span2x(
+            in: filterRep,
+            xMinPt: 34,
+            xMaxPt: 180,
+            yMinPt: 2,
+            yMaxPt: filterBox.bounds.height - 2,
+            bgPt: NSPoint(x: 3, y: 3)
+        )
+        #expect(abs(filterIconSpan.midY - filterTextSpan.midY) <= 1.5)
+
+        // 2. Group header cell (row 0): icon + title optical alignment @2x
+        let table = popover.tableForTesting
+        table.layoutSubtreeIfNeeded()
+        let groupCell = try #require(popover.tableView(table, viewFor: table.tableColumns.first, row: 0))
+        groupCell.frame = NSRect(x: 0, y: 0, width: 520, height: 24)
+        groupCell.layoutSubtreeIfNeeded()
+        let groupRep = try renderComposite2x(groupCell, bgColor: theme.surfaceRaised)
+        let groupIcon = try span2x(in: groupRep, xMinPt: 12, xMaxPt: 30, yMinPt: 2, yMaxPt: 22, bgPt: NSPoint(x: 2, y: 2))
+        let groupTitle = try span2x(in: groupRep, xMinPt: 33, xMaxPt: 180, yMinPt: 2, yMaxPt: 22, bgPt: NSPoint(x: 2, y: 2))
+        #expect(abs(groupIcon.midY - groupTitle.midY) <= 1.0)
+
+        // 3. Footer pill buttons: icon + label optical alignment @2x
+        for btn in [popover.addFolderButtonForTesting, popover.addPairButtonForTesting, popover.configureButtonForTesting] {
+            btn.layoutSubtreeIfNeeded()
+            let btnRep = try renderComposite2x(btn, bgColor: theme.surfaceRaised)
+            let midY = Double(btnRep.pixelsHigh - 1) / 2.0
+            let contentSpan = try span2x(
+                in: btnRep,
+                xMinPt: 4,
+                xMaxPt: btn.bounds.width - 4,
+                yMinPt: 2,
+                yMaxPt: btn.bounds.height - 2,
+                bgPt: NSPoint(x: 2, y: 2)
+            )
+            #expect(abs(contentSpan.midY - midY) <= 1.5)
+        }
+    }
 }

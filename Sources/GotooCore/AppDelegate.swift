@@ -1357,6 +1357,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 mods: [.command, .shift], actionID: .goToFolder))
         goMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.go.directoryHotlist", defaultValue: "Directory Hotlist…", comment: "Directory hotlist menu item"),
+                #selector(openDirectoryHotlist), key: "d", mods: [.control], actionID: .openDirectoryHotlist))
+        goMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.go.connectServer", defaultValue: "Connect to Server…", comment: "Connect to server menu item"), #selector(connectServer),
                 key: "k", mods: [.command, .shift], actionID: .connectServer))
         goMenu.addItem(
@@ -2349,6 +2353,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func refresh() { activeController?.refresh() }
     @objc private func focusPath() { activeController?.focusPathEditor() }
     @objc private func openGoToFolder() { activeController?.openGoToFolder() }
+    @objc private func openDirectoryHotlist() { activeController?.openDirectoryHotlist() }
     @objc private func connectServer() { activeController?.showConnectServer() }
     @objc private func connectCloudDrive() { activeController?.openConnectCloudDrive() }
     @objc private func ejectAllAppDiskImages() { activeController?.ejectAllAppDiskImages() }
