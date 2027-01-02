@@ -11,11 +11,16 @@ Checks:
 4. Localizable.xcstrings catalogs in GotooAI and GotooCore are valid JSON, have
    non-empty 'en' and 'zh-Hans' translations for every key, and maintain matching
    String(format:) placeholder specifiers between 'en' and 'zh-Hans'.
-5. Every GotooAIL10n.text("key", ...) and GotooL10n.text("key", ...) key used in
+5. Every GotooAIL10n.text/format("key", ...) and GotooL10n.text/format("key", ...) key used in
    Sources/ exists in its corresponding Localizable.xcstrings catalog.
 6. Every built-in plugin under Sources/GotooCore/BuiltInPlugins/ provides 'en' and
    'zh-Hans' entries in manifest.json and its bundled ui/i18n.js dictionary with
    matching keys, placeholders, and HTML/JS key references.
+7. Zero-baseline enforcement for Sources/GotooCore/Views/: no view file may appear in
+   scripts/localization-baseline.json or contain unlocalized Chinese string literals.
+8. Partial-migration seam gate: no Swift file under Sources/GotooCore/Views/ or outside
+   scripts/localization-baseline.json may mix GotooL10n/GotooAIL10n calls with unlocalized
+   Chinese string literals.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "Sources"
 MANIFEST = ROOT / "scripts" / "localization-migrated-files.txt"
 BASELINE = ROOT / "scripts" / "localization-baseline.json"
+VIEWS_PREFIX = "Sources/GotooCore/Views/"
+VIEWS_DIR = SOURCES / "GotooCore" / "Views"
 BUILTIN_PLUGINS_DIR = SOURCES / "GotooCore" / "BuiltInPlugins"
 REQUIRED_LOCALES = ("en", "zh-Hans")
 
@@ -38,10 +45,10 @@ CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 ENUM_HEADER_RE = re.compile(r"^\s*(?:public|internal|private|fileprivate)?\s*enum\s+(\w+)\s*:\s*([^{]+)\{")
 CASE_RAW_RE = re.compile(r'^\s*case\s+\w+\s*=\s*"([^"]*)"')
 L10N_CALL_RE = re.compile(
-    r'(GotooAIL10n|GotooL10n)\.text\(\s*"([^"]+)"\s*,\s*defaultValue:\s*(?:"""(?:[\s\S]*?)"""|"(?:[^"\\]|\\.)*")'
-    r'(?:\s*,\s*comment:\s*"(?:[^"\\]|\\.)*")?\s*\)',
+    r'(GotooAIL10n|GotooL10n)\.(text|format)\(\s*"([^"]+)"\s*,\s*defaultValue:\s*(?:"""(?:[\s\S]*?)"""|"(?:[^"\\]|\\.)*")',
     re.S,
 )
+L10N_ANY_USAGE_RE = re.compile(r"\b(?:GotooAIL10n|GotooL10n)\.(?:text|format)\(")
 FORMAT_SPEC_RE = re.compile(
     r"%(?:%|(?:(\d+)\$)?[-+#0 ]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(hh|h|ll|l|q|L|z|t|j)?([@dDuUxXoOfeEgGcCsSpFaA]))"
 )
@@ -471,6 +478,59 @@ def check_baseline_and_new_files() -> list[str]:
     return errors
 
 
+def check_views_zero_baseline() -> list[str]:
+    """Enforce zero legacy baseline entries and zero unlocalized Chinese literals under Sources/GotooCore/Views/."""
+    errors: list[str] = []
+    files_map, load_errors = load_baseline_files_map(BASELINE)
+    if load_errors or files_map is None:
+        return load_errors
+
+    for rel in sorted(files_map):
+        if rel.startswith(VIEWS_PREFIX):
+            errors.append(
+                f"{BASELINE.relative_to(ROOT)}: view file '{rel}' must not appear in the legacy baseline; "
+                f"all files under {VIEWS_PREFIX} must be fully localized."
+            )
+
+    if VIEWS_DIR.is_dir():
+        for swift_file in sorted(VIEWS_DIR.rglob("*.swift")):
+            rel = swift_file.relative_to(ROOT).as_posix()
+            for lineno, literal in find_unlocalized_chinese_literals(swift_file):
+                errors.append(
+                    f'{rel}:{lineno}: unlocalized Chinese string literal "{format_literal_preview(literal)}" '
+                    f"in {VIEWS_PREFIX} (zero-baseline view directory)."
+                )
+
+    return errors
+
+
+def check_partial_migration_seams() -> list[str]:
+    """Fail when any view file or non-baselined Swift file mixes GotooL10n/GotooAIL10n with unlocalized Chinese literals."""
+    errors: list[str] = []
+    files_map, load_errors = load_baseline_files_map(BASELINE)
+    if load_errors or files_map is None:
+        return load_errors
+
+    for swift_file in sorted(SOURCES.rglob("*.swift")):
+        rel = swift_file.relative_to(ROOT).as_posix()
+        is_view_file = rel.startswith(VIEWS_PREFIX)
+        if not is_view_file and rel in files_map:
+            continue
+        text = swift_file.read_text(encoding="utf-8")
+        if not L10N_ANY_USAGE_RE.search(text):
+            continue
+        hits = find_unlocalized_chinese_literals(swift_file)
+        if hits:
+            first_line, first_lit = hits[0]
+            errors.append(
+                f"{rel}:{first_line}: partial-migration seam detected — mixes GotooL10n/GotooAIL10n calls with "
+                f'{len(hits)} unlocalized Chinese literal(s) (first: "{format_literal_preview(first_lit)}"); '
+                "migrate all remaining literals in this file."
+            )
+
+    return errors
+
+
 def load_catalog(path: pathlib.Path, errors: list[str]) -> set[str]:
     rel = path.relative_to(ROOT)
     if not path.exists():
@@ -523,10 +583,10 @@ def check_catalogs_and_references() -> list[str]:
         rel = swift_file.relative_to(ROOT)
         text = swift_file.read_text(encoding="utf-8")
         for m in L10N_CALL_RE.finditer(text):
-            ns, key = m.group(1), m.group(2)
+            ns, method, key = m.group(1), m.group(2), m.group(3)
             catalog_keys = ai_keys if ns == "GotooAIL10n" else core_keys
             if key not in catalog_keys:
-                errors.append(f"{rel}: {ns}.text key '{key}' missing from Localizable.xcstrings")
+                errors.append(f"{rel}: {ns}.{method} key '{key}' missing from Localizable.xcstrings")
     return errors
 
 
@@ -735,6 +795,8 @@ def main(argv: list[str] | None = None) -> int:
     errors.extend(check_codable_enum_raw_values())
     errors.extend(check_migrated_files_no_chinese_literals())
     errors.extend(check_baseline_and_new_files())
+    errors.extend(check_views_zero_baseline())
+    errors.extend(check_partial_migration_seams())
     if args.ratchet_against:
         prev_files, prev_errors = load_baseline_files_from_ref(args.ratchet_against)
         curr_files, curr_errors = load_baseline_files_map(BASELINE)

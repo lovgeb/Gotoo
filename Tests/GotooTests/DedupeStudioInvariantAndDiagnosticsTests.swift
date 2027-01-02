@@ -166,16 +166,19 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         let row1Cell = try #require(cellView(for: controller, row: 1))
         let row1Check = try #require(findFirst(ofType: GotooCheckBox.self, in: row1Cell))
         let row1Badge = try #require(findFirst(ofType: GotooStatusBadge.self, in: row1Cell))
+        let recommendedBadge = GotooL10n.text("dedupeStudio.badge.recommendedKeep", defaultValue: "Recommended")
+        let trashBadge98 = GotooL10n.format("dedupeStudio.badge.moveToTrashSimilarityFormat", defaultValue: "Trash · %lld%%", Int64(98))
+        let trashBadge100 = GotooL10n.format("dedupeStudio.badge.moveToTrashSimilarityFormat", defaultValue: "Trash · %lld%%", Int64(100))
         #expect(row1Check.isChecked == false)
         #expect(row1Check.isEnabled == false)
-        #expect(row1Badge.text == "建议保留")
+        #expect(row1Badge.text == recommendedBadge)
 
         let row2Cell = try #require(cellView(for: controller, row: 2))
         let row2Check = try #require(findFirst(ofType: GotooCheckBox.self, in: row2Cell))
         let row2Badge = try #require(findFirst(ofType: GotooStatusBadge.self, in: row2Cell))
         #expect(row2Check.isChecked == true)
         #expect(row2Check.isEnabled == true)
-        #expect(row2Badge.text.contains("移入废纸篓"))
+        #expect(row2Badge.text == trashBadge98)
 
         // Programmatically attempting to check the sole remaining keeper must be rejected and announced
         controller.triggerToggleTrashItemForTesting(rowIndex: 1, isChecked: true)
@@ -199,8 +202,8 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
 
         let row1Trashed = try #require(cellView(for: controller, row: 1))
         let row1TrashedBadge = try #require(findFirst(ofType: GotooStatusBadge.self, in: row1Trashed))
-        #expect(row1TrashedBadge.text.contains("移入废纸篓"))
-        #expect(row1TrashedBadge.text != "建议保留")
+        #expect(row1TrashedBadge.text == trashBadge100)
+        #expect(row1TrashedBadge.text != recommendedBadge)
         let row1TextFields = findAll(ofType: NSTextField.self, in: row1Trashed)
         let hasStrikethrough = row1TextFields.contains { field in
             let attr = field.attributedStringValue
@@ -242,9 +245,10 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
                 maxImages: 100
             )
         )
+        let cleanEmptyTitle = GotooL10n.text("dedupeStudio.empty.title", defaultValue: "No Duplicate Files Found")
         #expect(controller.emptyStateBoxForTesting.isHidden == false)
         #expect(controller.emptyStateBoxForTesting.currentSymbolNameForTesting == "exclamationmark.triangle")
-        #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue != "未发现重复文件")
+        #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue != cleanEmptyTitle)
         #expect(controller.emptyStateBoxForTesting.subtitleLabelForTesting.stringValue.contains("Operation not permitted"))
         #expect(h.poster.posted.last?.priority == .high)
 
@@ -264,7 +268,7 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         h.scheduler.advance(by: 0.25)
         #expect(controller.emptyStateBoxForTesting.isHidden == false)
         #expect(controller.emptyStateBoxForTesting.currentSymbolNameForTesting == "exclamationmark.circle")
-        #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue != "未发现重复文件")
+        #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue != cleanEmptyTitle)
         #expect(controller.emptyStateBoxForTesting.subtitleLabelForTesting.stringValue.contains("500"))
 
         // 3. Partial scan with non-empty groups shows concise cue in statusLabel and detail tooltip
@@ -321,7 +325,7 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         )
         h.scheduler.advance(by: 0.25)
         #expect(controller.emptyStateBoxForTesting.currentSymbolNameForTesting == "checkmark.seal")
-        #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue == "未发现重复文件")
+        #expect(controller.emptyStateBoxForTesting.titleLabelForTesting.stringValue == cleanEmptyTitle)
     }
 
     @MainActor
@@ -433,16 +437,18 @@ struct DedupeStudioInvariantAndDiagnosticsTests {
         let label = controller.thresholdLabelForTesting
         let slider = controller.thresholdSliderForTesting
 
+        let threshold86 = GotooL10n.format("dedupeStudio.threshold.labelFormat", defaultValue: "Similarity %lld%%", Int64(86))
+        let threshold92 = GotooL10n.format("dedupeStudio.threshold.labelFormat", defaultValue: "Similarity %lld%%", Int64(92))
         #expect((slider.accessibilityTitleUIElement() as? NSObject) === label)
         #expect(slider.accessibilityLabel() == label.stringValue)
-        #expect(slider.accessibilityLabel() == "相似度 86%")
+        #expect(slider.accessibilityLabel() == threshold86)
         #expect(!(slider.toolTip ?? "").isEmpty)
 
         slider.doubleValue = 92
         slider.sendAction(slider.action, to: slider.target)
-        #expect(label.stringValue == "相似度 92%")
+        #expect(label.stringValue == threshold92)
         #expect((slider.accessibilityTitleUIElement() as? NSObject) === label)
-        #expect(slider.accessibilityLabel() == "相似度 92%")
+        #expect(slider.accessibilityLabel() == threshold92)
     }
 
     @MainActor

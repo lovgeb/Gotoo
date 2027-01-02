@@ -56,21 +56,36 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
     public private(set) var submode: Submode = .smartClusters
 
     private let headerBar = BackgroundView(frame: .zero)
-    private let modeSeg = GotooSegmentedPill(titles: ["智能聚类", "关联星图"])
+    private let modeSeg = GotooSegmentedPill(titles: [
+        GotooL10n.text("spatial.mode.smartClusters", defaultValue: "Smart Clusters"),
+        GotooL10n.text("spatial.mode.relationMap", defaultValue: "Relation Map"),
+    ])
     private let infoLabel = NSTextField(labelWithString: "")
-    private let zoomOutBtn = IconToolButton(symbol: "minus.magnifyingglass", tooltip: "缩小关联星图")
-    private let zoomResetBtn = IconToolButton(symbol: "", tooltip: "重置缩放与位置 (⌘0)")
-    private let zoomInBtn = IconToolButton(symbol: "plus.magnifyingglass", tooltip: "放大关联星图")
+    private let zoomOutBtn = IconToolButton(
+        symbol: "minus.magnifyingglass",
+        tooltip: GotooL10n.text("spatial.zoom.out", defaultValue: "Zoom Out Relation Map")
+    )
+    private let zoomResetBtn = IconToolButton(
+        symbol: "",
+        tooltip: GotooL10n.text("spatial.zoom.resetTooltip", defaultValue: "Reset Zoom & Position (⌘0)")
+    )
+    private let zoomInBtn = IconToolButton(
+        symbol: "plus.magnifyingglass",
+        tooltip: GotooL10n.text("spatial.zoom.in", defaultValue: "Zoom In Relation Map")
+    )
     private let headerHairline = HairlineView(frame: .zero)
     private let storageNoticeBar = BackgroundView(frame: .zero)
     private let storageNoticeIcon = GotooCenteredSymbolView(
         symbol: "exclamationmark.triangle",
         pointSize: 12,
         weight: .medium,
-        accessibilityLabel: "索引库警告"
+        accessibilityLabel: GotooL10n.text("spatial.storage.warningA11y", defaultValue: "Index storage warning")
     )
     private let storageNoticeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
-    private let storageRetryBtn = GotooPillButton(title: "重试连接", style: .neutral)
+    private let storageRetryBtn = GotooPillButton(
+        title: GotooL10n.text("spatial.storage.retry", defaultValue: "Retry Connection"),
+        style: .neutral
+    )
     private var storageDegradedReason: String?
 
     public var announcementService: AccessibilityAnnouncementService = .shared
@@ -135,7 +150,7 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
 
         zoomOutBtn.symbolPointSize = 11.5
         zoomOutBtn.acceptsKeyboardFocus = true
-        zoomOutBtn.setAccessibilityLabel("缩小关联星图")
+        zoomOutBtn.setAccessibilityLabel(GotooL10n.text("spatial.zoom.out", defaultValue: "Zoom Out Relation Map"))
         zoomOutBtn.onClick = { [weak self] in
             self?.onFocused?()
             self?.relationCanvas.zoomOut()
@@ -144,7 +159,9 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
         zoomResetBtn.title = "100%"
         zoomResetBtn.titleFont = DesignTokens.fontMonoDigits(10.5)
         zoomResetBtn.acceptsKeyboardFocus = true
-        zoomResetBtn.setAccessibilityLabel("重置缩放，当前 100%")
+        zoomResetBtn.setAccessibilityLabel(
+            GotooL10n.format("spatial.zoom.resetA11yFormat", defaultValue: "Reset zoom, currently %lld%%", Int64(100))
+        )
         zoomResetBtn.onClick = { [weak self] in
             self?.onFocused?()
             self?.relationCanvas.resetViewport()
@@ -152,7 +169,7 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
 
         zoomInBtn.symbolPointSize = 11.5
         zoomInBtn.acceptsKeyboardFocus = true
-        zoomInBtn.setAccessibilityLabel("放大关联星图")
+        zoomInBtn.setAccessibilityLabel(GotooL10n.text("spatial.zoom.in", defaultValue: "Zoom In Relation Map"))
         zoomInBtn.onClick = { [weak self] in
             self?.onFocused?()
             self?.relationCanvas.zoomIn()
@@ -234,7 +251,11 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
         let didChange = normalized != storageDegradedReason
         storageDegradedReason = normalized
         if let msg = storageDegradedReason {
-            let fullMessage = "本地语义索引库不可用：\(msg)"
+            let fullMessage = GotooL10n.format(
+                "spatial.storage.unavailableFormat",
+                defaultValue: "Local semantic index unavailable: %@",
+                msg
+            )
             storageNoticeLabel.setAccessibleStatus(
                 fullMessage,
                 priority: .high,
@@ -606,7 +627,9 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
     private func syncZoomControls(zoom: CGFloat) {
         let pct = Int((zoom * 100).rounded())
         zoomResetBtn.title = "\(pct)%"
-        zoomResetBtn.setAccessibilityLabel("重置缩放，当前 \(pct)%")
+        zoomResetBtn.setAccessibilityLabel(
+            GotooL10n.format("spatial.zoom.resetA11yFormat", defaultValue: "Reset zoom, currently %lld%%", Int64(pct))
+        )
         zoomOutBtn.isEnabled = zoom > RelationMapCanvasView.minZoom + 0.001
         zoomInBtn.isEnabled = zoom < RelationMapCanvasView.maxZoom - 0.001
     }
@@ -614,9 +637,19 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
     private func updateInfoLabel() {
         switch submode {
         case .smartClusters:
-            infoLabel.stringValue = "\(clusters.count) 个语义簇 · 共 \(entries.count) 项 · 物理路径零修改"
+            infoLabel.stringValue = GotooL10n.format(
+                "spatial.info.smartClustersFormat",
+                defaultValue: "%lld clusters · %lld items · Non-destructive",
+                Int64(clusters.count),
+                Int64(entries.count)
+            )
         case .relationMap:
-            infoLabel.stringValue = "焦点关联 · 显示 \(relationCanvas.displayedCount) / \(entries.count) 项"
+            infoLabel.stringValue = GotooL10n.format(
+                "spatial.info.relationMapFormat",
+                defaultValue: "Focus relations · Showing %lld / %lld items",
+                Int64(relationCanvas.displayedCount),
+                Int64(entries.count)
+            )
         }
     }
 
@@ -633,24 +666,27 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
             var label: String
             if !focus.isDirectory && !other.isDirectory {
                 score = 0.34 + Double(overlap) * 0.18
-                label = "同级项目文稿"
+                label = GotooL10n.text("spatial.relation.siblingDoc", defaultValue: "Sibling project file")
                 let otherKind = ContentExtractor.classifyKind(for: other.url, isDirectory: false)
                 if !focusExt.isEmpty && other.fileExtension.lowercased() == focusExt {
                     score += 0.34
-                    label = "同格式 (.\(focusExt))"
+                    label = GotooL10n.format("spatial.relation.sameFormatFormat", defaultValue: "Same format (.%@)", focusExt)
                 } else if focusKind == otherKind {
                     score += 0.24
-                    label = "同语义类型"
+                    label = GotooL10n.text("spatial.relation.sameSemanticKind", defaultValue: "Same semantic kind")
                 } else if Set(["code", "doc"]).contains(focusKind) && Set(["code", "doc"]).contains(otherKind) {
                     score += 0.16
-                    label = "同工程文档"
+                    label = GotooL10n.text("spatial.relation.sameProjectDoc", defaultValue: "Same project doc")
                 }
             } else if focus.isDirectory && other.isDirectory {
                 score = 0.32 + Double(overlap) * 0.16
-                label = "同级目录"
+                label = GotooL10n.text("spatial.relation.siblingFolder", defaultValue: "Sibling folder")
             } else {
                 score = 0.14 + Double(overlap) * 0.14
-                label = overlap > 0 ? "名称关联" : "目录邻近"
+                label =
+                    overlap > 0
+                    ? GotooL10n.text("spatial.relation.nameMatch", defaultValue: "Name match")
+                    : GotooL10n.text("spatial.relation.nearbyFolder", defaultValue: "Nearby in folder")
             }
             let edge = RelationEdge(
                 targetURL: other.url, targetName: other.name,
@@ -677,16 +713,58 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
             var bytes: Int64 = 0
         }
         var map: [String: Bucket] = [
-            "finance": Bucket(id: "finance", title: "发票与合同凭证", subtitle: "票据、合同、报价相关条目", symbol: "doc.text.magnifyingglass", folder: "Finance & Contracts"),
-            "design": Bucket(id: "design", title: "图片与视觉素材", subtitle: "截图、设计稿与摄影图像", symbol: "photo.on.rectangle.angled", folder: "Design & Images"),
-            "docs": Bucket(id: "docs", title: "文档与阅读材料", subtitle: "PDF、Markdown 与文稿", symbol: "book.closed", folder: "Documents"),
-            "code": Bucket(id: "code", title: "代码与配置文件", subtitle: "源码、脚本与工程定义", symbol: "chevron.left.forwardslash.chevron.right", folder: "Source & Configs"),
-            "archives": Bucket(id: "archives", title: "归档与安装包", subtitle: "ZIP / TAR / DMG 归档文件", symbol: "archivebox", folder: "Archives"),
-            "folders": Bucket(id: "folders", title: "子文件夹", subtitle: "下级目录入口", symbol: "folder", folder: "Subfolders"),
-            "other": Bucket(id: "other", title: "其他文件", subtitle: "常规未分组项目", symbol: "doc", folder: "Misc"),
+            "finance": Bucket(
+                id: "finance",
+                title: GotooL10n.text("spatial.cluster.finance.title", defaultValue: "Invoices & Contracts"),
+                subtitle: GotooL10n.text("spatial.cluster.finance.subtitle", defaultValue: "Bills, contracts, and quotes"),
+                symbol: "doc.text.magnifyingglass",
+                folder: "Finance & Contracts"
+            ),
+            "design": Bucket(
+                id: "design",
+                title: GotooL10n.text("spatial.cluster.design.title", defaultValue: "Images & Visual Assets"),
+                subtitle: GotooL10n.text("spatial.cluster.design.subtitle", defaultValue: "Screenshots, designs, and photos"),
+                symbol: "photo.on.rectangle.angled",
+                folder: "Design & Images"
+            ),
+            "docs": Bucket(
+                id: "docs",
+                title: GotooL10n.text("spatial.cluster.docs.title", defaultValue: "Documents & Reading"),
+                subtitle: GotooL10n.text("spatial.cluster.docs.subtitle", defaultValue: "PDFs, Markdown, and documents"),
+                symbol: "book.closed",
+                folder: "Documents"
+            ),
+            "code": Bucket(
+                id: "code",
+                title: GotooL10n.text("spatial.cluster.code.title", defaultValue: "Code & Configs"),
+                subtitle: GotooL10n.text("spatial.cluster.code.subtitle", defaultValue: "Source files, scripts, and project configs"),
+                symbol: "chevron.left.forwardslash.chevron.right",
+                folder: "Source & Configs"
+            ),
+            "archives": Bucket(
+                id: "archives",
+                title: GotooL10n.text("spatial.cluster.archives.title", defaultValue: "Archives & Installers"),
+                subtitle: GotooL10n.text("spatial.cluster.archives.subtitle", defaultValue: "ZIP / TAR / DMG archives"),
+                symbol: "archivebox",
+                folder: "Archives"
+            ),
+            "folders": Bucket(
+                id: "folders",
+                title: GotooL10n.text("spatial.cluster.folders.title", defaultValue: "Subfolders"),
+                subtitle: GotooL10n.text("spatial.cluster.folders.subtitle", defaultValue: "Nested directory entries"),
+                symbol: "folder",
+                folder: "Subfolders"
+            ),
+            "other": Bucket(
+                id: "other",
+                title: GotooL10n.text("spatial.cluster.other.title", defaultValue: "Other Files"),
+                subtitle: GotooL10n.text("spatial.cluster.other.subtitle", defaultValue: "General ungrouped items"),
+                symbol: "doc",
+                folder: "Misc"
+            ),
         ]
 
-        let finKeys = ["invoice", "receipt", "bill", "contract", "quote", "发票", "收据", "合同", "报价"]
+        let finKeys = ["invoice", "receipt", "bill", "contract", "quote", "发票", "收据", "合同", "报价"]  // l10n-ignore: filename classification keywords
         for item in items {
             let lower = item.name.lowercased()
             let key: String
@@ -794,8 +872,8 @@ final class ClusterCardView: NSView, TextScaleResponsive {
     private let subLbl = NSTextField(labelWithString: "")
     private let moreLbl = NSTextField(labelWithString: "")
     private var rowButtons: [(btn: ClusterItemButton, entry: FileEntry)] = []
-    private let stashBtn = GotooPillButton(title: "暂存", style: .neutral)
-    private let materializeBtn = GotooPillButton(title: "物化目录", style: .neutral)
+    private let stashBtn = GotooPillButton(title: GotooL10n.text("spatial.cluster.stash", defaultValue: "Stash"), style: .neutral)
+    private let materializeBtn = GotooPillButton(title: GotooL10n.text("spatial.cluster.materialize", defaultValue: "Create Folder"), style: .neutral)
 
     var rowButtonsForTesting: [ClusterItemButton] { rowButtons.map(\.btn) }
     var stashButtonForTesting: GotooPillButton { stashBtn }
@@ -830,7 +908,12 @@ final class ClusterCardView: NSView, TextScaleResponsive {
             cluster.totalBytes > 0
             ? " · " + FileSizeFormatter.formatSystem(cluster.totalBytes)
             : ""
-        countLbl.stringValue = "\(cluster.urls.count) 项\(sizeTxt)"
+        countLbl.stringValue = GotooL10n.format(
+            "spatial.cluster.itemCountFormat",
+            defaultValue: "%lld items%@",
+            Int64(cluster.urls.count),
+            sizeTxt
+        )
         countLbl.font = DesignTokens.fontMonoDigits(10.5)
         countLbl.alignment = .right
 
@@ -863,7 +946,7 @@ final class ClusterCardView: NSView, TextScaleResponsive {
         moreLbl.font = DesignTokens.fontSmall(10.5)
         moreLbl.isHidden = entries.count <= 5
         if entries.count > 5 {
-            moreLbl.stringValue = "+ 其余 \(entries.count - 5) 项"
+            moreLbl.stringValue = GotooL10n.format("spatial.cluster.moreItemsFormat", defaultValue: "+ %lld more", Int64(entries.count - 5))
         }
         addSubview(moreLbl)
 
@@ -1118,11 +1201,11 @@ final class RelationMapCanvasView: GotooFocusableView {
     private var nodeRects: [(index: Int, entry: FileEntry, rect: NSRect)] = []
 
     private let panPadContainer = BackgroundView(frame: .zero)
-    let panUpBtn = IconToolButton(symbol: "chevron.up", tooltip: "向上平移画布")
-    let panDownBtn = IconToolButton(symbol: "chevron.down", tooltip: "向下平移画布")
-    let panLeftBtn = IconToolButton(symbol: "chevron.left", tooltip: "向左平移画布")
-    let panRightBtn = IconToolButton(symbol: "chevron.right", tooltip: "向右平移画布")
-    let panCenterBtn = IconToolButton(symbol: "scope", tooltip: "居中并重置画布 (⌘0)")
+    let panUpBtn = IconToolButton(symbol: "chevron.up", tooltip: GotooL10n.text("spatial.pan.upTooltip", defaultValue: "Pan Canvas Up"))
+    let panDownBtn = IconToolButton(symbol: "chevron.down", tooltip: GotooL10n.text("spatial.pan.downTooltip", defaultValue: "Pan Canvas Down"))
+    let panLeftBtn = IconToolButton(symbol: "chevron.left", tooltip: GotooL10n.text("spatial.pan.leftTooltip", defaultValue: "Pan Canvas Left"))
+    let panRightBtn = IconToolButton(symbol: "chevron.right", tooltip: GotooL10n.text("spatial.pan.rightTooltip", defaultValue: "Pan Canvas Right"))
+    let panCenterBtn = IconToolButton(symbol: "scope", tooltip: GotooL10n.text("spatial.pan.centerTooltip", defaultValue: "Center & Reset Canvas (⌘0)"))
 
     var currentZoom: CGFloat { zoom }
     var currentPanOffset: NSPoint { panOffset }
@@ -1150,11 +1233,11 @@ final class RelationMapCanvasView: GotooFocusableView {
         panPadContainer.borderWidth = DesignTokens.strokeHairline
 
         let padButtons: [(IconToolButton, String, () -> Void)] = [
-            (panUpBtn, "向上平移", { [weak self] in self?.panBy(dx: 0, dy: -Self.panStep) }),
-            (panDownBtn, "向下平移", { [weak self] in self?.panBy(dx: 0, dy: Self.panStep) }),
-            (panLeftBtn, "向左平移", { [weak self] in self?.panBy(dx: Self.panStep, dy: 0) }),
-            (panRightBtn, "向右平移", { [weak self] in self?.panBy(dx: -Self.panStep, dy: 0) }),
-            (panCenterBtn, "居中并重置画布", { [weak self] in self?.resetViewport() }),
+            (panUpBtn, GotooL10n.text("spatial.pan.upA11y", defaultValue: "Pan Up"), { [weak self] in self?.panBy(dx: 0, dy: -Self.panStep) }),
+            (panDownBtn, GotooL10n.text("spatial.pan.downA11y", defaultValue: "Pan Down"), { [weak self] in self?.panBy(dx: 0, dy: Self.panStep) }),
+            (panLeftBtn, GotooL10n.text("spatial.pan.leftA11y", defaultValue: "Pan Left"), { [weak self] in self?.panBy(dx: Self.panStep, dy: 0) }),
+            (panRightBtn, GotooL10n.text("spatial.pan.rightA11y", defaultValue: "Pan Right"), { [weak self] in self?.panBy(dx: -Self.panStep, dy: 0) }),
+            (panCenterBtn, GotooL10n.text("spatial.pan.centerA11y", defaultValue: "Center & Reset Canvas"), { [weak self] in self?.resetViewport() }),
         ]
         for (btn, label, action) in padButtons {
             btn.symbolPointSize = 10.5
@@ -1293,8 +1376,8 @@ final class RelationMapCanvasView: GotooFocusableView {
         let iconSize = max(13.0, min(18.0, (16.0 * scale).rounded()))
         let cornerRadius = max(8.0, Self.halfPoint(10.0 * scale))
 
-        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: titleFont]).height)
-        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: subtitleFont]).height)
+        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: titleFont]).height)  // l10n-ignore: CJK+Latin line height probe
+        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: subtitleFont]).height)  // l10n-ignore: CJK+Latin line height probe
         let requiredH = ceil(titleLineH + lineGap + subLineH + padY * 2)
 
         let baseWidth: CGFloat =
@@ -1329,8 +1412,8 @@ final class RelationMapCanvasView: GotooFocusableView {
         zoom targetZoom: CGFloat
     ) -> NodeCardTextLayout {
         let spec = cardGeometrySpec(forZoom: targetZoom, isFocus: isFocus)
-        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: spec.titleFont]).height)
-        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: spec.subtitleFont]).height)
+        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: spec.titleFont]).height)  // l10n-ignore: CJK+Latin line height probe
+        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: spec.subtitleFont]).height)  // l10n-ignore: CJK+Latin line height probe
 
         let iconRect: NSRect?
         let textLeading: CGFloat
@@ -1497,12 +1580,21 @@ final class RelationMapCanvasView: GotooFocusableView {
         // 2. 绘制外围关联节点
         for (i, entry, edge, _, rect) in computedPositions {
             let isSel = (selectedIndex == i)
-            let rightPart = entry.isDirectory ? "文件夹" : entry.formattedSize
+            let rightPart =
+                entry.isDirectory
+                ? GotooL10n.text("spatial.canvas.folder", defaultValue: "Folder")
+                : entry.formattedSize
+            let subtitleText = GotooL10n.format(
+                "spatial.canvas.relation_subtitle",
+                defaultValue: "Related %lld%% · %@",
+                Int64((edge.affinity * 100).rounded()),
+                rightPart
+            )
             drawNodeCard(
                 rect: rect,
                 icon: ThumbnailService.shared.immediateIcon(for: entry, size: geom.neighborIconSize),
                 title: entry.name,
-                subtitle: "关联 \(Int((edge.affinity * 100).rounded()))% · \(rightPart)",
+                subtitle: subtitleText,
                 isFocus: false,
                 isSelected: isSel,
                 theme: theme
@@ -1667,7 +1759,9 @@ final class RelationMapCanvasView: GotooFocusableView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityLabel() -> String? { "文件关系星图" }
+    override func accessibilityLabel() -> String? {
+        GotooL10n.text("spatial.canvas.a11y", defaultValue: "File Relation Map")
+    }
 
     override func accessibilityChildren() -> [Any]? {
         var children: [Any] = []
@@ -1683,7 +1777,14 @@ final class RelationMapCanvasView: GotooFocusableView {
                 localFrame: { [weak self] in
                     self?.nodeRects.first(where: { $0.index == -1 })?.rect ?? .zero
                 },
-                label: { "\(focus.name)，中心焦点，\(focus.localizedKind)" },
+                label: {
+                    GotooL10n.format(
+                        "spatial.canvas.a11y.focusFormat",
+                        defaultValue: "%@, center focus, %@",
+                        focus.name,
+                        focus.localizedKind
+                    )
+                },
                 value: { [weak self] in (self?.selectedIndex == -1) ? 1 : 0 },
                 isSelected: { [weak self] in self?.selectedIndex == -1 },
                 onPress: { [weak self] in
@@ -1720,7 +1821,15 @@ final class RelationMapCanvasView: GotooFocusableView {
                     localFrame: { [weak self] in
                         self?.nodeRects.first(where: { $0.index == i })?.rect ?? .zero
                     },
-                    label: { "\(entry.name)，\(edge.relationLabel)，关联 \(affinityPercent)%" },
+                    label: {
+                        GotooL10n.format(
+                            "spatial.canvas.a11y.nodeFormat",
+                            defaultValue: "%@, %@, affinity %lld%%",
+                            entry.name,
+                            edge.relationLabel,
+                            Int64(affinityPercent)
+                        )
+                    },
                     value: { [weak self] in (self?.selectedIndex == i) ? 1 : 0 },
                     isSelected: { [weak self] in self?.selectedIndex == i },
                     onPress: { [weak self] in
@@ -1837,7 +1946,7 @@ final class ClusterItemButton: NSButton {
         if let superLabel = super.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines), !superLabel.isEmpty {
             return superLabel
         }
-        return "聚类项目"
+        return GotooL10n.text("spatial.cluster.itemA11yFallback", defaultValue: "Cluster item")
     }
 
     override func accessibilityValue() -> Any? {

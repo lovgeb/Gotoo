@@ -30,7 +30,7 @@ public final class StashHoverLoadingController: NSViewController {
     private let announcementService: AccessibilityAnnouncementService
 
     public init(
-        message: String = "正在分析智能归类建议…",
+        message: String = GotooL10n.text("stash.popover.smartClassify.analyzing", defaultValue: "Analyzing Smart Organize suggestions…"),
         symbol: String = "wand.and.stars",
         announcementService: AccessibilityAnnouncementService = .shared
     ) {
@@ -119,9 +119,27 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
     private let subLabel: NSTextField
     internal var nameLabelForTesting: NSTextField { nameLabel }
     internal var subLabelForTesting: NSTextField { subLabel }
-    internal let moveBtn = GotooPillButton(title: "", symbol: "arrow.right.doc.on.clipboard", style: .ghost, compactIconOnly: true, tooltip: "移动到当前目录")
-    internal let copyBtn = GotooPillButton(title: "", symbol: "doc.on.doc", style: .ghost, compactIconOnly: true, tooltip: "复制到当前目录")
-    internal let removeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "从暂存架移出")
+    internal let moveBtn = GotooPillButton(
+        title: "",
+        symbol: "arrow.right.doc.on.clipboard",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("stash.popover.row.moveToCurrent", defaultValue: "Move to Current Folder")
+    )
+    internal let copyBtn = GotooPillButton(
+        title: "",
+        symbol: "doc.on.doc",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("stash.popover.row.copyToCurrent", defaultValue: "Copy to Current Folder")
+    )
+    internal let removeBtn = GotooPillButton(
+        title: "",
+        symbol: "xmark",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: GotooL10n.text("stash.popover.row.removeFromStash", defaultValue: "Remove from Stash")
+    )
     private let separator = HairlineView(frame: .zero)
 
     private var isHovered = false
@@ -197,9 +215,15 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
         moveBtn.action = #selector(moveClicked)
         copyBtn.action = #selector(copyClicked)
         removeBtn.action = #selector(removeClicked)
-        moveBtn.setAccessibilityLabel("将 \(item.entry.name) 移动到当前目录")
-        copyBtn.setAccessibilityLabel("将 \(item.entry.name) 复制到当前目录")
-        removeBtn.setAccessibilityLabel("将 \(item.entry.name) 从暂存架移出")
+        moveBtn.setAccessibilityLabel(
+            GotooL10n.format("stash.popover.row.a11y.moveFormat", defaultValue: "Move %@ to current folder", item.entry.name)
+        )
+        copyBtn.setAccessibilityLabel(
+            GotooL10n.format("stash.popover.row.a11y.copyFormat", defaultValue: "Copy %@ to current folder", item.entry.name)
+        )
+        removeBtn.setAccessibilityLabel(
+            GotooL10n.format("stash.popover.row.a11y.removeFormat", defaultValue: "Remove %@ from stash", item.entry.name)
+        )
 
         let textX: CGFloat = 44
         let textW = max(90, moveBtn.frame.minX - textX - 8)
@@ -383,7 +407,12 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     private let scrollView = GotooScrollView(frame: .zero)
     private let headerIcon = GotooCenteredSymbolView(symbol: "tray.full", pointSize: 12.5, weight: .medium)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSection(12))
-    private let clearAllBtn = GotooPillButton(title: "清空", symbol: "trash", style: .ghost, tooltip: "清空暂存架中的所有项目")
+    private let clearAllBtn = GotooPillButton(
+        title: GotooL10n.text("stash.popover.clearAll", defaultValue: "Clear"),
+        symbol: "trash",
+        style: .ghost,
+        tooltip: GotooL10n.text("stash.popover.clearAllTooltip", defaultValue: "Clear all items from Stash")
+    )
     private let topLine = HairlineView(frame: .zero)
     private let bottomLine = HairlineView(frame: .zero)
     private let footerHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
@@ -440,7 +469,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         headerIcon.tintColor = theme.inkSecondary
         root.addSubview(headerIcon)
 
-        titleLabel.stringValue = "暂存架内容（\(items.count) 项）"
+        titleLabel.stringValue = GotooL10n.format("stash.popover.itemsTitleFormat", defaultValue: "Stash Items (%lld)", Int64(items.count))
         titleLabel.textColor = theme.inkPrimary
         root.addSubview(titleLabel)
 
@@ -466,8 +495,19 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         bottomLine.lineColor = theme.hairline
         root.addSubview(bottomLine)
 
-        let expireDesc = expireMinutes > 0 ? "超过 \(expireMinutes) 分钟无操作将自动移出" : "当前已关闭自动移出"
-        footerHintLabel.stringValue = "\(expireDesc) · 点击定位 · 可单条拖拽"
+        let expireDesc =
+            expireMinutes > 0
+            ? GotooL10n.format(
+                "stash.popover.expireAfterMinutesFormat",
+                defaultValue: "Auto-removes after %lld min idle",
+                Int64(expireMinutes)
+            )
+            : GotooL10n.text("stash.popover.autoExpireDisabled", defaultValue: "Auto-remove off")
+        footerHintLabel.stringValue = GotooL10n.format(
+            "stash.popover.footerHintFormat",
+            defaultValue: "%@ · Click to reveal · Drag items out",
+            expireDesc
+        )
         footerHintLabel.textColor = theme.inkTertiary
         root.addSubview(footerHintLabel)
 
@@ -680,7 +720,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
             nextSelection = nil
         }
 
-        titleLabel.stringValue = "暂存架内容（\(items.count) 项）"
+        titleLabel.stringValue = GotooL10n.format("stash.popover.itemsTitleFormat", defaultValue: "Stash Items (%lld)", Int64(items.count))
         rebuildRows(width: view.bounds.width, preservedSelection: nextSelection)
 
         if hadRowFocus, let targetIdx = keyboardSelectedIndex, rowViews.indices.contains(targetIdx) {
@@ -722,12 +762,16 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     }
 
     static func remainingLifetimeText(for item: StashItem, expireMinutes: Int, now: Date) -> String {
-        guard expireMinutes > 0 else { return "常驻暂存" }
+        guard expireMinutes > 0 else {
+            return GotooL10n.text("stash.popover.lifetime.pinned", defaultValue: "Pinned")
+        }
         let total = TimeInterval(expireMinutes * 60)
         let remaining = max(0, total - now.timeIntervalSince(item.lastInteractedAt))
         let mins = Int(ceil(remaining / 60.0))
-        if mins <= 1 { return "1 分钟内移出" }
-        return "\(mins) 分钟后移出"
+        if mins <= 1 {
+            return GotooL10n.text("stash.popover.lifetime.underOneMinute", defaultValue: "Removes in < 1 min")
+        }
+        return GotooL10n.format("stash.popover.lifetime.minutesFormat", defaultValue: "Removes in %lld min", Int64(mins))
     }
 
     @objc private func clearAllClicked() {
@@ -775,12 +819,25 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private let scrollView = GotooScrollView(frame: .zero)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSection(12.5))
     private let subtitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
-    private let scopeSeg = GotooSegmentedPill(titles: ["系统目录", "当前目录"])
+    private let scopeSeg = GotooSegmentedPill(titles: [
+        GotooL10n.text("stash.popover.smartClassify.scope.systemFolders", defaultValue: "System Folders"),
+        GotooL10n.text("stash.popover.smartClassify.scope.currentFolder", defaultValue: "Current Folder"),
+    ])
     private let topLine = HairlineView(frame: .zero)
     private let bottomLine = HairlineView(frame: .zero)
-    private let confirmBtn = GotooPillButton(title: "确认移动 ↵", symbol: "wand.and.stars", style: .accent)
-    private let ghostDiffBtn = GotooPillButton(title: "预览并审批", style: .neutral)
-    private let hintLabel = NSTextField.gotooOpticallyCenteredLabel("↵ 确认移动 · Esc 关闭", font: DesignTokens.fontSmall(10.5))
+    private let confirmBtn = GotooPillButton(
+        title: GotooL10n.text("stash.popover.smartClassify.confirmMove", defaultValue: "Confirm Move ↵"),
+        symbol: "wand.and.stars",
+        style: .accent
+    )
+    private let ghostDiffBtn = GotooPillButton(
+        title: GotooL10n.text("stash.popover.smartClassify.previewAndApprove", defaultValue: "Preview & Approve"),
+        style: .neutral
+    )
+    private let hintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("stash.popover.smartClassify.footerHint", defaultValue: "↵ Confirm Move · Esc Close"),
+        font: DesignTokens.fontSmall(10.5)
+    )
     private var rowControls: [RowControls] = []
     private var keyboardSelectedRowIndex: Int?
     nonisolated(unsafe) private var keyMonitor: Any?
@@ -847,17 +904,27 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         }
         let theme = AppState.shared.resolvedTheme
 
-        titleLabel.stringValue = "智能分类移动建议（\(suggestions.count) 项）"
+        titleLabel.stringValue = GotooL10n.format(
+            "stash.popover.smartClassify.titleFormat",
+            defaultValue: "Smart Organize Suggestions (%lld)",
+            Int64(suggestions.count)
+        )
         titleLabel.textColor = theme.inkPrimary
         root.addSubview(titleLabel)
 
-        subtitleLabel.stringValue = "已按类型、OCR 与书签匹配建议目录，支持单条改选且可 ⌘Z 撤回"
+        subtitleLabel.stringValue = GotooL10n.text(
+            "stash.popover.smartClassify.subtitle",
+            defaultValue: "Matched by type, OCR, and bookmarks. Override individually or undo with ⌘Z."
+        )
         subtitleLabel.textColor = theme.inkTertiary
         root.addSubview(subtitleLabel)
 
         scopeSeg.selectedIndex = StashClassifyScope.allCases.firstIndex(of: currentScope) ?? 0
         scopeSeg.isHidden = (onScopeChanged == nil)
-        scopeSeg.toolTip = "切换智能归类的默认目标范围"
+        scopeSeg.toolTip = GotooL10n.text(
+            "stash.popover.smartClassify.scopeTooltip",
+            defaultValue: "Switch default target scope for Smart Organize"
+        )
         scopeSeg.onSelect = { [weak self] idx in
             guard let self, let scope = StashClassifyScope.allCases[safe: idx] else { return }
             self.onInteractionPin?()
@@ -887,7 +954,10 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         confirmBtn.horizontalPadding = 12
         confirmBtn.verticalPadding = 4
         confirmBtn.tracksHoverWhenInactive = true
-        confirmBtn.toolTip = "将所选项目批量移动到建议目录并记入时间轴 (↵)"
+        confirmBtn.toolTip = GotooL10n.text(
+            "stash.popover.smartClassify.confirmTooltip",
+            defaultValue: "Move selected items to suggested folders and record in Timeline (↵)"
+        )
         confirmBtn.target = self
         confirmBtn.action = #selector(confirmClicked)
         root.addSubview(confirmBtn)
@@ -897,7 +967,10 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         ghostDiffBtn.horizontalPadding = 10
         ghostDiffBtn.verticalPadding = 4
         ghostDiffBtn.tracksHoverWhenInactive = true
-        ghostDiffBtn.toolTip = "在变更预览窗口中逐项审阅移动计划"
+        ghostDiffBtn.toolTip = GotooL10n.text(
+            "stash.popover.smartClassify.previewTooltip",
+            defaultValue: "Review each move in the Ghost Diff preview window"
+        )
         ghostDiffBtn.target = self
         ghostDiffBtn.action = #selector(ghostDiffClicked)
         root.addSubview(ghostDiffBtn)
@@ -914,7 +987,11 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         self.currentScope = scope
         guard isViewLoaded else { return }
         scopeSeg.selectedIndex = StashClassifyScope.allCases.firstIndex(of: scope) ?? 0
-        titleLabel.stringValue = "智能分类移动建议（\(next.count) 项）"
+        titleLabel.stringValue = GotooL10n.format(
+            "stash.popover.smartClassify.titleFormat",
+            defaultValue: "Smart Organize Suggestions (%lld)",
+            Int64(next.count)
+        )
         rebuildRows(width: view.bounds.width)
         updateFooterButtonStates()
         let message = String(
@@ -1122,7 +1199,9 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     }
 
     private static func checkButtonTooltip(isSelected: Bool) -> String {
-        isSelected ? "取消勾选此项" : "勾选此项"
+        isSelected
+            ? GotooL10n.text("stash.popover.smartClassify.uncheckItem", defaultValue: "Uncheck this item")
+            : GotooL10n.text("stash.popover.smartClassify.checkItem", defaultValue: "Check this item")
     }
 
     private func rebuildRows(width: CGFloat) {
@@ -1184,7 +1263,11 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             iconView.image = ThumbnailService.shared.immediateIcon(for: item.entry, size: 24)
             row.addSubview(iconView)
 
-            let pickBtn = GotooPillButton(title: "改选…", style: .neutral, tooltip: "手动选择目标文件夹")
+            let pickBtn = GotooPillButton(
+                title: GotooL10n.text("stash.popover.smartClassify.changeFolder", defaultValue: "Change…"),
+                style: .neutral,
+                tooltip: GotooL10n.text("stash.popover.smartClassify.changeFolderTooltip", defaultValue: "Choose a destination folder manually")
+            )
             pickBtn.font = DesignTokens.fontSmall(10.5)
             pickBtn.cornerRadius = DesignTokens.radiusControl
             pickBtn.horizontalPadding = 8
@@ -1300,7 +1383,11 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         onModalPickerStateChanged?(true)
 
         let panel = NSOpenPanel()
-        panel.title = "为「\(entryName)」选择目标文件夹"
+        panel.title = GotooL10n.format(
+            "stash.popover.smartClassify.chooseFolderTitleFormat",
+            defaultValue: "Choose Destination Folder for \"%@\"",
+            entryName
+        )
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false

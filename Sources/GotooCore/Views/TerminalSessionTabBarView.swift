@@ -40,7 +40,10 @@ public final class TerminalSessionTabBarView: NSView {
     public private(set) var activeSessionID: UUID?
 
     private let bottomHairline = HairlineView(frame: .zero)
-    private let addButton = IconToolButton(symbol: "plus", tooltip: "新建终端标签")
+    private let addButton = IconToolButton(
+        symbol: "plus",
+        tooltip: GotooL10n.text("terminal.tabBar.newTab", defaultValue: "New Terminal Tab")
+    )
     private var tabButtons: [TerminalTabChipView] = []
     public private(set) var typographyTier: TypographyTier = .standard
 
@@ -71,7 +74,10 @@ public final class TerminalSessionTabBarView: NSView {
     }
 
     public func refreshShortcutTooltips() {
-        addButton.toolTip = GotooTooltipController.tooltipText("新建终端标签", action: .newTerminalSession)
+        addButton.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("terminal.tabBar.newTab", defaultValue: "New Terminal Tab"),
+            action: .newTerminalSession
+        )
         for chip in tabButtons {
             chip.refreshTooltip()
         }
@@ -211,11 +217,15 @@ internal final class TerminalTabChipView: GotooFocusableView {
     func refreshTooltip() {
         let base = (item.tooltipDetail?.isEmpty == false) ? item.tooltipDetail! : item.title
         let closeSC = AppState.shared.binding(for: .closeTerminalSession).displayString
+        let switchHint = GotooL10n.text("terminal.tabBar.tooltip.switch", defaultValue: "Switch ⌃⇥")
+        let closeHint =
+            closeSC.isEmpty
+            ? GotooL10n.text("terminal.tabBar.tooltip.close", defaultValue: "Close")
+            : GotooL10n.format("terminal.tabBar.tooltip.closeWithShortcut", defaultValue: "Close %@", closeSC)
         if isActive {
-            let closeHint = closeSC.isEmpty ? "关闭" : "关闭 \(closeSC)"
-            toolTip = canClose ? "\(base) · 切换 ⌃⇥ · \(closeHint)" : "\(base) · \(closeHint)"
+            toolTip = canClose ? "\(base) · \(switchHint) · \(closeHint)" : "\(base) · \(closeHint)"
         } else if canClose {
-            toolTip = closeSC.isEmpty ? "\(base) · 切换 ⌃⇥" : "\(base) · 切换 ⌃⇥ · 关闭 \(closeSC)"
+            toolTip = closeSC.isEmpty ? "\(base) · \(switchHint)" : "\(base) · \(switchHint) · \(closeHint)"
         } else {
             toolTip = base
         }
@@ -229,20 +239,32 @@ internal final class TerminalTabChipView: GotooFocusableView {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        let newItem = NSMenuItem(title: "新建终端标签", action: #selector(menuNewTab), keyEquivalent: "")
+        let newItem = NSMenuItem(
+            title: GotooL10n.text("terminal.tabBar.newTab", defaultValue: "New Terminal Tab"),
+            action: #selector(menuNewTab),
+            keyEquivalent: ""
+        )
         newItem.target = self
         newItem.applyShortcut(.newTerminalSession)
         menu.addItem(newItem)
 
         menu.addItem(.separator())
 
-        let closeItem = NSMenuItem(title: "关闭标签", action: #selector(menuCloseThisTab), keyEquivalent: "")
+        let closeItem = NSMenuItem(
+            title: GotooL10n.text("terminal.tabBar.closeTab", defaultValue: "Close Tab"),
+            action: #selector(menuCloseThisTab),
+            keyEquivalent: ""
+        )
         closeItem.target = self
         closeItem.applyShortcut(.closeTerminalSession)
         closeItem.isEnabled = canClose
         menu.addItem(closeItem)
 
-        let closeOthersItem = NSMenuItem(title: "关闭其他标签", action: #selector(menuCloseOtherTabs), keyEquivalent: "")
+        let closeOthersItem = NSMenuItem(
+            title: GotooL10n.text("terminal.tabBar.closeOtherTabs", defaultValue: "Close Other Tabs"),
+            action: #selector(menuCloseOtherTabs),
+            keyEquivalent: ""
+        )
         closeOthersItem.target = self
         closeOthersItem.isEnabled = canClose
         menu.addItem(closeOthersItem)
@@ -429,7 +451,7 @@ internal final class TerminalTabChipView: GotooFocusableView {
                 weight: .semibold,
                 tint: isCloseHovered ? theme.inkPrimary : theme.inkTertiary,
                 in: NSRect(x: cRect.minX, y: 0, width: cRect.width, height: bounds.height),
-                accessibilityDescription: "关闭会话",
+                accessibilityDescription: GotooL10n.text("terminal.tabBar.closeSession", defaultValue: "Close Session"),
                 backingScale: scale,
                 isFlipped: true
             )
@@ -475,8 +497,10 @@ internal final class TerminalTabChipView: GotooFocusableView {
                 role: .button,
                 localFrame: { [weak self] in self?.closeRect ?? .zero },
                 label: { [weak self] in
-                    guard let title = self?.item.title else { return "关闭会话" }
-                    return "关闭会话：\(title)"
+                    guard let title = self?.item.title else {
+                        return GotooL10n.text("terminal.tabBar.closeSession", defaultValue: "Close Session")
+                    }
+                    return GotooL10n.format("terminal.tabBar.closeSessionFormat", defaultValue: "Close Session: %@", title)
                 },
                 onPress: { [weak self] in
                     guard let self else { return false }
