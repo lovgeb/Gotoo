@@ -2350,7 +2350,8 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         addSubview(starButton)
     }
 
-    func prepareForReuse() {
+    override func prepareForReuse() {
+        super.prepareForReuse()
         previewLoadTask?.cancel()
         previewLoadTask = nil
         activePreviewImagePath = nil
