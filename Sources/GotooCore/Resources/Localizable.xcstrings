@@ -98282,6 +98282,406 @@
           }
         }
       }
+    },
+    "folderInsights.action.tidyFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidy Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理文件夹…"
+          }
+        }
+      }
+    },
+    "folderInsights.action.tidyFolderTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Organize loose files in this folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理此文件夹中的散落文件"
+          }
+        }
+      }
+    },
+    "folderInsights.breakdown.rowTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select %@ (%lld items · %@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选中 %@（%lld 项 · %@）"
+          }
+        }
+      }
+    },
+    "folderInsights.meta.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 项"
+          }
+        }
+      }
+    },
+    "folderInsights.meta.foldersAndFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld folders · %lld files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个文件夹 · %lld 个文件"
+          }
+        }
+      }
+    },
+    "folderInsights.meta.itemCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项"
+          }
+        }
+      }
+    },
+    "folderInsights.notice.archive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive folder summary (recursive local scan skipped)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档目录摘要（已跳过本地递归扫描）。"
+          }
+        }
+      }
+    },
+    "folderInsights.notice.emptyFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This folder is empty."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件夹为空。"
+          }
+        }
+      }
+    },
+    "folderInsights.notice.remote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder summary (recursive local scan skipped)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程目录摘要（已跳过本地递归扫描）。"
+          }
+        }
+      }
+    },
+    "folderInsights.section.spaceBreakdown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Space Breakdown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空间分布"
+          }
+        }
+      }
+    },
+    "folderInsights.section.suggestions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggestions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理建议"
+          }
+        }
+      }
+    },
+    "folderInsights.size.calculating": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculating…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算中…"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.installedInstallers.detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ reclaimable · Move to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可回收 %@ · 可移到废纸篓"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.installedInstallers.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld installed installers (.dmg)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个已安装的安装包 (.dmg)"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.largeFiles.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld large files (≥ 50 MB)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个大文件 (≥ 50 MB)"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.looseFiles.detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready to organize into kind folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可按文件类型一键整理"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.looseFiles.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld loose files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个散落文件"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.screenshots.detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can route to Pictures/Screenshots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可归档至 图片/Screenshots"
+          }
+        }
+      }
+    },
+    "folderInsights.suggestion.screenshots.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld screenshots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 张截屏"
+          }
+        }
+      }
+    },
+    "folderInsights.tidy.option.routeScreenshots": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screenshots → Pictures/Screenshots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截屏归档至 图片/Screenshots"
+          }
+        }
+      }
+    },
+    "folderInsights.tidy.option.routeScreenshotsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move detected screenshots into ~/Pictures/Screenshots during Tidy Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理文件夹时将识别到的截屏移动到 ~/Pictures/Screenshots"
+          }
+        }
+      }
+    },
+    "folderInsights.tidy.option.trashInstallers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trash installed .dmg installers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装的 .dmg 移到废纸篓"
+          }
+        }
+      }
+    },
+    "folderInsights.tidy.option.trashInstallersTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move already-installed .dmg installers to Trash during Tidy Folder (reversible via Undo)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理文件夹时将已安装应用的 .dmg 安装包移到废纸篓（支持撤销）"
+          }
+        }
+      }
+    },
+    "folderTidy.status.allSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is tidy (%d recent or active files protected)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已整洁（已保护 %d 个近期或下载中的文件）。"
+          }
+        }
+      }
+    },
+    "folderTidy.status.nothingToTidy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is already tidy — no loose files to organize."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已很整洁，没有需要整理的散落文件。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

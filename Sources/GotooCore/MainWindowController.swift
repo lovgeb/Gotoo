@@ -2701,6 +2701,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onShare = { [weak self] entries, anchor in self?.shareEntries(entries, from: anchor) }
         previewPanel.onQuickActions = { [weak self] entries, anchor in self?.presentQuickActionsMenu(for: entries, from: anchor) }
         previewPanel.onNavigateToURL = { [weak self] url in self?.navigate(to: url) }
+        previewPanel.onSelectInsightURLs = { [weak self] urls in
+            self?.selectInsightURLsInActivePane(urls)
+        }
+        previewPanel.onTidyFolder = { [weak self] folderURL, options in
+            self?.tidyDownloads(in: folderURL, options: options)
+        }
 
         rightPanelContainer.pluginHostContext = self
         rightPanelContainer.onModeChanged = { [weak self] mode in
@@ -3640,6 +3646,49 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewVisible && rightPanelMode == .preview
     }
 
+    private func makeFolderInsightsContext(for pane: PaneState?) -> FolderInsightsContext? {
+        guard let pane, !pane.isCustomVirtualScreen else { return nil }
+        let isLocalFolder =
+            pane.isLocalDirectoryPane
+            && !pane.isSearching
+            && pane.activeSmartFolderID == nil
+            && pane.localLoadError == nil
+        let isArchive = pane.isBrowsingArchive
+        let isRemote = pane.activeServerID != nil || pane.activeCloudAccountID != nil
+        let displayName: String = {
+            if let cloudName = pane.cloudBreadcrumbs.last?.name, !cloudName.isEmpty {
+                return cloudName
+            }
+            if let archiveURL = pane.activeArchiveURL {
+                let internalName = (pane.archiveInternalPath as NSString).lastPathComponent
+                return internalName.isEmpty ? archiveURL.lastPathComponent : internalName
+            }
+            if let remotePath = pane.remotePath, !remotePath.isEmpty, remotePath != "/" {
+                return (remotePath as NSString).lastPathComponent
+            }
+            let last = pane.currentURL.lastPathComponent
+            return last.isEmpty ? pane.currentURL.path : last
+        }()
+        return FolderInsightsContext(
+            folderURL: pane.currentURL,
+            displayName: displayName,
+            isLocalFolder: isLocalFolder,
+            isArchive: isArchive,
+            isRemote: isRemote,
+            entries: pane.entries
+        )
+    }
+
+    private func selectInsightURLsInActivePane(_ urls: Set<URL>) {
+        guard !urls.isEmpty, let pane = state.activePane else { return }
+        let visibleURLs = Set(pane.entries.map(\.url))
+        let matched = urls.intersection(visibleURLs)
+        guard !matched.isEmpty else { return }
+        state.updatePane(id: pane.id) { $0.selection = matched }
+        workspaceGrid.paneView(for: pane.id)?.browserView.selectURLs(matched)
+        syncPreviewPanel()
+    }
+
     private func syncPreviewPanel(
         entries: [FileEntry]? = nil,
         suppressVisualPreviewForGallery: Bool? = nil,
@@ -3648,18 +3697,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let activePane = state.activePane
         let resolvedSuppress = suppressVisualPreviewForGallery ?? (activePane?.viewMode == .gallery)
         let resolvedEntries = entries ?? activePane?.selectedEntries ?? []
+        let folderContext = makeFolderInsightsContext(for: activePane)
         toolbarView.setSelectionState(makeToolbarSelectionState(entries: resolvedEntries))
         previewPanel.setSuppressVisualPreviewForGallery(resolvedSuppress)
         if isPreviewPanelActive {
             if !previewPanel.isPanelActive {
-                previewPanel.setEntries(resolvedEntries, force: force)
+                previewPanel.setEntries(resolvedEntries, folderContext: folderContext, force: force)
                 previewPanel.setPanelActive(true)
             } else {
-                previewPanel.setEntries(resolvedEntries, force: force)
+                previewPanel.setEntries(resolvedEntries, folderContext: folderContext, force: force)
             }
         } else {
             previewPanel.setPanelActive(false)
-            previewPanel.setEntries(resolvedEntries, force: force)
+            previewPanel.setEntries(resolvedEntries, folderContext: folderContext, force: force)
         }
         syncInspectorWindowIfVisible(entries: resolvedEntries, force: force)
     }
@@ -21973,37 +22023,74 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
-    /// Builds a deterministic, local Downloads Tidy plan and opens `GhostDiffWindowController`.
-    /// Approved plans commit to `TransactionJournal` and bridge into `UndoService` for instant `⌘Z` rollback.
-    public func tidyDownloads(in directory: URL? = nil) {
-        let targetDir =
-            directory
-            ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+    internal func resolveTidyTargetDirectory(explicit directory: URL?) -> URL {
+        if let directory {
+            return directory
+        }
+        if let pane = state.activePane,
+            pane.isLocalDirectoryPane,
+            !pane.isSearching,
+            pane.activeSmartFolderID == nil,
+            pane.localLoadError == nil,
+            DirectorySizeCache.isEligibleDirectory(at: pane.currentURL)
+        {
+            return pane.currentURL
+        }
+        return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+    }
+
+    /// Builds a deterministic, local Tidy Folder plan and opens `GhostDiffWindowController`.
+    /// Approved plans commit to `TransactionJournal` and bridge into `UndoService` for instant `⌘Z` rollback.
+    public func tidyDownloads(in directory: URL? = nil, options: DownloadsTidyOptions = DownloadsTidyOptions()) {
+        let targetDir = resolveTidyTargetDirectory(explicit: directory)
+        let isDownloadsTarget = FileBrowserView.isDownloadsDirectory(targetDir)
+        let folderDisplayName = targetDir.lastPathComponent.isEmpty ? targetDir.path : targetDir.lastPathComponent
         let aiSettings = state.settings.ai
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = DownloadsTidyPlanner.buildPlan(in: targetDir, settings: aiSettings)
+            let result = DownloadsTidyPlanner.buildPlan(in: targetDir, settings: aiSettings, options: options)
             DispatchQueue.main.async {
                 guard let self else { return }
                 guard !result.plan.operations.isEmpty else {
                     if result.summary.totalSkippedProtectedCount > 0 {
-                        let msg = String(
-                            format: GotooL10n.text(
-                                "downloadsTidy.status.allSkipped",
-                                defaultValue: "Downloads is tidy (%d recent or active downloads protected)."
-                            ),
-                            result.summary.totalSkippedProtectedCount
-                        )
+                        let msg: String
+                        if isDownloadsTarget {
+                            msg = String(
+                                format: GotooL10n.text(
+                                    "downloadsTidy.status.allSkipped",
+                                    defaultValue: "Downloads is tidy (%d recent or active downloads protected)."
+                                ),
+                                result.summary.totalSkippedProtectedCount
+                            )
+                        } else {
+                            msg = String(
+                                format: GotooL10n.text(
+                                    "folderTidy.status.allSkipped",
+                                    defaultValue: "%@ is tidy (%d recent or active files protected)."
+                                ),
+                                folderDisplayName,
+                                result.summary.totalSkippedProtectedCount
+                            )
+                        }
                         self.state.setStatus(msg, severity: .info)
                     } else {
-                        self.state.setStatus(
-                            GotooL10n.text(
+                        let msg: String
+                        if isDownloadsTarget {
+                            msg = GotooL10n.text(
                                 "downloadsTidy.status.nothingToTidy",
                                 defaultValue: "Downloads is already tidy — no loose files to organize."
-                            ),
-                            severity: .info
-                        )
+                            )
+                        } else {
+                            msg = String(
+                                format: GotooL10n.text(
+                                    "folderTidy.status.nothingToTidy",
+                                    defaultValue: "%@ is already tidy — no loose files to organize."
+                                ),
+                                folderDisplayName
+                            )
+                        }
+                        self.state.setStatus(msg, severity: .info)
                     }
                     return
                 }
